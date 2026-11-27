@@ -37,6 +37,7 @@ struct Canonical {
     std::uint16_t type = 0;
     std::vector<std::uint32_t> refs;
     std::vector<std::uint8_t> payload;  // the varint dialect's payload, little-endian
+    std::string warning;                // decoded, but part of the record is not (reported once per surface)
 };
 
 // One record (layouts without derived values); throws DecodeError when the body does not fit exactly.

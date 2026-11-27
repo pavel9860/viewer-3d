@@ -22,6 +22,7 @@ struct Obj {
     ByteView p;  // payload after the reference list
     std::size_t at = 0;
     std::string error;  // compact record whose body did not decode (raised when the object is used)
+    std::string warning;  // decoded with a part left undecoded (reported once per surface in Ir::warnings)
 };
 
 // Sequential reader over a payload in the stream's byte order.
@@ -113,6 +114,7 @@ public:
                 o.at = rec.offset;
                 if (canon[i].error.empty()) {
                     o.refs = std::move(canon[i].c.refs);
+                    o.warning = std::move(canon[i].c.warning);
                     payloads_.push_back(std::move(canon[i].c.payload));
                     o.p = ByteView(payloads_.back().data(), payloads_.back().size());
                 } else {
@@ -244,6 +246,12 @@ private:
         }
     }
 
+    void warn(const std::string& why, std::uint32_t id) {
+        for (auto& w : out_.warnings)
+            if (w.why == why) { ++w.count; return; }
+        out_.warnings.push_back({why, 1, id});
+    }
+
     std::uint32_t surface(std::uint32_t id) {
         if (auto it = surface_.find(id); it != surface_.end()) return it->second;
         const Obj& o = obj(id);
@@ -345,6 +353,7 @@ private:
                 for (const KnotVector* kv : {&u, &v}) for (double k : kv->expanded()) sf.p.push_back(k);
                 vec(int(3 * nu * nv));
                 if (rat) vec(int(nu * nv));
+                if (!o.warning.empty()) warn(o.warning, id);
                 break;
             }
             default: throw DecodeError(ErrorCode::Unsupported, "surface type " + std::to_string(o.type), o.at);

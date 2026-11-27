@@ -72,6 +72,8 @@ struct Ir {
     struct Face { std::uint32_t surface = 0; std::int32_t sense = 1; std::uint32_t first_loop = 0, loops = 0, id = 0; };
     struct Shell { std::uint32_t id = 0; bool solid = false; std::vector<std::uint32_t> faces; std::vector<std::int32_t> senses; };  // solid: bounds a volume (513)
     struct Skip { std::uint32_t id = 0, type = 0; std::string why; };  // a face (or shell) left out
+    // decoded, but with part of the record not decoded: `count` surfaces, the first one's id (not serialized)
+    struct Warning { std::string why; std::uint32_t count = 0, first_id = 0; };
 
     std::vector<Surface> surfaces;
     std::vector<PCurve> pcurves;
@@ -86,6 +88,7 @@ struct Ir {
     struct Body { std::uint32_t id = 0, flags = 0; std::vector<std::uint32_t> shells; };
     std::vector<Body> bodies;
     std::vector<Skip> skipped;
+    std::vector<Warning> warnings;
 };
 
 struct DecodeOptions {

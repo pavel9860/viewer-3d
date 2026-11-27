@@ -195,22 +195,28 @@ void expr_item(In& in, Out& o, int depth) {
 // are not this grammar (rational weights stored in a compressed form shift the block's start).
 std::optional<Box> nurbs_block(In& in) {
     In t = in;
-    try {
-        for (int i = 0; i < 4; ++i) t.sint();
-        Box box;
-        for (double& x : box) x = t.f64();
-        const double unit[4] = {t.f64(), t.f64(), t.f64(), t.f64()};
-        if (unit[0] != 1 || unit[1] != 0 || unit[2] != 1 || unit[3] != 0) return std::nullopt;
-        t.raw(3);
-        t.raw(64);
-        std::int64_t last = 0, prev = 0;
-        while (t.left()) { prev = last; last = t.sint(); }
-        if (prev != -2 || last != -2) return std::nullopt;
-        in = t;
-        return box;
-    } catch (const DecodeError&) {
-        return std::nullopt;
+    auto skip_int = [&] {
+        if (!t.left() || t.left() < t.sint_len()) return false;
+        t.sint();
+        return true;
+    };
+    for (int i = 0; i < 4; ++i)
+        if (!skip_int()) return std::nullopt;
+    if (t.left() < 8 * 8 + 3 + 8 * 8 + 2) return std::nullopt;
+    Box box;
+    for (double& x : box) x = t.f64();
+    if (t.f64() != 1 || t.f64() != 0 || t.f64() != 1 || t.f64() != 0) return std::nullopt;
+    t.raw(3);
+    t.raw(64);
+    std::int64_t last = 0, prev = 0;
+    while (t.left()) {
+        if (t.left() < t.sint_len()) return std::nullopt;
+        prev = last;
+        last = t.sint();
     }
+    if (prev != -2 || last != -2) return std::nullopt;
+    in = t;
+    return box;
 }
 
 // One map of an edge curve after its code and range: identity (1), affine (2), scale (3), table (5).
@@ -591,6 +597,7 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             const std::optional<Box> block = L.derived ? nurbs_block(in) : std::nullopt;
             if (!block) {
                 const ByteView blk = in.raw(in.left());
+                if (L.derived) c.warning = rat ? "compressed rational weights not decoded (the weights are read as plain values and the parameter box is the knot range)" : "NURBS trailing block not recognized (the parameter box is the knot range)";
                 if (L.derived && (blk.size < 2 || blk[blk.size - 1] != 0x07 || blk[blk.size - 2] != 0x07)) bad("NURBS closing block", r.offset);
             }
             o.raw(ByteView(in.b.data + blk0, in.k - blk0));

@@ -735,6 +735,9 @@ static int cmd_cgm(int argc, char** argv) {
                     argv[2], cgm::dialect_name(s.dialect), s.version.c_str(), s.records.size(), want, ir.faces.size(), ir.shells.size(), ir.surfaces.size(), ir.pcurves.size(), ir.edges.size(), shown_error.empty() ? (shown.empty() ? "none" : "ok") : "malformed");
         for (std::size_t i = 0; i < ir.skipped.size(); ++i)
             std::printf("%s{\"id\":%u,\"type\":%u,\"why\":\"%s\"}", i ? "," : "", ir.skipped[i].id, ir.skipped[i].type, json_text(ir.skipped[i].why).c_str());
+        std::printf("],\"warnings\":[");
+        for (std::size_t i = 0; i < ir.warnings.size(); ++i)
+            std::printf("%s{\"count\":%u,\"first_id\":%u,\"why\":\"%s\"}", i ? "," : "", ir.warnings[i].count, ir.warnings[i].first_id, json_text(ir.warnings[i].why).c_str());
         std::printf("]}\n");
         if (out) {
             const auto b = cgm::serialize(ir);

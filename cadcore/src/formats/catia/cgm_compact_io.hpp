@@ -37,6 +37,12 @@ struct In {
         v |= std::uint64_t(x >> 4) << (8 * n);
         return lo == 0 ? std::int64_t(v) : -std::int64_t(v) - 1;
     }
+    // bytes of the compact integer at the cursor (1 + the count in its first byte); 0 at the end
+    std::size_t sint_len() const {
+        if (k >= b.size) return 0;
+        const std::uint8_t x = b[k];
+        return 1 + ((x & 1) ? 0 : std::size_t(x >> 2 & 3));
+    }
     std::uint32_t ref() { return std::uint32_t(std::int64_t(self) - sint()); }
     std::uint32_t count() { return varint(b, k); }
     std::vector<std::uint32_t> refs(std::size_t n) { std::vector<std::uint32_t> r(n); for (auto& x : r) x = ref(); return r; }

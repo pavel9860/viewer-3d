@@ -283,7 +283,13 @@ runs unchanged on canonical records. Reference transcoder: `spike/c11.py`.
   changes IR where derived values use it: 5 of the corpus' parts. Kernel (same binary, same part):
   a 2015 head part: failed faces 96 -> 0, open edges 805 -> 0, volume 1,782 -> 49,934 (stored 50,576);
   a 2015 bunker part: failed 14 -> 0, open 50 -> 0; one part (2013, 134 solids) open edges 499 -> 514; faces decoded per part
-  identical on all 1,585 files (539,523). Open: rational surfaces whose weights are stored compressed
+  identical on all 1,585 files (539,523). The part whose open edges grew (499 -> 514): kernel gap
+  report (BREP_DEBUG=gaps): 3 edges between two surfaces that were off by 2.0e-1 of the diagonal are now
+  3.9e-12, one pair 4.2e-1 -> 3.4e-2, all other pairs equal; the open edges are the same 120 edges
+  (those bordering faces that are not decoded), only their sampling is finer (tris 6,857 -> 7,782),
+  so the count is segments, not new open edges. The six lines that changed lie along u on NURBS whose
+  knots run -190..420: box start 0 and the stored end 181.9 both coincide with knot values (0.0 and
+  181.929), the knot start (-190.8) is outside the knots. Boxes start at 0 in all 7,066 records. Open: rational surfaces whose weights are stored compressed
   (rows of an int pair, a byte 0 and fewer f64s than columns, or a bare 02 byte per row for uniform
   rows; 354 rational + 2 other records): the block's start is not found (box stays the knot range) and
   the IR's weights are read as plain f64 (wrong), which is also open item 5.

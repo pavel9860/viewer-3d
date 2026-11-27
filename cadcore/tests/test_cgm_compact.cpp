@@ -246,4 +246,7 @@ TEST_CASE("CGM compact 2012+: NURBS surface trailing block gives the parameter b
     auto payload = [&](std::uint32_t id) { for (std::size_t i = 0; i < out.size(); ++i) if (t.s.records[i].id == id) return out[i].c.payload; return std::vector<std::uint8_t>{}; };
     CHECK(payload(101) == raw().f64s({0, 0, 1, 0, 2, 3}).b);
     CHECK(payload(103) == raw().f64s({0, 7, 1, 0, 2, 6}).b);
+    // a block that is not found is reported, never silent
+    CHECK(out[0].c.warning.empty());
+    CHECK(out[2].c.warning.find("compressed rational weights not decoded") == 0);
 }
