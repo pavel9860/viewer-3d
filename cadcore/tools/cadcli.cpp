@@ -10,12 +10,14 @@
 //   cadcli ply FILE OUT.ply        write the assembled world-space triangles with face colours
 //   cadcli dxfcheck FILE...        decoded bounding box against AutoCAD's stored extents
 //   cadcli svg FILE OUT.svg [PX]   top view (x right, y up) of triangles, polylines and points, for review
-//   cadcli benchsuite DIR... [--write BASE.tsv] [--check BASE.tsv]
+//   cadcli benchsuite DIR... [--write BASE.tsv] [--check BASE.tsv] [--speedup K] [--threads A,B]
 //                                  min-of-5 decode time of every file; --write records a baseline,
 //                                  --check fails when a file got > 1.5x (+2 ms) slower than its baseline
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -546,17 +548,58 @@ static int cmd_dxfcheck(int argc, char** argv) {
     return outside ? 1 : 0;
 }
 
+// Fixed work for machine calibration: a memory-bound part (copies of a buffer larger than the caches)
+// and a latency-bound part (a dependent integer chain). The baseline stores its time; a check divides
+// the current/baseline ratio out of every timing, so a loaded or slower machine does not read as a
+// regression (or a speed-up).
+static double calibration_ms() {
+    static std::vector<std::uint8_t> a(32u << 20, 1), b(32u << 20);
+    double best = 1e30;
+    for (int rep = 0; rep < 5; ++rep) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int k = 0; k < 4; ++k) {
+            std::memcpy(b.data(), a.data(), a.size());
+            a[std::size_t(k)] = b[std::size_t(k) * 4099];  // keeps the copies observable
+        }
+        volatile std::uint64_t sink;
+        std::uint64_t x = 88172645463325252ull;
+        for (int i = 0; i < 40'000'000; ++i) x = x * 6364136223846793005ull + (x >> 29);
+        sink = x;
+        (void)sink;
+        best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    return best;
+}
+
+static double process_cpu_ms() {
+    timespec ts;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return double(ts.tv_sec) * 1e3 + double(ts.tv_nsec) * 1e-6;
+}
+
+// cadcli benchsuite DIR... [--write BASE.tsv] [--check BASE.tsv] [--speedup K] [--threads A,B,...]
+// Min of 5 decodes per file and thread count: wall time and process CPU time. A baseline holds the
+// wall time of the default thread count plus the calibration time of the machine that recorded it;
+// --check scales every baseline time by calibration_now / calibration_then, compares the run with
+// the most threads against it, and fails a file that is > 1.5x (+2 ms) slower or, with --speedup,
+// a format whose total is not K times faster.
 static int cmd_benchsuite(int argc, char** argv) {
     std::vector<std::string> dirs;
     std::string write_to, check_against;
-    double speedup = 0;  // --speedup K: every format must decode its baseline files K times faster in total
+    std::vector<unsigned> thread_counts{1, 4};
+    double speedup = 0;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--write" && i + 1 < argc) write_to = argv[++i];
         else if (a == "--check" && i + 1 < argc) check_against = argv[++i];
         else if (a == "--speedup" && i + 1 < argc) speedup = std::atof(argv[++i]);
-        else dirs.push_back(a);
+        else if (a == "--threads" && i + 1 < argc) {
+            thread_counts.clear();
+            std::stringstream ss(argv[++i]);
+            for (std::string t; std::getline(ss, t, ',');) thread_counts.push_back(unsigned(std::atoi(t.c_str())));
+        } else dirs.push_back(a);
     }
+    if (thread_counts.empty()) return 2;
     std::set<std::string> exts;
     for (const Decoder* d : decoders())
         for (auto e : d->info().extensions) exts.insert(std::string(e));
@@ -576,66 +619,93 @@ static int cmd_benchsuite(int argc, char** argv) {
     }
     std::sort(files.begin(), files.end());
     std::map<std::string, double> base;
+    double base_calibration = 0;
     if (!check_against.empty()) {
         std::ifstream f(check_against);
         if (!f) { std::fprintf(stderr, "cannot read %s\n", check_against.c_str()); return 2; }
         std::string line;
         while (std::getline(f, line)) {
+            if (line.rfind("# calibration_ms\t", 0) == 0) base_calibration = std::stod(line.substr(17));
             if (line.empty() || line[0] == '#') continue;
             const auto t1 = line.find('\t'), t2 = line.find('\t', t1 + 1);
             base[line.substr(0, t1)] = std::stod(line.substr(t2 + 1));
         }
     }
-    struct Agg { double bytes = 0, seconds = 0, base_ms = 0, now_ms = 0; int n = 0; };
-    std::map<std::string, Agg> by_ext;
+    const double calibration = calibration_ms();
+    const double scale = base_calibration > 0 ? calibration / base_calibration : 1.0;  // > 1: this machine is slower now
+    if (!check_against.empty()) {
+        if (base_calibration > 0) std::printf("calibration %.1f ms (baseline %.1f ms): baseline times scaled by %.2f\n", calibration, base_calibration, scale);
+        else std::printf("calibration %.1f ms; the baseline holds none: times are not scaled\n", calibration);
+    }
+    struct Agg { double bytes = 0, wall_s = 0, cpu_s = 0, base_ms = 0, now_ms = 0; int n = 0; };
+    std::map<std::string, std::vector<Agg>> by_ext;  // per thread count
     std::ofstream out;
     if (!write_to.empty()) {
         out.open(write_to);
-        out << "# path\tbytes\tmin_ms (cadcli benchsuite, min of 5 decodes)\n";
+        out << "# path\tbytes\tmin_ms (cadcli benchsuite, min of 5 decodes)\n# calibration_ms\t" << calibration << "\n";
     }
     int regressions = 0, compared = 0;
     for (const auto& p : files) {
         const auto bytes = read_file(p);
-        const auto opts = options_for(p);
-        double best = 1e30;
-        bool ok = true;
-        for (int rep = 0; rep < 5 && ok; ++rep) {
-            const auto t0 = std::chrono::steady_clock::now();
-            try {
-                (void)decode(ByteView(bytes.data(), bytes.size()), p.filename().string(), opts);
-            } catch (const std::exception&) {
-                ok = false;  // failures are the corpus command's business
-            }
-            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-        }
-        if (!ok) continue;
         std::string e = p.extension().string().substr(1);
         std::transform(e.begin(), e.end(), e.begin(), ::tolower);
-        Agg& a = by_ext[e];
-        a.bytes += double(bytes.size());
-        a.seconds += best;
-        ++a.n;
-        const double ms = best * 1e3;
-        if (out) out << p.string() << '\t' << bytes.size() << '\t' << ms << '\n';
-        if (auto it = base.find(p.string()); it != base.end()) {
+        std::vector<double> wall(thread_counts.size(), 1e30), cpu(thread_counts.size(), 1e30);
+        bool ok = true;
+        for (int rep = 0; rep < 5 && ok; ++rep)  // interleaved over thread counts: slow phases of the machine hit all of them
+            for (std::size_t k = 0; k < thread_counts.size() && ok; ++k) {
+                auto opts = options_for(p);
+                opts.threads = thread_counts[k];
+                const double c0 = process_cpu_ms();
+                const auto t0 = std::chrono::steady_clock::now();
+                try {
+                    (void)decode(ByteView(bytes.data(), bytes.size()), p.filename().string(), opts);
+                } catch (const std::exception&) {
+                    ok = false;  // failures are the corpus command's business
+                }
+                wall[k] = std::min(wall[k], std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                cpu[k] = std::min(cpu[k], process_cpu_ms() - c0);
+            }
+        if (!ok) continue;
+        auto& aggs = by_ext[e];
+        aggs.resize(thread_counts.size());
+        const auto it = base.find(p.string());
+        for (std::size_t k = 0; k < thread_counts.size(); ++k) {
+            Agg& a = aggs[k];
+            a.bytes += double(bytes.size());
+            a.wall_s += wall[k] * 1e-3;
+            a.cpu_s += cpu[k] * 1e-3;
+            ++a.n;
+            if (it != base.end()) {
+                a.base_ms += it->second * scale;
+                a.now_ms += wall[k];
+            }
+        }
+        if (out) out << p.string() << '\t' << bytes.size() << '\t' << wall.back() << '\n';
+        if (it != base.end()) {
             ++compared;
-            a.base_ms += it->second;
-            a.now_ms += ms;
-            if (ms > 1.5 * it->second + 2.0) {
+            if (wall.back() > 1.5 * it->second * scale + 2.0) {
                 ++regressions;
-                std::printf("SLOWER %s: %.2f ms (baseline %.2f ms)\n", p.string().c_str(), ms, it->second);
+                std::printf("SLOWER %s: %.2f ms (baseline %.2f ms scaled)\n", p.string().c_str(), wall.back(), it->second * scale);
             }
         }
     }
     int slow_formats = 0;
-    std::printf("\n%-10s %6s %10s %12s %10s\n", "ext", "files", "MB", "MB/s", "speedup");
-    for (const auto& [e, a] : by_ext) {
-        const double f = a.now_ms > 0 && a.base_ms > 0 ? a.base_ms / a.now_ms : 0;
-        const bool short_ = speedup > 0 && f < speedup;
+    std::printf("\n%-10s %6s %9s", "ext", "files", "MB");
+    for (unsigned t : thread_counts) std::printf(" | %2uT MB/s  cpu MB/s  speedup", t);
+    std::printf("\n");
+    for (const auto& [e, aggs] : by_ext) {
+        std::printf("%-10s %6d %9.1f", e.c_str(), aggs[0].n, aggs[0].bytes / 1e6);
+        bool short_ = false;
+        for (std::size_t k = 0; k < aggs.size(); ++k) {
+            const Agg& a = aggs[k];
+            const double f = a.now_ms > 0 && a.base_ms > 0 ? a.base_ms / a.now_ms : 0;
+            std::printf(" | %9.1f %9.1f %7.2fx", a.bytes / 1e6 / a.wall_s, a.bytes / 1e6 / a.cpu_s, f);
+            if (k + 1 == aggs.size()) short_ = speedup > 0 && f < speedup;
+        }
         slow_formats += short_;
-        std::printf("%-10s %6d %10.1f %12.1f %9.2fx%s\n", e.c_str(), a.n, a.bytes / 1e6, a.bytes / 1e6 / a.seconds, f, short_ ? "  BELOW TARGET" : "");
+        std::printf("%s\n", short_ ? "  BELOW TARGET" : "");
     }
-    if (speedup > 0) std::printf("speedup target %.1fx: %d formats below\n", speedup, slow_formats);
+    if (speedup > 0) std::printf("speedup target %.1fx (vs the run with %u threads): %d formats below\n", speedup, thread_counts.back(), slow_formats);
     if (!check_against.empty()) std::printf("compared %d files with the baseline: %d slower\n", compared, regressions);
     return regressions || slow_formats ? 1 : 0;
 }
