@@ -184,6 +184,35 @@ void expr_item(In& in, Out& o, int depth) {
     for (int i = 0; i < kids; ++i) expr_item(in, o, depth + 1);
 }
 
+// 2012+ NURBS surface (231) trailing block, after the poles and weights:
+//   ints a b c d     (1, u intervals, 1, v intervals in 6,529 of 7,066 records; other counts in the
+//                     rest: read, not interpreted)
+//   f64 u0 u1 v0 v1  the parameter box that derived lines and points refer to
+//   f64 1 0 1 0      (every record)
+//   u8 x3            (01 01 01; 05 05 01 in 2 records)
+//   f64 x8, ints, -2, -2   (the last two ints close the record)
+// Consumes the block and returns its box, or leaves `in` untouched and returns nothing when the bytes
+// are not this grammar (rational weights stored in a compressed form shift the block's start).
+std::optional<Box> nurbs_block(In& in) {
+    In t = in;
+    try {
+        for (int i = 0; i < 4; ++i) t.sint();
+        Box box;
+        for (double& x : box) x = t.f64();
+        const double unit[4] = {t.f64(), t.f64(), t.f64(), t.f64()};
+        if (unit[0] != 1 || unit[1] != 0 || unit[2] != 1 || unit[3] != 0) return std::nullopt;
+        t.raw(3);
+        t.raw(64);
+        std::int64_t last = 0, prev = 0;
+        while (t.left()) { prev = last; last = t.sint(); }
+        if (prev != -2 || last != -2) return std::nullopt;
+        in = t;
+        return box;
+    } catch (const DecodeError&) {
+        return std::nullopt;
+    }
+}
+
 // One map of an edge curve after its code and range: identity (1), affine (2), scale (3), table (5).
 // Returns whether the map needs the closing range.
 template <class F64>
@@ -558,10 +587,14 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             const int rat = in.i16();
             o.i16(rat);
             poles(in, o, u.poles * v.poles, 3, rat != 0, r.offset, "NURBS");
-            const ByteView blk = in.raw(in.left());
-            if (L.derived && (blk.size < 2 || blk[blk.size - 1] != 0x07 || blk[blk.size - 2] != 0x07)) bad("NURBS closing block", r.offset);
-            o.raw(blk);
-            if (cx) cx->box[r.id] = {u.range[0], u.range[1], v.range[0], v.range[1]};
+            const std::size_t blk0 = in.k;
+            const std::optional<Box> block = L.derived ? nurbs_block(in) : std::nullopt;
+            if (!block) {
+                const ByteView blk = in.raw(in.left());
+                if (L.derived && (blk.size < 2 || blk[blk.size - 1] != 0x07 || blk[blk.size - 2] != 0x07)) bad("NURBS closing block", r.offset);
+            }
+            o.raw(ByteView(in.b.data + blk0, in.k - blk0));
+            if (cx) cx->box[r.id] = block ? *block : Box{u.range[0], u.range[1], v.range[0], v.range[1]};
             break;
         }
         case 200: {

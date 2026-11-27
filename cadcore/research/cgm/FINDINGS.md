@@ -275,9 +275,18 @@ runs unchanged on canonical records. Reference transcoder: `spike/c11.py`.
 - 2012+ cone boxes for derived values: u = stored angles times su, v starts at the reference value
   (field 20; 0), not the stored v0 (the apex). a motor part: kernel failed faces 530 -> 29, open edges
   6,159 -> 331; 410 2012+ parts: failed 3,539 -> 3,324.
-- Open: 2012+ NURBS derived lines use a box from the trailing block, not the knots (part-a340: true
-  u = 0, block starts 0 12.83 0 12.5; knots start -15.1); the block layout varies with its leading
-  ints (05050505: box = knots; others differ) and is not decoded yet.
+- 2012+ NURBS (231) trailing block, after poles and weights: ints a b c d (read only: (1, nu-1, 1, nv-1)
+  in 6,529 of 7,066 records, other counts in the rest), f64 u0 u1 v0 v1 (the box derived lines and
+  points use; replaces the knot range), f64 1 0 1 0, u8 x3 (01 01 01; 05 05 01 twice), 8 f64, ints
+  ending -2 -2. All 7,066 records of the 2012+ parts contain it (parse anchored on
+  the f64 1 0 1 0 run). The box is not the knot range in 6,744 of them (mostly [0, last interval]); it only
+  changes IR where derived values use it: 5 of the corpus' parts. Kernel (same binary, same part):
+  a 2015 head part: failed faces 96 -> 0, open edges 805 -> 0, volume 1,782 -> 49,934 (stored 50,576);
+  a 2015 bunker part: failed 14 -> 0, open 50 -> 0; one part (2013, 134 solids) open edges 499 -> 514; faces decoded per part
+  identical on all 1,585 files (539,523). Open: rational surfaces whose weights are stored compressed
+  (rows of an int pair, a byte 0 and fewer f64s than columns, or a bare 02 byte per row for uniform
+  rows; 354 rational + 2 other records): the block's start is not found (box stays the knot range) and
+  the IR's weights are read as plain f64 (wrong), which is also open item 5.
 - All newer kinds (4, 5, 9, 10, 11, 12) are emitted by default (kernel support, 2026-11-27); fillet
   edges meet within 1.3e-6 of the part diagonal (kernel BREP_DEBUG=gaps). Default: 479,480 -> 487,731 faces; no part loses faces.
 - Results (155 as IR p-curve kind 5, `--pending`): 488,806 -> 489,893 faces, 1,109 -> 1,141
