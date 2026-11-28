@@ -10,6 +10,10 @@ namespace cadcore {
 
 Matrix4 multiply(const Matrix4& a, const Matrix4& b);
 
+// True when the linear part of `m` has a negative determinant (a mirror): the triangles of a mesh under such a
+// transform keep their outward side only when their winding is reversed, as glTF specifies.
+bool mirrors(const Matrix4& m);
+
 // The point xyz under `m`.
 std::array<double, 3> apply(const Matrix4& m, const float* xyz);
 

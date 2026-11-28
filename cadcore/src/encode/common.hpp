@@ -73,8 +73,8 @@ private:
 inline constexpr std::size_t kFloatMax = 24;
 inline constexpr std::size_t kUintMax = 20;
 
-// Shortest decimal text that reads back as the same float (float_text.cpp; tests compare it with std::to_chars).
-char* put_float(char* d, float v);
+// Shortest decimal text that reads back as the same float (std::to_chars guarantees the round trip).
+inline char* put_float(char* d, float v) { return std::to_chars(d, d + kFloatMax, v).ptr; }
 char* put_uint(char* d, std::uint64_t v);
 inline char* put_char(char* d, char c) { *d = c; return d + 1; }
 inline char* put_text(char* d, std::string_view s) { std::memcpy(d, s.data(), s.size()); return d + s.size(); }
@@ -128,6 +128,10 @@ struct Part {
     bool identity = true;                  // world transform is the identity: the mesh's own arrays are used
     std::vector<float> baked_positions;    // when !identity
     std::vector<float> baked_normals;
+    bool flip = false;                     // mirrored transform: the winding is reversed (corners 1 and 2 swap)
+    std::uint32_t index(std::size_t triangle, std::size_t corner) const {
+        return mesh->indices[triangle * 3 + (flip && corner ? 3 - corner : corner)];
+    }
     const std::vector<float>& positions() const { return identity ? mesh->positions : baked_positions; }
     const std::vector<float>& normals() const { return identity ? mesh->normals : baked_normals; }
 };
@@ -143,7 +147,7 @@ struct Parts {
 // Validates the scene, walks the node tree (children in order, parents first) and applies the
 // world transforms to coordinates. Records the losses every flat format shares: tree, transforms,
 // node properties, unreferenced meshes, units, body kinds. A transform with a negative determinant
-// is applied as stored (the winding is not reversed, as in cadcore/compare.hpp).
+// (a mirror) reverses the winding, as glTF specifies and cadcore/compare.hpp does; read corners with Part::index.
 Parts collect(const Scene& scene, Losses& losses);
 
 // Triangle ranges tiling [0, triangles) in order, each with one colour: groups as stored (their boundaries

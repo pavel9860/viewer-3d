@@ -82,10 +82,12 @@ std::vector<WorldTriangle> world_triangles(const Scene& scene) {
     std::vector<WorldTriangle> out;
     for_each_instance(scene, [&](const Mesh& m, const Matrix4& t) {
         if (m.topology != Topology::Triangles) return;
+        const bool flip = mirrors(t);  // a mirrored instance keeps its outward side with the winding reversed
         for (std::size_t k = 0; k + 2 < m.indices.size(); k += 3) {
             WorldTriangle tri;
             for (int c = 0; c < 3; ++c) {
-                const auto p = apply(t, &m.positions[std::size_t(m.indices[k + std::size_t(c)]) * 3]);
+                const std::size_t corner = flip && c ? std::size_t(3 - c) : std::size_t(c);
+                const auto p = apply(t, &m.positions[std::size_t(m.indices[k + corner]) * 3]);
                 for (int i = 0; i < 3; ++i) tri[std::size_t(c * 3 + i)] = p[std::size_t(i)];
             }
             out.push_back(tri);
