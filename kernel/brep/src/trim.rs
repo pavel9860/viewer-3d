@@ -12,7 +12,7 @@ pub const SAG: f64 = 1e-5;
 /// chordal tolerance of the topology steps (boundary events, arrangement, classification) relative to an edge's
 /// extent: they decide which side of which curve a point is on, never a distance, so they need no finer sampling
 /// (the geometry stays exact on the edge curves); shorter chords than `SAG` are never needed
-pub const TOPO_REL: f64 = 4e-3;
+pub const TOPO_REL: f64 = 1e-3;
 /// `TOPO_REL` of the extent of the curve over [t0, t1] (box diagonal of 9 samples), at least `SAG`
 pub fn topo_sag(c: &dyn Crv, t0: f64, t1: f64) -> f64 {
     let mut bb = [f64::MAX, f64::MIN, f64::MAX, f64::MIN, f64::MAX, f64::MIN];
@@ -67,15 +67,6 @@ impl Grid {
     /// `f` on the segments of the cells overlapping box `bb` (a segment spanning several cells repeats)
     fn each(&self, bb: [f64; 4], mut f: impl FnMut([u32; 2])) {
         for j in self.cell(1, bb[2])..=self.cell(1, bb[3]) { for i in self.cell(0, bb[0])..=self.cell(0, bb[1]) { for &x in self.at(i, j) { f(x); } } }
-    }
-    /// distinct segments in the cells overlapping box `bb`
-    #[allow(dead_code)]
-    fn near(&self, bb: [f64; 4]) -> Vec<[u32; 2]> {
-        let mut v = vec![];
-        for j in self.cell(1, bb[2])..=self.cell(1, bb[3]) { for i in self.cell(0, bb[0])..=self.cell(0, bb[1]) { v.extend_from_slice(self.at(i, j)); } }
-        v.sort_unstable();
-        v.dedup();
-        v
     }
 }
 
