@@ -5,11 +5,12 @@
 #include "harness.hpp"
 
 // cadcore_tests [NAME_PART] [--filter S] [--exclude S]... [--label L] [--exclude-label L] [--list] [--times]
-//               [--timeout SECONDS] [--jobs N] [--threads N] [--require-samples]
+//               [--timeout SECONDS] [--jobs N] [--threads N] [--long] [--require-samples]
 // NAME_PART / --filter: cases whose name contains it; --label: cases with that label (unit, grammar,
 // corpus, fuzz, perf); --times: duration and assertions of every case, slowest first;
 // --jobs: cases run in parallel; --threads: cap of the decoder threads (sets CADCORE_THREADS; the tests pass
 // no thread count of their own except where they compare 1 against many, and those are capped too);
+// --long: the fuzz cases run 100x the iterations;
 // --timeout: per-case limit (default 120 s; CADCORE_CASE_TIMEOUT), exceeding it ends the process with status 3.
 int main(int argc, char** argv) {
     harness::Options o;
@@ -32,6 +33,7 @@ int main(int argc, char** argv) {
         else if (a == "--times") o.times = true;
         else if (a == "--timeout") o.timeout = std::atof(value().c_str());
         else if (a == "--threads") setenv("CADCORE_THREADS", value().c_str(), 1);
+        else if (a == "--long") setenv("CADCORE_FUZZ_LONG", "1", 1);
         else if (a == "--jobs") o.jobs = std::atoi(value().c_str());
         else if (a == "--require-samples") harness::require_samples() = true;
         else if (a.rfind("--", 0) == 0) {
