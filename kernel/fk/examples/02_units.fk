@@ -1,0 +1,6 @@
+# Unit suffixes: mm is the default; cm, m, in scale lengths to mm; deg and rad give radians.
+let b = box(1cm, 0.01m, 0.5in)
+assert volume(b) ~ 1270 ± 1e-6
+assert 180deg ~ pi ± 1e-12
+assert 2in ~ 50.8 ± 1e-12
+export b

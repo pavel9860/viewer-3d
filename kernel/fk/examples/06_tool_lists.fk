@@ -1,0 +1,9 @@
+# A list of tools: cut(a, [t1, t2]) removes all of them; union(a, [..]) adds all of them.
+let plate = box(60, 20, 4)
+let tools = [cylinder(r: 2, h: 10, at: [-20, 0, 0]), cylinder(r: 2, h: 10, at: [20, 0, 0])]
+let drilled = cut(plate, tools)
+assert volume(drilled) ~ 60 * 20 * 4 - 2 * pi * 4 * 4 ± 1e-2
+let pegs = union(box(60, 20, 4), [box(4, 4, 8, at: [-20, 0, 4]), box(4, 4, 8, at: [20, 0, 4])])
+assert volume(pegs) ~ 4800 + 2 * 4 * 4 * 6 ± 1e-6
+export drilled
+export pegs

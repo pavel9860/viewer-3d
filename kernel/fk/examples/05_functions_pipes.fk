@@ -1,0 +1,7 @@
+# User functions and pipes: a |> f(k: v) is f(a, k: v).
+fn hole(x, y) = cylinder(r: 2, h: 20, at: [x, y, 0])
+fn plate(w, d, t) = box(w, d, t)
+let part = plate(40, 40, 5) |> cut(hole(10, 10))
+assert volume(part) ~ 8000 - pi * 4 * 5 ± 1e-2
+assert faces(part) == 7
+export part

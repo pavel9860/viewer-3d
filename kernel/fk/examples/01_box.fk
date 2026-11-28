@@ -1,0 +1,8 @@
+# A plain box: size and topology.
+let b = box(10, 20, 30)
+assert volume(b) ~ 6000 ± 1e-6
+assert area(b) ~ 2200 ± 1e-6
+assert faces(b) == 6
+assert edges(b) == 12
+assert valid(b)
+export b

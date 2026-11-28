@@ -1,0 +1,12 @@
+# Numbers derived from solids feed further arithmetic and asserts.
+let big = box(20, 20, 20)
+let small = box(10, 10, 10)
+let ratio = volume(big) / volume(small)
+let removed = volume(big) - volume(cut(big, cylinder(r: 3, h: 40)))
+assert ratio == 8
+assert removed ~ pi * 9 * 20 ± 1e-2
+assert volume(big) > volume(small)
+assert get(size(big), 0) ~ 20 ± 1e-3
+let density = 7.85e-3
+export big
+export removed

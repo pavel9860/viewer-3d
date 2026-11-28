@@ -1,0 +1,8 @@
+# Benchmark case bool_box_cyl: 20 mm cube with a through hole of radius 4.
+let cube = box(20, 20, 20)
+let drill = cylinder(r: 4, h: 30)
+let part = cut(cube, drill)
+assert volume(part) ~ 8000 - pi * 16 * 20 ± 0.008
+assert valid(part)
+assert faces(part) == 7
+export part

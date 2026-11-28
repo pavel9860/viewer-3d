@@ -1,0 +1,9 @@
+# Functions calling functions; keyword arguments to user functions; comments with # and //.
+fn bore(r, depth) = cylinder(r: r, h: depth)      // a tool
+fn washer(ro, ri, t) = cylinder(r: ro, h: t) |> cut(bore(ri, t * 2))
+let w = washer(ro: 10, ri: 4, t: 2)
+assert volume(w) ~ pi * (100 - 16) * 2 ± 1e-3
+assert faces(w) == 4
+let w2 = washer(10, 4, 2)    # same call, same node: evaluated once
+assert volume(w2) == volume(w)
+export w

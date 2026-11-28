@@ -74,6 +74,28 @@ Design rules taken from the research and from KCL / CadQuery practice:
   fed back to the model raised IoU from 0.81 to 0.96 in CADSmith).
 - Every error carries a span, a code, the values involved and, where possible, the nearest valid alternative.
 
+#### Implemented grammar (crate `fk`, `src/lang/parse.rs`)
+
+```
+program = { item } ;
+item    = "let" NAME "=" expr | "fn" NAME "(" [ NAME { "," NAME } ] ")" "=" expr
+        | "assert" expr [ "~" add ( "±" | "+/-" ) add ] | "export" expr ;
+expr    = "for" NAME "in" range { "," NAME "in" range } "->" expr | pipe ;
+pipe    = cmp { "|>" NAME [ "(" args ")" ] } ;        (* a |> f(k: v)  ==  f(a, k: v) *)
+cmp     = range [ ("<"|"<="|">"|">="|"=="|"!=") range ] ;
+range   = add [ ".." add ] ;                           (* integers a .. b-1, constant bounds *)
+add     = mul { ("+"|"-") mul } ;  mul = unary { ("*"|"/") unary } ;  unary = "-" unary | primary ;
+primary = NUMBER [unit] | STRING | "true" | "false" | NAME [ "(" args ")" ] | "[" [ expr { "," expr } ] "]" | "(" expr ")" ;
+args    = [ arg { "," arg } ] ;  arg = [ NAME ":" ] expr ;   (* positional first, then keywords *)
+```
+
+Units `mm` (default), `cm`, `m`, `in` scale lengths to mm; `deg`, `rad` give radians. `#` and `//` start comments.
+Vectors are lists of numbers (`[x, y, z]`, elementwise `+`/`-`, scalar `*`/`/`). `pi` is predefined. User functions are
+inlined at each call and see only their parameters and top-level names; they cannot recurse. Constant expressions
+(arithmetic, ranges, comprehension bounds, `sqrt abs floor sin cos min max get`) fold at lowering; only solid-dependent
+work becomes graph nodes. Every solid bound by `let`/`export` gets hidden metrics nodes (faces, edges, volume, bbox,
+valid) that share keys with the same calls written in the document. The op table is `fk/src/ops.rs` (`OPS`).
+
 ### Evaluation
 
 - Node key = 128-bit hash of (op id, canonical params, input keys). Equal subgraphs are computed once (common
