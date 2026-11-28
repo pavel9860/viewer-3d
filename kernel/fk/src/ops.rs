@@ -195,7 +195,8 @@ fn op_intersect(a: &Args) -> R { many_boolean(a, Op::Intersection) }
 fn op_import(a: &Args) -> R {
     let path = a.str(0)?;
     let raw = std::fs::read(path).or_else(|e| fail("E_IO", format!("cannot read `{path}`: {e}")))?;
-    match brep::step::from_bytes_in(&raw, a.workers, brep::step::Units::Model) {
+    let part = a.str(1)?;
+    match brep::step::from_bytes_part(&raw, a.workers, brep::step::Units::Model, (!part.is_empty()).then_some(part)) {
         Ok(i) => Ok(Value::Solid(Arc::new(i.body))),
         Err(e) => fail("E_IMPORT", format!("cannot import `{path}`: {e}")),
     }
@@ -301,7 +302,7 @@ const S: [Param; 1] = [solid("s")];
 const SHAPE: [Param; 1] = [p("s", PK::Shape, Def::Req)];
 const MESH: [Param; 2] = [solid("s"), p("chord", PK::Num(Dim::LEN), Def::Num(0.01))];
 const M: [Param; 1] = [p("m", PK::Mesh, Def::Req)];
-const PATH: [Param; 1] = [p("path", PK::Str, Def::Req)];
+const PATH: [Param; 2] = [p("path", PK::Str, Def::Req), p("part", PK::Str, Def::Str(""))];
 const ANY1: [Param; 1] = [any("x")];
 const ANG1: [Param; 1] = [ang("x")];
 const GET: [Param; 2] = [p("v", PK::Vec(3, Dim::ANY), Def::Req), plain("i")];

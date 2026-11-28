@@ -243,11 +243,66 @@ pub fn model(raw: &[u8], workers: usize) -> R<(M, f64)> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Units { Normalized, Model }
 
+/// the first quoted string of the instance at byte offset `at` (the parser keeps no string values)
+fn first_string(raw: &[u8], at: usize) -> Option<String> {
+    let i = at + raw[at..].iter().position(|&c| c == b'\'')? + 1;
+    let j = i + raw[i..].iter().position(|&c| c == b'\'')?;
+    Some(String::from_utf8_lossy(&raw[i..j]).into_owned())
+}
+
+/// The ADVANCED_FACE ids of one product of an assembly, by its PRODUCT id (the first string, e.g. "3D1.4.7"): the
+/// product's definitions up to its SHAPE_DEFINITION_REPRESENTATION, that shape representation, the representations
+/// related to it that are no product's own shape (its B-rep), and every face these reach. Faces are in the part's
+/// own coordinates. An unknown id is an error listing the products in the file.
+pub fn product_faces(raw: &[u8], e: &Model, id: &str) -> R<Vec<u32>> {
+    let ty = |n: &str| e.ty(n).unwrap_or(u32::MAX - 1);
+    let (product, sdr) = (ty("PRODUCT"), ty("SHAPE_DEFINITION_REPRESENTATION"));
+    let ents = e.ents();
+    let products: Vec<(u32, String)> = ents.iter().filter(|x| x.ty == product).filter_map(|x| Some((x.id, first_string(raw, x.at as usize)?))).collect();
+    let Some(&(pid, _)) = products.iter().find(|(_, n)| n == id) else {
+        let mut names: Vec<&str> = products.iter().map(|(_, n)| n.as_str()).collect();
+        names.sort();
+        return Err(Error { at: UNLOCATED, msg: format!("no product `{id}`; the file has {}", names.join(", ")) });
+    };
+    // who refers to whom
+    let mut parents: HashMap<u32, Vec<u32>> = HashMap::new();
+    for x in ents { for r in e.refs_of(x) { parents.entry(r).or_default().push(x.id); } }
+    let up = |ids: &[u32], name: &str| -> Vec<u32> { let t = ty(name); ids.iter().flat_map(|i| parents.get(i).into_iter().flatten()).copied().filter(|p| e.ent(*p).map_or(false, |x| x.ty == t)).collect() };
+    let pdf = up(&[pid], "PRODUCT_DEFINITION_FORMATION");
+    let pdf = if pdf.is_empty() { up(&[pid], "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE") } else { pdf };
+    let pd = up(&pdf, "PRODUCT_DEFINITION");
+    let pds = up(&pd, "PRODUCT_DEFINITION_SHAPE");
+    let sdrs = up(&pds, "SHAPE_DEFINITION_REPRESENTATION");
+    let own: Vec<u32> = sdrs.iter().filter_map(|&s| e.args(s).ok()?.rf(1).ok()).collect();
+    // every product's own shape representation: a relationship leading there is an assembly placement, not followed
+    let shapes: std::collections::HashSet<u32> = ents.iter().filter(|x| x.ty == sdr).filter_map(|x| e.args_of(x).rf(1).ok()).collect();
+    let mut reps = own.clone();
+    for &r in &own {
+        for &rel in parents.get(&r).into_iter().flatten() {
+            if !e.kind(e.ent(rel)?).contains("RELATIONSHIP") { continue; }
+            for o in e.refs_of(e.ent(rel)?) { if o != r && !shapes.contains(&o) && e.kind(e.ent(o)?).contains("REPRESENTATION") && !reps.contains(&o) { reps.push(o); } }
+        }
+    }
+    // faces reached from the representations (not through other representations or relationships)
+    let (mut faces, mut seen, mut todo) = (vec![], std::collections::HashSet::new(), reps.clone());
+    while let Some(i) = todo.pop() {
+        if !seen.insert(i) { continue; }
+        let x = e.ent(i)?;
+        if x.ty == ADVANCED_FACE { faces.push(i); continue; }
+        for r in e.refs_of(x) { if !seen.contains(&r) && !shapes.contains(&r) { todo.push(r); } }
+    }
+    faces.sort_unstable();
+    Ok(faces)
+}
+
 /// import from the bytes of a STEP file, normalized; malformed input is an `Error` with the byte offset
 pub fn from_bytes(raw: &[u8], workers: usize) -> R<Import> { from_bytes_in(raw, workers, Units::Normalized) }
 /// `from_bytes` with the choice of coordinates
-pub fn from_bytes_in(raw: &[u8], workers: usize, units: Units) -> R<Import> {
+pub fn from_bytes_in(raw: &[u8], workers: usize, units: Units) -> R<Import> { from_bytes_part(raw, workers, units, None) }
+/// `from_bytes_in` restricted to the faces of one product of an assembly (`product_faces`), when `part` is given
+pub fn from_bytes_part(raw: &[u8], workers: usize, units: Units, part: Option<&str>) -> R<Import> {
     let (mut m, model_tol) = model(raw, workers)?;
+    let only: Option<std::collections::HashSet<u32>> = match part { Some(id) => Some(product_faces(raw, &m.e, id)?.into_iter().collect()), None => None };
     if units == Units::Model { m.sc = 1.0; m.off = [0.0; 3]; m.unit = m.diag; }
     let diag = m.diag;
     let mut b = Body { tol: if units == Units::Model { model_tol } else { model_tol / diag }, ..Default::default() };
@@ -280,7 +335,7 @@ pub fn from_bytes_in(raw: &[u8], workers: usize, units: Units) -> R<Import> {
         emap[slot] = Some(b.edges.push(Edge { curve: eb.curve.map(Arc::from), v, t: eb.t, tol: b.tol, origin: Origin { op: 0, src: ent.id } }));
     }
     // faces with loops of coedges
-    let faces = of_ty(ADVANCED_FACE);
+    let faces: Vec<_> = of_ty(ADVANCED_FACE).into_iter().filter(|(_, x)| only.as_ref().map_or(true, |o| o.contains(&x.id))).collect();
     let built = map(faces.len(), workers, |i| build_face(&m, &b, &emap, m.e.args_of(faces[i].1)).map_err(|x| located(x, faces[i].1)));
     let mut fmap: Vec<Option<Id<Face>>> = vec![None; ents.len()];
     for ((slot, ent), fb) in faces.into_iter().zip(built) {
@@ -299,6 +354,8 @@ pub fn from_bytes_in(raw: &[u8], workers: usize, units: Units) -> R<Import> {
     for ent in ents.iter().filter(|x| x.ty == CLOSED_SHELL || x.ty == OPEN_SHELL) {
         let faces = m.e.args_of(ent).list(1).and_then(|l| l.refs()).map_err(|x| located(x, ent))?;
         let faces = faces.into_iter().filter_map(|f| m.e.slot(f).and_then(|s| fmap[s])).collect();
+        let faces: Vec<Id<Face>> = faces;
+        if faces.is_empty() && only.is_some() { continue; }
         b.shells.push(Shell { faces, closed: ent.ty == CLOSED_SHELL });
     }
     Ok(Import { body: b, diag, unsupported })

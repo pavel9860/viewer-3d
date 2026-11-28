@@ -334,6 +334,17 @@ impl Model {
         if e.ty != COMPLEX { return Ok((e.ty == ty).then(|| self.args_of(e))); }
         Ok(self.block(e.start, e.len, e.at).s.iter().find_map(|a| match *a { Arg::Typed { ty: t, start, len } if t == ty => Some(self.block(start, len, e.at)), _ => None }))
     }
+    /// every entity the instance refers to, in argument order (through lists and the parts of a complex instance)
+    pub fn refs_of(&self, e: &Ent) -> Vec<u32> {
+        let mut out = vec![];
+        let mut todo: Vec<(u32, u32)> = vec![(e.start, e.len)];
+        while let Some((start, len)) = todo.pop() {
+            for a in &self.args[start as usize..(start + len) as usize] {
+                match *a { Arg::Ref(r) => out.push(r), Arg::List { start, len } | Arg::Typed { start, len, .. } => todo.push((start, len)), _ => {} }
+            }
+        }
+        out
+    }
     /// type name; for complex entities the first part's, except that a B-spline with knots anywhere in the
     /// instance is reported as `RATIONAL_<name>` (the rational form is a complex instance)
     pub fn kind(&self, e: &Ent) -> Cow<'_, str> {
