@@ -63,6 +63,9 @@ public:
 
     // Fast mode (at least 8 input bytes left): refill to 56+ bits, then take bits unchecked.
     bool fast_ok() const { return end_ - p_ >= 8; }
+    // Input bytes not yet loaded, and bits buffered.
+    std::ptrdiff_t input_left() const { return end_ - p_; }
+    int buffered() const { return cnt_; }
     void refill_fast() {
         std::uint64_t w;
         std::memcpy(&w, p_, 8);  // little-endian hosts only (x86, wasm)
@@ -258,8 +261,15 @@ void copy_match(std::uint8_t* dst, std::size_t d, std::size_t len) {
     const std::uint8_t* src = dst - d;
     if (d >= 8) {  // 8-byte steps never read bytes this copy has not written yet
         for (std::size_t i = 0; i < len; i += 8) std::memcpy(dst + i, src + i, 8);  // may write up to 7 bytes of slack
+    } else if (d == 1) {
+        std::memset(dst, src[0], len);
     } else {
-        for (std::size_t i = 0; i < len; ++i) dst[i] = src[i];  // overlapping: repeats the last d bytes
+        // Overlapping with d < 8: the output repeats its last d bytes. After dp bytes (the smallest
+        // multiple of d that is at least 8) the pattern can be copied from dp back, 8 bytes at a time.
+        const std::size_t dp = d * ((8 + d - 1) / d), head = std::min(len, dp);
+        std::size_t i = 0;
+        for (; i < head; ++i) dst[i] = src[i];
+        for (; i < len; i += 8) std::memcpy(dst + i, dst + i - dp, 8);  // may write up to 7 bytes of slack
     }
 }
 
@@ -269,10 +279,23 @@ void inflate_block(BitReader& br, const Huffman& lit, const Huffman& dist, Outpu
         // code (15) and its extra bits (13): 48 <= 56 bits. Room for the longest match (258).
         while (br.fast_ok() && out.n + 258 <= out.capacity() && out.n + 258 <= out.max) {
             br.refill_fast();
-            const int sym = lit.decode_fast(br);
+            int sym = lit.decode_fast(br);
             if (sym < 256) {
                 out.buf[out.n++] = std::uint8_t(sym);
-                continue;
+                // Up to two more literals from the same refill (a code is at most 15 bits). With at
+                // least 8 input bytes left after the refill, another refill is then possible for a match.
+                if (br.input_left() < 8 || br.buffered() < 15) continue;
+                sym = lit.decode_fast(br);
+                if (sym < 256) {
+                    out.buf[out.n++] = std::uint8_t(sym);
+                    if (br.buffered() < 15) continue;
+                    sym = lit.decode_fast(br);
+                    if (sym < 256) {
+                        out.buf[out.n++] = std::uint8_t(sym);
+                        continue;
+                    }
+                }
+                br.refill_fast();
             }
             if (sym == 256) return;
             const int li = sym - 257;
