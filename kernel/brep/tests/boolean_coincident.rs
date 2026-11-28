@@ -3,7 +3,7 @@
 //! half-space at every offset (a short intersection line on a large face). Each result: checker clean,
 //! tessellation closed, volume against the closed form, and the same body at 1 and 4 workers.
 mod make_util;
-use brep::boolean::{boolean, Op, Stats};
+use brep::boolean::{boolean, boolean_many, Op, Stats};
 use brep::make::{block, cone, cylinder, sphere, torus};
 use brep::topo::*;
 use make_util::*;
@@ -159,4 +159,31 @@ fn op<'a>(a: &'a Body, b: &'a Body, o: Op) -> impl Fn(usize) -> (Body, Stats) + 
         let slab = block([21.0, y as f64 + 2.0, 21.0], [15.0, 2.0, 15.0]);
         check(&format!("slab at y {y}"), &op(&slab, &half, Op::Intersection), 30.0 * 4.0 * 19.0, PLANAR, 0);
     }
+}
+
+/// Faces that touch along a line (tangent contact): a pedestal with a round cap tangent to its sides, a bar with a
+/// rounded end, a cylinder lying on a plate, a round-bottom groove, a cylinder fitting a groove exactly, two
+/// cylinders touching, half cylinders cut by touching blocks. The contact line separates no material, and the points where edges touch the other surface
+/// are exact (closed forms), so the results are exact and a solid minus itself is empty.
+#[test] fn tangent_contact() {
+    // centre, radius, half-height, axis index
+    let cy = |c: [f64; 3], r: f64, h: f64, axis: usize| { let (x, y, z) = match axis { 0 => (Y, Z, X), 1 => (Z, X, Y), _ => (X, Y, Z) }; cylinder(c, r, h, x, y, z) };
+    let pi = std::f64::consts::PI;
+    let ped = block([0.0, 0.0, 21.0], [18.0, 20.0, 9.0]);
+    let cap = cy([0.0, 0.0, 30.0], 18.0, 20.0, 1);
+    let t1 = check("round cap tangent to the pedestal sides", &op(&ped, &cap, Op::Union), 25920.0 + pi * 324.0 * 20.0, PLANAR, 0);
+    check("rounded bar end", &op(&block([10.0, 0.0, 0.0], [10.0, 5.0, 5.0]), &cy(O, 5.0, 5.0, 2), Op::Union), 2000.0 + pi * 125.0, PLANAR, 0);
+    let plate = block([0.0, 0.0, 5.0], [20.0, 20.0, 5.0]);
+    check("cylinder lying on a plate", &op(&plate, &cy([0.0, 0.0, 15.0], 5.0, 25.0, 1), Op::Difference), 16000.0, PLANAR, 0);
+    // the cylinder splits the plate into two halves that touch along two lines: 2 non-manifold edges, by design
+    check("cylinder fitting a groove", &op(&plate, &cy([0.0, 0.0, 5.0], 5.0, 25.0, 1), Op::Difference), 16000.0 - pi * 1000.0, PLANAR, 2);
+    let two = |w| boolean_many(&block(O, [20.0, 10.0, 10.0]), &[&cy([-5.0, 0.0, 0.0], 5.0, 15.0, 2), &cy([5.0, 0.0, 0.0], 5.0, 15.0, 2)], Op::Difference, w);
+    // the material between the two holes is pinched along their line of contact: 1 non-manifold edge, by design
+    check("two cylinders touching", &two, 16000.0 - 2.0 * pi * 500.0, PLANAR, 1);
+    // a half cylinder from a block touching its sides (and sharing its caps, or taller), and the bar end built from it
+    let half = check("half cylinder by intersection", &op(&cy(O, 5.0, 5.0, 2), &block([-2.5, 0.0, 0.0], [2.5, 5.0, 5.0]), Op::Intersection), pi * 125.0, PLANAR, 0);
+    check("half cylinder by difference", &op(&cy(O, 5.0, 5.0, 2), &block([2.5, 0.0, 0.0], [2.5, 5.0, 6.0]), Op::Difference), pi * 125.0, PLANAR, 0);
+    check("bar end from the half cylinder", &op(&block([10.0, 0.0, 0.0], [10.0, 5.0, 5.0]), &half, Op::Union), 2000.0 + pi * 125.0, PLANAR, 0);
+    let (empty, st) = boolean(&t1, &t1, Op::Difference, 1);
+    assert_eq!((st.dangling, st.on, empty.shell_faces().count()), (0, 0, 0), "a solid minus itself: {st:?}");
 }

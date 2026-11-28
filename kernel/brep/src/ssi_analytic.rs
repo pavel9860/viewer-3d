@@ -180,7 +180,8 @@ fn pairwise(qa: Analytic, qb: Analytic) -> Option<Vec<Exact>> {
             let na = dot(n, axis);
             if na.abs() < EPS {
                 let d = dot(n, sub(c, o)); // signed distance of the axis from the plane
-                if (d.abs() - r).abs() <= tol { return None; }
+                // tangent: the plane touches the cylinder along one ruling, the line of contact
+                if (d.abs() - r).abs() <= tol { return Some(vec![Exact::Line { o: sub(c, mulv(n, d)), d: axis }]); }
                 if d.abs() > r { return Some(vec![]); }
                 let foot = sub(c, mulv(n, d));
                 let side = mulv(unit(cross(axis, n)), (r * r - d * d).sqrt());
@@ -430,10 +431,16 @@ mod tests {
         exact_on(&t, &c, &cs);
     }
     #[test]
-    fn tangent_and_singular_cases_go_to_the_tracer() {
+    fn a_plane_touching_a_cylinder_meets_it_in_the_line_of_contact() {
         let cyl = Cyl { r: 2.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
         let touching = Plane { o: [2.0, 0.0, 0.0], a: [0.0, 1.0, 0.0], b: [0.0, 0.0, 1.0], ext: 3.0 };
-        assert!(intersect(&touching, &cyl).is_none());
+        let cs = intersect(&touching, &cyl).unwrap();
+        assert_eq!(cs.len(), 1);
+        exact_on(&touching, &cyl, &cs);
+    }
+    #[test]
+    fn singular_cases_go_to_the_tracer() {
+        let cyl = Cyl { r: 2.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
         let cone = Cone { t: 1.0, v0: 0.0, v1: 5.0 };
         let through_apex = Plane { o: [0.0; 3], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], ext: 3.0 };
         assert!(intersect(&through_apex, &cone).is_none());

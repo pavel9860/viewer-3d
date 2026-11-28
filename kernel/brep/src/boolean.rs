@@ -84,7 +84,8 @@ pub struct Stats {
 struct Ev { e: Id<Edge>, t: f64, p: V }
 /// part of an intersection curve inside both faces; `ev[i]` = edges point i lies on. `crv` is the exact curve
 /// the points lie on (closed-form intersections); traced curves have none: the polyline is the curve.
-struct Piece { f: [Id<Face>; 2], pts: Vec<V>, ev: Vec<Vec<Ev>>, closed: bool, crv: Option<Arc<dyn Crv>> }
+/// `tangent`: the surfaces touch along the piece (parallel normals): it separates no material, see `arrange`
+struct Piece { f: [Id<Face>; 2], pts: Vec<V>, ev: Vec<Vec<Ev>>, closed: bool, crv: Option<Arc<dyn Crv>>, tangent: bool }
 /// an intersection curve of two surfaces, before restriction to the faces
 /// `own`: the boundary edge (and the index of its face in the pair) a coincident face's edge curve is, see `imprint`
 struct Raw { pts: Vec<V>, closed: bool, crv: Option<Arc<dyn Crv>>, sag: f64, own: Option<(Id<Edge>, usize)> }
@@ -100,8 +101,65 @@ fn append(w: &mut Body, o: &Body) -> u32 {
     nf
 }
 
+/// where a line meets a plane, cylinder or sphere in closed form: the root nearest `t0` of the quadratic in the line
+/// parameter (a touching line has a double root, -B / 2A, which a Newton solve finds only to the square root of its
+/// tolerance). None for other curves or surfaces, a line parallel to the plane or along the cylinder, or no meeting.
+fn line_surface(c: &dyn Crv, s: &dyn Surf, t0: f64) -> Option<(f64, f64)> {
+    let crate::nurbs::Form::Line { o, d } = c.form()? else { return None };
+    // a t^2 + b t + cc = rho^2 - r^2 along the line (rho: distance from the centre or axis); at the closest approach
+    // rho - r within the tolerance is a touch
+    let roots = |a: f64, b: f64, cc: f64, r: f64| -> Option<Vec<f64>> {
+        if a <= 1e-24 * dot(d, d) { return None; }
+        let tm = -b / (2.0 * a);
+        let gap = cc - b * b / (4.0 * a);
+        let off = gap / (r + (r * r + gap).max(0.0).sqrt()).max(1e-300);
+        if off.abs() <= 1e-9 * r.max(1.0) { return Some(vec![tm]); }
+        if off > 0.0 { return Some(vec![]); }
+        let h = (-gap / a).sqrt();
+        Some(vec![tm - h, tm + h])
+    };
+    let (ts, dist): (Vec<f64>, Box<dyn Fn(V) -> f64>) = match s.analytic()? {
+        Analytic::Plane { o: q, n } => { let nd = dot(n, d); if nd.abs() <= 1e-12 * norm(d) { return None; } (vec![dot(n, sub(q, o)) / nd], Box::new(move |p: V| dot(n, sub(p, q)).abs())) }
+        Analytic::Cylinder { o: q, axis, r } => {
+            let (w, ax) = (sub(o, q), unit(axis));
+            let (dp, wp) = (sub(d, mulv(ax, dot(d, ax))), sub(w, mulv(ax, dot(w, ax))));
+            (roots(dot(dp, dp), 2.0 * dot(wp, dp), dot(wp, wp) - r * r, r)?, Box::new(move |p: V| { let v = sub(p, q); (norm(sub(v, mulv(ax, dot(v, ax)))) - r).abs() }))
+        }
+        Analytic::Sphere { c: q, r } => { let w = sub(o, q); (roots(dot(d, d), 2.0 * dot(w, d), dot(w, w) - r * r, r)?, Box::new(move |p: V| (norm(sub(p, q)) - r).abs())) }
+        _ => return None,
+    };
+    let t = ts.into_iter().min_by(|x, y| (x - t0).abs().total_cmp(&(y - t0).abs()))?;
+    Some((t, dist(c.point(t))))
+}
+
+/// where a circle meets a plane in closed form: the line where the two planes meet, against the circle (a touching
+/// line gives the foot of the perpendicular from the centre). The parameter nearest `t0`; None for other pairs, a
+/// circle parallel to the plane, or no meeting.
+fn circle_plane(c: &dyn Crv, s: &dyn Surf, t0: f64) -> Option<(f64, f64)> {
+    let crate::nurbs::Form::Conic { c: o, x, y, a, b } = c.form()? else { return None };
+    if (a - b).abs() > 1e-12 * a || dot(x, y).abs() > 1e-12 { return None; }
+    let Analytic::Plane { o: q, n } = s.analytic()? else { return None };
+    // in the circle's frame: n.(o + u x + v y - q) = 0 is the line nx u + ny v = h
+    let (nx, ny, h) = (dot(n, x), dot(n, y), dot(n, sub(q, o)));
+    let l = nx.hypot(ny);
+    if l <= 1e-12 { return None; }
+    let dist = h / l; // signed distance of the line from the centre
+    let foot = [nx * dist / l, ny * dist / l];
+    let off = dist.abs() - a;
+    let pts: Vec<[f64; 2]> = if off.abs() <= 1e-9 * a.max(1.0) { vec![foot] } else if off > 0.0 { return None } else {
+        let k = (a * a - dist * dist).sqrt();
+        let along = [-ny / l, nx / l];
+        vec![[foot[0] + along[0] * k, foot[1] + along[1] * k], [foot[0] - along[0] * k, foot[1] - along[1] * k]]
+    };
+    let ts = pts.iter().map(|p| p[1].atan2(p[0]));
+    // the parameter of each point moved by whole periods next to t0
+    let t = ts.map(|t| t + (2.0 * PI) * ((t0 - t) / (2.0 * PI)).round()).min_by(|u, v| (u - t0).abs().total_cmp(&(v - t0).abs()))?;
+    Some((t, dot(n, sub(c.point(t), q)).abs()))
+}
+
 /// point where curve c meets surface s, from a guess (damped Gauss-Newton on c(t) - s(u, v)): (t, residual)
 fn curve_surface(c: &dyn Crv, s: &dyn Surf, t0: f64, p0: V) -> (f64, f64) {
+    if let Some(r) = line_surface(c, s, t0).or_else(|| circle_plane(c, s, t0)) { return r; }
     let uv = s.uv_of(p0);
     let mut x = [t0, uv[0], uv[1]];
     let res = |x: &[f64; 3]| sub(c.ev(x[0]).0, s.ev(x[1], x[2]).p);
@@ -159,7 +217,43 @@ fn curve_curve(a: &dyn Crv, b: &dyn Crv, s0: f64, t0: f64) -> (f64, f64, f64) {
         }
         if !ok { break; }
     }
+    // touching curves: the solve above is ill-conditioned along the common tangent (error ~ the square root of the
+    // residual); for a line or circle touching a circle in its plane the touching point has a closed form
+    if let Some(p) = touch_point(a, b, a.point(x[0])) {
+        if let (Some(s), Some(t)) = (a.param_of(p), b.param_of(p)) {
+            let rn = sub(a.point(s), b.point(t));
+            if dot(rn, rn) <= dot(r, r).max(1e-24) { return (s, t, norm(rn)); }
+        }
+    }
     (x[0], x[1], norm(r))
+}
+
+/// the point where a line or circle touches a circle in the same plane, near `p` (None for any other pair, or curves
+/// that cross there)
+fn touch_point(a: &dyn Crv, b: &dyn Crv, p: V) -> Option<V> {
+    use crate::nurbs::Form;
+    let circle = |f: Form| match f { Form::Conic { c, x, y, a, b } if (a - b).abs() <= 1e-12 * a && dot(x, y).abs() < 1e-12 => Some((c, unit(cross(x, y)), a)), _ => None };
+    let (fa, fb) = (a.form()?, b.form()?);
+    let (fa, fb) = if circle(fa).is_none() { (fb, fa) } else { (fa, fb) };
+    let (c, n, r) = circle(fa)?;
+    let q = match fb {
+        // a line in the circle's plane: the foot of the perpendicular from the centre
+        Form::Line { o, d } => {
+            if dot(d, n).abs() > 1e-9 * norm(d) || dot(sub(o, c), n).abs() > 1e-9 * r { return None; }
+            let u = unit(d);
+            addv(o, mulv(u, dot(sub(c, o), u)))
+        }
+        // two coplanar circles: on the line of centres, at distance r from c
+        f => {
+            let (c2, n2, _) = circle(f)?;
+            if norm(cross(n, n2)) > 1e-9 || dot(sub(c2, c), n).abs() > 1e-9 * r { return None; }
+            let u = unit(sub(c2, c));
+            let (q1, q2) = (addv(c, mulv(u, r)), sub(c, mulv(u, r)));
+            if norm(sub(q1, p)) < norm(sub(q2, p)) { q1 } else { q2 }
+        }
+    };
+    // touching: the point is on the circle (both curves pass through it with one tangent) and near the solve's answer
+    ((norm(sub(q, c)) - r).abs() <= 1e-9 * r && norm(sub(q, p)) <= 1e-4 * r.max(1.0)).then_some(q)
 }
 
 /// t moved by whole periods into the edge's range (within a relative slack), if possible
@@ -313,8 +407,12 @@ fn imprint(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>) -> V
 fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>, curves: Vec<Raw>) -> Vec<Piece> {
     let (sa, sb) = (w.faces.get(fa).surface.as_ref(), w.faces.get(fb).surface.as_ref());
     let mut out = vec![];
+    let normal = |sf: &dyn Surf, p: V| { let [u, v] = sf.uv_of(p); let d = sf.ev(u, v); unit(cross(d.u, d.v)) };
     for c in curves {
         if c.pts.len() < 2 { continue; }
+        // surfaces that touch along the curve (normals parallel at its middle and quarter points); a coincident face's
+        // edge (`own`) is not a contact: it bounds the shared region
+        let touching = |p: &[V]| c.own.is_none() && [p.len() / 4, p.len() / 2, 3 * p.len() / 4].iter().all(|&i| norm(cross(normal(sa, p[i]), normal(sb, p[i]))) < 1e-6);
         let mut pts = c.pts;
         let mut ev = vec![vec![]; pts.len()];
         for (k, (f, s, other)) in [(fa, sa, sb), (fb, sb, sa)].into_iter().enumerate() {
@@ -360,7 +458,7 @@ fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>, cur
                     pts.push(pts[0]); ev.push(ev[0].clone());
                 }
                 Some(_) => {}
-                None => { out.push(Piece { f: [fa, fb], pts, ev, closed: true, crv: c.crv.clone() }); continue; }
+                None => { let tangent = touching(&pts); out.push(Piece { f: [fa, fb], pts, ev, closed: true, crv: c.crv.clone(), tangent }); continue; }
             }
         }
         let mut k = 0;
@@ -374,7 +472,7 @@ fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>, cur
             let arc = |a: usize, b: usize| pts[a..=b].windows(2).map(|q| norm(sub(q[1], q[0]))).sum::<f64>();
             if ev[i0].is_empty() { if let Some(j) = (i0 + 1..i1).find(|&j| !ev[j].is_empty()) { if arc(i0, j) <= weld { i0 = j; } } }
             if ev[i1].is_empty() { if let Some(j) = (i0 + 1..i1).rev().find(|&j| !ev[j].is_empty()) { if arc(j, i1) <= weld { i1 = j; } } }
-            out.push(Piece { f: [fa, fb], pts: pts[i0..=i1].to_vec(), ev: ev[i0..=i1].to_vec(), closed: false, crv: c.crv.clone() });
+            out.push(Piece { f: [fa, fb], pts: pts[i0..=i1].to_vec(), ev: ev[i0..=i1].to_vec(), closed: false, crv: c.crv.clone(), tangent: touching(&pts[i0..=i1]) });
         }
     }
     out
@@ -469,8 +567,10 @@ impl Weld {
 fn no_edge() -> Id<Edge> { Id::new(u32::MAX as usize) }
 struct Region { loops: Vec<Vec<(Id<Edge>, bool)>>, probe: P2 }
 
-/// arrangement of a face's split boundary and cuts in UV: regions inside the face, and the dangling count
-fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_pts: &HashMap<Id<Edge>, Vec<V>>) -> (Vec<Region>, usize) {
+/// arrangement of a face's split boundary and cuts in UV: regions inside the face, and the dangling count. A cut
+/// where the surfaces only touch (`tangent`) separates no material: where it ends inside the face (a dangling end,
+/// repeatedly) it is left out; every other dangling end is a failure the caller reports.
+fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_pts: &HashMap<Id<Edge>, Vec<V>>, tangent: &std::collections::HashSet<Id<Edge>>) -> (Vec<Region>, usize) {
     // items: (edge, polyline along the edge use, use sense, end vertices)
     let mut items: Vec<(Id<Edge>, Vec<P2>, bool, [Id<Vertex>; 2])> = tr.loops.iter().flatten().map(|it| (it.e, it.uv.clone(), it.sense, it.v)).collect();
     // a loop that passes a pole jumps along the pole line (one vertex, two parameters): a connector with no edge
@@ -507,6 +607,14 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_pts: &HashM
         nodes.len() - 1
     };
     let ends: Vec<[usize; 2]> = items.iter().map(|it| [node(it.3[0], it.1[0]), node(it.3[1], it.1[it.1.len() - 1])]).collect();
+    let mut alive = vec![true; items.len()];
+    loop {
+        let mut deg = vec![0usize; nodes.len()];
+        for (i, e) in ends.iter().enumerate() { if alive[i] { deg[e[0]] += 1; deg[e[1]] += 1; } }
+        let drop: Vec<usize> = (nbi..items.len()).filter(|&i| alive[i] && tangent.contains(&items[i].0) && (deg[ends[i][0]] == 1 || deg[ends[i][1]] == 1)).collect();
+        if drop.is_empty() { break; }
+        for i in drop { alive[i] = false; }
+    }
     // half-edge h: item h/2, forward when even; region on the left
     let nh = 2 * items.len();
     let from = |h: usize| ends[h / 2][h % 2];
@@ -520,7 +628,7 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_pts: &HashM
         (q[1] - o[1]).atan2(q[0] - o[0])
     };
     let mut out: Vec<Vec<usize>> = vec![vec![]; nodes.len()];
-    for h in 0..nh { out[from(h)].push(h); }
+    for h in 0..nh { if alive[h / 2] { out[from(h)].push(h); } }
     let ang: Vec<f64> = (0..nh).map(angle).collect();
     for l in out.iter_mut() { l.sort_by(|&a, &b| ang[a].total_cmp(&ang[b])); }
     let dangling = out.iter().filter(|l| l.len() == 1).count();
@@ -538,7 +646,7 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_pts: &HashM
     let mut pos = vec![0usize; nh];
     for l in &out { for (k, &h) in l.iter().enumerate() { pos[h] = k; } }
     let next = |h: usize| { let l = &out[to(h)]; l[(pos[h ^ 1] + l.len() - 1) % l.len()] };
-    let mut seen = vec![false; nh];
+    let mut seen: Vec<bool> = (0..nh).map(|h| !alive[h / 2]).collect();
     let mut outer: Vec<(Vec<usize>, Vec<P2>)> = vec![];
     let mut holes: Vec<(Vec<usize>, Vec<P2>)> = vec![];
     for h0 in 0..nh {
@@ -822,6 +930,8 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool, cache: &
     let alias = alias_edges(&mut w, &mut by_ends, weld_tol);
     let mut cuts: Vec<Vec<Id<Edge>>> = vec![vec![]; faces.len()];
     let mut cut_pts: HashMap<Id<Edge>, Vec<V>> = HashMap::new();
+    // cut edges where the two surfaces only touch
+    let mut tangent: std::collections::HashSet<Id<Edge>> = Default::default();
     for (pc, pv) in pieces.iter().zip(&pverts) {
         let idx: Vec<usize> = (0..pc.pts.len()).filter(|&i| pv[i].is_some()).collect();
         for s in idx.windows(2) {
@@ -874,6 +984,8 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool, cache: &
             });
             // the arrangement samples a new exact cut edge at the points its piece already has
             if same.is_none() && pc.crv.is_some() { cut_pts.entry(e).or_insert(p); }
+            // a contact cut (also one that is an existing edge, e.g. a cylinder's seam on a touching plane)
+            if pc.tangent { tangent.insert(e); }
             for f in pc.f { if !cuts[f.ix()].contains(&e) { cuts[f.ix()].push(e); } }
         }
     }
@@ -902,7 +1014,7 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool, cache: &
         let tr = if resplit[i] { own = cache.trim(&w, f, &loops0[i]); &own } else { &trims[i] };
         let bnd: Vec<Id<Edge>> = loops0[i].iter().flatten().map(|x| x.0).collect();
         let cs: Vec<Id<Edge>> = cuts[i].iter().copied().filter(|e| !bnd.contains(e)).collect();
-        let (regions, dangling) = arrange(&w, s, tr, &cs, &cut_pts);
+        let (regions, dangling) = arrange(&w, s, tr, &cs, &cut_pts, &tangent);
         let (n, mut on) = (regions.len(), 0);
         if debug { eprintln!("face {i} (src {}) loops {} cuts {} regions {n} dangling {dangling} trim bb {:?}", fc.origin.src, loops0[i].len(), cs.len(), tr.bb); }
         let kept = regions.into_iter().filter_map(|r| {

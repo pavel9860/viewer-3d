@@ -102,7 +102,12 @@ pub trait Crv: Send + Sync {
     fn param_of(&self, _p: V) -> Option<f64> { None }
     /// parameters that must appear in any tessellation of [t0, t1] (polyline breakpoints)
     fn breaks(&self, _t0: f64, _t1: f64) -> Option<Vec<f64>> { None }
+    /// the curve in closed form, for exact constructions (a line, or a conic c + a cos t x + b sin t y)
+    fn form(&self) -> Option<Form> { None }
 }
+/// closed form of a curve: `Line` p = o + t d, `Conic` p = c + a cos t x + b sin t y (x, y unit, as in `ConicC`)
+#[derive(Clone, Copy, Debug)]
+pub enum Form { Line { o: V, d: V }, Conic { c: V, x: V, y: V, a: f64, b: f64 } }
 
 /// rigid placement of any curve: p' = R p + t (R given by rows, orthonormal)
 pub struct MovedC<C: Crv> { pub c: C, pub r: [V; 3], pub t: V }
@@ -114,6 +119,10 @@ impl<C: Crv> Crv for MovedC<C> {
     fn periodic(&self) -> bool { self.c.periodic() }
     fn param_of(&self, p: V) -> Option<f64> { self.c.param_of(rot_inv(&self.r, self.t, p)) }
     fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { self.c.breaks(t0, t1) }
+    fn form(&self) -> Option<Form> {
+        let (p, v) = (|q: V| addv(rot(&self.r, q), self.t), |q: V| rot(&self.r, q));
+        Some(match self.c.form()? { Form::Line { o, d } => Form::Line { o: p(o), d: v(d) }, Form::Conic { c, x, y, a, b } => Form::Conic { c: p(c), x: v(x), y: v(y), a, b } })
+    }
 }
 /// a shared curve used where an owned one is expected
 impl Crv for std::sync::Arc<dyn Crv> {
@@ -124,6 +133,7 @@ impl Crv for std::sync::Arc<dyn Crv> {
     fn periodic(&self) -> bool { (**self).periodic() }
     fn param_of(&self, p: V) -> Option<f64> { (**self).param_of(p) }
     fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { (**self).breaks(t0, t1) }
+    fn form(&self) -> Option<Form> { (**self).form() }
 }
 
 /// tessellation parameters of [t0, t1] (either direction): the curve's own breakpoints, else bisection of
@@ -185,6 +195,7 @@ impl Crv for LineC {
     fn range(&self) -> (f64, f64) { (-1e300, 1e300) }
     fn param_of(&self, p: V) -> Option<f64> { Some(dot(sub(p, self.o), self.d) / dot(self.d, self.d)) }
     fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { Some(vec![t0, t1]) }
+    fn form(&self) -> Option<Form> { Some(Form::Line { o: self.o, d: self.d }) }
 }
 /// circle (a = b) or ellipse: c + a cos t x + b sin t y, with x, y unit vectors (conjugate directions, not
 /// necessarily orthogonal)
@@ -202,6 +213,7 @@ impl Crv for ConicC {
         let (al, be) = ((r1 - xy * r2) / det, (r2 - xy * r1) / det);
         Some((be / self.b).atan2(al / self.a).rem_euclid(2.0 * PI))
     }
+    fn form(&self) -> Option<Form> { Some(Form::Conic { c: self.c, x: self.x, y: self.y, a: self.a, b: self.b }) }
 }
 pub struct BspC { pub p: usize, pub k: Vec<f64>, pub cp: Vec<[f64; 4]> }
 impl Crv for BspC {
