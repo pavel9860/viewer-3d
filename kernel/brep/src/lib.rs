@@ -24,6 +24,7 @@ pub mod simplify;
 pub mod par;
 pub mod refine;
 pub mod ssi;
+pub mod ssi_analytic;
 pub mod step;
 pub mod tess;
 pub mod topo;

@@ -112,10 +112,10 @@ fn boundary_events(w: &Body, tr: &Trim, s: &dyn Surf, other: &dyn Surf, weld: f6
         for sh in tr.shifts() {
             let (a, b) = ([a[0] + sh[0], a[1] + sh[1]], [b[0] + sh[0], b[1] + sh[1]]);
             let bb = [a[0].min(b[0]) - TOUCH, a[0].max(b[0]) + TOUCH, a[1].min(b[1]) - TOUCH, a[1].max(b[1]) + TOUCH];
-            for it in tr.loops.iter().flatten() {
-                let ed = w.edges.get(it.e);
-                let Some(c) = ed.curve.as_deref() else { continue };
-                for j in 0..it.uv.len() - 1 {
+            {
+                for (it, j) in tr.item_segments_near(bb) {
+                    let ed = w.edges.get(it.e);
+                    let Some(c) = ed.curve.as_deref() else { continue };
                     let (c0, c1) = (it.uv[j], it.uv[j + 1]);
                     if c0[0].max(c1[0]) < bb[0] || c0[0].min(c1[0]) > bb[1] || c0[1].max(c1[1]) < bb[2] || c0[1].min(c1[1]) > bb[3] { continue; }
                     let (sa, sb) = match seg_cross(a, b, c0, c1) {
@@ -164,7 +164,7 @@ fn pair_pieces(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>) 
     // only the parts under the faces matter: intersect the surfaces over the faces' parameter boxes
     let (wa, wb) = (window(sa, &trims[fa.ix()]), window(sb, &trims[fb.ix()]));
     let t0 = std::time::Instant::now();
-    let curves = intersect(&wa, &wb).0;
+    let curves = crate::ssi_analytic::intersect(&wa, &wb, SSI_SAG).unwrap_or_else(|| intersect(&wa, &wb).0);
     if crate::debug("time") && t0.elapsed().as_secs_f64() > 0.5 { eprintln!("  ssi {:.1} s, {} curves", t0.elapsed().as_secs_f64(), curves.len()); }
     let out = restrict(w, trims, weld, fa, fb, curves);
     out

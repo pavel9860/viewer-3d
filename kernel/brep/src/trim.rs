@@ -22,6 +22,40 @@ pub struct Trim {
     pub loops: Vec<Vec<Item>>,
     poly: Vec<Vec<P2>>,
     pub bb: [f64; 4],
+    /// segments of `poly` (polygon, index) and of the loop items (flat item number, index), binned by box
+    poly_grid: Grid,
+    item_grid: Grid,
+}
+
+/// Uniform grid over a box; each segment is listed in every cell its bounding box overlaps (CSR layout).
+#[derive(Default)]
+struct Grid { o: P2, h: P2, n: [usize; 2], start: Vec<u32>, segs: Vec<[u32; 2]> }
+impl Grid {
+    fn cell(&self, k: usize, x: f64) -> usize { (((x - self.o[k]) / self.h[k]).floor().max(0.0) as usize).min(self.n[k] - 1) }
+    /// segments `(a, b, id)`; about one segment per cell
+    fn new(bb: [f64; 4], segs: impl Iterator<Item = (P2, P2, [u32; 2])> + Clone) -> Grid {
+        let m = segs.clone().count().max(1);
+        let (w, hh) = ((bb[1] - bb[0]).max(1e-300), (bb[3] - bb[2]).max(1e-300));
+        let side = (m as f64).sqrt().ceil() as usize;
+        let n = [side.clamp(1, 1024), side.clamp(1, 1024)];
+        let mut g = Grid { o: [bb[0], bb[2]], h: [w / n[0] as f64, hh / n[1] as f64], n, start: vec![0; n[0] * n[1] + 1], segs: vec![] };
+        let span = |g: &Grid, a: P2, b: P2| ([g.cell(0, a[0].min(b[0])), g.cell(0, a[0].max(b[0]))], [g.cell(1, a[1].min(b[1])), g.cell(1, a[1].max(b[1]))]);
+        for (a, b, _) in segs.clone() { let (x, y) = span(&g, a, b); for j in y[0]..=y[1] { for i in x[0]..=x[1] { g.start[j * n[0] + i + 1] += 1; } } }
+        for c in 0..n[0] * n[1] { g.start[c + 1] += g.start[c]; }
+        let mut fill = g.start.clone();
+        g.segs = vec![[0; 2]; g.start[n[0] * n[1]] as usize];
+        for (a, b, id) in segs { let (x, y) = span(&g, a, b); for j in y[0]..=y[1] { for i in x[0]..=x[1] { let c = j * n[0] + i; g.segs[fill[c] as usize] = id; fill[c] += 1; } } }
+        g
+    }
+    fn at(&self, i: usize, j: usize) -> &[[u32; 2]] { let c = j * self.n[0] + i; &self.segs[self.start[c] as usize..self.start[c + 1] as usize] }
+    /// distinct segments in the cells overlapping box `bb`
+    fn near(&self, bb: [f64; 4]) -> Vec<[u32; 2]> {
+        let mut v = vec![];
+        for j in self.cell(1, bb[2])..=self.cell(1, bb[3]) { for i in self.cell(0, bb[0])..=self.cell(0, bb[1]) { v.extend_from_slice(self.at(i, j)); } }
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
 }
 
 pub fn area(poly: &[P2]) -> f64 { (0..poly.len()).map(|i| { let (p, q) = (poly[i], poly[(i + 1) % poly.len()]); p[0] * q[1] - p[1] * q[0] }).sum::<f64>() / 2.0 }
@@ -64,7 +98,7 @@ impl Trim {
     pub fn with_edge_sag(b: &Body, s: &dyn Surf, sense: bool, loops: &[Vec<(Id<Edge>, bool)>], sag: &dyn Fn(Id<Edge>) -> f64) -> Trim {
         let d = s.dom();
         let per = [if s.per_u() { d[1] - d[0] } else { 0.0 }, if s.per_v() { d[3] - d[2] } else { 0.0 }];
-        let mut t = Trim { sg: if sense { 1.0 } else { -1.0 }, per, loops: vec![], poly: vec![], bb: [f64::MAX, f64::MIN, f64::MAX, f64::MIN] };
+        let mut t = Trim { sg: if sense { 1.0 } else { -1.0 }, per, loops: vec![], poly: vec![], bb: [f64::MAX, f64::MIN, f64::MAX, f64::MIN], poly_grid: Grid::default(), item_grid: Grid::default() };
         for l in loops {
             let mut items: Vec<Item> = vec![];
             let mut prev: Option<P2> = None;
@@ -126,7 +160,18 @@ impl Trim {
         }
         t.poly = t.loops.iter().map(|l| Self::ring(l)).collect();
         for q in t.poly.iter().flatten() { t.bb = [t.bb[0].min(q[0]), t.bb[1].max(q[0]), t.bb[2].min(q[1]), t.bb[3].max(q[1])]; }
+        let poly = &t.poly;
+        t.poly_grid = Grid::new(t.bb, poly.iter().enumerate().flat_map(|(k, p)| (0..p.len()).map(move |i| (p[i], p[(i + 1) % p.len()], [k as u32, i as u32]))));
+        let items: Vec<&Item> = t.loops.iter().flatten().collect();
+        let mut ib = t.bb;
+        for q in items.iter().flat_map(|it| it.uv.iter()) { ib = [ib[0].min(q[0]), ib[1].max(q[0]), ib[2].min(q[1]), ib[3].max(q[1])]; }
+        t.item_grid = Grid::new(ib, items.iter().enumerate().flat_map(|(k, it)| it.uv.windows(2).enumerate().map(move |(j, w)| (w[0], w[1], [k as u32, j as u32]))));
         t
+    }
+    /// loop-item segments `(item, j)` (item `uv[j]..uv[j + 1]`) whose boxes may overlap `bb`, in (item, j) order
+    pub fn item_segments_near(&self, bb: [f64; 4]) -> Vec<(&Item, usize)> {
+        let items: Vec<&Item> = self.loops.iter().flatten().collect();
+        self.item_grid.near(bb).into_iter().map(|[k, j]| (items[k as usize], j as usize)).collect()
     }
     /// the loop polygon: each item's points without its last one, unless the next item starts elsewhere (a pole line)
     fn ring(l: &[Item]) -> Vec<P2> {
@@ -151,15 +196,54 @@ impl Trim {
         let r = |k: usize| if self.per[k] > 0.0 { vec![-self.per[k], 0.0, self.per[k], 2.0 * self.per[k], -2.0 * self.per[k]] } else { vec![0.0] };
         r(0).into_iter().flat_map(|a| r(1).into_iter().map(move |b| [a, b])).collect()
     }
+    /// even-odd rule over all loops (as `in_poly`): crossings of the ray from q towards +u, found in q's grid row;
+    /// a segment spanning several cells counts in its first cell at or right of q's
     fn inside_here(&self, q: P2) -> bool {
-        q[0] >= self.bb[0] && q[0] <= self.bb[1] && q[1] >= self.bb[2] && q[1] <= self.bb[3] && self.poly.iter().filter(|p| in_poly(q, p)).count() % 2 == 1
+        if !(q[0] >= self.bb[0] && q[0] <= self.bb[1] && q[1] >= self.bb[2] && q[1] <= self.bb[3]) { return false; }
+        let g = &self.poly_grid;
+        let (c0, row) = (g.cell(0, q[0]), g.cell(1, q[1]));
+        let mut odd = false;
+        for i in c0..g.n[0] {
+            for &[k, s] in g.at(i, row) {
+                let p = &self.poly[k as usize];
+                let (a, b) = (p[s as usize], p[(s as usize + 1) % p.len()]);
+                if g.cell(0, a[0].min(b[0])).max(c0) != i { continue; }
+                if (a[1] > q[1]) != (b[1] > q[1]) && q[0] < a[0] + (q[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) { odd = !odd; }
+            }
+        }
+        odd
+    }
+    /// distance from q (this sheet) to the boundary: cells searched in growing rings until no unvisited cell can be nearer
+    fn dist_here(&self, q: P2, best: f64) -> f64 {
+        let g = &self.poly_grid;
+        let gap = |k: usize, x: f64| x - self.bb[2 * k + 1].min(x).max(self.bb[2 * k]);
+        let mut best = best;
+        if gap(0, q[0]).hypot(gap(1, q[1])) >= best { return best; }
+        let (ci, cj) = (g.cell(0, q[0]) as i64, g.cell(1, q[1]) as i64);
+        let g0 = [(q[0] - g.o[0]) / g.h[0], (q[1] - g.o[1]) / g.h[1]];
+        for r in 0i64.. {
+            for j in (cj - r).max(0)..=(cj + r).min(g.n[1] as i64 - 1) {
+                for i in (ci - r).max(0)..=(ci + r).min(g.n[0] as i64 - 1) {
+                    if (i - ci).abs() != r && (j - cj).abs() != r { continue; }
+                    for &[k, s] in g.at(i as usize, j as usize) {
+                        let p = &self.poly[k as usize];
+                        best = best.min(pt_seg(q, p[s as usize], p[(s as usize + 1) % p.len()]));
+                    }
+                }
+            }
+            // nearest possible point of any cell outside the visited block, per side that still has cells
+            let lb = [(0usize, ci - r - 1, false), (0, ci + r + 1, true), (1, cj - r - 1, false), (1, cj + r + 1, true)].iter().filter(|&&(k, c, _)| c >= 0 && c < g.n[k] as i64)
+                .map(|&(k, c, hi)| (if hi { c as f64 - g0[k] } else { g0[k] - (c + 1) as f64 }).max(0.0) * g.h[k]).fold(f64::MAX, f64::min);
+            if lb >= best { break; }
+        }
+        best
     }
     /// the sheet offset that puts q strictly inside the face, if any
     pub fn shift_into(&self, q: P2) -> Option<P2> { self.shifts().into_iter().find(|s| self.inside_here([q[0] + s[0], q[1] + s[1]])) }
     pub fn inside(&self, q: P2) -> bool { self.shift_into(q).is_some() }
     /// distance from q (any sheet) to the boundary
     pub fn boundary_dist(&self, q: P2) -> f64 {
-        self.shifts().into_iter().map(|s| { let q = [q[0] + s[0], q[1] + s[1]]; self.poly.iter().flat_map(|p| (0..p.len()).map(move |i| pt_seg(q, p[i], p[(i + 1) % p.len()]))).fold(f64::MAX, f64::min) }).fold(f64::MAX, f64::min)
+        self.shifts().into_iter().fold(f64::MAX, |best, s| self.dist_here([q[0] + s[0], q[1] + s[1]], best))
     }
     /// inside, or on the boundary within `tol`
     pub fn covers(&self, q: P2, tol: f64) -> bool { self.inside(q) || self.boundary_dist(q) <= tol }

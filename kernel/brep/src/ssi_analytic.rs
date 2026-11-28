@@ -1,0 +1,312 @@
+//! Closed-form intersection of elementary surfaces (plane, sphere, cylinder, cone, torus).
+//!
+//! Two families have a closed form with only lines and conics:
+//! - coaxial surfaces of revolution (a plane is one about any of its normal lines, a sphere about any line through
+//!   its centre): their meridians in the (ρ, z) half-plane are lines and circles, and every transversal crossing
+//!   of the two meridians is one circle about the common axis;
+//! - plane ∩ plane (a line), plane ∩ cylinder (two lines when the plane is parallel to the axis, an ellipse when
+//!   oblique) and parallel cylinders (lines).
+//!
+//! Every other pair, and every tangential, coincident or degenerate configuration (meridians touching, a crossing
+//! on the axis, coincident surfaces), returns `None` so the general tracer handles it.
+//! Curves are clipped to both surfaces' parameter domains (bisection to the boundary) and sampled within `sag`.
+use crate::geom::*;
+use crate::ssi::{Curve, End, Kind};
+use std::f64::consts::PI;
+
+/// relative tolerance for parallel/perpendicular directions and coincident axes
+const EPS: f64 = 1e-12;
+/// sine of the crossing angle below which a crossing counts as tangential
+const TANGENT: f64 = 1e-6;
+
+/// p(t) = c + x cos t + y sin t (t over a full period), or p(t) = c + t x (a line; `y` unused)
+#[derive(Clone, Copy, Debug)]
+enum Exact { Conic { c: V, x: V, y: V }, Line { o: V, d: V } }
+
+/// intersection curves of two bounded surfaces, if both are elementary and the case has a closed form
+pub fn intersect(a: &dyn Surf, b: &dyn Surf, sag: f64) -> Option<Vec<Curve>> {
+    let (qa, qb) = (a.analytic()?, b.analytic()?);
+    let exact = coaxial(qa, qb).or_else(|| pairwise(qa, qb)).or_else(|| pairwise(qb, qa))?;
+    Some(exact.into_iter().flat_map(|e| clip(e, a, b, sag)).collect())
+}
+
+fn perp_frame(a: V) -> (V, V) {
+    let h = if a[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let e1 = unit(cross(a, h));
+    (e1, cross(a, e1))
+}
+fn parallel(a: V, b: V) -> bool { norm(cross(a, b)) < EPS }
+/// distance of p from the line through o along unit a
+fn off_axis(p: V, o: V, a: V) -> f64 { norm(cross(sub(p, o), a)) }
+fn size(q: Analytic) -> f64 {
+    match q { Analytic::Plane { o, .. } => norm(o), Analytic::Sphere { c, r } => norm(c) + r, Analytic::Cylinder { o, r, .. } => norm(o) + r,
+              Analytic::Cone { apex, .. } => norm(apex), Analytic::Torus { c, big, r, .. } => norm(c) + big + r }.max(1.0)
+}
+
+// ---------------- coaxial surfaces of revolution ----------------
+
+/// the axis a surface is a revolution about: one fixed line, any line along a direction, any line through a point
+enum Axis { Line(V, V), Dir(V), Point(V) }
+fn axis(q: Analytic) -> Axis {
+    match q {
+        Analytic::Plane { n, .. } => Axis::Dir(n),
+        Analytic::Sphere { c, .. } => Axis::Point(c),
+        Analytic::Cylinder { o, axis, .. } => Axis::Line(o, axis),
+        Analytic::Cone { apex, axis, .. } => Axis::Line(apex, axis),
+        Analytic::Torus { c, axis, big, r } => if r < big { Axis::Line(c, axis) } else { Axis::Dir([0.0; 3]) }, // spindle: none
+    }
+}
+fn common_axis(qa: Analytic, qb: Analytic, tol: f64) -> Option<(V, V)> {
+    let ok = |a: V| norm(a) > 0.5;
+    match (axis(qa), axis(qb)) {
+        (Axis::Line(o, a), Axis::Line(p, b)) => (parallel(a, b) && off_axis(p, o, a) < tol).then_some((o, a)),
+        (Axis::Line(o, a), Axis::Dir(n)) | (Axis::Dir(n), Axis::Line(o, a)) => (ok(n) && parallel(a, n)).then_some((o, a)),
+        (Axis::Line(o, a), Axis::Point(c)) | (Axis::Point(c), Axis::Line(o, a)) => (off_axis(c, o, a) < tol).then_some((o, a)),
+        (Axis::Dir(n), Axis::Point(c)) | (Axis::Point(c), Axis::Dir(n)) => ok(n).then_some((c, n)),
+        (Axis::Point(c), Axis::Point(d)) => (norm(sub(d, c)) > tol).then(|| (c, unit(sub(d, c)))),
+        (Axis::Dir(_), Axis::Dir(_)) => None,
+    }
+}
+
+/// meridian in the (ρ, z) plane: a line (a half-line from `p` when `half`) or a circle
+#[derive(Clone, Copy)]
+enum Mer { Line { p: [f64; 2], d: [f64; 2], half: bool }, Circle { c: [f64; 2], r: f64 } }
+fn meridian(q: Analytic, o: V, a: V) -> Mer {
+    let z = |p: V| dot(sub(p, o), a);
+    match q {
+        Analytic::Plane { o: po, .. } => Mer::Line { p: [0.0, z(po)], d: [1.0, 0.0], half: false },
+        Analytic::Sphere { c, r } => Mer::Circle { c: [0.0, z(c)], r },
+        Analytic::Cylinder { r, .. } => Mer::Line { p: [r, 0.0], d: [0.0, 1.0], half: false },
+        Analytic::Cone { apex, axis, half_angle } => {
+            let s = dot(axis, a).signum();
+            Mer::Line { p: [0.0, z(apex)], d: [half_angle.sin(), s * half_angle.cos()], half: true }
+        }
+        Analytic::Torus { c, big, r, .. } => Mer::Circle { c: [big, z(c)], r },
+    }
+}
+fn cross2(a: [f64; 2], b: [f64; 2]) -> f64 { a[0] * b[1] - a[1] * b[0] }
+fn tangent(m: Mer, p: [f64; 2]) -> [f64; 2] {
+    match m { Mer::Line { d, .. } => d, Mer::Circle { c, r } => [-(p[1] - c[1]) / r, (p[0] - c[0]) / r] }
+}
+fn on(m: Mer, p: [f64; 2], tol: f64) -> bool {
+    match m { Mer::Line { p: o, d, half } => !half || (p[0] - o[0]) * d[0] + (p[1] - o[1]) * d[1] >= -tol, Mer::Circle { .. } => true }
+}
+/// crossings of two meridians; None when they coincide or touch
+fn crossings(m: Mer, n: Mer, tol: f64) -> Option<Vec<[f64; 2]>> {
+    let line_circle = |p: [f64; 2], d: [f64; 2], c: [f64; 2], r: f64| -> Option<Vec<[f64; 2]>> {
+        let w = [p[0] - c[0], p[1] - c[1]];
+        let (b, cc) = (w[0] * d[0] + w[1] * d[1], w[0] * w[0] + w[1] * w[1] - r * r);
+        let disc = b * b - cc;
+        if disc.abs() <= 2.0 * tol * r { return None; } // touching (or coincident within tolerance)
+        if disc < 0.0 { return Some(vec![]); }
+        let s = disc.sqrt();
+        Some([-b - s, -b + s].iter().map(|t| [p[0] + t * d[0], p[1] + t * d[1]]).collect())
+    };
+    let pts = match (m, n) {
+        (Mer::Line { p, d, .. }, Mer::Line { p: q, d: e, .. }) => {
+            let den = cross2(d, e);
+            if den.abs() < TANGENT { return None; } // parallel: none or coincident; the tracer decides
+            let t = cross2([q[0] - p[0], q[1] - p[1]], e) / den;
+            vec![[p[0] + t * d[0], p[1] + t * d[1]]]
+        }
+        (Mer::Line { p, d, .. }, Mer::Circle { c, r }) | (Mer::Circle { c, r }, Mer::Line { p, d, .. }) => line_circle(p, d, c, r)?,
+        (Mer::Circle { c, r }, Mer::Circle { c: e, r: s }) => {
+            let dd = norm([e[0] - c[0], e[1] - c[1], 0.0]);
+            if dd < tol || (dd - (r + s)).abs() < tol || (dd - (r - s).abs()).abs() < tol { return None; }
+            if dd > r + s || dd < (r - s).abs() { return Some(vec![]); }
+            let x = (dd * dd + r * r - s * s) / (2.0 * dd);
+            let h = (r * r - x * x).max(0.0).sqrt();
+            let (u, v) = ([(e[0] - c[0]) / dd, (e[1] - c[1]) / dd], [-(e[1] - c[1]) / dd, (e[0] - c[0]) / dd]);
+            [h, -h].iter().map(|&k| [c[0] + x * u[0] + k * v[0], c[1] + x * u[1] + k * v[1]]).collect()
+        }
+    };
+    let mut out = vec![];
+    for p in pts {
+        if !(on(m, p, tol) && on(n, p, tol)) || p[0] < -tol { continue; } // other nappe, or the mirrored half-plane
+        if p[0] <= tol { return None; } // crossing on the axis: a point (apex, pole), not a circle
+        if cross2(tangent(m, p), tangent(n, p)).abs() < TANGENT { return None; }
+        out.push(p);
+    }
+    Some(out)
+}
+fn coaxial(qa: Analytic, qb: Analytic) -> Option<Vec<Exact>> {
+    let tol = EPS * (size(qa) + size(qb));
+    let (o, a) = common_axis(qa, qb, tol)?;
+    let (e1, e2) = perp_frame(a);
+    let pts = crossings(meridian(qa, o, a), meridian(qb, o, a), tol)?;
+    Some(pts.into_iter().map(|[r, z]| Exact::Conic { c: addv(o, mulv(a, z)), x: mulv(e1, r), y: mulv(e2, r) }).collect())
+}
+
+// ---------------- plane/plane, plane/cylinder, parallel cylinders ----------------
+
+fn pairwise(qa: Analytic, qb: Analytic) -> Option<Vec<Exact>> {
+    let tol = EPS * (size(qa) + size(qb));
+    match (qa, qb) {
+        (Analytic::Plane { o, n }, Analytic::Plane { o: p, n: m }) => {
+            let d = cross(n, m);
+            if norm(d) < TANGENT { return None; }
+            // point on both planes closest to the origin: x = α n + β m + γ d with n.x = n.o, m.x = m.p, d.x = 0
+            let (hn, hm, nm) = (dot(n, o), dot(m, p), dot(n, m));
+            let det = 1.0 - nm * nm;
+            let (al, be) = ((hn - nm * hm) / det, (hm - nm * hn) / det);
+            Some(vec![Exact::Line { o: addv(mulv(n, al), mulv(m, be)), d: unit(d) }])
+        }
+        (Analytic::Plane { o, n }, Analytic::Cylinder { o: c, axis, r }) => {
+            let na = dot(n, axis);
+            if na.abs() < EPS {
+                let d = dot(n, sub(c, o)); // signed distance of the axis from the plane
+                if (d.abs() - r).abs() <= tol { return None; }
+                if d.abs() > r { return Some(vec![]); }
+                let foot = sub(c, mulv(n, d));
+                let side = mulv(unit(cross(axis, n)), (r * r - d * d).sqrt());
+                return Some([1.0, -1.0].iter().map(|s| Exact::Line { o: addv(foot, mulv(side, *s)), d: axis }).collect());
+            }
+            // oblique: p = c + r (cos t e1 + sin t e2) + s(t) axis with n.(p - o) = 0
+            let (e1, e2) = perp_frame(axis);
+            let s0 = dot(n, sub(o, c)) / na;
+            let lift = |e: V| sub(mulv(e, r), mulv(axis, r * dot(n, e) / na));
+            Some(vec![Exact::Conic { c: addv(c, mulv(axis, s0)), x: lift(e1), y: lift(e2) }])
+        }
+        (Analytic::Cylinder { o, axis, r }, Analytic::Cylinder { o: p, axis: b, r: s }) if parallel(axis, b) => {
+            // circles in the plane through o perpendicular to the axis
+            let (e1, e2) = perp_frame(axis);
+            let w = sub(p, o);
+            let m = Mer::Circle { c: [0.0, 0.0], r };
+            let n = Mer::Circle { c: [dot(w, e1), dot(w, e2)], r: s };
+            let pts = crossings(m, n, tol)?;
+            Some(pts.into_iter().map(|q| Exact::Line { o: addv(o, addv(mulv(e1, q[0]), mulv(e2, q[1]))), d: axis }).collect())
+        }
+        _ => None,
+    }
+}
+
+// ---------------- clipping and sampling ----------------
+
+fn inside(s: &dyn Surf, p: V) -> bool {
+    let q = s.uv_of(p);
+    let d = s.dom();
+    (s.per_u() || (q[0] >= d[0] && q[0] <= d[1])) && (s.poles_v() || s.per_v() || (q[1] >= d[2] && q[1] <= d[3]))
+}
+/// parameter range of a line that covers both bounded surfaces (their sampled boxes, widened by one cell)
+fn line_range(o: V, d: V, a: &dyn Surf, b: &dyn Surf) -> (f64, f64) {
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for s in [a, b] {
+        let dm = s.dom();
+        let n = 8;
+        let pts: Vec<V> = (0..=n).flat_map(|i| (0..=n).map(move |j| (i, j))).map(|(i, j)| {
+            s.ev(dm[0] + (dm[1] - dm[0]) * i as f64 / n as f64, dm[2] + (dm[3] - dm[2]) * j as f64 / n as f64).p
+        }).collect();
+        let cell = pts.windows(2).map(|w| norm(sub(w[1], w[0]))).fold(0.0, f64::max);
+        let ts = pts.iter().map(|p| dot(sub(*p, o), d));
+        let (l, h) = ts.fold((f64::MAX, f64::MIN), |(l, h), t| (l.min(t), h.max(t)));
+        lo = lo.min(l - cell);
+        hi = hi.max(h + cell);
+    }
+    (lo, hi)
+}
+/// the curve's pieces inside both surfaces' domains, as polylines within `sag`
+fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf, sag: f64) -> Vec<Curve> {
+    let (at, t0, t1, n, closed): (Box<dyn Fn(f64) -> V>, f64, f64, usize, bool) = match e {
+        Exact::Conic { c, x, y } => {
+            let m = (dot(x, x) + dot(y, y)).sqrt();
+            let h = 2.0 * (1.0 - sag / m).max(-1.0).acos();
+            (Box::new(move |t: f64| addv(c, addv(mulv(x, t.cos()), mulv(y, t.sin())))), 0.0, 2.0 * PI, ((2.0 * PI / h).ceil() as usize).max(8), true)
+        }
+        Exact::Line { o, d } => {
+            let (l, h) = line_range(o, d, a, b);
+            (Box::new(move |t: f64| addv(o, mulv(d, t))), l, h, 64, false)
+        }
+    };
+    let ins = |t: f64| { let p = at(t); inside(a, p) && inside(b, p) };
+    let ts: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+    let flags: Vec<bool> = ts.iter().map(|&t| ins(t)).collect();
+    let is_line = matches!(e, Exact::Line { .. });
+    if closed && flags.iter().all(|&f| f) {
+        let pts = ts.iter().map(|&t| at(t)).collect::<Vec<_>>();
+        return vec![Curve { pts: { let mut p = pts; let f = p[0]; *p.last_mut().unwrap() = f; p }, ends: (End::Closed, End::Closed), kind: Kind::Transversal }];
+    }
+    // boundary between an inside and an outside parameter, the inside side kept
+    let edge = |mut tin: f64, mut tout: f64| { for _ in 0..60 { let m = 0.5 * (tin + tout); if ins(m) { tin = m } else { tout = m } } tin };
+    // walk the samples once (a closed curve starting from an outside sample, wrapping around)
+    let start = if closed { flags.iter().position(|f| !f).unwrap_or(0) } else { 0 };
+    let idx = |k: usize| if closed { (start + k) % n } else { k };
+    let par = |k: usize| if closed && start + k >= n { ts[(start + k) % n] + (t1 - t0) } else { ts[idx(k)] };
+    let mut out = vec![];
+    let mut cur: Option<(Vec<f64>, End)> = if !closed && flags[0] { Some((vec![ts[0]], End::Boundary)) } else { None };
+    for k in 0..n {
+        let (fa, fb) = (flags[idx(k)], flags[idx(k + 1)]);
+        let (ta, tb) = (par(k), par(k + 1));
+        match (fa, fb) {
+            (false, true) => cur = Some((vec![edge(tb, ta)], End::Boundary)),
+            (true, true) => if let Some(c) = cur.as_mut() { if !is_line { c.0.push(tb) } },
+            (true, false) => if let Some((mut c, e0)) = cur.take() { c.push(edge(ta, tb)); out.push((c, e0, End::Boundary)); },
+            (false, false) => {}
+        }
+    }
+    if let Some((mut c, e0)) = cur.take() { if is_line { c.push(*ts.last().unwrap()); } out.push((c, e0, End::Boundary)); }
+    out.into_iter().filter(|(c, _, _)| c.len() >= 2).map(|(c, e0, e1)| Curve { pts: c.into_iter().map(|t| at(t)).collect(), ends: (e0, e1), kind: Kind::Transversal }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn moved(s: Box<dyn Surf>, x: V, y: V, z: V, t: V) -> Moved { Moved { s, r: frame(x, y, z), t } }
+    /// every point lies on both surfaces (exact implicit distances), the polyline is within `sag` (midpoints)
+    fn exact_on(a: &dyn Surf, b: &dyn Surf, cs: &[Curve], sag: f64) {
+        for c in cs {
+            for p in &c.pts { for s in [a, b] { assert!(s.implicit(*p).unwrap() < 1e-12 * (1.0 + norm(*p)), "{p:?} off surface"); } }
+            for w in c.pts.windows(2) { let m = mulv(addv(w[0], w[1]), 0.5); assert!(a.implicit(m).unwrap() <= 1.01 * sag + 1e-12 && b.implicit(m).unwrap() <= 1.01 * sag + 1e-12); }
+        }
+    }
+    const SAG: f64 = 1e-5;
+    #[test]
+    fn plane_cylinder_perpendicular_is_one_full_circle() {
+        let cyl = moved(Box::new(Cyl { r: 4.0, h: 15.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]);
+        let pl = Plane { o: [0.0, 0.0, 10.0], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], ext: 16.0 };
+        let cs = intersect(&pl, &cyl, SAG).unwrap();
+        assert_eq!(cs.len(), 1);
+        assert_eq!(cs[0].ends.0, End::Closed);
+        exact_on(&pl, &cyl, &cs, SAG);
+    }
+    #[test]
+    fn plane_cylinder_parallel_gives_two_clipped_lines() {
+        let cyl = Cyl { r: 2.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+        let pl = Plane { o: [1.0, 0.0, 0.0], a: [0.0, 1.0, 0.0], b: [0.0, 0.0, 1.0], ext: 3.0 };
+        let cs = intersect(&pl, &cyl, SAG).unwrap();
+        assert_eq!(cs.len(), 2);
+        for c in &cs { assert_eq!(c.pts.len(), 2); assert!((norm(sub(c.pts[1], c.pts[0])) - 6.0).abs() < 1e-9, "{:?}", c.pts); }
+        exact_on(&pl, &cyl, &cs, SAG);
+    }
+    #[test]
+    fn oblique_plane_cuts_an_ellipse_and_spheres_meet_in_a_circle() {
+        let cyl = Cyl { r: 2.0, h: 50.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+        let pl = Plane { o: [0.0; 3], a: [1.0, 0.0, 1.0], b: [0.0, 1.0, 0.0], ext: 10.0 };
+        let cs = intersect(&pl, &cyl, SAG).unwrap();
+        assert_eq!((cs.len(), cs[0].ends.0), (1, End::Closed));
+        exact_on(&pl, &cyl, &cs, SAG);
+        let (s1, s2) = (Sphere { r: 5.0 }, moved(Box::new(Sphere { r: 4.0 }), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [3.0, 2.0, 1.0]));
+        let cs = intersect(&s1, &s2, SAG).unwrap();
+        assert_eq!(cs.len(), 1);
+        exact_on(&s1, &s2, &cs, SAG);
+    }
+    #[test]
+    fn torus_and_coaxial_cylinder_meet_in_two_circles() {
+        let t = Torus { big: 10.0, r: 2.0 };
+        let c = Cyl { r: 11.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+        let cs = intersect(&t, &c, SAG).unwrap();
+        assert_eq!(cs.len(), 2);
+        exact_on(&t, &c, &cs, SAG);
+    }
+    #[test]
+    fn tangent_and_singular_cases_go_to_the_tracer() {
+        let cyl = Cyl { r: 2.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+        let touching = Plane { o: [2.0, 0.0, 0.0], a: [0.0, 1.0, 0.0], b: [0.0, 0.0, 1.0], ext: 3.0 };
+        assert!(intersect(&touching, &cyl, SAG).is_none());
+        let cone = Cone { t: 1.0, v0: 0.0, v1: 5.0 };
+        let through_apex = Plane { o: [0.0; 3], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], ext: 3.0 };
+        assert!(intersect(&through_apex, &cone, SAG).is_none());
+        // equal crossing cylinders (a branch point): not a closed-form case here
+        let c2 = moved(Box::new(Cyl { r: 2.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0; 3]);
+        assert!(intersect(&cyl, &c2, SAG).is_none());
+    }
+}
