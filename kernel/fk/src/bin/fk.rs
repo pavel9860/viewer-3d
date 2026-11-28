@@ -4,7 +4,7 @@ use fk::eval::Memo;
 use fk::report::Json;
 use std::process::ExitCode;
 
-fn usage() -> ExitCode { eprintln!("usage: fk run FILE.fk [--workers N] [--json]\n       fk check FILE.fk"); ExitCode::from(2) }
+fn usage() -> ExitCode { eprintln!("usage: fk run FILE.fk [--workers N] [--json]\n       fk check FILE.fk\n       fk ops            (every op with its signature)"); ExitCode::from(2) }
 
 fn print_diags(src: &str, diags: &[fk::diag::Diag]) {
     let lines = Lines::new(src);
@@ -17,6 +17,7 @@ fn print_diags(src: &str, diags: &[fk::diag::Diag]) {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("ops") { for o in fk::ops::OPS { println!("{}", o.signature()); } return ExitCode::SUCCESS; }
     let (Some(cmd), Some(file)) = (args.first(), args.get(1)) else { return usage() };
     let Ok(src) = std::fs::read_to_string(file) else { eprintln!("cannot read {file}"); return ExitCode::from(2) };
     match cmd.as_str() {

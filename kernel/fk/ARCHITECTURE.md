@@ -56,12 +56,16 @@ of one solid, resolved through provenance and geometry), `Mesh`. All immutable; 
 Expression language with `let`, functions, pipes and comprehensions. No statements with effects.
 
 ```
-let plate = box(100, 100, 5)
-let holes = for i in 0..8, j in 0..8 -> cylinder(r: 2, h: 10, at: grid(i, j, pitch: 12.5, origin: [-43.75, -43.75, 0]))
-let part  = plate |> cut(holes) |> fillet(edges(created_by: cut, on: top), r: 0.5)
-assert volume(part) ~ 49997.4 ± 1
+let plate = box(40, 40, 4)
+let holes = for i in 0..4, j in 0..4 -> cylinder(r: 1.5, h: 10, at: [-15 + 10 * i, -15 + 10 * j, 0])
+let drilled = plate |> cut(holes)
+let rims = select_edges(drilled, created_by: "boolean", curve: "circle", normal: [0, 0, 1])
+let part = drilled |> fillet(edges: rims, r: 0.3)
+assert count(rims) == 16
+assert valid(part)
 export part
 ```
+(`fk ops` lists every op with its signature.)
 
 Design rules taken from the research and from KCL / CadQuery practice:
 - One way to write each thing; keyword arguments for every parameter after the first (LLMs get positional
