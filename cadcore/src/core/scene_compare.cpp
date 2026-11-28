@@ -1,17 +1,18 @@
-#include "support/scene_compare.hpp"
+#include "core/scene_compare.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <sstream>
 
 #include "cadcore/compare.hpp"
+#include "cadcore/traverse.hpp"
 
-namespace testsupport {
+namespace cadcore::compare {
 namespace {
 
-using namespace cadcore;
 
 std::string num(double v) {
     char buf[40];
@@ -275,4 +276,91 @@ std::optional<Difference> first_difference(const Scene& a, const Scene& b, const
 
 std::string to_string(const Difference& d) { return d.path + ": " + d.detail; }
 
-}  // namespace testsupport
+
+Capability capability_of(std::string_view encoder, std::string_view variant) {
+    struct Row { const char* key; Capability c; };
+    static const Row table[] = {
+        //            colors tree  names normals props polylines groups unit  position
+        {"stl", {false, false, false, false, false, false, false, false, 0}},
+        {"obj", {false, false, true, true, false, true, false, false, 0}},
+        {"ply", {true, false, false, true, false, false, false, false, 0}},
+        {"off", {true, false, false, false, false, false, false, false, 0}},
+        {"gltf", {true, true, true, true, false, false, true, true, 0}},
+        {"glb", {true, true, true, true, false, false, true, true, 0}},
+        {"3mf", {true, true, true, false, false, false, true, true, 0}},
+        {"dxf", {true, true, true, false, false, true, true, true, 0}},
+    };
+    const std::string key = std::string(encoder) + "/" + std::string(variant);
+    const Row* best = nullptr;
+    for (const Row& r : table)
+        if (key.rfind(r.key, 0) == 0 && (!best || std::strlen(r.key) > std::strlen(best->key))) best = &r;
+    return best ? best->c : Capability{};
+}
+
+CompareOptions options_for(const Capability& cap) {
+    CompareOptions o;
+    o.position = cap.position;
+    o.triangle_set = true;
+    o.triangle_colors = cap.colors;
+    o.names = cap.names;
+    o.tree = cap.tree;
+    o.normals = cap.normals;
+    o.properties = cap.properties;
+    o.polylines = cap.polylines;
+    o.vertex_colors = o.mesh_color = cap.colors;
+    o.groups = cap.groups;
+    o.kinds = false;  // body kind (solid/surface) is a CATIA notion
+    o.unit = 1e-9;
+    o.unit_check = cap.unit;
+    return o;
+}
+
+std::vector<std::string> allowed_losses(const Capability& cap) {
+    std::vector<std::string> out = {"body-kind", "topology"};
+    auto allow = [&](bool held, std::initializer_list<const char*> features) {
+        if (!held) out.insert(out.end(), features.begin(), features.end());
+    };
+    allow(cap.colors, {"colors", "vertex-colors", "alpha", "color-precision"});
+    allow(cap.groups, {"groups", "group-boundaries"});
+    allow(cap.tree, {"node-tree", "transforms", "unreferenced-meshes", "unreferenced-polylines", "mesh-boundaries"});
+    allow(cap.unit, {"units"});
+    allow(cap.names, {"mesh-names"});
+    allow(cap.normals, {"normals"});
+    allow(cap.properties, {"node-properties"});
+    allow(cap.polylines, {"polylines", "polyline-vertices", "line-color"});
+    return out;
+}
+
+Scene flatten(const Scene& scene) {
+    Scene out;
+    out.format = "flat";
+    out.unit_to_mm = scene.unit_to_mm;
+    out.warnings = scene.warnings;
+    out.notes = scene.notes;
+    Mesh tris, pts;
+    pts.topology = Topology::Points;
+    for_each_node(scene, [&](const Node& n, const Matrix4& world) {
+        for (std::uint32_t mi : n.meshes) {
+            const Mesh& m = scene.meshes.at(mi);
+            Mesh& dst = m.topology == Topology::Points ? pts : tris;
+            const std::uint32_t base = std::uint32_t(dst.positions.size() / 3);
+            for (std::size_t v = 0; v + 2 < m.positions.size(); v += 3) {
+                const auto p = apply(world, &m.positions[v]);
+                for (double c : p) dst.positions.push_back(float(c));
+            }
+            if (m.topology == Topology::Points) continue;
+            for (std::size_t t = 0; t < m.triangle_count(); ++t) {
+                const Color c = triangle_color(m, t);
+                if (dst.groups.empty() || !(dst.groups.back().color == c)) dst.groups.push_back({std::uint32_t(dst.indices.size() / 3), 0, c});
+                ++dst.groups.back().count;
+                for (int k = 0; k < 3; ++k) dst.indices.push_back(base + m.indices[3 * t + std::size_t(k)]);
+            }
+        }
+    });
+    if (!tris.indices.empty()) out.meshes.push_back(std::move(tris));
+    if (!pts.positions.empty()) out.meshes.push_back(std::move(pts));
+    out.make_flat_root();
+    return out;
+}
+
+}  // namespace cadcore::compare

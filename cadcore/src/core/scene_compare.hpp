@@ -1,4 +1,4 @@
-// Scene equality for encode -> decode cycles: reports the first difference (or all, up to a limit)
+// Scene equality for encode -> decode cycles (internal module of the library; the tests and cadcli link it): reports the first difference (or all, up to a limit)
 // with the path of the attribute, exact or within a tolerance per attribute class.
 //
 //   CompareOptions o;                       // defaults: everything exact
@@ -12,12 +12,13 @@
 #pragma once
 
 #include <optional>
+#include <string_view>
 #include <string>
 #include <vector>
 
 #include "cadcore/scene.hpp"
 
-namespace testsupport {
+namespace cadcore::compare {
 
 enum class MessageRule {
     Ignore,   // not compared
@@ -77,4 +78,32 @@ std::string to_string(const Difference& d);
 // vertex's colour, else the mesh colour.
 cadcore::Color triangle_color(const cadcore::Mesh& mesh, std::size_t t);
 
-}  // namespace testsupport
+
+// What a target format can hold, and the comparison that follows from it: the one source of the
+// expectations of encode -> decode checks (the tests, `cadcli convert --verify`). Attributes a format
+// cannot hold are the ones its encoder reports as losses; everything else must come back equal.
+struct Capability {
+    bool colors = true, tree = true, names = true, normals = true, properties = true, polylines = true;
+    bool groups = true;  // face-group boundaries (runs of faces of one colour)
+    bool unit = true;    // Scene::unit_to_mm
+    double position = 0;  // absolute tolerance of coordinates (0 = exact float32)
+};
+
+// By encoder id and variant id ("ply", "binary-le"), longest matching table key wins; strict for unknown ids.
+Capability capability_of(std::string_view encoder, std::string_view variant);
+
+// Comparison of decode(encode(x)) with x for a format of this capability: geometry as coloured
+// triangle sets (encoders may re-index), tree, names, ... only where the format holds them. Compare
+// flatten(x) with flatten(decoded) when !capability.tree (world-space triangles).
+CompareOptions options_for(const Capability& capability);
+
+// The Loss::feature keys an encoder may report for what the format does not hold. "body-kind"
+// (solid/surface) is a CATIA notion no mesh format stores; "topology": a mesh without triangles is
+// read back as a point cloud.
+std::vector<std::string> allowed_losses(const Capability& capability);
+
+// The scene's triangles in world space as one mesh (colour kept as groups), instances expanded:
+// the form in which scenes with different node trees are compared.
+Scene flatten(const Scene& scene);
+
+}  // namespace cadcore::compare

@@ -14,11 +14,11 @@
 #include "harness.hpp"
 #include "support/fixtures.hpp"
 #include "support/roundtrip.hpp"
-#include "support/scene_compare.hpp"
+#include "core/scene_compare.hpp"
 #include "testgen/testgen.hpp"
 
 using namespace cadcore;
-using namespace testsupport;
+using namespace cadcore::compare;
 using namespace testsupport::rt;
 
 namespace {
@@ -291,4 +291,23 @@ TEST_CASE("scene comparator: expand_vertices ignores vertex sharing and order, n
     CHECK(d->path.find("normal") != std::string::npos);
     o.normals = false;
     CHECK(!first_difference(base, split, o).has_value());
+}
+
+TEST_CASE("format capabilities: the presets follow the table, unknown formats are strict") {
+    const Capability stl = capability_of("stl", "binary"), ply = capability_of("ply", "ascii"), unknown = capability_of("nope", "");
+    CHECK(!stl.colors);
+    CHECK(!stl.tree);
+    CHECK(ply.colors);
+    CHECK(!ply.groups);
+    CHECK(unknown.colors);
+    CHECK(unknown.tree);
+    CHECK(unknown.unit);
+    auto has = [](const std::vector<std::string>& v, const char* s) { return std::find(v.begin(), v.end(), s) != v.end(); };
+    CHECK(has(allowed_losses(stl), "colors"));
+    CHECK(has(allowed_losses(stl), "node-tree"));
+    CHECK(!has(allowed_losses(unknown), "colors"));
+    CHECK(has(allowed_losses(ply), "group-boundaries"));
+    CHECK(options_for(unknown).tree);
+    CHECK(!options_for(stl).tree);
+    CHECK(!options_for(stl).triangle_colors);
 }

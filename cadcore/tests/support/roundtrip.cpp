@@ -1,13 +1,13 @@
 #include "support/roundtrip.hpp"
 
 #include "cadcore/decode.hpp"
-#include "cadcore/traverse.hpp"
 #include "harness.hpp"
 #include "support/fixtures.hpp"
 
 namespace testsupport::rt {
 
 using namespace cadcore;
+using namespace cadcore::compare;
 
 std::string Outcome::describe() const {
     if (ok()) return "ok";
@@ -116,39 +116,6 @@ Scene scene_from_model(const testgen::Model& model) {
         s.nodes.push_back(std::move(n));
     }
     return s;
-}
-
-Scene flatten(const Scene& scene) {
-    Scene out;
-    out.format = "flat";
-    out.unit_to_mm = scene.unit_to_mm;
-    out.warnings = scene.warnings;
-    out.notes = scene.notes;
-    Mesh tris, pts;
-    pts.topology = Topology::Points;
-    for_each_node(scene, [&](const Node& n, const Matrix4& world) {
-        for (std::uint32_t mi : n.meshes) {
-            const Mesh& m = scene.meshes.at(mi);
-            Mesh& dst = m.topology == Topology::Points ? pts : tris;
-            const std::uint32_t base = std::uint32_t(dst.positions.size() / 3);
-            for (std::size_t v = 0; v + 2 < m.positions.size(); v += 3) {
-                const auto p = apply(world, &m.positions[v]);
-                for (double c : p) dst.positions.push_back(float(c));
-            }
-            if (m.topology == Topology::Points) continue;
-            for (std::size_t t = 0; t < m.triangle_count(); ++t) {
-                const Color c = triangle_color(m, t);
-                if (dst.groups.empty() || !(dst.groups.back().color == c))
-                    dst.groups.push_back({std::uint32_t(dst.indices.size() / 3), 0, c});
-                ++dst.groups.back().count;
-                for (int k = 0; k < 3; ++k) dst.indices.push_back(base + m.indices[3 * t + std::size_t(k)]);
-            }
-        }
-    });
-    if (!tris.indices.empty()) out.meshes.push_back(std::move(tris));
-    if (!pts.positions.empty()) out.meshes.push_back(std::move(pts));
-    out.make_flat_root();
-    return out;
 }
 
 void check_pair(const Pair& pair, const std::vector<Input>& inputs) {
