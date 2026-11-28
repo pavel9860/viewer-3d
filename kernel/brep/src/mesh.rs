@@ -1,111 +1,161 @@
 //! Exact-surface integrals (enclosed volume, area) over faces triangulated in parameter space.
 use crate::geom::*;
 use crate::topo::*;
-use crate::trim::{area, Trim, P2};
+use crate::trim::{Trim, P2};
 
 
 /// relative accuracy of the exact integrals (per face)
-const REL: f64 = 1e-8;
+const REL: f64 = 1e-13;
 
 /// integrand over the parameter plane, from the surface point and derivatives
-type Integrand = fn(&D2) -> f64;
-/// volume element: (1/3) p . (Su x Sv) (divergence theorem)
-fn dvol(d: &D2) -> f64 { dot(d.p, cross(d.u, d.v)) / 3.0 }
+type Integrand<'a> = &'a dyn Fn(&D2) -> f64;
 /// area element: |Su x Sv|
 fn darea(d: &D2) -> f64 { norm(cross(d.u, d.v)) }
 
-/// degree-5 Dunavant rule for ∫∫ g over a UV triangle (signed by its UV orientation)
-fn rule(s: &dyn Surf, g: Integrand, a: P2, b: P2, c: P2) -> f64 {
-    const R: [(f64, f64, f64); 7] = [
-        (1.0 / 3.0, 1.0 / 3.0, 0.225),
-        (0.059715871789770, 0.470142064105115, 0.132394152788506), (0.470142064105115, 0.059715871789770, 0.132394152788506), (0.470142064105115, 0.470142064105115, 0.132394152788506),
-        (0.797426985353087, 0.101286507323456, 0.125939180544827), (0.101286507323456, 0.797426985353087, 0.125939180544827), (0.101286507323456, 0.101286507323456, 0.125939180544827),
-    ];
-    let jac = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0;
-    R.iter().map(|&(l1, l2, w)| {
-        let l3 = 1.0 - l1 - l2;
-        let d = s.ev(l1 * a[0] + l2 * b[0] + l3 * c[0], l1 * a[1] + l2 * b[1] + l3 * c[1]);
-        w * g(&d)
-    }).sum::<f64>() * jac
+/// 10-point Gauss-Legendre nodes and weights on [-1, 1] (positive half)
+const GL: [(f64, f64); 5] = [
+    (0.1488743389816312, 0.2955242247147529), (0.4333953941292472, 0.2692667193099963), (0.6794095682990244, 0.2190863625159820),
+    (0.8650633666889845, 0.1494513491505806), (0.9739065285171717, 0.0666713443086881),
+];
+fn gauss(f: &dyn Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+    h * GL.iter().map(|&(x, w)| w * (f(m - h * x) + f(m + h * x))).sum::<f64>()
 }
-/// a quadrature cell: its triangle, the integral as the sum of its 4 children's rules, and the error estimate
-/// (that sum against the cell's own rule)
-struct Cell { t: [P2; 3], value: f64, err: f64 }
-impl PartialEq for Cell { fn eq(&self, o: &Self) -> bool { self.err == o.err } }
-impl Eq for Cell {}
-impl PartialOrd for Cell { fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
-impl Ord for Cell { fn cmp(&self, o: &Self) -> std::cmp::Ordering { self.err.total_cmp(&o.err) } }
-
-/// the 4 children of a triangle (corners and edge midpoints)
-fn split(t: [P2; 3]) -> [[P2; 3]; 4] {
-    let m = |p: P2, q: P2| [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
-    let [a, b, c] = t;
-    let (ab, bc, ca) = (m(a, b), m(b, c), m(c, a));
-    [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
+/// Gauss rules a face may spend (outer and inner integrals together): bounds the work where the integrand is not
+/// smooth; a face that runs out is reported
+const BUDGET: usize = 20_000;
+/// adaptive Gauss-Legendre: an interval is halved while its halves' sum differs from its own rule by more than `tol`
+/// (absolute, shared out over the halves), to depth 18 or until the face's budget `left` is spent
+fn adapt(f: &dyn Fn(f64) -> f64, a: f64, b: f64, whole: f64, tol: f64, depth: u32, left: &std::cell::Cell<usize>) -> f64 {
+    let m = 0.5 * (a + b);
+    let (l, r) = (gauss(f, a, m), gauss(f, m, b));
+    left.set(left.get().saturating_sub(2));
+    if (l + r - whole).abs() <= tol { return l + r; }
+    if depth >= 18 || left.get() == 0 { left.set(0); return l + r; }
+    adapt(f, a, m, l, 0.5 * tol, depth + 1, left) + adapt(f, m, b, r, 0.5 * tol, depth + 1, left)
 }
-
-fn cell(s: &dyn Surf, g: Integrand, t: [P2; 3], whole: f64) -> Cell {
-    let value: f64 = split(t).iter().map(|k| rule(s, g, k[0], k[1], k[2])).sum();
-    Cell { t, value, err: (value - whole).abs() }
+/// ∫_a^b f to `rel` of the larger of |result| and `floor`
+fn quad(f: &dyn Fn(f64) -> f64, a: f64, b: f64, rel: f64, floor: f64, left: &std::cell::Cell<usize>) -> f64 {
+    if a == b { return 0.0; }
+    let w = gauss(f, a, b);
+    adapt(f, a, b, w, rel * w.abs().max(floor), 0, left)
 }
 
-/// global adaptive quadrature over the triangles of one face (as QUADPACK's qag in two dimensions): the cell with
-/// the largest error estimate is split until the face's total estimate is within `REL` of its magnitude, or the
-/// split budget runs out. The budget bounds the work where the integrand is not smooth (a singular point, a
-/// trimmed corner), where a per-cell local test never passes
-fn integrate(s: &dyn Surf, g: Integrand, tris: &[[P2; 3]]) -> f64 {
-    const SPLITS: usize = 1024;
-    let mut heap: std::collections::BinaryHeap<Cell> = tris.iter().map(|&t| cell(s, g, t, rule(s, g, t[0], t[1], t[2]))).collect();
-    let mag = heap.iter().map(|c| c.value.abs()).sum::<f64>();
-    let mut err: f64 = heap.iter().map(|c| c.err).sum();
-    for _ in 0..SPLITS {
-        if err <= REL * mag { break; }
-        let Some(worst) = heap.pop() else { break };
-        err -= worst.err;
-        for k in split(worst.t) {
-            let c = cell(s, g, k, rule(s, g, k[0], k[1], k[2]));
-            err += c.err;
-            heap.push(c);
-        }
-    }
-    heap.iter().map(|c| c.value).sum()
-}
+/// tolerances of a face's edges
+fn l_edges(b: &Body, f: Id<Face>) -> impl Iterator<Item = f64> + '_ { b.face_loops(f).into_iter().flatten().map(move |(e, _)| b.edges.get(e).tol) }
 
 pub fn face_trim(b: &Body, f: Id<Face>) -> Trim {
     let fc = b.faces.get(f);
     Trim::new(b, fc.surface.as_ref(), fc.sense, &b.face_loops(f))
 }
 
-/// volume enclosed by a face set (divergence theorem); also reports faces whose triangulation lost area
-pub fn volume(b: &Body, faces: &[Id<Face>]) -> (f64, usize) { integral(b, faces, dvol, false) }
+/// volume enclosed by a closed face set (divergence theorem, (1/3) ∮ (p - c) . n dA); also reports faces whose
+/// boundary could not be integrated. Any c gives the same volume for a closed set; c is the mean of the faces'
+/// boundary points, so the faces' terms do not cancel: from a far origin each face's term is large and their small
+/// sum would carry each face's relative error times that size
+pub fn volume(b: &Body, faces: &[Id<Face>]) -> (f64, usize) {
+    let (mut c, mut n) = ([0.0; 3], 0.0);
+    for &f in faces {
+        let t = face_trim(b, f);
+        for it in t.loops.iter().flatten() { for p in &it.p { c = addv(c, *p); n += 1.0; } }
+    }
+    let c = if n > 0.0 { mulv(c, 1.0 / n) } else { c };
+    integral(b, faces, &|d: &D2| dot(sub(d.p, c), cross(d.u, d.v)) / 3.0, false)
+}
 
-/// area of a face set; also reports faces whose triangulation lost area
-pub fn area_of(b: &Body, faces: &[Id<Face>]) -> (f64, usize) { integral(b, faces, darea, true) }
+/// area of a face set; also reports faces whose boundary could not be integrated
+pub fn area_of(b: &Body, faces: &[Id<Face>]) -> (f64, usize) { integral(b, faces, &darea, true) }
 
-/// ∫∫ g over the faces' trimmed parameter regions; `unsigned`: each face's integral taken positive (the UV
-/// orientation of a reversed face is mirrored)
+/// ∫∫ g over each face's trimmed parameter region, by Green's theorem along its exact boundary: ∫∫ g du dv =
+/// ∮ G dv, G(u, v) = ∫_{u*}^{u} g(s, v) ds, in the trim's normalized UV (u mirrored on reversed faces, g's sign with
+/// it). The boundary is each edge's own curve, mapped to UV next to the trim's samples (continuous across seams),
+/// with dv/dt from the surface's derivatives; pole lines (one vertex, two UV points) are straight UV segments.
+/// Both integrals are adaptive Gauss-Legendre, so smooth faces converge to ~1e-13 with a few hundred evaluations,
+/// against a 2D quadrature over the region. `unsigned`: each face's integral taken positive
 fn integral(b: &Body, faces: &[Id<Face>], g: Integrand, unsigned: bool) -> (f64, usize) {
     let mut bad = 0;
     let v = faces.iter().map(|&f| {
         let t = face_trim(b, f);
         let s = b.faces.get(f).surface.as_ref();
-        let polys = t.polygons();
-        let (outer, holes): (Vec<&Vec<P2>>, Vec<&Vec<P2>>) = polys.iter().partition(|p| area(p) > 0.0);
+        if t.loops.is_empty() { bad += 1; return 0.0; }
+        let left = std::cell::Cell::new(BUDGET);
+        let gq = |q: P2| { let r = t.raw(q); t.sg * g(&s.ev(r[0], r[1])) };
+        // the floor for relative accuracy, from the face's geometry (not from g, which may vanish on the whole face:
+        // a plane through the volume's reference point): its UV box times the largest area element at the samples,
+        // times its 3D extent
+        let uref = 0.5 * (t.bb[0] + t.bb[1]);
+        let area_uv = ((t.bb[1] - t.bb[0]) * (t.bb[3] - t.bb[2])).abs().max(1e-300);
+        let jmax = t.loops.iter().flatten().flat_map(|it| it.uv.iter()).map(|&q| { let r = t.raw(q); darea(&s.ev(r[0], r[1])) }).fold(0.0, f64::max);
+        let pts: Vec<V> = t.loops.iter().flatten().flat_map(|it| it.p.iter().copied()).collect();
+        let ext = (0..3).map(|k| { let (lo, hi) = pts.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[k]), h.max(p[k]))); (hi - lo).max(0.0) }).fold(0.0f64, |a, x| a.hypot(x));
+        let floor = (jmax * area_uv * ext).max(1e-300);
+        // the accuracy the face's data supports: its edges lie on its surface only within the B-rep tolerances
+        // (STEP faces: edge curves a few 1e-6 off), so the boundary integrand carries that much noise; integrating
+        // below it only spends the budget
+        let gtol = l_edges(b, f).fold(b.faces.get(f).tol, f64::max);
+        let rel = REL.max(gtol / ext.max(1e-300));
+        // G(q) = ∫_{u*}^{q0} g(s, q1) ds
+        // a fixed composite rule (2 panels of 10-point Gauss between u* and q0, scaling with q0): G must be a smooth
+        // function of q for the outer adaptive integral to converge; an adaptive inner rule changes its subdivision as
+        // q moves, and its result jumps by its tolerance
+        let big = |q: P2| { let m = 0.5 * (uref + q[0]); gauss(&|x: f64| gq([x, q[1]]), uref, m) + gauss(&|x: f64| gq([x, q[1]]), m, q[0]) };
+        // ∮ G dv along a straight UV segment
+        let line = |a: P2, c: P2| if a[1] == c[1] { 0.0 } else { (c[1] - a[1]) * quad(&|l: f64| big([a[0] + l * (c[0] - a[0]), a[1] + l * (c[1] - a[1])]), 0.0, 1.0, rel, floor / (c[1] - a[1]).abs(), &left) };
         let mut sum = 0.0;
-        for o in outer {
-            let hs: Vec<Vec<P2>> = holes.iter().filter(|h| crate::trim::in_poly(h[0], o)).map(|h| h.to_vec()).collect();
-            let rings: Vec<Vec<P2>> = std::iter::once(o.to_vec()).chain(hs.iter().cloned()).collect();
-            let (pts, tris) = crate::tri::triangulate(&rings);
-            let want = area(o) + hs.iter().map(|h| area(h)).sum::<f64>();
-            let got: f64 = tris.iter().map(|t| area(&[pts[t[0]], pts[t[1]], pts[t[2]]])).sum();
-            if (got - want).abs() > 1e-9 * want.abs().max(1e-12) {
-                bad += 1;
-                if let Ok(d) = std::env::var("BREP_DUMP") { let _ = std::fs::write(format!("{d}/face{}.txt", b.faces.get(f).origin.src), std::iter::once(o).chain(hs.iter()).map(|r| r.iter().map(|q| format!("{} {}", q[0], q[1])).collect::<Vec<_>>().join(";")).collect::<Vec<_>>().join("\n")); }
-                if crate::debug("mesh") { eprintln!("triangulation lost area: face src {} outer {} pts, {} holes, area {want:.3e} got {got:.3e}", b.faces.get(f).origin.src, o.len(), hs.len()); }
+        let mut open = false;
+        for l in &t.loops {
+            for (i, it) in l.iter().enumerate() {
+                let next = &l[(i + 1) % l.len()];
+                let ed = b.edges.get(it.e);
+                sum += match &ed.curve {
+                    Some(crv) if it.t.len() >= 2 => {
+                        // UV of the curve at parameter x: next to the trim's sample nearest in parameter
+                        let near = |x: f64| { let k = it.t.iter().enumerate().min_by(|p, q| (p.1 - x).abs().total_cmp(&(q.1 - x).abs())).unwrap().0; it.uv[k] };
+                        // the UV path integrated: the curve's points mapped next to the trim's samples
+                        let path = |x: f64| { let n0 = near(x); t.unwrap(Some(n0), t.uv_near(s, crv.point(x), Some(n0))) };
+                        let (t0, t1) = (it.t[0], it.t[it.t.len() - 1]);
+                        let h = 1e-6 * (t1 - t0).abs().max(1e-300);
+                        // dv/dt: from the curve's tangent through the surface's Jacobian ([Su Sv] (du, dv) = C' in least
+                        // squares) where the tangent lies in the tangent plane; else from the path itself. An edge curve
+                        // lies on its surface only within the tolerance: on a face smaller than that, or near a singular
+                        // point, the tangent has components off the surface that a near-singular Jacobian blows up
+                        let dvdt = |x: f64| {
+                            let (p, d, _) = crv.ev(x);
+                            let n0 = near(x);
+                            let q = t.unwrap(Some(n0), t.uv_near(s, p, Some(n0)));
+                            let r = t.raw(q);
+                            let e = s.ev(r[0], r[1]);
+                            let (a11, a12, a22) = (dot(e.u, e.u), dot(e.u, e.v), dot(e.v, e.v));
+                            let (b1, b2) = (dot(e.u, d), dot(e.v, d));
+                            let det = a11 * a22 - a12 * a12;
+                            let (du, dv) = if det > 0.0 { ((a22 * b1 - a12 * b2) / det, (a11 * b2 - a12 * b1) / det) } else { (0.0, 0.0) };
+                            let off = norm(sub(d, addv(mulv(e.u, du), mulv(e.v, dv))));
+                            let dv = if det > 0.0 && off <= 1e-6 * norm(d) { dv } else { (path(x + h)[1] - path(x - h)[1]) / (2.0 * h) };
+                            big(q) * dv
+                        };
+                        quad(&dvdt, t0, t1, rel, floor, &left)
+                    }
+                    // no curve (a degenerate edge): its samples as straight UV segments
+                    _ => it.uv.windows(2).map(|w| line(w[0], w[1])).sum(),
+                };
+                // to the next edge's start: a jump of whole periods is the seam (one point of the surface, no
+                // boundary); any other jump is a pole line (one point, two parameter values), a straight UV segment
+                let (e, f0) = (it.uv[it.uv.len() - 1], next.uv[0]);
+                let seam = (0..2).all(|k| {
+                    let d = f0[k] - e[k];
+                    if t.per[k] > 0.0 { (d / t.per[k] - (d / t.per[k]).round()).abs() <= 1e-9 } else { d.abs() <= 1e-12 * (1.0 + e[k].abs()) }
+                });
+                if !seam {
+                    // a pole line joins two parameter points of one surface point; between different points the loop
+                    // is open (bad input): the face is not integrated
+                    let (re, rf) = (t.raw(e), t.raw(f0));
+                    if norm(sub(s.ev(re[0], re[1]).p, s.ev(rf[0], rf[1]).p)) > 1e3 * gtol.max(1e-12 * ext) { open = true; break; }
+                    sum += line(e, f0);
+                }
             }
-            let cells: Vec<[P2; 3]> = tris.iter().map(|tr| [t.raw(pts[tr[0]]), t.raw(pts[tr[1]]), t.raw(pts[tr[2]])]).collect();
-            sum += integrate(s, g, &cells);
         }
+        if open { bad += 1; return 0.0; }
+        if left.get() == 0 { bad += 1; }
         if unsigned { sum.abs() } else { sum }
     }).sum();
     (v, bad)
