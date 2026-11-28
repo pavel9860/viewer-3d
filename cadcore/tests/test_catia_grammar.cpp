@@ -14,7 +14,7 @@ namespace {
 
 // Header tokens of a relation header `bytes` in a stream of `version`.
 std::vector<HeaderToken> tokens(std::vector<std::uint8_t> bytes, int version) {
-    static std::vector<std::vector<std::uint8_t>> keep;  // the ByteViews below point into these
+    thread_local std::vector<std::vector<std::uint8_t>> keep;  // the ByteViews below point into these (per thread: cases run in parallel)
     keep.push_back(std::move(bytes));
     Object o;
     o.osm_version = version;

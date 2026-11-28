@@ -6,6 +6,7 @@
 #include "cadcore/decode.hpp"
 #include "cadcore/stats.hpp"
 #include "harness.hpp"
+#include "support/fixtures.hpp"
 #include "testgen/testgen.hpp"
 
 using namespace cadcore;
@@ -13,18 +14,8 @@ using namespace cadcore::testgen;
 
 namespace {
 
-Scene decode_files(const Files& files) {
-    DecodeOptions opt;
-    opt.load_resource = [&](std::string_view path) -> std::optional<std::vector<std::uint8_t>> {
-        for (const auto& [name, bytes] : files)
-            if (name == path) return bytes;
-        return std::nullopt;
-    };
-    const auto& main = files.front();
-    return decode(ByteView(main.second.data(), main.second.size()), main.first, opt);
-}
-
-bool near(double a, double b, double rel) { return std::fabs(a - b) <= rel * std::max(1.0, std::fabs(b)); }
+using testsupport::decode_files;
+using testsupport::near;
 
 std::set<std::uint32_t> model_colors(const Model& m) {
     std::set<std::uint32_t> s;

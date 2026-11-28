@@ -15,6 +15,7 @@
 #include "cadcore/error.hpp"
 #include "codec/draco.hpp"
 #include "harness.hpp"
+#include "support/fixtures.hpp"
 
 using namespace cadcore;
 
@@ -23,9 +24,7 @@ namespace {
 const std::string kDir = std::string(CADCORE_SAMPLES_DIR) + "/draco-testdata/";
 
 std::vector<std::uint8_t> read(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) throw std::runtime_error("missing ground-truth file " + path);
-    return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return testsupport::read_file(path);
 }
 
 struct Corner {
