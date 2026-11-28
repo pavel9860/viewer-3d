@@ -161,7 +161,8 @@ fn op_cylinder(a: &Args) -> R {
 }
 fn op_sphere(a: &Args) -> R { made(brep::make::sphere(a.vec3(1)?, a.num(0)?)) }
 /// base circle r1 at `at`, top circle r2 at `at + h` along the axis
-fn op_cone(a: &Args) -> R { let (x, y, z) = axes(a, 4)?; made(brep::make::cone(a.vec3(3)?, a.num(0)?, a.num(1)?, a.num(2)?, x, y, z)) }
+/// `at` is the centre of the axis segment (as for `cylinder`); `brep::make::cone` takes the centre of the `r1` end
+fn op_cone(a: &Args) -> R { let (x, y, z) = axes(a, 4)?; let h = a.num(2)?; made(brep::make::cone(brep::geom::sub(a.vec3(3)?, brep::geom::mulv(z, h / 2.0)), a.num(0)?, a.num(1)?, h, x, y, z)) }
 fn op_torus(a: &Args) -> R { let (x, y, z) = axes(a, 3)?; made(brep::make::torus(a.vec3(2)?, a.num(0)?, a.num(1)?, x, y, z)) }
 fn op_select_edges(a: &Args) -> R { crate::select::select(a.solid(0)?, a.str(1)?, a.str(2)?, a.vec3(3)?, a.vec3(4)?).map(|s| Value::Edges(Arc::new(s))) }
 fn op_nearest_edge(a: &Args) -> R { crate::select::nearest(a.solid(0)?, a.vec3(1)?).map(|s| Value::Edges(Arc::new(s))) }

@@ -249,8 +249,13 @@ Empty, ambiguous or foreign selections are errors whose message lists what the s
 faces grouped by analytic surface into features (planes with outward normal, offset, extent, area and openings;
 holes, bosses, fillets, cones, spheres and tori with axis, diameter or radius, position, extent and swept angle;
 how each end of a hole is closed, open or by a floor), then exact plane sections (lines, arcs, circles, loop areas).
-In a defect-detection test with LLM judges (10 parts, a correct and a defective version each), this text found every
-seeded defect, while global metrics (volume, box, counts) found half. `fk mesh FILE --out DIR` writes the exported
+Measured with LLM judges (Sonnet; 10 parts, a correct and a one-defect version each, 20 verdicts per form):
+global metrics (volume, box, counts) 15/20 correct, 5 of 10 defects found (misplaced, mirrored and resized features
+keep the volume); `describe` 20/20 and 10/10; `describe` + mid-plane sections 20/20; metrics + 4-view images 19/20
+(missed a 2 mm hole shift) at 1.6x the tokens and 2.3x the time. Creating 6 parts from specs, agents with and without
+`describe` were both 6/6 correct; `describe` is what lets an agent check positions and sides that a volume cannot.
+`fk compare A.fk B.fk` gives the volumes of A - B and B - A (0 and 0: the same solid); it fails on solids with
+tangent contact (a known kernel limit). `fk mesh FILE --out DIR` writes the exported
 solids for `web/view.html`.
 
 ### Limitations

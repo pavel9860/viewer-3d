@@ -229,8 +229,8 @@ fn describe_and_section_state_features_exactly() {
     let r = run(src, &mut Memo::new(), 1);
     let p = solid(&r, "p");
     let d = fk::describe::describe(&p).unwrap_or_else(|e| panic!("{}", e.message));
-    assert!(d.contains("hole: diameter 6, axis +z, at (x, y) = (32, 17), z -3 .. 3, length 6; end -3: opens into a plane face; end 3: opens into a plane face"), "{d}");
-    assert!(d.contains("hole: diameter 4, axis +z, at (x, y) = (-32, 17), z 1 .. 3, length 2; end 1: closed by a plane floor; end 3: opens into a plane face"), "{d}");
+    assert!(d.contains("hole: diameter 6, axis +z, at (x, y) = (32, 17), z -3 .. 3, length 6; end -3: opens into plane; end 3: opens into plane"), "{d}");
+    assert!(d.contains("hole: diameter 4, axis +z, at (x, y) = (-32, 17), z 1 .. 3, length 2; end 1: closed by a floor: plane; end 3: opens into plane"), "{d}");
     assert_eq!(d.matches("convex cylinder (outside fillet or rounded edge): diameter 10").count(), 4, "{d}");
     assert!(d.contains("sweeps 90°"), "{d}");
     assert!(d.contains("plane, outward -y, at y = -25, spans x -35 .. 35, z -3 .. 3: area 420"), "{d}");
@@ -239,4 +239,11 @@ fn describe_and_section_state_features_exactly() {
     assert!(s.contains("circle centre (32, 17, 0) radius 3"), "{s}");
     assert!(!s.contains("radius 2"), "the blind hole does not reach z = 0: {s}");
     assert!(fk::describe::section(&p, 2, 9.0, 1).is_err(), "a plane that misses the solid is an error");
+}
+
+/// `at` is the centre of every primitive, cones included: a cone with `at` z = 10 and h = 10 spans z 5 .. 15.
+#[test]
+fn cone_at_is_the_centre() {
+    let r = run("let c = cone(r1: 4, r2: 2, h: 10, at: [0, 0, 10])\nlet lo = get(center(c), 2) - get(size(c), 2) / 2\nlet x = cone(r1: 4, r2: 2, h: 6, axis: \"x\")\nlet xl = get(center(x), 0) - get(size(x), 0) / 2", &mut Memo::new(), 1);
+    assert_eq!((num(&r, "lo"), num(&r, "xl")), (5.0, -3.0));
 }

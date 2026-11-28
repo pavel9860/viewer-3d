@@ -119,14 +119,14 @@ fn hole_end(b: &Body, g: &Group, a: V, at: f64, ef: &std::collections::HashMap<u
             }
         }
     }
-    let kinds: Vec<String> = met.iter().map(|&o| {
-        let fc = b.faces.get(o);
-        let kind = match fc.surface.analytic() { Some(Analytic::Plane { .. }) => "plane", Some(Analytic::Cone { .. }) => "cone", Some(Analytic::Sphere { .. }) => "sphere", Some(Analytic::Torus { .. }) => "torus", Some(Analytic::Cylinder { .. }) => "cylinder", None => "other" };
-        // a floor: the face met is bounded only by this end (its loops use no edge outside the hole's end)
-        let only = b.face_loops(o).iter().flatten().all(|(e, _)| ef.get(&e.ix()).is_some_and(|fs| fs.iter().any(|x| g.faces.contains(x))));
-        if only { format!("closed by a {kind} floor") } else { format!("opens into a {kind} face") }
-    }).collect();
-    if kinds.is_empty() { "free".into() } else { kinds.join(" + ") }
+    if met.is_empty() { return "free".into(); }
+    // a floor: the faces met (however the kernel split them) are bounded only by this end and by each other
+    let inside = |e: usize| ef.get(&e).is_some_and(|fs| fs.iter().all(|x| g.faces.contains(x) || met.contains(x)));
+    let closed = met.iter().all(|&o| b.face_loops(o).iter().flatten().all(|(e, _)| inside(e.ix())));
+    let mut kinds: Vec<&str> = met.iter().map(|&o| match b.faces.get(o).surface.analytic() { Some(Analytic::Plane { .. }) => "plane", Some(Analytic::Cone { .. }) => "cone", Some(Analytic::Sphere { .. }) => "sphere", Some(Analytic::Torus { .. }) => "torus", Some(Analytic::Cylinder { .. }) => "cylinder", None => "free-form" }).collect();
+    kinds.sort();
+    kinds.dedup();
+    format!("{} {}", if closed { "closed by a floor:" } else { "opens into" }, kinds.join(" and "))
 }
 
 /// Text description of a solid by feature (see the module comment).
