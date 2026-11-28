@@ -247,3 +247,12 @@ fn cone_at_is_the_centre() {
     let r = run("let c = cone(r1: 4, r2: 2, h: 10, at: [0, 0, 10])\nlet lo = get(center(c), 2) - get(size(c), 2) / 2\nlet x = cone(r1: 4, r2: 2, h: 6, axis: \"x\")\nlet xl = get(center(x), 0) - get(size(x), 0) / 2", &mut Memo::new(), 1);
     assert_eq!((num(&r, "lo"), num(&r, "xl")), (5.0, -3.0));
 }
+
+/// A cone revolved through 120 degrees meshes closed with a bounded triangle count (refinement used to run away on
+/// such sectors).
+#[test]
+fn revolved_cone_sector_meshes_without_runaway() {
+    let r = run("let c = polygon([[0, 0], [0, 10], [20, 0]], on: \"zx\") |> revolve(axis_dir: [0, 0, 1], angle: 120deg)\nlet ok = closed(mesh(c, chord: 0.001))\nlet k = if ok then 1 else 0\nlet n = triangles(mesh(c, chord: 0.001))", &mut Memo::new(), 1);
+    assert_eq!(num(&r, "k"), 1.0, "mesh closed");
+    assert!(num(&r, "n") < 5000.0, "{} triangles", num(&r, "n"));
+}
