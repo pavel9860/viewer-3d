@@ -17,7 +17,7 @@ namespace testsupport::rt {
 // What a format holds: the attributes decode(encode(x)) must give back. Everything not listed as
 // lost is compared; a relaxation here is a recorded, reviewed loss of that format.
 struct Capability {
-    bool colors = true, tree = true, names = true, normals = true, properties = true, polylines = true, groups = true;  // groups: face-group boundaries (colour runs)
+    bool colors = true, tree = true, names = true, normals = true, properties = true, polylines = true, groups = true, unit = true;  // groups: face-group boundaries (colour runs); unit: unit_to_mm
     double position = 0;  // absolute tolerance (0 = exact float32)
 };
 // Table lookup by encoder id and variant id (prefix match, longest first); strict defaults for unknown ids.

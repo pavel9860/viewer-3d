@@ -250,7 +250,7 @@ void compare_messages(Diff& d, const std::string& path, const std::vector<std::s
 std::vector<Difference> differences(const Scene& a, const Scene& b, const CompareOptions& o, std::size_t limit) {
     Diff d(limit);
     if (o.format && a.format != b.format) d.add("format", "'" + a.format + "' vs '" + b.format + "'");
-    if (!same_number(a.unit_to_mm, b.unit_to_mm, 0) && std::fabs(a.unit_to_mm - b.unit_to_mm) > o.unit * std::max(std::fabs(a.unit_to_mm), std::fabs(b.unit_to_mm)))
+    if (o.unit_check && !same_number(a.unit_to_mm, b.unit_to_mm, 0) && std::fabs(a.unit_to_mm - b.unit_to_mm) > o.unit * std::max(std::fabs(a.unit_to_mm), std::fabs(b.unit_to_mm)))
         d.add("unit_to_mm", num(a.unit_to_mm) + " vs " + num(b.unit_to_mm) + " (relative tolerance " + num(o.unit) + ")");
     if (same_size(d, "meshes", a.meshes, b.meshes))
         for (std::size_t i = 0; i < a.meshes.size() && !d.full(); ++i) compare_mesh(d, "meshes[" + std::to_string(i) + "]", a.meshes[i], b.meshes[i], o);

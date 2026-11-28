@@ -51,6 +51,7 @@ struct CompareOptions {
     bool groups = true;
     bool mesh_color = true;     // Mesh::color and Polyline::color
     bool polylines = true;
+    bool unit_check = true;     // compare Scene::unit_to_mm (tolerance: `unit`)
     bool tree = true;           // node transforms, references, children
     bool properties = true;
     bool format = false;        // Scene::format (the decoder's name, usually differs)
