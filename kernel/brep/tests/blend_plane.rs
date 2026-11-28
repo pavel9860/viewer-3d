@@ -112,6 +112,26 @@ fn area(pts: &[[f64; 2]]) -> f64 { (0..pts.len()).map(|i| { let (p, q) = (pts[i]
         close(assert_valid(&format!("chamfer {name}"), &chamfer(&b, &[e], d).unwrap(), 1e-4), a0 + dv_c, 2e-6, &format!("chamfer {name}"));
     }
 }
+#[test] fn blends_ending_on_oblique_faces_have_elliptic_ends() {
+    // a prism extruded along an oblique direction: its end faces are not normal to the long edges, so the fillet ends
+    // in ellipses (cylinder cut by the end plane) and the chamfer in oblique lines
+    let pts = [[0.0, 0.0], [5.0, 0.0], [4.0, 3.0], [0.0, 2.5]];
+    let dir = [0.7, 0.4, 1.3];
+    let b = extrude(&Profile { o: [0.0; 3], x: X, y: Y, outer: Ring::polygon(&pts), holes: vec![] }, dir).unwrap();
+    let (r, d) = (0.3, 0.35);
+    let base = area(&pts) * dir[2];
+    for k in 0..4 {
+        let n = |i: usize| { let (p, q) = (pts[i], pts[(i + 1) % 4]); let e = [q[0] - p[0], q[1] - p[1], 0.0]; let c = unit(cross(e, dir)); if c[0] * e[1] - c[1] * e[0] > 0.0 { c } else { mulv(c, -1.0) } };
+        let (n0, n1) = (n((k + 3) % 4), n(k));
+        let th = dot(n0, n1).clamp(-1.0, 1.0).acos();
+        let at = |p: V, q: [f64; 2]| (p[0] - q[0]).abs() < 1e-9 && (p[1] - q[1]).abs() < 1e-9;
+        let q = pts[k];
+        let e = edges_where(&b, |u, v| (at(u, q) && at(v, [q[0] + dir[0], q[1] + dir[1]])) || (at(v, q) && at(u, [q[0] + dir[0], q[1] + dir[1]])))[0];
+        let len = norm(dir);
+        close(assert_valid(&format!("oblique fillet {k}"), &fillet(&b, &[e], r).unwrap(), 1e-4), base - r * r * ((th / 2.0).tan() - th / 2.0) * len, 2e-6, "oblique fillet");
+        close(assert_valid(&format!("oblique chamfer {k}"), &chamfer(&b, &[e], d).unwrap(), 1e-4), base - d * d * th.sin() / 2.0 * len, 2e-6, "oblique chamfer");
+    }
+}
 #[test] fn l_shaped_prism_with_concave_and_convex_edges() {
     // all vertical edges (convex and concave) and the top and bottom edges that do not touch the concave one;
     // a corner of convex and concave blended edges is outside the supported set (checked below)
@@ -155,4 +175,28 @@ fn area(pts: &[[f64; 2]]) -> f64 { (0..pts.len()).map(|i| { let (p, q) = (pts[i]
     let seam = c.edges.ids().find(|&i| c.edges.get(i).v[0] != c.edges.get(i).v[1]).unwrap();
     assert!(matches!(fillet(&c, &[seam], 0.1), Err(BlendError::NotTwoFaces(_))));
     assert!(fillet(&b, &[], 0.1).is_ok());
+}
+
+#[test] fn unsupported_pairs_and_smooth_edges_are_named_not_blended() {
+    // a frustum: its base circle joins a plane and a cone
+    let c = cone([0.0; 3], 1.0, 0.5, 1.0, X, Y, Z).unwrap();
+    let circle = c.edges.ids().find(|&e| c.edges.get(e).v[0] == c.edges.get(e).v[1]).unwrap();
+    let Err(BlendError::Unsupported(m)) = fillet(&c, &[circle], 0.1) else { panic!("expected Unsupported") };
+    assert!(m.contains("plane") && m.contains("cone"), "{m}");
+    // the meridians of a sphere join two faces of one smooth surface
+    let s = sphere([0.0; 3], 1.0).unwrap();
+    assert!(matches!(fillet(&s, &[Id::new(0)], 0.1), Err(BlendError::Tangent(_))));
+    assert!(matches!(chamfer(&s, &[Id::new(0)], 0.1), Err(BlendError::Tangent(_))));
+}
+#[test] fn moved_bodies_and_repeated_calls() {
+    use brep::xform::*;
+    let b = rotate(&translate(&block([0.0; 3], [1.0; 3]), [3.0, -2.0, 1.0]).unwrap(), [0.5, 0.5, 0.5], [1.0, 2.0, 0.5], 0.7).unwrap();
+    let edges: Vec<_> = b.edges.ids().collect();
+    close(assert_valid("moved fillet", &fillet(&b, &edges, 0.2).unwrap(), 2e-4), box_fillet(2.0, 0.2), 2e-6, "moved fillet");
+    close(assert_valid("moved chamfer", &chamfer(&b, &edges, 0.2).unwrap(), 1e-4), box_chamfer(2.0, 0.2), 2e-6, "moved chamfer");
+    // deterministic: the same input gives the same entities in the same order
+    let (x, y) = (fillet(&b, &edges, 0.2).unwrap(), fillet(&b, &edges, 0.2).unwrap());
+    assert_eq!(x.stats(), y.stats());
+    assert!(x.vertices.iter().zip(y.vertices.iter()).all(|((_, p), (_, q))| p.p == q.p));
+    assert!(x.faces.iter().zip(y.faces.iter()).all(|((_, p), (_, q))| p.origin == q.origin && p.sense == q.sense));
 }

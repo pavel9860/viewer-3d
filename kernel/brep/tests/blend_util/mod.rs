@@ -29,9 +29,13 @@ pub fn verify(name: &str, b: &Body, chord: f64) -> Row {
     row
 }
 
-/// the body is valid and watertight; returns the mesh volume
-pub fn assert_valid(name: &str, b: &Body, chord: f64) -> f64 {
-    let r = verify(name, b, chord);
+/// the body is valid and watertight and its mesh meets the chord; returns the exact volume
+pub fn assert_valid(name: &str, b: &Body, chord: f64) -> f64 { assert_valid_with(name, b, chord, true) }
+/// as `assert_valid`; `fine = false` accepts faces the mesher reports as not converged to the chord (the mesh
+/// is still closed and its volume is compared with the exact one)
+pub fn assert_valid_with(name: &str, b: &Body, chord: f64, fine: bool) -> f64 {
+    let mut r = verify(name, b, chord);
+    if !fine { r.coarse = 0; }
     assert_eq!(r.violations, 0, "{name}: check violations");
     assert_eq!(r.open, (0, 0), "{name}: open or non-manifold mesh edges");
     assert_eq!((r.empty, r.coarse, r.lost), (0, 0, 0), "{name}: faces without triangles, too coarse, or losing area");

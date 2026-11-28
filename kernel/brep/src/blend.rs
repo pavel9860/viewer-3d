@@ -30,7 +30,6 @@ use crate::topo::*;
 use curves::{meet, t_near, CylSec};
 use edge::{out_normal, Blend, Geo, Op};
 use std::collections::{HashMap, HashSet};
-use std::f64::consts::PI;
 use std::sync::Arc;
 
 pub const OP_FILLET: u32 = 2;
@@ -62,10 +61,14 @@ impl std::fmt::Display for BlendError {
 impl std::error::Error for BlendError {}
 
 /// internal failure: a hard error, or a geometric collision that a smaller size may avoid
-pub(crate) enum Fail { Hard(BlendError), Size(String) }
+pub(crate) enum Fail { Hard(BlendError), Size(#[allow(dead_code)] String) }
 impl From<BlendError> for Fail { fn from(e: BlendError) -> Fail { Fail::Hard(e) } }
 pub(crate) fn unsup<T>(m: impl Into<String>) -> Result<T, Fail> { Err(Fail::Hard(BlendError::Unsupported(m.into()))) }
-pub(crate) fn size<T>(m: impl Into<String>) -> Result<T, Fail> { Err(Fail::Size(m.into())) }
+pub(crate) fn size<T>(m: impl Into<String>) -> Result<T, Fail> {
+    let m = m.into();
+    if crate::debug("blend") { eprintln!("blend: size failure: {m}"); }
+    Err(Fail::Size(m))
+}
 type R<T> = Result<T, Fail>;
 
 /// the point x with n_i . x = d_i for three independent normals
@@ -119,7 +122,7 @@ fn build(b: &Body, edges: &[Id<Edge>], op: Op) -> R<Body> {
 enum Key { C(Id<Edge>, u8, Id<Face>), G(Id<Edge>, u8) }
 
 /// a face corner at vertex `v`: coedge `a` ends there, coedge `b` starts there
-struct Jn { f: Id<Face>, a: (Id<Edge>, bool), b: (Id<Edge>, bool), v: Id<Vertex> }
+struct Jn { f: Id<Face>, a: (Id<Edge>, bool), b: (Id<Edge>, bool) }
 
 struct Ctx<'a> {
     b: &'a Body,
@@ -197,7 +200,7 @@ impl<'a> Ctx<'a> {
                 for i in 0..co.len() {
                     let (a, bb) = (self.b.coedges.get(co[i]), self.b.coedges.get(co[(i + 1) % co.len()]));
                     let v = self.b.coedge_ends(co[i]).1;
-                    if self.touched.contains(&v) { jn.entry(v).or_default().push(Jn { f, a: (a.edge, a.sense), b: (bb.edge, bb.sense), v }); }
+                    if self.touched.contains(&v) { jn.entry(v).or_default().push(Jn { f, a: (a.edge, a.sense), b: (bb.edge, bb.sense) }); }
                 }
             }
         }
@@ -208,16 +211,33 @@ impl<'a> Ctx<'a> {
         for i in 0..self.bls.len() { for s in 0..2 { self.contact_edge(i, s)?; } }
         let mut shell_of: HashMap<Id<Face>, usize> = HashMap::new();
         let mut shells: Vec<Vec<Id<Face>>> = vec![];
+        let mut fmap: HashMap<Id<Face>, Id<Face>> = HashMap::new();
         for (si, sh) in self.b.shells.iter() {
             let mut fs = vec![];
-            for &f in &sh.faces { shell_of.insert(f, si.ix()); fs.push(self.old_face(f)?); }
+            for &f in &sh.faces { shell_of.insert(f, si.ix()); let nf = self.old_face(f)?; fmap.insert(f, nf); fs.push(nf); }
             shells.push(fs);
         }
         let mut used: HashMap<Id<Edge>, bool> = HashMap::new();
         for i in 0..self.bls.len() { let f = self.blend_face(i, &mut used)?; shells[shell_of[&self.bls[i].f[0]]].push(f); }
         for (o, p) in std::mem::take(&mut self.patches) { let f = self.patch_face(o, &p, &used)?; shells[shell_of[&self.bls[p[0].0].f[0]]].push(f); }
+        // the faces that changed must not overlap themselves (a size that is too large makes contact curves cross)
+        let mut changed: Vec<Id<Face>> = (self.b.faces.len()..self.nb.faces.len()).map(Id::new).collect();
+        changed.extend(self.bls.iter().flat_map(|bl| bl.f).chain(jn.values().flatten().map(|j| j.f)).map(|f| fmap[&f]));
+        changed.sort_by_key(|f| f.0);
+        changed.dedup();
+        self.validate(&changed)?;
         for ((_, sh), faces) in self.b.shells.iter().zip(shells) { self.nb.shells.push(Shell { faces, closed: sh.closed }); }
+        // safety net: a corner rule applied outside its conditions must never return a wrong body
+        let r = crate::check::check(&self.nb, 5, 1);
+        if r.violations() > 0 { return unsup(format!("the result failed the body check ({r:?}); the corner or surface case is outside the supported set")); }
         Ok(self.nb)
+    }
+
+    /// the two blend ends are one ball section (the same ball centre and contact points, in either order of faces)
+    fn same_ball(&self, i: usize, k: usize, p: V) -> bool {
+        let (a, c) = (self.bls[i].ball(self.b, p), self.bls[k].ball(self.b, p));
+        let near = |x: V, y: V| norm(sub(x, y)) < 1e-9 * self.scale;
+        near(a.o, c.o) && ((near(a.q[0], c.q[0]) && near(a.q[1], c.q[1])) || (near(a.q[0], c.q[1]) && near(a.q[1], c.q[0])))
     }
 
     /// vertices, cut edges and end curves at one vertex of blended edges
@@ -239,13 +259,16 @@ impl<'a> Ctx<'a> {
         match (self.op, ends.len()) {
             (_, 1) => {
                 let (i, e) = ends[0];
-                let j3 = js.iter().find(|j| !self.idx.contains_key(&j.a.0) && !self.idx.contains_key(&j.b.0)).expect("valence-3 corner with one blended end");
+                let Some(j3) = js.iter().find(|j| !self.idx.contains_key(&j.a.0) && !self.idx.contains_key(&j.b.0)) else { return unsup("a blended end whose vertex has no face between its unblended edges") };
                 let cap = match self.op {
                     Op::Fillet(_) => {
                         let Some(Analytic::Plane { o, n }) = self.b.faces.get(j3.f).surface.analytic() else { return unsup("a fillet that ends on a face that is not a plane") };
                         self.cyl_cap(i, e, o, n)?
                     }
-                    Op::Chamfer(_) => self.seg_cap(i, e)?,
+                    Op::Chamfer(_) => {
+                        if matches!(self.bls[i].geo, Geo::Circle { .. }) { return unsup("a cone chamfer of a circular edge that ends on a face"); }
+                        self.seg_cap(i, e)?
+                    }
                 };
                 self.cap.insert((i, e), vec![cap]);
                 self.fcap.insert(v, cap);
@@ -253,8 +276,7 @@ impl<'a> Ctx<'a> {
             (Op::Fillet(_), 2) => {
                 let (a, c) = (ends[0], ends[1]);
                 let (ba, bc) = (self.bls[a.0].ball(self.b, p), self.bls[c.0].ball(self.b, p));
-                let same = [(ba.o, bc.o), (ba.q[0], bc.q[0]), (ba.q[1], bc.q[1])].iter().all(|&(x, y)| norm(sub(x, y)) < 1e-9 * self.scale)
-                    || [(ba.o, bc.o), (ba.q[0], bc.q[1]), (ba.q[1], bc.q[0])].iter().all(|&(x, y)| norm(sub(x, y)) < 1e-9 * self.scale);
+                let same = self.same_ball(a.0, c.0, p);
                 let cap = match (self.bls[a.0].geo, self.bls[c.0].geo) {
                     (Geo::Circle { .. }, _) | (_, Geo::Circle { .. }) => {
                         if !same { return unsup("two different torus blends meeting at a vertex"); }
@@ -278,7 +300,9 @@ impl<'a> Ctx<'a> {
                 };
                 for e in [a, c] { self.cap.insert(e, vec![cap]); }
             }
-            (Op::Chamfer(_), 2) => { let cap = self.seg_cap(ends[0].0, ends[0].1)?; for e in [ends[0], ends[1]] { self.cap.insert(e, vec![cap]); } }
+            (Op::Chamfer(_), 2) => {
+                if ends.iter().any(|&(i, _)| matches!(self.bls[i].geo, Geo::Circle { .. })) && !self.same_ball(ends[0].0, ends[1].0, p) { return unsup("two different cone chamfers meeting at a vertex"); }
+                let cap = self.seg_cap(ends[0].0, ends[0].1)?; for e in [ends[0], ends[1]] { self.cap.insert(e, vec![cap]); } }
             (Op::Fillet(_), 3) => {
                 // the common ball centre: at distance r inside all three faces
                 let mut fs: Vec<Id<Face>> = ends.iter().flat_map(|&(i, _)| self.bls[i].f).collect();
@@ -297,6 +321,7 @@ impl<'a> Ctx<'a> {
                 self.patches.push((o, ends));
             }
             (Op::Chamfer(_), 3) => {
+                if ends.iter().any(|&(i, _)| matches!(self.bls[i].geo, Geo::Circle { .. })) { return unsup("a vertex of three chamfers on circular edges"); }
                 // the three chamfer planes meet in one point
                 let pl: Vec<(V, V)> = ends.iter().map(|&(i, _)| { let bl = self.bls[i].ball(self.b, p); let d = self.bls[i].geo.tangent(p); (bl.q[0], unit(cross(sub(bl.q[1], bl.q[0]), d))) }).collect();
                 let Some(x) = solve3([pl[0].1, pl[1].1, pl[2].1], [dot(pl[0].1, pl[0].0), dot(pl[1].1, pl[1].0), dot(pl[2].1, pl[2].0)]) else { return unsup("three chamfer planes that do not meet in a point") };

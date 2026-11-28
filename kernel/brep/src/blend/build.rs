@@ -152,7 +152,7 @@ impl<'a> Ctx<'a> {
         let x = mulv(dc, -1.0);
         let s: Arc<dyn Surf> = Arc::new(Moved { s: Box::new(Sphere { r }), r: frame(x, cross(z, x), z), t: o });
         let sense = edge::agrees(s.as_ref(), addv(o, mulv(dc, r)), mulv(dc, sg));
-        let mut left: Vec<(Id<Edge>, bool)> = caps.iter().map(|c| (*c, !used[c])).collect();
+        let mut left: Vec<(Id<Edge>, bool)> = caps.iter().map(|c| (*c, !used.get(c).copied().unwrap_or(false))).collect();
         let mut items = vec![left.remove(0)];
         while !left.is_empty() {
             let (e, s) = *items.last().unwrap();
@@ -162,5 +162,40 @@ impl<'a> Ctx<'a> {
         }
         let loops = self.push_loops(vec![items]);
         Ok(self.nb.faces.push(Face { surface: s, sense, loops, tol: self.tol, origin: self.origin(i0) }))
+    }
+
+    /// Faces with several loops (holes) must not have their loops cross: a blend's contact curve on such a face can
+    /// run into another loop without any edge of its own being consumed (neighbouring holes, the outer boundary).
+    /// Faces with one loop are covered by the per-edge tests (a contact curve that leaves its face consumes an
+    /// adjacent edge). Polylines of chordal tolerance 4e-3 of the size resolve overlaps deeper than about twice that.
+    /// Only faces where edges of two different loops come within each other's bounding boxes are examined.
+    pub(super) fn validate(&self, faces: &[Id<Face>]) -> R<()> {
+        let sag = 4e-3 * self.op.size();
+        for &f in faces {
+            let fc = self.nb.faces.get(f);
+            if fc.loops.len() < 2 || !self.loops_near(f) { continue; }
+            if !crate::trim::Trim::with_sag(&self.nb, fc.surface.as_ref(), fc.sense, &self.nb.face_loops(f), sag).crossing_edges().is_empty() { return size("the blend makes the loops of a face cross"); }
+        }
+        Ok(())
+    }
+
+    /// do edges of two different loops of the face have overlapping boxes (nine samples of each edge, widened by twice
+    /// the largest sagitta of the inscribed polyline)
+    fn loops_near(&self, f: Id<Face>) -> bool {
+        let mut boxes: Vec<(usize, [V; 2])> = vec![];
+        for (li, l) in self.nb.face_loops(f).iter().enumerate() {
+            for &(e, _) in l {
+                let ed = self.nb.edges.get(e);
+                let Some(c) = &ed.curve else { return true };
+                let at = |k: usize| c.point(ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 16.0);
+                let pts: Vec<V> = (0..=16).step_by(2).map(at).collect();
+                let (mut lo, mut hi) = (pts[0], pts[0]);
+                for p in &pts { for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); } }
+                // twice the largest gap between a chord's midpoint and the curve
+                let w = 2.0 * (0..8).map(|k| norm(sub(at(2 * k + 1), mulv(addv(pts[k], pts[k + 1]), 0.5)))).fold(0.0, f64::max);
+                boxes.push((li, [sub(lo, [w; 3]), addv(hi, [w; 3])]));
+            }
+        }
+        (0..boxes.len()).any(|i| (i + 1..boxes.len()).any(|j| boxes[i].0 != boxes[j].0 && (0..3).all(|k| boxes[i].1[0][k] <= boxes[j].1[1][k] && boxes[j].1[0][k] <= boxes[i].1[1][k])))
     }
 }
