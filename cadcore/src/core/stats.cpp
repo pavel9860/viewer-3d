@@ -21,10 +21,11 @@ static void accumulate(const Mesh& m, const Matrix4& t, SceneStats& st) {
             st.max[r] = std::max(st.max[r], w[i * 3 + r]);
             if (r == 2) st.empty = false;
         }
+    const bool flip = mirrors(t);  // a mirrored instance keeps its outward side with the winding reversed
     for (std::size_t k = 0; k + 2 < m.indices.size(); k += 3) {
         const double* a = &w[m.indices[k] * 3];
-        const double* b = &w[m.indices[k + 1] * 3];
-        const double* c = &w[m.indices[k + 2] * 3];
+        const double* b = &w[m.indices[k + (flip ? 2 : 1)] * 3];
+        const double* c = &w[m.indices[k + (flip ? 1 : 2)] * 3];
         const double u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
         const double n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
         st.area += 0.5 * std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);

@@ -61,7 +61,6 @@ add_library(cadcore STATIC
   src/formats/dxf/proxy.cpp
   src/formats/dxf/clip.cpp
   src/encode/common.cpp
-  src/encode/float_text.cpp
   src/encode/registry.cpp
   src/encode/scene_diff.cpp
   src/encode/round_trip.cpp

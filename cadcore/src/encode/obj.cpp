@@ -128,7 +128,7 @@ public:
                         for (std::size_t t = run.first + b; t < run.first + e; ++t) {
                             char* d = put_char(out.reserve(160), 'f');
                             for (std::size_t k = 0; k < 3; ++k) {
-                                const std::uint64_t local = m.indices[t * 3 + k];
+                                const std::uint64_t local = p.index(t, k);
                                 d = put_uint(put_char(d, ' '), vbase + local + 1);
                                 if (normals) d = put_uint(put_text(d, "//"), nbase + local + 1);
                             }

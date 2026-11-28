@@ -83,7 +83,7 @@ Collected gather(const Scene& scene, Losses& losses) {
 Tri tri_of(const Part& p, std::size_t t) {
     const Mesh& m = *p.mesh;
     const float* pos = p.positions().data();
-    return {{pos + std::size_t(m.indices[t * 3]) * 3, pos + std::size_t(m.indices[t * 3 + 1]) * 3, pos + std::size_t(m.indices[t * 3 + 2]) * 3}};
+    return {{pos + std::size_t(p.index(t, 0)) * 3, pos + std::size_t(p.index(t, 1)) * 3, pos + std::size_t(p.index(t, 2)) * 3}};
 }
 
 // Calls fn(part, local triangle, global triangle) for the global triangles [begin, end), in order.

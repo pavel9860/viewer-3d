@@ -128,6 +128,7 @@ namespace {
 void bake(const Matrix4& t, Part& p) {
     const Mesh& m = *p.mesh;
     p.identity = false;
+    p.flip = mirrors(t);
     p.baked_positions.resize(m.positions.size());
     for (std::size_t i = 0; i + 2 < m.positions.size(); i += 3) {
         const auto r = apply(t, &m.positions[i]);
@@ -302,7 +303,8 @@ Merged merge(const Parts& parts, Losses& losses) {
                 for (std::size_t i = 0; i < nv; ++i) out.rgba.insert(out.rgba.end(), {m.color.r, m.color.g, m.color.b, m.color.a});
         }
         if (m.topology == Topology::Triangles) {
-            for (std::uint32_t v : m.indices) out.indices.push_back(base + v);
+            for (std::size_t t = 0; t < m.triangle_count(); ++t)
+                for (std::size_t k = 0; k < 3; ++k) out.indices.push_back(base + p.index(t, k));
             if (face_colors) {
                 bool exact;
                 const auto runs = colour_runs(m, exact);

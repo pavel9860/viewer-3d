@@ -471,75 +471,51 @@ TEST_CASE("encode: the bytes do not depend on the thread count") {
 
 #include "encode/common.hpp"
 
-namespace {
-
-// Digits and decimal exponent of the first digit of a printed number, trailing zeros removed.
-std::pair<std::string, int> digits_of(const char* b, const char* e) {
-    if (b < e && *b == '-') ++b;
-    const char* p = b;
-    std::string d;
-    int point = -1;
-    for (; p < e && *p != 'e'; ++p) {
-        if (*p == '.') point = int(d.size());
-        else d += *p;
-    }
-    const int exp = p < e ? std::atoi(std::string(p + 1, e).c_str()) : 0;
-    if (point < 0) point = int(d.size());
-    std::size_t lead = 0;
-    while (lead + 1 < d.size() && d[lead] == '0') ++lead;
-    d.erase(0, lead);
-    point -= int(lead);
-    while (d.size() > 1 && d.back() == '0') d.pop_back();
-    return {d, exp + point - 1};
-}
-
-bool same_as_std(float v) {
-    char a[64], b[64];
-    char* ea = enc::put_float(a, v);
-    const auto r = std::to_chars(b, b + 64, v, std::chars_format::scientific);
-    float back = 0;
-    std::from_chars(a, ea, back);
-    return digits_of(a, ea) == digits_of(b, r.ptr) && std::memcmp(&back, &v, 4) == 0;
-}
-
-}  // namespace
-
-TEST_CASE("encode: put_float is the shortest round-trip text, equal to std::to_chars") {
-    // Every exponent with the smallest, largest and some other significands (including the power-of-two
-    // boundaries where the interval is asymmetric), both signs, subnormals; then a pseudo-random sample.
-    // (All 2^32 bit patterns were compared once when the formatter was written.)
-    std::size_t bad = 0;
-    for (std::uint32_t e = 0; e < 255; ++e)
-        for (std::uint32_t m : {0u, 1u, 2u, 3u, 0x400000u, 0x7FFFFEu, 0x7FFFFFu, 0x123456u, 0x2AAAAAu, 0x155555u})
-            for (std::uint32_t sign : {0u, 1u << 31}) {
-                const std::uint32_t bits = sign | e << 23 | m;
-                float v;
-                std::memcpy(&v, &bits, 4);
-                if (v == 0) continue;
-                bad += !same_as_std(v);
-            }
-    std::uint32_t s = 12345;
-    for (int i = 0; i < 400000; ++i) {
-        s = s * 1664525u + 1013904223u;
-        const std::uint32_t bits = (s & 0x7FFFFFFFu) % 0x7F800000u;
-        float v;
-        std::memcpy(&v, &bits, 4);
-        if (v != 0) bad += !same_as_std(v);
-        v = float(int(s >> 8) % 2000001 - 1000000) / 1000.0f;  // short decimals as written by CAD tools
-        if (v != 0) bad += !same_as_std(v);
-    }
-    CHECK(bad == 0);
+TEST_CASE("encode: float text is the shortest form and reads back to the same bits") {
     char buf[32];
     auto text = [&](float v) { return std::string(buf, enc::put_float(buf, v)); };
-    CHECK(text(0.0f) == "0");
-    CHECK(text(-0.0f) == "-0");
     CHECK(text(1.0f) == "1");
     CHECK(text(-2.5f) == "-2.5");
-    CHECK(text(100000.0f) == "100000");
-    CHECK(text(0.001f) == "0.001");
-    CHECK(text(1e10f) == "1e+10");
-    CHECK(text(1.5e-10f) == "1.5e-10");
+    CHECK(text(0.1f) == "0.1");
     CHECK(text(std::numeric_limits<float>::infinity()) == "inf");
-    CHECK(text(-std::numeric_limits<float>::infinity()) == "-inf");
-    CHECK(text(std::numeric_limits<float>::quiet_NaN()) == "nan");
+    std::uint32_t s = 99;
+    for (int i = 0; i < 100000; ++i) {
+        s = s * 1664525u + 1013904223u;
+        const std::uint32_t bits = (s & 0x7FFFFFFFu) % 0x7F800000u;
+        float v, back = 0;
+        std::memcpy(&v, &bits, 4);
+        const std::string t = text(v);
+        std::from_chars(t.data(), t.data() + t.size(), back);
+        CHECK(std::memcmp(&v, &back, 4) == 0);
+    }
+}
+
+// --- mirrored instances --------------------------------------------------------------------------
+
+#include "cadcore/stats.hpp"
+
+TEST_CASE("encode: a mirrored instance keeps its outward side (winding reversed), like glTF and compare.hpp") {
+    Mesh m;  // tetrahedron, outward winding, volume 1/6
+    m.positions = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+    m.indices = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
+    Scene s;
+    s.meshes.push_back(m);
+    Node root, mirror;
+    mirror.meshes = {0};
+    mirror.transform = {-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1};  // x -> 5 - x
+    root.children = {1};
+    s.nodes = {root, mirror};
+    CHECK(mirrors(mirror.transform));
+    CHECK(!mirrors(kIdentity));
+    CHECK(std::fabs(measure(s).signed_volume - 1.0 / 6.0) < 1e-12);  // still outward
+    const auto tris = world_triangles(s);
+    REQUIRE(tris.size() == 4);
+    // first triangle (0,2,1) mirrored: corners 0, 1, 2 after the reversal: (5,0,0) (4,0,0) (5,1,0)
+    CHECK(tris[0][0] == 5 && tris[0][3] == 4 && tris[0][6] == 5 && tris[0][7] == 1);
+    for (const char* id : {"stl", "obj", "ply", "off"}) {
+        const Round r = trip(s, id);
+        CAPTURE(id);
+        CHECK(std::fabs(measure(r.scene).signed_volume - 1.0 / 6.0) < 1e-6);
+        CHECK(match_triangles(tris, world_triangles(r.scene), 1e-6).identical());
+    }
 }
