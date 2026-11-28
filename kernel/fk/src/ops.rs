@@ -4,7 +4,7 @@
 //! lowering checks calls against the signature, so `run` only sees well-kinded arguments in parameter order.
 use crate::lang::ast::BinOp;
 use crate::value::{Failure, Kind, MeshInfo, Value};
-use brep::boolean::{boolean, Op};
+use brep::boolean::{boolean_many, Op};
 use brep::geom::V;
 use brep::tess::{open_edges, tessellate, Opts};
 use brep::topo::{Body, Face, Id};
@@ -111,21 +111,17 @@ fn op_torus(a: &Args) -> R { let (x, y, z) = axes(a, 3)?; made(brep::make::torus
 fn op_translate(a: &Args) -> R { moved(brep::xform::translate(a.solid(0)?, a.vec3(1)?)) }
 /// right-handed rotation by `angle` (radians; write `30deg` for degrees) about the line through `about` along `axis`
 fn op_rotate(a: &Args) -> R { moved(brep::xform::rotate(a.solid(0)?, a.vec3(3)?, a.vec3(1)?, a.num(2)?)) }
-/// `base` combined with each tool in turn.
-/// BATCH BOOLEAN GOES HERE: a list of tools is currently a fold of binary booleans (cut by each tool in turn equals
-/// cut by their union; union and intersection are associative); the batch boolean replaces this loop with one call.
-fn fold_boolean(a: &Args, op: Op) -> R {
-    let mut cur = a.solid(0)?.clone();
-    for t in a.tools(1)? {
-        let (b, st) = boolean(&cur, &t, op, a.workers);
-        if st.dangling > 0 || st.on > 0 { return fail("E_BOOLEAN", format!("boolean failed: {} dangling cut ends, {} unclassified regions", st.dangling, st.on)); }
-        cur = Arc::new(b);
-    }
-    Ok(Value::Solid(cur))
+/// `base` combined with all tools in one multi-tool boolean (`brep::boolean::boolean_many`)
+fn many_boolean(a: &Args, op: Op) -> R {
+    let tools = a.tools(1)?;
+    let refs: Vec<&Body> = tools.iter().map(|t| t.as_ref()).collect();
+    let (b, st) = boolean_many(a.solid(0)?, &refs, op, a.workers);
+    if st.dangling > 0 || st.on > 0 { return fail("E_BOOLEAN", format!("boolean failed: {} dangling cut ends, {} unclassified regions", st.dangling, st.on)); }
+    Ok(Value::Solid(Arc::new(b)))
 }
-fn op_cut(a: &Args) -> R { fold_boolean(a, Op::Difference) }
-fn op_union(a: &Args) -> R { fold_boolean(a, Op::Union) }
-fn op_intersect(a: &Args) -> R { fold_boolean(a, Op::Intersection) }
+fn op_cut(a: &Args) -> R { many_boolean(a, Op::Difference) }
+fn op_union(a: &Args) -> R { many_boolean(a, Op::Union) }
+fn op_intersect(a: &Args) -> R { many_boolean(a, Op::Intersection) }
 fn op_import(a: &Args) -> R {
     match brep::step::import(a.str(0)?) {
         Ok(i) => Ok(Value::Solid(Arc::new(i.body))),
