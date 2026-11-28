@@ -144,3 +144,15 @@ fn json_is_escaped_and_well_formed() {
     assert_eq!(j.render(false), "{\"a\\\"b\":\"l1\\nl2\\t\\u0001\",\"n\":null,\"v\":[1.5,true,null]}");
     assert!(j.render(true).contains("\n  \"v\": [1.5, true, null]"));
 }
+
+/// Selections fail loudly: an empty filter lists what the solid has; a selection of one solid cannot blend another.
+#[test]
+fn edge_selection_errors_explain_themselves() {
+    let src = "let a = box(2, 2, 2)\nlet none = select_edges(a, created_by: \"fillet\")\nlet b = box(3, 3, 3) |> fillet(edges: select_edges(a), r: 0.1)\nlet c = select_edges(a, curve: \"spline\")\nlet n = count(nearest_edge(a, to: [1, 1, 0]))";
+    let r = run(src, &mut Memo::new(), 1);
+    let rep = r.report().render(false);
+    assert!(rep.contains("no edge matches; the solid has 12 edges: base 12"), "{rep}");
+    assert!(rep.contains("taken from another solid"), "{rep}");
+    assert!(rep.contains("`curve` must be one of"), "{rep}");
+    assert_eq!(num(&r, "n"), 1.0);
+}

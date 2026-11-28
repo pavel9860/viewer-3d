@@ -17,12 +17,12 @@ impl Fail { pub fn into_value(self) -> Value { Value::Err(Arc::new(Failure { cod
 
 /// Parameter kinds accepted by an op.
 #[derive(Clone, Copy, Debug)]
-pub enum PK { Num, Str, Vec3, Solid, Mesh, /** a solid or a list of solids */ Tools }
+pub enum PK { Num, Str, Vec3, Solid, Mesh, Edges, /** a solid or a list of solids */ Tools }
 impl PK {
-    pub fn name(self) -> &'static str { match self { PK::Num => "number", PK::Str => "string", PK::Vec3 => "vec3", PK::Solid => "solid", PK::Mesh => "mesh", PK::Tools => "solid or list of solids" } }
+    pub fn name(self) -> &'static str { match self { PK::Num => "number", PK::Str => "string", PK::Vec3 => "vec3", PK::Solid => "solid", PK::Mesh => "mesh", PK::Edges => "edges", PK::Tools => "solid or list of solids" } }
     pub fn accepts(self, k: &Kind) -> bool {
         match (self, k) {
-            (PK::Num, Kind::Num) | (PK::Str, Kind::Str) | (PK::Solid, Kind::Solid) | (PK::Mesh, Kind::Mesh) | (PK::Tools, Kind::Solid) => true,
+            (PK::Num, Kind::Num) | (PK::Str, Kind::Str) | (PK::Solid, Kind::Solid) | (PK::Mesh, Kind::Mesh) | (PK::Edges, Kind::Edges) | (PK::Tools, Kind::Solid) => true,
             (PK::Vec3, Kind::List(e, 3)) => **e == Kind::Num,
             (PK::Tools, Kind::List(e, _)) => matches!(**e, Kind::Solid | Kind::Any),
             _ => false,
@@ -67,6 +67,7 @@ impl Args<'_> {
     fn vec3(&self, i: usize) -> R<V> { match self.v.get(i).and_then(|a| a.vec3()) { Some(v) => Ok(v), None => self.bad(i, "vec3") } }
     fn str(&self, i: usize) -> R<&str> { match self.v.get(i).map(|a| &**a) { Some(Value::Str(s)) => Ok(s), _ => self.bad(i, "string") } }
     fn solid(&self, i: usize) -> R<&Arc<Body>> { match self.v.get(i).map(|a| &**a) { Some(Value::Solid(b)) => Ok(b), _ => self.bad(i, "solid") } }
+    fn edges(&self, i: usize) -> R<&Arc<crate::select::EdgeSel>> { match self.v.get(i).map(|a| &**a) { Some(Value::Edges(e)) => Ok(e), _ => self.bad(i, "edges") } }
     fn mesh(&self, i: usize) -> R<&Arc<MeshInfo>> { match self.v.get(i).map(|a| &**a) { Some(Value::Mesh(m)) => Ok(m), _ => self.bad(i, "mesh") } }
     fn tools(&self, i: usize) -> R<Vec<Arc<Body>>> {
         match self.v.get(i).map(|a| &**a) {
@@ -108,6 +109,12 @@ fn op_sphere(a: &Args) -> R { made(brep::make::sphere(a.vec3(1)?, a.num(0)?)) }
 /// base circle r1 at `at`, top circle r2 at `at + h` along the axis
 fn op_cone(a: &Args) -> R { let (x, y, z) = axes(a, 4)?; made(brep::make::cone(a.vec3(3)?, a.num(0)?, a.num(1)?, a.num(2)?, x, y, z)) }
 fn op_torus(a: &Args) -> R { let (x, y, z) = axes(a, 3)?; made(brep::make::torus(a.vec3(2)?, a.num(0)?, a.num(1)?, x, y, z)) }
+fn op_select_edges(a: &Args) -> R { crate::select::select(a.solid(0)?, a.str(1)?, a.str(2)?, a.vec3(3)?).map(|s| Value::Edges(Arc::new(s))) }
+fn op_nearest_edge(a: &Args) -> R { crate::select::nearest(a.solid(0)?, a.vec3(1)?).map(|s| Value::Edges(Arc::new(s))) }
+fn op_count(a: &Args) -> R { Ok(Value::Num(a.edges(0)?.edges.len() as f64)) }
+fn blended(r: Result<Body, brep::blend::BlendError>) -> R { r.map(|b| Value::Solid(Arc::new(b))).or_else(|e| fail("E_BLEND", e.to_string())) }
+fn op_fillet(a: &Args) -> R { let s = a.solid(0)?; blended(brep::blend::fillet(s, crate::select::edges_of(a.edges(1)?, s)?, a.num(2)?)) }
+fn op_chamfer(a: &Args) -> R { let s = a.solid(0)?; blended(brep::blend::chamfer(s, crate::select::edges_of(a.edges(1)?, s)?, a.num(2)?)) }
 fn op_translate(a: &Args) -> R { moved(brep::xform::translate(a.solid(0)?, a.vec3(1)?)) }
 /// right-handed rotation by `angle` (radians; write `30deg` for degrees) about the line through `about` along `axis`
 fn op_rotate(a: &Args) -> R { moved(brep::xform::rotate(a.solid(0)?, a.vec3(3)?, a.vec3(1)?, a.num(2)?)) }
@@ -212,6 +219,11 @@ const CONE: [Param; 5] = [num("r1"), num("r2"), num("h"), p("at", PK::Vec3, ORIG
 const TOR: [Param; 4] = [num("big"), num("r"), p("at", PK::Vec3, ORIGIN), p("axis", PK::Str, Def::Str("z"))];
 const MOVE: [Param; 2] = [solid("s"), p("by", PK::Vec3, Def::Req)];
 const ROT: [Param; 4] = [solid("s"), p("axis", PK::Vec3, Def::Req), num("angle"), p("about", PK::Vec3, ORIGIN)];
+const SEL: [Param; 4] = [solid("s"), p("created_by", PK::Str, Def::Str("any")), p("curve", PK::Str, Def::Str("any")), p("normal", PK::Vec3, ORIGIN)];
+const NEAR: [Param; 2] = [solid("s"), p("to", PK::Vec3, Def::Req)];
+const CNT: [Param; 1] = [p("e", PK::Edges, Def::Req)];
+const FIL: [Param; 3] = [solid("s"), p("edges", PK::Edges, Def::Req), num("r")];
+const CHA: [Param; 3] = [solid("s"), p("edges", PK::Edges, Def::Req), num("d")];
 const BOOL: [Param; 2] = [solid("a"), tools("tools")];
 const S: [Param; 1] = [solid("s")];
 const MESH: [Param; 2] = [solid("s"), p("chord", PK::Num, Def::Num(0.01))];
@@ -230,6 +242,11 @@ pub static OPS: &[OpDef] = &[
     OpDef { name: "torus", npos: 0, params: &TOR, ret: || Kind::Solid, fold: false, run: op_torus },
     OpDef { name: "translate", npos: 1, params: &MOVE, ret: || Kind::Solid, fold: false, run: op_translate },
     OpDef { name: "rotate", npos: 1, params: &ROT, ret: || Kind::Solid, fold: false, run: op_rotate },
+    OpDef { name: "select_edges", npos: 1, params: &SEL, ret: || Kind::Edges, fold: false, run: op_select_edges },
+    OpDef { name: "nearest_edge", npos: 1, params: &NEAR, ret: || Kind::Edges, fold: false, run: op_nearest_edge },
+    OpDef { name: "count", npos: 1, params: &CNT, ret: || Kind::Num, fold: false, run: op_count },
+    OpDef { name: "fillet", npos: 1, params: &FIL, ret: || Kind::Solid, fold: false, run: op_fillet },
+    OpDef { name: "chamfer", npos: 1, params: &CHA, ret: || Kind::Solid, fold: false, run: op_chamfer },
     OpDef { name: "cut", npos: 2, params: &BOOL, ret: || Kind::Solid, fold: false, run: op_cut },
     OpDef { name: "union", npos: 2, params: &BOOL, ret: || Kind::Solid, fold: false, run: op_union },
     OpDef { name: "intersect", npos: 2, params: &BOOL, ret: || Kind::Solid, fold: false, run: op_intersect },
@@ -328,6 +345,7 @@ pub fn digest(v: &Value) -> u64 {
         Value::Str(s) => mix(3, hash_bytes(s.as_bytes())),
         Value::List(l) => l.iter().fold(mix(4, l.len() as u64), |h, x| mix(h, digest(x))),
         Value::Mesh(m) => [m.triangles, m.open_edges, m.nonmanifold, m.empty_faces].iter().fold(mix(5, m.volume.to_bits()), |h, x| mix(h, *x as u64)),
+        Value::Edges(e) => e.edges.iter().fold(mix(8, e.edges.len() as u64), |h, x| mix(h, x.0 as u64)),
         Value::Err(e) => mix(6, hash_bytes(e.message.as_bytes())),
         Value::Solid(b) => [b.shell_faces().count(), edge_count(b), b.vertices.len()].iter().fold(7, |h, x| mix(h, *x as u64)),
     }

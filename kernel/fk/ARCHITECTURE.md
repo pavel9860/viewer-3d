@@ -138,3 +138,11 @@ in agreed files (primitives, STEP reader, batch booleans, thread pool), rebased 
   workers → same hashes.
 - Benchmarks: `kernel/bench` runs our kernel and the references on the same cases; a regression check fails a
   case that loses its measured speed-up.
+
+### Edge selections (implemented)
+
+`select_edges(s, created_by: "any"|"base"|"boolean"|"fillet"|"chamfer", curve: "any"|"line"|"circle"|"other",
+normal: vec3)` returns the used edges of `s` that pass every filter (`normal`: the edge bounds a planar face whose
+outward normal points that way; `[0, 0, 0]` = any face). `nearest_edge(s, to: p)` returns the single closest edge
+(a tie is an error). `count(e)` gives the size. `fillet(s, edges: e, r)` and `chamfer(s, edges: e, d)` take a
+selection of the same solid. Empty, ambiguous or foreign selections are errors whose message lists what the solid has.

@@ -1,0 +1,14 @@
+# blends select edges by meaning: the hole's top rim is the circle a cut created on the face pointing +z
+let plate = box(4, 4, 1) |> cut(cylinder(r: 0.5, h: 2))
+let rim = select_edges(plate, created_by: "boolean", curve: "circle", normal: [0, 0, 1])
+assert count(rim) == 1
+let part = plate |> fillet(edges: rim, r: 0.1)
+assert valid(part)
+assert faces(part) == faces(plate) + 1
+# removed: the corner region r^2 (1 - pi/4) swept around the axis at its centroid R + r (10 - 3 pi) / (12 - 3 pi) (Pappus)
+let r = 0.1
+let removed = 2 * pi * (0.5 + r * (10 - 3 * pi) / (12 - 3 * pi)) * r * r * (1 - pi / 4)
+assert volume(part) ~ volume(plate) - removed ± 1e-5
+let corners = box(2, 2, 2) |> chamfer(edges: select_edges(box(2, 2, 2)), d: 0.2)
+assert volume(corners) ~ 7.568 ± 1e-9
+export part

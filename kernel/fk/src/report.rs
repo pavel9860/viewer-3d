@@ -66,7 +66,7 @@ fn plain(v: &Value) -> Json {
     match v {
         Value::Num(x) => num(*x), Value::Bool(b) => Json::Bool(*b), Value::Str(s) => Json::str(&**s),
         Value::List(l) => Json::Arr(l.iter().map(plain).collect()),
-        Value::Solid(_) => Json::str("solid"), Value::Mesh(_) => Json::str("mesh"), Value::Err(_) => Json::Null,
+        Value::Solid(_) => Json::str("solid"), Value::Mesh(_) => Json::str("mesh"), Value::Edges(e) => Json::obj(vec![("edges", num(e.edges.len() as f64))]), Value::Err(_) => Json::Null,
     }
 }
 /// `(fields, hash)` describing a binding's value: its plain value, or metrics (from the probe nodes) for solids/meshes.

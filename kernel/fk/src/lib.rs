@@ -6,6 +6,7 @@ pub mod graph;
 pub mod lang;
 pub mod ops;
 pub mod report;
+pub mod select;
 pub mod value;
 
 use diag::Diag;

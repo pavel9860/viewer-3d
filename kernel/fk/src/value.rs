@@ -10,13 +10,13 @@ use std::sync::Arc;
 
 /// Static kind of a graph node or constant, known before evaluation.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Kind { Num, Bool, Str, Solid, Mesh, /// elements, length; `Any` elements only for the empty list
+pub enum Kind { Num, Bool, Str, Solid, Mesh, /** edges of one solid */ Edges, /// elements, length; `Any` elements only for the empty list
     List(Box<Kind>, usize), Any }
 impl fmt::Display for Kind {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Kind::Num => write!(f, "number"), Kind::Bool => write!(f, "bool"), Kind::Str => write!(f, "string"),
-            Kind::Solid => write!(f, "solid"), Kind::Mesh => write!(f, "mesh"), Kind::Any => write!(f, "any"),
+            Kind::Solid => write!(f, "solid"), Kind::Mesh => write!(f, "mesh"), Kind::Edges => write!(f, "edges"), Kind::Any => write!(f, "any"),
             Kind::List(e, 3) if **e == Kind::Num => write!(f, "vec3"),
             Kind::List(e, n) => write!(f, "list<{e}>[{n}]"),
         }
@@ -33,14 +33,14 @@ impl MeshInfo { pub fn closed(&self) -> bool { self.triangles > 0 && self.open_e
 pub struct Failure { pub code: &'static str, pub message: String, pub poisoned: bool }
 
 #[derive(Clone)]
-pub enum Value { Num(f64), Bool(bool), Str(Arc<str>), List(Vec<Value>), Solid(Arc<Body>), Mesh(Arc<MeshInfo>), Err(Arc<Failure>) }
+pub enum Value { Num(f64), Bool(bool), Str(Arc<str>), List(Vec<Value>), Solid(Arc<Body>), Mesh(Arc<MeshInfo>), Edges(Arc<crate::select::EdgeSel>), Err(Arc<Failure>) }
 
 impl fmt::Debug for Value { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { match self { Value::Num(x) => write!(f, "{x}"), Value::Err(e) => write!(f, "error {}", e.code), v => write!(f, "<{}>", v.kind()) } } }
 
 impl Value {
     pub fn kind(&self) -> Kind {
         match self {
-            Value::Num(_) => Kind::Num, Value::Bool(_) => Kind::Bool, Value::Str(_) => Kind::Str, Value::Solid(_) => Kind::Solid, Value::Mesh(_) => Kind::Mesh,
+            Value::Num(_) => Kind::Num, Value::Bool(_) => Kind::Bool, Value::Str(_) => Kind::Str, Value::Solid(_) => Kind::Solid, Value::Mesh(_) => Kind::Mesh, Value::Edges(_) => Kind::Edges,
             Value::List(v) => Kind::List(Box::new(v.first().map_or(Kind::Any, Value::kind)), v.len()),
             Value::Err(_) => Kind::Any,
         }
@@ -55,7 +55,7 @@ impl Value {
             Value::Bool(b) => { h.word(2); h.word(*b as u64); }
             Value::Str(s) => { h.word(3); h.bytes(s.as_bytes()); }
             Value::List(v) => { h.word(4); h.word(v.len() as u64); v.iter().for_each(|x| x.feed(h)); }
-            Value::Solid(_) | Value::Mesh(_) | Value::Err(_) => h.word(5),
+            Value::Solid(_) | Value::Mesh(_) | Value::Edges(_) | Value::Err(_) => h.word(5),
         }
     }
 }
