@@ -27,7 +27,9 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Op { Union, Intersection, Difference }
-/// provenance op id of boolean results; `src` = 1 + working-body id of the input entity (0 = new)
+/// provenance op id of the edges a boolean creates (intersection curves, `src` 0); every other entity of the result
+/// keeps the origin of the input entity it comes from (a piece of a split edge is that edge, a region of a face is
+/// that face), so `Origin` always names the operation that created the geometry
 pub const OP_BOOLEAN: u32 = 1;
 
 /// UV distance below which a curve segment counts as touching a boundary segment
@@ -583,7 +585,7 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool, cache: &
         let mut cuts = vec![(ed.t[0], ed.v[0])];
         cuts.extend(sp);
         cuts.push((ed.t[1], ed.v[1]));
-        let subs = cuts.windows(2).map(|c| w.edges.push(Edge { curve: ed.curve.clone(), v: [c[0].1, c[1].1], t: [c[0].0, c[1].0], tol: ed.tol, origin: Origin { op: OP_BOOLEAN, src: e.0 + 1 } })).collect();
+        let subs = cuts.windows(2).map(|c| w.edges.push(Edge { curve: ed.curve.clone(), v: [c[0].1, c[1].1], t: [c[0].0, c[1].0], tol: ed.tol, origin: ed.origin })).collect();
         split.insert(e, subs);
     }
     // live edges by end vertices, to identify curve pieces running along existing edges
@@ -715,7 +717,7 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool, cache: &
                 }
                 loops.push(r.loops.push(Loop { coedges }));
             }
-            shell.push(r.faces.push(Face { surface: fc.surface.clone(), sense: fc.sense != flip, loops, tol: fc.tol, origin: Origin { op: OP_BOOLEAN, src: faces[i].0 + 1 } }));
+            shell.push(r.faces.push(Face { surface: fc.surface.clone(), sense: fc.sense != flip, loops, tol: fc.tol, origin: fc.origin }));
         }
     }
     r.shells.push(Shell { faces: shell, closed: true });

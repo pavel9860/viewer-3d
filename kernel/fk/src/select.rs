@@ -4,10 +4,9 @@
 //! of one body mean nothing in another). Filters combine with AND; an empty result is an error that lists what the
 //! solid has, so the caller can correct the filter.
 //!
-//! Provenance (`brep::topo::Origin`): a boolean marks the edges it creates (intersection curves) with `src = 0` and
-//! the pieces of input edges with `src = input + 1`; a fillet or chamfer marks every entity it makes with its op.
-//! `created_by` follows that: "boolean" = born in a boolean (src 0), "fillet"/"chamfer" = made by the blend,
-//! "base" = made by a primitive or read from a file (op 0).
+//! Provenance (`brep::topo::Origin`) names the operation that created an entity's geometry and is kept through later
+//! operations (a split edge's pieces and a cut face's regions keep it). `created_by`: "boolean" = an intersection
+//! curve of a boolean, "fillet"/"chamfer" = made by the blend, "base" = made by a primitive or read from a file.
 use crate::ops::{fail, R};
 use brep::blend::{OP_CHAMFER, OP_FILLET};
 use brep::boolean::OP_BOOLEAN;
@@ -23,7 +22,7 @@ pub const CREATED_BY: [&str; 5] = ["any", "base", "boolean", "fillet", "chamfer"
 pub const CURVES: [&str; 4] = ["any", "line", "circle", "other"];
 
 fn born(o: Origin, by: &str) -> bool {
-    match by { "base" => o.op == 0, "boolean" => o.op == OP_BOOLEAN && o.src == 0, "fillet" => o.op == OP_FILLET, "chamfer" => o.op == OP_CHAMFER, _ => true }
+    match by { "base" => o.op == 0, "boolean" => o.op == OP_BOOLEAN, "fillet" => o.op == OP_FILLET, "chamfer" => o.op == OP_CHAMFER, _ => true }
 }
 /// shape of an edge's curve from 5 samples: straight (no curvature), circle (constant curvature, planar), or other
 fn curve_kind(c: &dyn Crv, t: [f64; 2]) -> &'static str {

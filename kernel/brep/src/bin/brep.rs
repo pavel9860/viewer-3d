@@ -72,7 +72,7 @@ fn bool_file(f: &str, n: usize) -> usize {
             let rep = check::check(&res, 5, WORKERS);
             let (vr, br) = vol(&res);
             v[k] = vr;
-            if brep::debug("check") && rep.edge_use > 0 { unmatched(&res, &a, &sh.faces, b); }
+            if brep::debug("check") && rep.edge_use > 0 { unmatched(&res); }
             let fail = st.dangling + st.on + rep.violations() + br;
             bad += fail;
             line += &format!(" | {op:?} {} faces {t:.0} ms{}", res.faces.len(), if fail > 0 { format!(" FAIL dangling {} on {} violations {} (open {}, use {}, orient {}, vtx {}, edge {}) lost-area {br}", st.dangling, st.on, rep.violations(), rep.loops_open, rep.edge_use, rep.orientation, rep.vertex_off_curve, rep.edge_off_surface) } else { String::new() });
@@ -85,13 +85,12 @@ fn bool_file(f: &str, n: usize) -> usize {
 }
 
 /// debug: closed-shell edges with unbalanced use, with the STEP ids of the faces they came from
-fn unmatched(r: &Body, a: &Body, shell: &[Id<Face>], src: &Body) {
+fn unmatched(r: &Body) {
     let mut uses: std::collections::HashMap<Id<Edge>, Vec<(u32, bool)>> = Default::default();
     for (fid, _) in r.faces.iter() { for ce in r.face_coedges(fid) { uses.entry(ce.edge).or_default().push((fid.0, ce.sense)); } }
-    let step_of = |wf: u32| if (wf as usize) < a.faces.len() { format!("A#{}", src.faces.get(shell[wf as usize]).origin.src) } else { format!("B{}", wf as usize - a.faces.len()) };
     for (e, u) in uses { let f = u.iter().filter(|x| x.1).count(); if 2 * f != u.len() {
         let ed = r.edges.get(e);
-        let fs: Vec<String> = u.iter().map(|(fi, s)| format!("{}{}", step_of(r.faces.get(Id::new(*fi as usize)).origin.src - 1), if *s { "+" } else { "-" })).collect();
+        let fs: Vec<String> = u.iter().map(|(fi, s)| { let o = r.faces.get(Id::new(*fi as usize)).origin; format!("{}{}", if o.src > 0 { format!("A#{}", o.src) } else { "B".into() }, if *s { "+" } else { "-" }) }).collect();
         eprintln!("  unmatched edge {e:?} origin {:?} {:?} -> {:?} faces {fs:?}", ed.origin, r.vertices.get(ed.v[0]).p, r.vertices.get(ed.v[1]).p);
     } }
 }

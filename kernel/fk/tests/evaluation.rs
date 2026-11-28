@@ -173,3 +173,26 @@ fn import_is_keyed_by_file_content() {
     assert!(edited.eval.computed > 0, "edited file: read again");
     std::fs::remove_file(&path).unwrap();
 }
+
+/// Provenance survives later operations: a hole's rim split by a second cut is still "created by a boolean", and
+/// fillet faces' edges stay "created by fillet" after a cut through them.
+#[test]
+fn selections_by_origin_survive_later_operations() {
+    let src = "let plate = box(4, 4, 1) |> cut(cylinder(r: 0.5, h: 2))\n\
+let rims0 = count(select_edges(plate, created_by: \"boolean\", normal: [0, 0, 1]))\n\
+let slotted = plate |> cut(box(0.2, 3, 2))\n\
+let rims1 = count(select_edges(slotted, created_by: \"boolean\", curve: \"circle\", normal: [0, 0, 1]))\n\
+let base1 = count(select_edges(slotted, created_by: \"base\"))\n\
+let round = box(2, 2, 2) |> fillet(edges: nearest_edge(box(2, 2, 2), to: [1, 1, 0]), r: 0.2)\n\
+let fil0 = count(select_edges(round, created_by: \"fillet\"))\n\
+let cut_round = round |> cut(box(4, 4, 1, at: [0, 0, 1]))\n\
+let fil1 = count(select_edges(cut_round, created_by: \"fillet\"))";
+    let r = run(src, &mut Memo::new(), 1);
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    assert_eq!(num(&r, "rims0"), 1.0);
+    // the slot (x in ±0.1) crosses the top rim circle at 4 points: two arcs stay, the right one also split at the
+    // circle's own seam vertex (angle 0); all three pieces are still born in the first cut
+    assert_eq!(num(&r, "rims1"), 3.0, "{}", r.report().render(false));
+    assert!(num(&r, "base1") > 0.0);
+    assert!(num(&r, "fil0") > 0.0 && num(&r, "fil1") > 0.0, "{}", r.report().render(false));
+}
