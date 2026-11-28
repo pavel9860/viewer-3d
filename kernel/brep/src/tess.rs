@@ -16,12 +16,10 @@ use std::collections::HashMap;
 pub struct Opts {
     /// chordal tolerance (model units): edges and triangles stay this close to the exact geometry
     pub chord: f64,
-    /// refinement passes per face
-    pub max_passes: u32,
     /// triangle budget per face
     pub max_tris: usize,
 }
-impl Default for Opts { fn default() -> Self { Opts { chord: 1e-3, max_passes: 16, max_tris: 200_000 } } }
+impl Default for Opts { fn default() -> Self { Opts { chord: 1e-3, max_tris: 200_000 } } }
 
 /// identity of a mesh point: a topological vertex, the k-th tessellation point of an edge, or a face-interior point
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -87,7 +85,7 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, sag: &HashMap<Id<Edge>, f
     // the surface over the triangulation's UV (u mirrored when the face is reversed: derivatives in u follow)
     let ev = |q: P2| { let r = tr.raw(q); let d = s.ev(r[0], r[1]); D2 { u: mulv(d.u, tr.sg), uv: mulv(d.uv, tr.sg), ..d } };
     let n0 = uv.len();
-    let ro = crate::refine::Opts { chord: o.chord, max_passes: o.max_passes, max_tris: o.max_tris };
+    let ro = crate::refine::Opts { chord: o.chord, max_tris: o.max_tris };
     let r = crate::refine::refine(&ev, &mut uv, &mut pos, &mut tri, &same_edge, &ro);
     keys.extend((n0..uv.len()).map(|i| Key::F(fi, i as u32)));
     let (coarse, dev) = (r.coarse, r.dev);

@@ -265,7 +265,7 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
     // B-rep edges each edge-sample mesh point lies on (a vertex: every edge meeting there)
     let mut on_edge: HashMap<u32, Vec<usize>> = HashMap::new();
     for (e, idx) in &out.edge_pts { for &i in idx { on_edge.entry(i).or_default().push(*e); } }
-    let ropts = crate::refine::Opts { chord: sag, max_passes: 16, max_tris: 200_000 };
+    let ropts = crate::refine::Opts { chord: sag, max_tris: 200_000 };
     let t_edges = t_all.elapsed();
     // faces are independent once the edge points are fixed: meshed in parallel, merged in face order
     let cx = FaceCtx { m, sag, fr: &fr, along: &along, edges: &edges, p: &out.p, on_edge: &on_edge, ropts };
