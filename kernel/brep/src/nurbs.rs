@@ -95,6 +95,8 @@ pub trait Crv: Send + Sync {
     fn range(&self) -> (f64, f64);
     /// the point of `ev(t)`, without derivatives
     fn point(&self, t: f64) -> V { self.ev(t).0 }
+    /// number of smooth pieces of the parameter range (sampling density hint)
+    fn spans(&self) -> usize { 1 }
     fn periodic(&self) -> bool { false }
     /// closed-form parameter of the closest point, where one exists
     fn param_of(&self, _p: V) -> Option<f64> { None }
@@ -195,17 +197,26 @@ impl Crv for BspC {
         mulv([a[0], a[1], a[2]], 1.0 / a[3])
     }
     fn range(&self) -> (f64, f64) { (self.k[self.p], self.k[self.k.len() - 1 - self.p]) }
+    fn spans(&self) -> usize { self.cp.len() - self.p }
 }
-/// closest curve parameter on the curve's range (closed form where the curve provides one)
+/// closest curve parameter on the curve's range (closed form where the curve provides one). Coarse-to-fine:
+/// the distance is sampled 8 times per span (16..=200 samples), every sampled local minimum is refined by Newton
+/// on the stationarity condition (r . c' = 0), and the refined candidate nearest to `p` wins (earliest on ties).
 pub fn t_of(c: &dyn Crv, p: V) -> f64 {
     if let Some(t) = c.param_of(p) { return t; }
     let (a, b) = c.range();
-    let n = 200;
+    let n = (8 * c.spans()).clamp(16, 200);
+    let d: Vec<f64> = (0..=n).map(|i| norm(sub(c.point(a + (b - a) * i as f64 / n as f64), p))).collect();
+    let mut cand: Vec<usize> = (0..=n).filter(|&i| (i == 0 || d[i] < d[i - 1]) && (i == n || d[i] <= d[i + 1])).collect();
+    cand.sort_by(|&i, &j| d[i].total_cmp(&d[j]).then(i.cmp(&j)));
+    let refine = |i: usize| {
+        let mut t = a + (b - a) * i as f64 / n as f64;
+        for _ in 0..50 { let (q, d1, d2) = c.ev(t); let r = sub(q, p); let f = dot(r, d1); let fp = dot(d1, d1) + dot(r, d2); if !(fp.abs() > 1e-300) { break; } let nt = (t - f / fp).clamp(a, b); if (nt - t).abs() < 1e-16 { break; } t = nt; }
+        t
+    };
     let mut best = (a, f64::MAX);
-    for i in 0..=n { let t = a + (b - a) * i as f64 / n as f64; let d = norm(sub(c.point(t), p)); if d < best.1 { best = (t, d); } }
-    let mut t = best.0;
-    for _ in 0..50 { let (q, d1, d2) = c.ev(t); let r = sub(q, p); let f = dot(r, d1); let fp = dot(d1, d1) + dot(r, d2); if !(fp.abs() > 1e-300) { break; } let nt = (t - f / fp).clamp(a, b); if (nt - t).abs() < 1e-16 { break; } t = nt; }
-    t
+    for &i in cand.iter().take(4) { let t = refine(i); let e = norm(sub(c.point(t), p)); if e < best.1 { best = (t, e); } }
+    best.0
 }
 
 /// surface of linear extrusion: c(u) + v d, u bounded by the face
