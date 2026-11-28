@@ -13,6 +13,31 @@ pub fn unit(a: V) -> V { mulv(a, 1.0 / norm(a)) }
 /// Point with first and second partial derivatives.
 pub struct D2 { pub p: V, pub u: V, pub v: V, pub uu: V, pub uv: V, pub vv: V }
 
+/// Closed-form description of an elementary surface as a point set (the parameterisation is not part of it).
+/// Axes and normals are unit vectors; `Cone::half_angle` is the angle between the axis and the surface lines,
+/// with the apex at `apex` and the surface on the side `axis` points to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Analytic {
+    Plane { o: V, n: V },
+    Sphere { c: V, r: f64 },
+    Cylinder { o: V, axis: V, r: f64 },
+    Cone { apex: V, axis: V, half_angle: f64 },
+    Torus { c: V, axis: V, big: f64, r: f64 },
+}
+impl Analytic {
+    /// the same surface after the rigid motion p -> rot(p) + t (`rot` linear, orthonormal)
+    pub fn moved(self, rot: impl Fn(V) -> V, t: V) -> Analytic {
+        let pt = |p: V| addv(rot(p), t);
+        match self {
+            Analytic::Plane { o, n } => Analytic::Plane { o: pt(o), n: rot(n) },
+            Analytic::Sphere { c, r } => Analytic::Sphere { c: pt(c), r },
+            Analytic::Cylinder { o, axis, r } => Analytic::Cylinder { o: pt(o), axis: rot(axis), r },
+            Analytic::Cone { apex, axis, half_angle } => Analytic::Cone { apex: pt(apex), axis: rot(axis), half_angle },
+            Analytic::Torus { c, axis, big, r } => Analytic::Torus { c: pt(c), axis: rot(axis), big, r },
+        }
+    }
+}
+
 pub trait Surf: Send + Sync {
     fn ev(&self, u: f64, v: f64) -> D2;
     /// [u0, u1, v0, v1]
@@ -27,6 +52,8 @@ pub trait Surf: Send + Sync {
     fn implicit(&self, _p: V) -> Option<f64> { None }
     /// parameters of a point on (or near) the surface
     fn uv_of(&self, p: V) -> [f64; 2];
+    /// closed form of elementary surfaces (lets intersections skip the general tracer)
+    fn analytic(&self) -> Option<Analytic> { None }
 }
 
 pub struct Plane { pub o: V, pub a: V, pub b: V, pub ext: f64 }
@@ -34,6 +61,7 @@ impl Surf for Plane {
     fn ev(&self, u: f64, v: f64) -> D2 { D2 { p: addv(self.o, addv(mulv(self.a, u), mulv(self.b, v))), u: self.a, v: self.b, uu: [0.0; 3], uv: [0.0; 3], vv: [0.0; 3] } }
     fn dom(&self) -> [f64; 4] { [-self.ext, self.ext, -self.ext, self.ext] }
     fn implicit(&self, p: V) -> Option<f64> { let n = unit(cross(self.a, self.b)); Some(dot(sub(p, self.o), n).abs()) }
+    fn analytic(&self) -> Option<Analytic> { Some(Analytic::Plane { o: self.o, n: unit(cross(self.a, self.b)) }) }
     fn uv_of(&self, p: V) -> [f64; 2] {
         let d = sub(p, self.o);
         let (aa, ab, bb) = (dot(self.a, self.a), dot(self.a, self.b), dot(self.b, self.b));
@@ -54,6 +82,7 @@ impl Surf for Cyl {
     fn dom(&self) -> [f64; 4] { [0.0, 2.0 * PI, -self.h, self.h] }
     fn per_u(&self) -> bool { true }
     fn implicit(&self, p: V) -> Option<f64> { let q = [dot(p, self.x), dot(p, self.y)]; Some(((q[0] * q[0] + q[1] * q[1]).sqrt() - self.r).abs()) }
+    fn analytic(&self) -> Option<Analytic> { Some(Analytic::Cylinder { o: [0.0; 3], axis: unit(self.z), r: self.r }) }
     fn uv_of(&self, p: V) -> [f64; 2] { [dot(p, self.y).atan2(dot(p, self.x)).rem_euclid(2.0 * PI), dot(p, self.z)] }
 }
 
@@ -68,6 +97,7 @@ impl Surf for Sphere {
     fn per_u(&self) -> bool { true }
     fn poles_v(&self) -> bool { true }
     fn implicit(&self, p: V) -> Option<f64> { Some((norm(p) - self.r).abs()) }
+    fn analytic(&self) -> Option<Analytic> { Some(Analytic::Sphere { c: [0.0; 3], r: self.r }) }
     fn uv_of(&self, p: V) -> [f64; 2] { [p[1].atan2(p[0]).rem_euclid(2.0 * PI), (p[2] / norm(p).max(1e-300)).clamp(-1.0, 1.0).asin()] }
 }
 
@@ -83,6 +113,7 @@ impl Surf for Torus {
     fn per_u(&self) -> bool { true }
     fn per_v(&self) -> bool { true }
     fn implicit(&self, p: V) -> Option<f64> { let w = (p[0] * p[0] + p[1] * p[1]).sqrt() - self.big; Some(((w * w + p[2] * p[2]).sqrt() - self.r).abs()) }
+    fn analytic(&self) -> Option<Analytic> { Some(Analytic::Torus { c: [0.0; 3], axis: [0.0, 0.0, 1.0], big: self.big, r: self.r }) }
     fn uv_of(&self, p: V) -> [f64; 2] { let w = (p[0] * p[0] + p[1] * p[1]).sqrt() - self.big; [p[1].atan2(p[0]).rem_euclid(2.0 * PI), p[2].atan2(w).rem_euclid(2.0 * PI)] }
 }
 
@@ -96,6 +127,8 @@ impl Surf for Cone {
     fn dom(&self) -> [f64; 4] { [0.0, 2.0 * PI, self.v0, self.v1] }
     fn per_u(&self) -> bool { true }
     fn implicit(&self, p: V) -> Option<f64> { let a = self.t.atan(); Some(((p[0] * p[0] + p[1] * p[1]).sqrt() * a.cos() - p[2] * a.sin()).abs()) }
+    /// apex at the origin; for v < 0 the surface lies on the -z nappe (v0 < 0 < v1 would span both nappes)
+    fn analytic(&self) -> Option<Analytic> { (self.v0 >= 0.0 || self.v1 <= 0.0).then(|| Analytic::Cone { apex: [0.0; 3], axis: if self.v1 <= 0.0 { [0.0, 0.0, -1.0] } else { [0.0, 0.0, 1.0] }, half_angle: self.t.abs().atan() }) }
     fn uv_of(&self, p: V) -> [f64; 2] { [p[1].atan2(p[0]).rem_euclid(2.0 * PI), p[2]] }
 }
 
@@ -123,9 +156,25 @@ impl Surf for Bez {
 
 /// rigid placement of any surface: p' = R p + t (R given by rows)
 pub struct Moved { pub s: Box<dyn Surf>, pub r: [V; 3], pub t: V }
+/// rotation (rows) applied to a direction
+pub fn rot(r: &[V; 3], a: V) -> V { [dot(r[0], a), dot(r[1], a), dot(r[2], a)] }
+/// inverse of p -> R p + t (R orthonormal)
+pub fn rot_inv(r: &[V; 3], t: V, p: V) -> V { let q = sub(p, t); [r[0][0] * q[0] + r[1][0] * q[1] + r[2][0] * q[2], r[0][1] * q[0] + r[1][1] * q[1] + r[2][1] * q[2], r[0][2] * q[0] + r[1][2] * q[1] + r[2][2] * q[2]] }
 impl Moved {
-    fn rot(&self, a: V) -> V { [dot(self.r[0], a), dot(self.r[1], a), dot(self.r[2], a)] }
-    fn inv(&self, p: V) -> V { let q = sub(p, self.t); [self.r[0][0] * q[0] + self.r[1][0] * q[1] + self.r[2][0] * q[2], self.r[0][1] * q[0] + self.r[1][1] * q[1] + self.r[2][1] * q[2], self.r[0][2] * q[0] + self.r[1][2] * q[1] + self.r[2][2] * q[2]] }
+    fn rot(&self, a: V) -> V { rot(&self.r, a) }
+    fn inv(&self, p: V) -> V { rot_inv(&self.r, self.t, p) }
+}
+/// a shared surface used where an owned one is expected (e.g. `Moved` of a body's face surface)
+impl Surf for std::sync::Arc<dyn Surf> {
+    fn ev(&self, u: f64, v: f64) -> D2 { (**self).ev(u, v) }
+    fn dom(&self) -> [f64; 4] { (**self).dom() }
+    fn per_u(&self) -> bool { (**self).per_u() }
+    fn per_v(&self) -> bool { (**self).per_v() }
+    fn periods(&self) -> [f64; 2] { (**self).periods() }
+    fn poles_v(&self) -> bool { (**self).poles_v() }
+    fn implicit(&self, p: V) -> Option<f64> { (**self).implicit(p) }
+    fn uv_of(&self, p: V) -> [f64; 2] { (**self).uv_of(p) }
+    fn analytic(&self) -> Option<Analytic> { (**self).analytic() }
 }
 impl Surf for Moved {
     fn ev(&self, u: f64, v: f64) -> D2 {
@@ -135,8 +184,10 @@ impl Surf for Moved {
     fn dom(&self) -> [f64; 4] { self.s.dom() }
     fn per_u(&self) -> bool { self.s.per_u() }
     fn per_v(&self) -> bool { self.s.per_v() }
+    fn periods(&self) -> [f64; 2] { self.s.periods() }
     fn poles_v(&self) -> bool { self.s.poles_v() }
     fn implicit(&self, p: V) -> Option<f64> { self.s.implicit(self.inv(p)) }
+    fn analytic(&self) -> Option<Analytic> { self.s.analytic().map(|a| a.moved(|d| self.rot(d), self.t)) }
     fn uv_of(&self, p: V) -> [f64; 2] { self.s.uv_of(self.inv(p)) }
 }
 /// a surface restricted to a parameter window (e.g. the box of a face): a periodic direction stays periodic only
@@ -162,7 +213,9 @@ impl Surf for Window<'_> {
     fn per_u(&self) -> bool { self.s.per_u() && self.dom[0] <= self.s.dom()[0] && self.dom[1] >= self.s.dom()[1] }
     fn per_v(&self) -> bool { self.s.per_v() && self.dom[2] <= self.s.dom()[2] && self.dom[3] >= self.s.dom()[3] }
     fn poles_v(&self) -> bool { self.s.poles_v() && self.dom[2] <= self.s.dom()[2] && self.dom[3] >= self.s.dom()[3] }
+    fn periods(&self) -> [f64; 2] { let p = self.s.periods(); [if self.per_u() { p[0] } else { 0.0 }, if self.per_v() { p[1] } else { 0.0 }] }
     fn implicit(&self, p: V) -> Option<f64> { self.s.implicit(p) }
+    fn analytic(&self) -> Option<Analytic> { self.s.analytic() }
     /// the global inverse, moved by whole periods to the copy nearest the window
     fn uv_of(&self, p: V) -> [f64; 2] {
         let mut q = self.s.uv_of(p);

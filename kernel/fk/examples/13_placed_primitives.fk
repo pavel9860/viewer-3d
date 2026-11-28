@@ -1,0 +1,10 @@
+# primitives, placement and rotation; small sizes keep the exact volume integrals quick
+let ball = sphere(1, at: [0, 0, 0]) |> translate(by: [5, 0, 0])
+let peg = cylinder(r: 0.4, h: 4) |> rotate(axis: [1, 0, 0], angle: 90deg)
+let ring = torus(big: 2, r: 0.5) |> rotate(axis: [0, 1, 0], angle: 30deg, about: [0, 0, 1])
+assert valid(ball) == true
+assert valid(ring) == true
+assert volume(ball) ~ 4 / 3 * pi ± 1e-6
+assert get(center(ball), 0) ~ 5 ± 1e-3
+assert get(size(peg), 1) ~ 4 ± 1e-9
+export ball

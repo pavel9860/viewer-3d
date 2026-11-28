@@ -1,0 +1,8 @@
+# Comprehension over two ranges (here 2 x 1 holes on a 50 mm pitch); the body runs once per index pair.
+let n = 2
+let pitch = 50
+let holes = for i in 0..n, j in 0..1 -> cylinder(r: 2, h: 10, at: [(i - 0.5) * pitch, j * pitch, 0])
+let plate = box(100, 100, 5) |> cut(holes)
+assert volume(plate) ~ 100 * 100 * 5 - n * pi * 4 * 5 ± 1e-2
+assert faces(plate) == 6 + n
+export plate

@@ -3,17 +3,30 @@
 //! Periodic directions are unwrapped continuously along each loop; points are tested on every periodic sheet.
 use crate::exact::orient2d;
 use crate::geom::*;
-use crate::nurbs::tess;
+use crate::nurbs::{tess, Crv};
 use crate::topo::*;
+use std::sync::OnceLock;
 
 /// chordal tolerance of edge tessellation (model units)
 pub const SAG: f64 = 1e-5;
+/// chordal tolerance of the topology steps (boundary events, arrangement, classification) relative to an edge's
+/// extent: they decide which side of which curve a point is on, never a distance, so they need no finer sampling
+/// (the geometry stays exact on the edge curves); shorter chords than `SAG` are never needed
+pub const TOPO_REL: f64 = 1e-3;
+/// `TOPO_REL` of the extent of the curve over [t0, t1] (box diagonal of 9 samples), at least `SAG`
+pub fn topo_sag(c: &dyn Crv, t0: f64, t1: f64) -> f64 {
+    let mut bb = [f64::MAX, f64::MIN, f64::MAX, f64::MIN, f64::MAX, f64::MIN];
+    for i in 0..9 { let p = c.point(t0 + (t1 - t0) * i as f64 / 8.0); for k in 0..3 { bb[2 * k] = bb[2 * k].min(p[k]); bb[2 * k + 1] = bb[2 * k + 1].max(p[k]); } }
+    (TOPO_REL * ((bb[1] - bb[0]).hypot(bb[3] - bb[2]).hypot(bb[5] - bb[4]))).max(SAG)
+}
 
 pub type P2 = [f64; 2];
 
 /// one edge use in UV: polyline in traversal direction, with curve parameters and end vertices
+#[derive(Clone)]
 pub struct Item { pub e: Id<Edge>, pub sense: bool, pub uv: Vec<P2>, pub p: Vec<V>, pub t: Vec<f64>, pub v: [Id<Vertex>; 2] }
 
+#[derive(Clone)]
 pub struct Trim {
     /// +1 or -1: u is mirrored for faces whose normal opposes the surface normal
     pub sg: f64,
@@ -22,6 +35,46 @@ pub struct Trim {
     pub loops: Vec<Vec<Item>>,
     poly: Vec<Vec<P2>>,
     pub bb: [f64; 4],
+    /// largest chordal tolerance of the edge samplings, and the largest UV length per unit of 3D length of a sampled segment
+    pub sag: f64,
+    pub uv_scale: f64,
+    /// segments of `poly` (polygon, index) and of the loop items (flat item number, index), binned by box
+    /// built on first use (most faces are never queried): the polygon segments, and the loop-item segments with the
+    /// (loop, item) of each flat item number
+    ix: Vec<LoopIx>,
+}
+/// per-loop index: boxes of its polygon and of its item polylines, and their segment grids built on first use, so a
+/// query touches only the loops whose box is relevant (a face with many holes queried near one of them)
+#[derive(Clone, Default)]
+struct LoopIx { pbb: [f64; 4], ibb: [f64; 4], poly: OnceLock<Grid>, items: OnceLock<Grid> }
+fn box_of<'a>(pts: impl Iterator<Item = &'a P2>) -> [f64; 4] { pts.fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, q| [b[0].min(q[0]), b[1].max(q[0]), b[2].min(q[1]), b[3].max(q[1])]) }
+fn overlap(a: [f64; 4], b: [f64; 4]) -> bool { a[0] <= b[1] && b[0] <= a[1] && a[2] <= b[3] && b[2] <= a[3] }
+
+/// Uniform grid over a box; each segment is listed in every cell its bounding box overlaps (CSR layout).
+#[derive(Default, Clone)]
+struct Grid { o: P2, h: P2, n: [usize; 2], start: Vec<u32>, segs: Vec<[u32; 2]> }
+impl Grid {
+    fn cell(&self, k: usize, x: f64) -> usize { (((x - self.o[k]) / self.h[k]).floor().max(0.0) as usize).min(self.n[k] - 1) }
+    /// segments `(a, b, id)`; about one segment per cell
+    fn new(bb: [f64; 4], segs: impl Iterator<Item = (P2, P2, [u32; 2])> + Clone) -> Grid {
+        let m = segs.clone().count().max(1);
+        let (w, hh) = ((bb[1] - bb[0]).max(1e-300), (bb[3] - bb[2]).max(1e-300));
+        let side = (m as f64).sqrt().ceil() as usize;
+        let n = [side.clamp(1, 1024), side.clamp(1, 1024)];
+        let mut g = Grid { o: [bb[0], bb[2]], h: [w / n[0] as f64, hh / n[1] as f64], n, start: vec![0; n[0] * n[1] + 1], segs: vec![] };
+        let span = |g: &Grid, a: P2, b: P2| ([g.cell(0, a[0].min(b[0])), g.cell(0, a[0].max(b[0]))], [g.cell(1, a[1].min(b[1])), g.cell(1, a[1].max(b[1]))]);
+        for (a, b, _) in segs.clone() { let (x, y) = span(&g, a, b); for j in y[0]..=y[1] { for i in x[0]..=x[1] { g.start[j * n[0] + i + 1] += 1; } } }
+        for c in 0..n[0] * n[1] { g.start[c + 1] += g.start[c]; }
+        let mut fill = g.start.clone();
+        g.segs = vec![[0; 2]; g.start[n[0] * n[1]] as usize];
+        for (a, b, id) in segs { let (x, y) = span(&g, a, b); for j in y[0]..=y[1] { for i in x[0]..=x[1] { let c = j * n[0] + i; g.segs[fill[c] as usize] = id; fill[c] += 1; } } }
+        g
+    }
+    fn at(&self, i: usize, j: usize) -> &[[u32; 2]] { let c = j * self.n[0] + i; &self.segs[self.start[c] as usize..self.start[c + 1] as usize] }
+    /// `f` on the segments of the cells overlapping box `bb` (a segment spanning several cells repeats)
+    fn each(&self, bb: [f64; 4], mut f: impl FnMut([u32; 2])) {
+        for j in self.cell(1, bb[2])..=self.cell(1, bb[3]) { for i in self.cell(0, bb[0])..=self.cell(0, bb[1]) { for &x in self.at(i, j) { f(x); } } }
+    }
 }
 
 pub fn area(poly: &[P2]) -> f64 { (0..poly.len()).map(|i| { let (p, q) = (poly[i], poly[(i + 1) % poly.len()]); p[0] * q[1] - p[1] * q[0] }).sum::<f64>() / 2.0 }
@@ -58,48 +111,75 @@ pub fn seg_dist(a: P2, b: P2, c: P2, d: P2) -> f64 {
 
 impl Trim {
     pub fn new(b: &Body, s: &dyn Surf, sense: bool, loops: &[Vec<(Id<Edge>, bool)>]) -> Trim { Self::with_sag(b, s, sense, loops, SAG) }
+    /// edges sampled at the topology tolerance (`topo_sag`)
+    /// this trim for another face with the same geometry (same surface, senses, curves, parameters and vertex
+    /// positions, loop by loop): only the edge and vertex ids change, taken from `loops` in `b`
+    pub fn relabel(mut self, b: &Body, loops: &[Vec<(Id<Edge>, bool)>]) -> Trim {
+        for (items, l) in self.loops.iter_mut().zip(loops) {
+            for (it, &(e, sense)) in items.iter_mut().zip(l) { let v = b.edges.get(e).v; it.e = e; it.v = if sense { v } else { [v[1], v[0]] }; }
+        }
+        self
+    }
+    /// the sampling tolerance of `topo` for an edge of `b`
+    pub fn topo_sag_of(b: &Body) -> impl Fn(Id<Edge>) -> f64 + '_ { move |e| { let ed = b.edges.get(e); ed.curve.as_deref().map_or(SAG, |c| topo_sag(c, ed.t[0], ed.t[1])) } }
+    pub fn topo(b: &Body, s: &dyn Surf, sense: bool, loops: &[Vec<(Id<Edge>, bool)>]) -> Trim {
+        Self::with_edge_sag(b, s, sense, loops, &Self::topo_sag_of(b))
+    }
     /// edges tessellated to chordal tolerance `sag`
     pub fn with_sag(b: &Body, s: &dyn Surf, sense: bool, loops: &[Vec<(Id<Edge>, bool)>], sag: f64) -> Trim { Self::with_edge_sag(b, s, sense, loops, &|_| sag) }
     /// each edge tessellated to its own chordal tolerance (shared edges get the same value in every face)
     pub fn with_edge_sag(b: &Body, s: &dyn Surf, sense: bool, loops: &[Vec<(Id<Edge>, bool)>], sag: &dyn Fn(Id<Edge>) -> f64) -> Trim {
+        Self::assemble(s, sense, loops.iter().map(|l| Self::loop_items(b, s, sense, l, sag)).collect())
+    }
+    fn header(s: &dyn Surf, sense: bool) -> Trim {
         let d = s.dom();
         let per = [if s.per_u() { d[1] - d[0] } else { 0.0 }, if s.per_v() { d[3] - d[2] } else { 0.0 }];
-        let mut t = Trim { sg: if sense { 1.0 } else { -1.0 }, per, loops: vec![], poly: vec![], bb: [f64::MAX, f64::MIN, f64::MAX, f64::MIN] };
-        for l in loops {
-            let mut items: Vec<Item> = vec![];
-            let mut prev: Option<P2> = None;
-            for &(e, sense) in l {
-                let ed = b.edges.get(e);
-                let v = if sense { ed.v } else { [ed.v[1], ed.v[0]] };
-                let (mut ts, mut p) = match &ed.curve {
-                    Some(c) => { let ts = tess(c.as_ref(), ed.t[0], ed.t[1], sag(e)); let p = ts.iter().map(|&x| c.ev(x).0).collect(); (ts, p) }
-                    None => (vec![ed.t[0], ed.t[1]], vec![b.vertices.get(ed.v[0]).p, b.vertices.get(ed.v[1]).p]),
-                };
-                if !sense { ts.reverse(); p.reverse(); }
-                let n = p.len();
-                p[0] = b.vertices.get(v[0]).p;
-                p[n - 1] = b.vertices.get(v[1]).p;
-                // the first point is the previous edge's last point (the same vertex): identical parameters
-                let first = prev;
-                let mut uv: Vec<P2> = p.iter().map(|&q| { let w = t.unwrap(prev, t.uv_near(s, q, prev)); prev = Some(w); w }).collect();
-                // a pole has no u of its own: it takes the u of its neighbour along this edge, and the loop runs along
-                // the pole line from the previous edge's u to this one
-                let pole = |q: P2| s.poles_v() && ((q[1] - d[2]).abs() < 1e-9 || (q[1] - d[3]).abs() < 1e-9);
-                let n = uv.len();
-                if n > 1 {
-                    if pole(uv[0]) { uv[0][0] = uv[1][0]; }
-                    if pole(uv[n - 1]) { uv[n - 1][0] = uv[n - 2][0]; prev = Some(uv[n - 1]); }
-                }
-                if let Some(f) = first { if !pole(uv[0]) { uv[0] = f; } }
-                items.push(Item { e, sense, uv, p, t: ts, v });
+        Trim { sg: if sense { 1.0 } else { -1.0 }, per, loops: vec![], poly: vec![], bb: [f64::MAX, f64::MIN, f64::MAX, f64::MIN], sag: 0.0, uv_scale: 0.0, ix: vec![] }
+    }
+    /// one loop's edge uses in UV, sampled to `sag` (each loop is independent of the others), and the largest sag used
+    pub fn loop_items(b: &Body, s: &dyn Surf, sense: bool, l: &[(Id<Edge>, bool)], sag: &dyn Fn(Id<Edge>) -> f64) -> (Vec<Item>, f64) {
+        let mut t = Self::header(s, sense);
+        let d = s.dom();
+        let mut items: Vec<Item> = vec![];
+        let mut prev: Option<P2> = None;
+        for &(e, sense) in l {
+            let ed = b.edges.get(e);
+            t.sag = t.sag.max(sag(e));
+            let v = if sense { ed.v } else { [ed.v[1], ed.v[0]] };
+            let (mut ts, mut p) = match &ed.curve {
+                Some(c) => { let ts = tess(c.as_ref(), ed.t[0], ed.t[1], sag(e)); let p = ts.iter().map(|&x| c.point(x)).collect(); (ts, p) }
+                None => (vec![ed.t[0], ed.t[1]], vec![b.vertices.get(ed.v[0]).p, b.vertices.get(ed.v[1]).p]),
+            };
+            if !sense { ts.reverse(); p.reverse(); }
+            let n = p.len();
+            p[0] = b.vertices.get(v[0]).p;
+            p[n - 1] = b.vertices.get(v[1]).p;
+            // the first point is the previous edge's last point (the same vertex): identical parameters
+            let first = prev;
+            let mut uv: Vec<P2> = p.iter().map(|&q| { let w = t.unwrap(prev, t.uv_near(s, q, prev)); prev = Some(w); w }).collect();
+            // a pole has no u of its own: it takes the u of its neighbour along this edge, and the loop runs along
+            // the pole line from the previous edge's u to this one
+            let pole = |q: P2| s.poles_v() && ((q[1] - d[2]).abs() < 1e-9 || (q[1] - d[3]).abs() < 1e-9);
+            let n = uv.len();
+            if n > 1 {
+                if pole(uv[0]) { uv[0][0] = uv[1][0]; }
+                if pole(uv[n - 1]) { uv[n - 1][0] = uv[n - 2][0]; prev = Some(uv[n - 1]); }
             }
-            // closing vertex: the loop ends where it started (unless it wraps a period, e.g. around a cylinder)
-            if let (Some(f), Some(l)) = (items.first().map(|i| i.uv[0]), items.last_mut()) {
-                let e = l.uv.last_mut().unwrap();
-                if (e[0] - f[0]).abs() + (e[1] - f[1]).abs() < 1e-9 * (1.0 + f[0].abs() + f[1].abs()) { *e = f; }
-            }
-            t.loops.push(items);
+            if let Some(f) = first { if !pole(uv[0]) { uv[0] = f; } }
+            items.push(Item { e, sense, uv, p, t: ts, v });
         }
+        // closing vertex: the loop ends where it started (unless it wraps a period, e.g. around a cylinder)
+        if let (Some(f), Some(l)) = (items.first().map(|i| i.uv[0]), items.last_mut()) {
+            let e = l.uv.last_mut().unwrap();
+            if (e[0] - f[0]).abs() + (e[1] - f[1]).abs() < 1e-9 * (1.0 + f[0].abs() + f[1].abs()) { *e = f; }
+        }
+        (items, t.sag)
+    }
+    /// the trim of a face from its loops' items (`loop_items`): pole crossings, sheet alignment, polygons, box
+    pub fn assemble(s: &dyn Surf, sense: bool, loops: Vec<(Vec<Item>, f64)>) -> Trim {
+        let mut t = Self::header(s, sense);
+        let per = t.per;
+        for (items, sg) in loops { t.sag = t.sag.max(sg); t.loops.push(items); }
         // a single loop that crosses a pole line: the crossing to the far side (u +- half a period) is a tie; the
         // side after the crossing is the one that orients the loop counter-clockwise (the face on its left)
         if t.loops.len() == 1 && per[0] > 0.0 {
@@ -125,8 +205,24 @@ impl Trim {
             }
         }
         t.poly = t.loops.iter().map(|l| Self::ring(l)).collect();
+        for it in t.loops.iter().flatten() { for (w, q) in it.uv.windows(2).zip(it.p.windows(2)) { let l = norm(sub(q[1], q[0])); if l > 0.0 { t.uv_scale = t.uv_scale.max((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / l); } } }
         for q in t.poly.iter().flatten() { t.bb = [t.bb[0].min(q[0]), t.bb[1].max(q[0]), t.bb[2].min(q[1]), t.bb[3].max(q[1])]; }
+        t.ix = t.poly.iter().zip(&t.loops).map(|(p, l)| LoopIx { pbb: box_of(p.iter()), ibb: box_of(l.iter().flat_map(|it| it.uv.iter())), ..Default::default() }).collect();
         t
+    }
+    fn poly_grid(&self, k: usize) -> &Grid {
+        let p = &self.poly[k];
+        self.ix[k].poly.get_or_init(|| Grid::new(self.ix[k].pbb, (0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()], [0, i as u32]))))
+    }
+    fn item_grid(&self, k: usize) -> &Grid {
+        let l = &self.loops[k];
+        self.ix[k].items.get_or_init(|| Grid::new(self.ix[k].ibb, l.iter().enumerate().flat_map(|(i, it)| it.uv.windows(2).enumerate().map(move |(j, w)| (w[0], w[1], [i as u32, j as u32])))))
+    }
+    /// `f(item, j)` on the loop-item segments (item `uv[j]..uv[j + 1]`) whose boxes may overlap `bb`; a segment may repeat
+    pub fn each_segment_near<'a>(&'a self, bb: [f64; 4], mut f: impl FnMut(&'a Item, usize)) {
+        for k in (0..self.loops.len()).filter(|&k| overlap(self.ix[k].ibb, bb)) {
+            self.item_grid(k).each(bb, |[i, j]| f(&self.loops[k][i as usize], j as usize));
+        }
     }
     /// the loop polygon: each item's points without its last one, unless the next item starts elsewhere (a pole line)
     fn ring(l: &[Item]) -> Vec<P2> {
@@ -151,15 +247,60 @@ impl Trim {
         let r = |k: usize| if self.per[k] > 0.0 { vec![-self.per[k], 0.0, self.per[k], 2.0 * self.per[k], -2.0 * self.per[k]] } else { vec![0.0] };
         r(0).into_iter().flat_map(|a| r(1).into_iter().map(move |b| [a, b])).collect()
     }
+    /// even-odd rule over all loops (as `in_poly`): crossings of the ray from q towards +u, counted per loop whose box
+    /// the ray meets, in q's row of that loop's grid; a segment spanning several cells counts in its first cell at or
+    /// right of q's
     fn inside_here(&self, q: P2) -> bool {
-        q[0] >= self.bb[0] && q[0] <= self.bb[1] && q[1] >= self.bb[2] && q[1] <= self.bb[3] && self.poly.iter().filter(|p| in_poly(q, p)).count() % 2 == 1
+        if !(q[0] >= self.bb[0] && q[0] <= self.bb[1] && q[1] >= self.bb[2] && q[1] <= self.bb[3]) { return false; }
+        let mut odd = false;
+        for k in 0..self.poly.len() {
+            let b = self.ix[k].pbb;
+            if q[1] < b[2] || q[1] > b[3] || q[0] > b[1] { continue; }
+            let (g, p) = (self.poly_grid(k), &self.poly[k]);
+            let (c0, row) = (g.cell(0, q[0]), g.cell(1, q[1]));
+            for i in c0..g.n[0] {
+                for &[_, s] in g.at(i, row) {
+                    let (a, b) = (p[s as usize], p[(s as usize + 1) % p.len()]);
+                    if g.cell(0, a[0].min(b[0])).max(c0) != i { continue; }
+                    if (a[1] > q[1]) != (b[1] > q[1]) && q[0] < a[0] + (q[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) { odd = !odd; }
+                }
+            }
+        }
+        odd
+    }
+    /// distance from q (this sheet) to the boundary: loops nearest by box first; in each, cells searched in growing
+    /// rings until no unvisited cell can be nearer
+    fn dist_here(&self, q: P2, best: f64) -> f64 {
+        let gap = |b: [f64; 4]| { let g = |lo: f64, hi: f64, x: f64| x - hi.min(x).max(lo); g(b[0], b[1], q[0]).hypot(g(b[2], b[3], q[1])) };
+        let mut order: Vec<(f64, usize)> = (0..self.poly.len()).map(|k| (gap(self.ix[k].pbb), k)).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best = best;
+        for (d, k) in order {
+            if d >= best { break; }
+            let (g, p) = (self.poly_grid(k), &self.poly[k]);
+            let (ci, cj) = (g.cell(0, q[0]) as i64, g.cell(1, q[1]) as i64);
+            let g0 = [(q[0] - g.o[0]) / g.h[0], (q[1] - g.o[1]) / g.h[1]];
+            for r in 0i64.. {
+                for j in (cj - r).max(0)..=(cj + r).min(g.n[1] as i64 - 1) {
+                    for i in (ci - r).max(0)..=(ci + r).min(g.n[0] as i64 - 1) {
+                        if (i - ci).abs() != r && (j - cj).abs() != r { continue; }
+                        for &[_, s] in g.at(i as usize, j as usize) { best = best.min(pt_seg(q, p[s as usize], p[(s as usize + 1) % p.len()])); }
+                    }
+                }
+                // nearest possible point of any cell outside the visited block, per side that still has cells
+                let lb = [(0usize, ci - r - 1, false), (0, ci + r + 1, true), (1, cj - r - 1, false), (1, cj + r + 1, true)].iter().filter(|&&(k, c, _)| c >= 0 && c < g.n[k] as i64)
+                    .map(|&(k, c, hi)| (if hi { c as f64 - g0[k] } else { g0[k] - (c + 1) as f64 }).max(0.0) * g.h[k]).fold(f64::MAX, f64::min);
+                if lb >= best { break; }
+            }
+        }
+        best
     }
     /// the sheet offset that puts q strictly inside the face, if any
     pub fn shift_into(&self, q: P2) -> Option<P2> { self.shifts().into_iter().find(|s| self.inside_here([q[0] + s[0], q[1] + s[1]])) }
     pub fn inside(&self, q: P2) -> bool { self.shift_into(q).is_some() }
     /// distance from q (any sheet) to the boundary
     pub fn boundary_dist(&self, q: P2) -> f64 {
-        self.shifts().into_iter().map(|s| { let q = [q[0] + s[0], q[1] + s[1]]; self.poly.iter().flat_map(|p| (0..p.len()).map(move |i| pt_seg(q, p[i], p[(i + 1) % p.len()]))).fold(f64::MAX, f64::min) }).fold(f64::MAX, f64::min)
+        self.shifts().into_iter().fold(f64::MAX, |best, s| self.dist_here([q[0] + s[0], q[1] + s[1]], best))
     }
     /// inside, or on the boundary within `tol`
     pub fn covers(&self, q: P2, tol: f64) -> bool { self.inside(q) || self.boundary_dist(q) <= tol }

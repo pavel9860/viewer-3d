@@ -12,8 +12,9 @@ pub fn span(n: usize, p: usize, u: f64, k: &[f64]) -> usize {
 }
 /// largest supported degree
 pub const MAXP: usize = 15;
-/// basis functions and their derivatives up to order 2 (The NURBS Book, A2.3), allocation-free; entries 0..=p
-pub fn ders(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; 3] {
+/// triangular table of the basis functions of degrees 0..=p at `u` (The NURBS Book, A2.2 / A2.3 `ndu`); the
+/// order-0 basis is its last column
+fn basis_table(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; MAXP + 1] {
     assert!(p <= MAXP, "B-spline degree {p} > {MAXP}");
     let mut ndu = [[0.0; MAXP + 1]; MAXP + 1];
     let (mut left, mut right) = ([0.0; MAXP + 1], [0.0; MAXP + 1]);
@@ -24,6 +25,16 @@ pub fn ders(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; 3] {
         for r in 0..j { ndu[j][r] = right[r + 1] + left[j - r]; let t = if ndu[j][r] != 0.0 { ndu[r][j - 1] / ndu[j][r] } else { 0.0 }; ndu[r][j] = saved + right[r + 1] * t; saved = left[j - r] * t; }
         ndu[j][j] = saved;
     }
+    ndu
+}
+/// order-0 basis functions only; entries 0..=p equal `ders(..)[0]`
+pub fn basis(i: usize, u: f64, p: usize, k: &[f64]) -> [f64; MAXP + 1] {
+    let ndu = basis_table(i, u, p, k);
+    std::array::from_fn(|j| if j <= p { ndu[j][p] } else { 0.0 })
+}
+/// basis functions and their derivatives up to order 2 (The NURBS Book, A2.3), allocation-free; entries 0..=p
+pub fn ders(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; 3] {
+    let ndu = basis_table(i, u, p, k);
     let nd = 2.min(p);
     let mut out = [[0.0; MAXP + 1]; 3];
     for j in 0..=p { out[0][j] = ndu[j][p]; }
@@ -82,11 +93,37 @@ impl Surf for BspS {
 pub trait Crv: Send + Sync {
     fn ev(&self, t: f64) -> (V, V, V);
     fn range(&self) -> (f64, f64);
+    /// the point of `ev(t)`, without derivatives
+    fn point(&self, t: f64) -> V { self.ev(t).0 }
+    /// number of smooth pieces of the parameter range (sampling density hint)
+    fn spans(&self) -> usize { 1 }
     fn periodic(&self) -> bool { false }
     /// closed-form parameter of the closest point, where one exists
     fn param_of(&self, _p: V) -> Option<f64> { None }
     /// parameters that must appear in any tessellation of [t0, t1] (polyline breakpoints)
     fn breaks(&self, _t0: f64, _t1: f64) -> Option<Vec<f64>> { None }
+}
+
+/// rigid placement of any curve: p' = R p + t (R given by rows, orthonormal)
+pub struct MovedC<C: Crv> { pub c: C, pub r: [V; 3], pub t: V }
+impl<C: Crv> Crv for MovedC<C> {
+    fn ev(&self, t: f64) -> (V, V, V) { let (p, d, dd) = self.c.ev(t); (addv(rot(&self.r, p), self.t), rot(&self.r, d), rot(&self.r, dd)) }
+    fn point(&self, t: f64) -> V { addv(rot(&self.r, self.c.point(t)), self.t) }
+    fn range(&self) -> (f64, f64) { self.c.range() }
+    fn spans(&self) -> usize { self.c.spans() }
+    fn periodic(&self) -> bool { self.c.periodic() }
+    fn param_of(&self, p: V) -> Option<f64> { self.c.param_of(rot_inv(&self.r, self.t, p)) }
+    fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { self.c.breaks(t0, t1) }
+}
+/// a shared curve used where an owned one is expected
+impl Crv for std::sync::Arc<dyn Crv> {
+    fn ev(&self, t: f64) -> (V, V, V) { (**self).ev(t) }
+    fn point(&self, t: f64) -> V { (**self).point(t) }
+    fn range(&self) -> (f64, f64) { (**self).range() }
+    fn spans(&self) -> usize { (**self).spans() }
+    fn periodic(&self) -> bool { (**self).periodic() }
+    fn param_of(&self, p: V) -> Option<f64> { (**self).param_of(p) }
+    fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { (**self).breaks(t0, t1) }
 }
 
 /// tessellation parameters of [t0, t1] (either direction): the curve's own breakpoints, else bisection of
@@ -95,7 +132,7 @@ pub fn tess(c: &dyn Crv, t0: f64, t1: f64, sag: f64) -> Vec<f64> {
     if let Some(b) = c.breaks(t0, t1) { return b; }
     fn rec(c: &dyn Crv, a: (f64, V), b: (f64, V), sag: f64, depth: u32, out: &mut Vec<f64>) {
         let tm = 0.5 * (a.0 + b.0);
-        let pm = c.ev(tm).0;
+        let pm = c.point(tm);
         if depth < 12 && norm(sub(pm, mulv(addv(a.1, b.1), 0.5))) > sag {
             rec(c, a, (tm, pm), sag, depth + 1, out);
             rec(c, (tm, pm), b, sag, depth + 1, out);
@@ -147,14 +184,24 @@ impl Crv for LineC {
     fn ev(&self, t: f64) -> (V, V, V) { (addv(self.o, mulv(self.d, t)), self.d, [0.0; 3]) }
     fn range(&self) -> (f64, f64) { (-1e300, 1e300) }
     fn param_of(&self, p: V) -> Option<f64> { Some(dot(sub(p, self.o), self.d) / dot(self.d, self.d)) }
+    fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { Some(vec![t0, t1]) }
 }
-/// circle (a = b) or ellipse
+/// circle (a = b) or ellipse: c + a cos t x + b sin t y, with x, y unit vectors (conjugate directions, not
+/// necessarily orthogonal)
 pub struct ConicC { pub c: V, pub x: V, pub y: V, pub a: f64, pub b: f64 }
 impl Crv for ConicC {
     fn ev(&self, t: f64) -> (V, V, V) { let (s, c) = t.sin_cos(); (addv(self.c, addv(mulv(self.x, self.a * c), mulv(self.y, self.b * s))), addv(mulv(self.x, -self.a * s), mulv(self.y, self.b * c)), addv(mulv(self.x, -self.a * c), mulv(self.y, -self.b * s))) }
     fn range(&self) -> (f64, f64) { (0.0, 2.0 * PI) }
     fn periodic(&self) -> bool { true }
-    fn param_of(&self, p: V) -> Option<f64> { let q = sub(p, self.c); Some((dot(q, self.y) / self.b).atan2(dot(q, self.x) / self.a).rem_euclid(2.0 * PI)) }
+    fn point(&self, t: f64) -> V { let (s, c) = t.sin_cos(); addv(self.c, addv(mulv(self.x, self.a * c), mulv(self.y, self.b * s))) }
+    /// q - c = a cos t x + b sin t y solved in the plane of x and y (least squares through the Gram matrix)
+    fn param_of(&self, p: V) -> Option<f64> {
+        let q = sub(p, self.c);
+        let (xy, r1, r2) = (dot(self.x, self.y), dot(q, self.x), dot(q, self.y));
+        let det = 1.0 - xy * xy;
+        let (al, be) = ((r1 - xy * r2) / det, (r2 - xy * r1) / det);
+        Some((be / self.b).atan2(al / self.a).rem_euclid(2.0 * PI))
+    }
 }
 pub struct BspC { pub p: usize, pub k: Vec<f64>, pub cp: Vec<[f64; 4]> }
 impl Crv for BspC {
@@ -173,18 +220,35 @@ impl Crv for BspC {
         let d2 = mulv(sub(sub(g(a[2]), mulv(d1, 2.0 * a[1][3])), mulv(p, a[2][3])), 1.0 / w);
         (p, d1, d2)
     }
+    fn point(&self, t: f64) -> V {
+        let t = t.clamp(self.k[self.p], self.k[self.k.len() - 1 - self.p]);
+        let s = span(self.cp.len() - 1, self.p, t, &self.k);
+        let b = basis(s, t, self.p, &self.k);
+        let mut a = [0.0; 4];
+        for i in 0..=self.p { let c = self.cp[s - self.p + i]; for k in 0..4 { a[k] += b[i] * c[k]; } }
+        mulv([a[0], a[1], a[2]], 1.0 / a[3])
+    }
     fn range(&self) -> (f64, f64) { (self.k[self.p], self.k[self.k.len() - 1 - self.p]) }
+    fn spans(&self) -> usize { self.cp.len() - self.p }
 }
-/// closest curve parameter on the curve's range (closed form where the curve provides one)
+/// closest curve parameter on the curve's range (closed form where the curve provides one). Coarse-to-fine:
+/// the distance is sampled 8 times per span (16..=200 samples), every sampled local minimum is refined by Newton
+/// on the stationarity condition (r . c' = 0), and the refined candidate nearest to `p` wins (earliest on ties).
 pub fn t_of(c: &dyn Crv, p: V) -> f64 {
     if let Some(t) = c.param_of(p) { return t; }
     let (a, b) = c.range();
-    let n = 200;
+    let n = (8 * c.spans()).clamp(16, 200);
+    let d: Vec<f64> = (0..=n).map(|i| norm(sub(c.point(a + (b - a) * i as f64 / n as f64), p))).collect();
+    let mut cand: Vec<usize> = (0..=n).filter(|&i| (i == 0 || d[i] < d[i - 1]) && (i == n || d[i] <= d[i + 1])).collect();
+    cand.sort_by(|&i, &j| d[i].total_cmp(&d[j]).then(i.cmp(&j)));
+    let refine = |i: usize| {
+        let mut t = a + (b - a) * i as f64 / n as f64;
+        for _ in 0..50 { let (q, d1, d2) = c.ev(t); let r = sub(q, p); let f = dot(r, d1); let fp = dot(d1, d1) + dot(r, d2); if !(fp.abs() > 1e-300) { break; } let nt = (t - f / fp).clamp(a, b); if (nt - t).abs() < 1e-16 { break; } t = nt; }
+        t
+    };
     let mut best = (a, f64::MAX);
-    for i in 0..=n { let t = a + (b - a) * i as f64 / n as f64; let d = norm(sub(c.ev(t).0, p)); if d < best.1 { best = (t, d); } }
-    let mut t = best.0;
-    for _ in 0..50 { let (q, d1, d2) = c.ev(t); let r = sub(q, p); let f = dot(r, d1); let fp = dot(d1, d1) + dot(r, d2); if !(fp.abs() > 1e-300) { break; } let nt = (t - f / fp).clamp(a, b); if (nt - t).abs() < 1e-16 { break; } t = nt; }
-    t
+    for &i in cand.iter().take(4) { let t = refine(i); let e = norm(sub(c.point(t), p)); if e < best.1 { best = (t, e); } }
+    best.0
 }
 
 /// surface of linear extrusion: c(u) + v d, u bounded by the face

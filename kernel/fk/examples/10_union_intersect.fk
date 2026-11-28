@@ -1,0 +1,11 @@
+# Union and intersection of overlapping boxes (overlap is 5 x 7 x 8 = 280; no faces are coplanar).
+let a = box(10, 10, 10)
+let b = box(10, 10, 10, at: [5, 3, 2])
+let both = union(a, b)
+let common = intersect(a, b)
+assert volume(both) ~ 1720 ± 1e-6
+assert volume(common) ~ 280 ± 1e-6
+assert volume(both) + volume(common) ~ volume(a) + volume(b) ± 1e-6
+assert valid(both)
+assert valid(common)
+export both

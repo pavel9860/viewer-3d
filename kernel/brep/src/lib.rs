@@ -8,12 +8,14 @@ pub fn debug(topic: &str) -> bool {
         Ok(v) => v.is_empty() || v == "1" || v == "all" || v.split(',').any(|t| t == topic),
     }
 }
+pub mod blend;
 pub mod boolean;
 pub mod cgm;
 pub mod cgm_mesh;
 pub mod check;
 pub mod classify;
 pub mod exact;
+pub mod face_cache;
 pub mod geom;
 pub mod make;
 pub mod mesh;
@@ -24,8 +26,10 @@ pub mod simplify;
 pub mod par;
 pub mod refine;
 pub mod ssi;
+pub mod ssi_analytic;
 pub mod step;
 pub mod tess;
 pub mod topo;
 pub mod tri;
 pub mod trim;
+pub mod xform;

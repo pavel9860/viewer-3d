@@ -1,0 +1,12 @@
+# Cylinders along each axis; at: is the centre, h the full height.
+let cz = cylinder(r: 2, h: 10)
+let cx = cylinder(r: 2, h: 10, axis: "x", at: [1, 0, 0])
+let cy = cylinder(r: 2, h: 10, axis: "y")
+assert volume(cz) ~ 40 * pi ± 1e-2
+assert volume(cx) ~ volume(cz) ± 1e-9
+assert volume(cy) ~ volume(cz) ± 1e-9
+assert get(size(cz), 2) ~ 10 ± 1e-3
+assert get(size(cx), 0) ~ 10 ± 1e-3
+assert get(center(cx), 0) ~ 1 ± 1e-3
+assert faces(cz) == 3
+export cz

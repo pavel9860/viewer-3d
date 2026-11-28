@@ -1,0 +1,10 @@
+# Tessellation: mesh(solid, chord: tol) gives a triangle count and a watertightness verdict.
+let b = box(10, 10, 10)
+let mb = mesh(b)
+assert closed(mb)
+assert triangles(mb) >= 12
+let c = cylinder(r: 5, h: 10)
+let mc = mesh(c, chord: 0.05)
+assert closed(mc)
+assert triangles(mc) > triangles(mesh(c, chord: 1))
+export mc
