@@ -91,9 +91,7 @@ struct Ir {
     std::vector<Warning> warnings;
 };
 
-struct DecodeOptions {
-    bool pending_kinds = false;  // emit kinds the kernel does not evaluate yet (none at present)
-};
+struct DecodeOptions {};  // no options at present (every IR kind is emitted)
 // The B-rep of a framed stream (varint dialect, or compact through cgm_compact.hpp). Faces whose
 // geometry or grammar is not decoded are left out and listed in `skipped` with the reason.
 Ir decode(const Stream& stream, const std::vector<std::vector<std::uint32_t>>& visible = {}, const DecodeOptions& options = {});

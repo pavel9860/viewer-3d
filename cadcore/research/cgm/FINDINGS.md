@@ -215,10 +215,10 @@ runs unchanged on canonical records. Reference transcoder: `spike/c11.py`.
   1, then a few ints and optional end data (point + direction, 6 f64; not decoded). Its faces'
   p-curves use the 243's own (u, v): p-curve line ends land on stored-mesh vertices within 2e-8 with
   u taken as is (4 parts), not with u shifted by t0. Compact layouts keep 251's body as written.
-- Results (243 / 251 as IR kind 11, `--pending` only): all 765 243 and 793 251 records of the 40
-  parts that have them transcode; with `--pending` no face is skipped for them. Coedges on them meet
+- Results (243 / 251 as IR kind 11, [newer kinds, now always emitted] only): all 765 243 and 793 251 records of the 40
+  parts that have them transcode; with [newer kinds, now always emitted] no face is skipped for them. Coedges on them meet
   their neighbours within 1.1e-7 (4 parts). Default 477,491 -> 477,502 (11 faces in Guntle whose
-  p-curves needed the 251 box); `--pending` 484,640 -> 485,920 faces, complete parts 1,062 -> 1,088.
+  p-curves needed the 251 box); [newer kinds, now always emitted] 484,640 -> 485,920 faces, complete parts 1,062 -> 1,088.
   No part loses faces. One Guntle edge (sphere / cone, 2.9e-3) is as at HEAD.
 - 2017Fall+ loop blocks (521, closing c != 0) omit the 4 ints: 4 f64, u8, 24 bytes (6 f32) follow the
   closing int (the record length decides; 2014/2015 streams keep the ints, mostly 1 1 1 1). 2018Fall+
@@ -226,7 +226,7 @@ runs unchanged on canonical records. Reference transcoder: `spike/c11.py`.
 - Fillets (216) give their carriers (241) the fillet's box u0 u1 v0 v1 (as 243 does for 251).
 - Code 22 = class 130 (3D B-spline curve, no references): knot vector, int rational, poles[3],
   [weights], the 170 tail. It is the profile of extrusions (210) in 2015Fall parts; those emit as
-  IR kind 12 (d[3] | profile, `--pending`). Unbounded extrusions (stored v range the infinite
+  IR kind 12 (d[3] | profile, [newer kinds, now always emitted]). Unbounded extrusions (stored v range the infinite
   default) have no established v start: v = 0 (the profile) fits parts 32.x.x (edges within 8e-6) but
   not assembly A part-9e0a (offsets about 1 along d), so no box is set and derived values on them stay
   unresolved (before, the ±1e7 default was used silently). Open. On assembly A part-9e0a, 398 of 401
@@ -234,7 +234,7 @@ runs unchanged on canonical records. Reference transcoder: `spike/c11.py`.
   disagree with the stored ones (open).
 - 3D curves (100-149) transcode in the first pass (extrusion boxes need their ranges).
 - Results (these, HEAD 58c629b -> now): default 477,502 -> 479,480 faces, 1,011 -> 1,027 complete;
-  `--pending` 485,920 -> 488,806, 1,088 -> 1,109 complete; no part loses faces. On the parts that
+  [newer kinds, now always emitted] 485,920 -> 488,806, 1,088 -> 1,109 complete; no part loses faces. On the parts that
   gained default faces, coedges meet within 1e-4 everywhere except 2 project F part-5f03 edges, as at
   HEAD.
 - 155 = expression p-curve: refs (surface), f64 t0 t1 a b, then the u and v expressions as item trees
@@ -289,18 +289,30 @@ runs unchanged on canonical records. Reference transcoder: `spike/c11.py`.
   (those bordering faces that are not decoded), only their sampling is finer (tris 6,857 -> 7,782),
   so the count is segments, not new open edges. The six lines that changed lie along u on NURBS whose
   knots run -190..420: box start 0 and the stored end 181.9 both coincide with knot values (0.0 and
-  181.929), the knot start (-190.8) is outside the knots. Boxes start at 0 in all 7,066 records. Open: rational surfaces whose weights are stored compressed
-  (rows of an int pair, a byte 0 and fewer f64s than columns, or a bare 02 byte per row for uniform
-  rows; 354 rational + 2 other records): the block's start is not found (box stays the knot range) and
-  the IR's weights are read as plain f64 (wrong), which is also open item 5.
+  181.929), the knot start (-190.8) is outside the knots. Boxes start at 0 in all 7,066 records.
+- 2015+ rational NURBS weights (231; feature byte 4 bit 3: 0x0f from 2015Fall on, 0x07 in 2012Spring..2014Fall,
+  which store np plain f64): one row per u pole, each npv weights, by a tag byte: 0 plain (npv f64); 2 the
+  previous row; 1 or 5 then a u16 mask m (bit j < npv / 2: weight npv-1-j equals weight j and is not stored),
+  tag 5 adds u8 b, u8 0 (b more weights not stored); the f64 that follow are the stored weights in index
+  order, npv - popcount(m) - b of them. Evidence: all rational 2015+ records decode and find their block (no
+  "trailing block not recognized" warning on the corpus; 316 of the first 354 checked with
+  tags 0, 1, 2 only; the others have tag 5 rows, where the count formula holds in every row);
+  mirror masks are full (npv 2, 3, 4, 6) in tag 1 rows, and the decoded weights are the
+  circle values 1, 0.7071, 1 (and products); the block of every record is then found where the grammar
+  puts it (no record falls back to the knot range). Kernel on the 16 parts whose IR changed (same binary):
+  failed faces 150 fewer in total, open edges 1,204 fewer, 81 more faces decoded in 5 parts (no part
+  worse; one part's volume went from 34 to 189 where the stored part is larger). Open: which weights a
+  tag 5 row's b stand for (its listed weights are 1 within 1e-15, or one repeated value, in every
+  instance): such a row is set to its first listed weight and reported (Ir::warnings, 32 surfaces in 7
+  parts); partial masks (for example 0x8f over 18 weights) occur in tag 5 rows.
 - All newer kinds (4, 5, 9, 10, 11, 12) are emitted by default (kernel support, 2026-11-27); fillet
   edges meet within 1.3e-6 of the part diagonal (kernel BREP_DEBUG=gaps). Default: 479,480 -> 487,731 faces; no part loses faces.
-- Results (155 as IR p-curve kind 5, `--pending`): 488,806 -> 489,893 faces, 1,109 -> 1,141
+- Results (155 as IR p-curve kind 5, [newer kinds, now always emitted]): 488,806 -> 489,893 faces, 1,109 -> 1,141
   complete parts; default unchanged; no part loses faces.
 - Still open: 152 / code 26 (ellipse-like p-curve: c[2], angle, a, b, ..., t0 t1 s), codes 60 / 61 (surfaces
   without old twins), 15 (a 3D curve used as revolution profile).
 - Results (B-splines): default mode 477,290 -> 477,491 faces, with no part losing any. The +201 faces in 8 parts
   have vertex parameters taken from B-spline knot ranges; their edges meet within 5.5e-7. With
-  `--pending`: 478,815 -> 484,640 faces, and 1,047 -> 1,062 complete parts.
-- With `--pending`: the 108 parts that have 211/216/251 decode 57,211 faces instead of 55,686, and 36 of
+  [newer kinds, now always emitted]: 478,815 -> 484,640 faces, and 1,047 -> 1,062 complete parts.
+- With [newer kinds, now always emitted]: the 108 parts that have 211/216/251 decode 57,211 faces instead of 55,686, and 36 of
   them become complete. The default mode is unchanged across the corpus (477,290 faces).

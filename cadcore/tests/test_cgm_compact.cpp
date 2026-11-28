@@ -225,8 +225,8 @@ TEST_CASE("CGM compact 2012+: NURBS surface trailing block gives the parameter b
         b.sint(1).sint(2).u8(0x0c).f64s({5, 6});
         b.sint(1).sint(2).u8(0x0c).f64s({7, 9});
         b.sint(compressed_weights ? 1 : 0).zeros(12);
-        // compressed weights (an int pair, a byte and one f64 per row) are not decoded: the block that
-        // follows them is not found and the box stays the knot range
+        // a block that is not where the weights end (here: weights of the 2015+ form read as plain values)
+        // is not found and the box stays the knot range
         if (compressed_weights) b.sint(0).sint(0).u8(0).f64(1).sint(0).sint(0).u8(0).f64(1);
         b.sint(1).sint(1).sint(1).sint(1).f64s({0, 3, 0, 2, 1, 0, 1, 0}).u8(1).u8(1).u8(1).zeros(8);
         b.sint(0).sint(0).sint(0).sint(0).sint(-2).sint(-2);
@@ -248,5 +248,41 @@ TEST_CASE("CGM compact 2012+: NURBS surface trailing block gives the parameter b
     CHECK(payload(103) == raw().f64s({0, 7, 1, 0, 2, 6}).b);
     // a block that is not found is reported, never silent
     CHECK(out[0].c.warning.empty());
-    CHECK(out[2].c.warning.find("compressed rational weights not decoded") == 0);
+    CHECK(out[2].c.warning.find("NURBS trailing block not recognized") == 0);
+}
+
+TEST_CASE("CGM compact 2015+: NURBS weights stored row by row") {
+    // 3 x 3 poles (degree 2, two knots each), rational, the block after the weights
+    auto surface = [](const W& rows) {
+        W b = compact();
+        b.sint(2).sint(2).u8(0x0c).f64s({0, 1});
+        b.sint(2).sint(2).u8(0x0c).f64s({0, 1});
+        b.sint(1).zeros(27);
+        b.b.insert(b.b.end(), rows.b.begin(), rows.b.end());
+        b.sint(1).sint(1).sint(1).sint(1).f64s({0, 1, 0, 1, 1, 0, 1, 0}).u8(1).u8(1).u8(1).zeros(8);
+        b.sint(0).sint(0).sint(0).sint(0).sint(-2).sint(-2);
+        return b;
+    };
+    // row 0 mirrored (tag 1, mask 1: w2 = w0, two stored), row 1 the previous row (tag 2), row 2 plain (tag 0)
+    W rows = compact();
+    rows.u8(1).u8(1).u8(0).f64s({1, 0.5}).u8(2).u8(0).f64s({0.25, 0.5, 0.75});
+    // tag 5: mask 1 and one more weight not stored: one weight is listed and the row is set to it, reported
+    W rows5 = compact();
+    rows5.u8(1).u8(1).u8(0).f64s({1, 0.5}).u8(5).u8(1).u8(0).u8(1).u8(0).f64(0.9).u8(0).f64s({0.25, 0.5, 0.75});
+    struct Case { W body; std::vector<double> want; bool warns; };
+    const Case cases[] = {{surface(rows), {1, 0.5, 1, 1, 0.5, 1, 0.25, 0.5, 0.75}, false},
+                          {surface(rows5), {1, 0.5, 1, 0.9, 0.9, 0.9, 0.25, 0.5, 0.75}, true}};
+    for (const Case& k : cases) {
+        Recs t;
+        t.add(231, 100, k.body);
+        const auto out = cgm::canonical_records(t.s, cgm::CompactLayout{true, true, true, false, true});
+        CAPTURE(out[0].error);
+        REQUIRE(out[0].error.empty());
+        // payload: 2 canonical knot vectors (44 bytes each), i16 rational, 27 poles, then the weights
+        const std::size_t at = 2 * 44 + 2 + 27 * 8;
+        std::vector<double> got(9);
+        std::memcpy(got.data(), out[0].c.payload.data() + at, 72);
+        CHECK(got == k.want);
+        CHECK(out[0].c.warning.empty() == !k.warns);
+    }
 }

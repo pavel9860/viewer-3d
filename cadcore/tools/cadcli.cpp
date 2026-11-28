@@ -710,17 +710,14 @@ static void print_hex(ByteView b) {
     for (std::size_t j = 0; j < b.size; ++j) std::printf("%c%c", hex[b[j] >> 4], hex[b[j] & 15]);
 }
 
-// cgm CATPART [OUT.cgmir] [--pending]: decode summary as one JSON line; the IR to OUT.
+// cgm CATPART [OUT.cgmir]: decode summary as one JSON line; the IR to OUT.
 static int cmd_cgm(int argc, char** argv) {
     if (argc < 3) return 2;
     auto bytes = read_file(argv[2]);
     namespace cgm = formats::catia::cgm;
     cgm::DecodeOptions opt;
     const char* out = nullptr;
-    for (int a = 3; a < argc; ++a) {
-        if (std::string(argv[a]) == "--pending") opt.pending_kinds = true;
-        else out = argv[a];
-    }
+    if (argc > 3) out = argv[3];
     try {
         const auto st = cgm::find_stream(ByteView(bytes.data(), bytes.size()));
         if (!st) { std::printf("{\"file\":\"%s\",\"cgm\":false}\n", argv[2]); return 0; }
@@ -731,8 +728,10 @@ static int cmd_cgm(int argc, char** argv) {
         const cgm::Ir ir = cgm::decode(s, shown, opt);
         std::size_t want = 0;
         for (const auto& r : s.records) want += r.type == 512;
-        std::printf("{\"file\":\"%s\",\"dialect\":\"%s\",\"version\":\"%s\",\"records\":%zu,\"faces\":%zu,\"faces_decoded\":%zu,\"shells\":%zu,\"surfaces\":%zu,\"pcurves\":%zu,\"edges\":%zu,\"see_body\":\"%s\",\"skipped\":[",
-                    argv[2], cgm::dialect_name(s.dialect), s.version.c_str(), s.records.size(), want, ir.faces.size(), ir.shells.size(), ir.surfaces.size(), ir.pcurves.size(), ir.edges.size(), shown_error.empty() ? (shown.empty() ? "none" : "ok") : "malformed");
+        std::string feat;
+        for (std::uint8_t b : s.features) { char h[4]; std::snprintf(h, sizeof h, "%02x", b); feat += h; }
+        std::printf("{\"file\":\"%s\",\"dialect\":\"%s\",\"version\":\"%s\",\"level\":%u,\"features\":\"%s\",\"records\":%zu,\"faces\":%zu,\"faces_decoded\":%zu,\"shells\":%zu,\"surfaces\":%zu,\"pcurves\":%zu,\"edges\":%zu,\"see_body\":\"%s\",\"skipped\":[",
+                    argv[2], cgm::dialect_name(s.dialect), s.version.c_str(), s.level, feat.c_str(), s.records.size(), want, ir.faces.size(), ir.shells.size(), ir.surfaces.size(), ir.pcurves.size(), ir.edges.size(), shown_error.empty() ? (shown.empty() ? "none" : "ok") : "malformed");
         for (std::size_t i = 0; i < ir.skipped.size(); ++i)
             std::printf("%s{\"id\":%u,\"type\":%u,\"why\":\"%s\"}", i ? "," : "", ir.skipped[i].id, ir.skipped[i].type, json_text(ir.skipped[i].why).c_str());
         std::printf("],\"warnings\":[");
@@ -866,6 +865,6 @@ int main(int argc, char** argv) {
     if (cmd == "streams") return cmd_streams(argc, argv);
     if (cmd == "cgm") return cmd_cgm(argc, argv);
     if (cmd == "cgmrec") return cmd_cgmrec(argc, argv);
-    std::fprintf(stderr, "usage: cadcli info FILE... | gen OUT_DIR | corpus DIR... | bench FILE [N] | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite DIR... [--write F] [--check F] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] [--pending] | cgmrec CATPART [--raw]\n");
+    std::fprintf(stderr, "usage: cadcli info FILE... | gen OUT_DIR | corpus DIR... | bench FILE [N] | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite DIR... [--write F] [--check F] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw]\n");
     return 2;
 }

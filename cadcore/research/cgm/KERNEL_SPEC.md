@@ -64,7 +64,6 @@ p = degree nk | knots[nk] | np rational | poles[np][2] | weights[np if rational]
 - Revolution (kind 9) profiles of form 1 may now point at a kind-4 p-curve.
 - Evidence: on 34 parts, edges whose other coedge decodes meet within 3.3e-15 of the part size (one
   edge excepted, an open line-parameter case in cadcore; FINDINGS.md).
-- Emitted only with `--pending`, like kinds 9 and 10.
 
 ## 11: ruled two-curve surface (CGM class 243, and 251 through its 243)
 
@@ -79,7 +78,6 @@ p(u, v) = A(u) + v (B(u) - A(u))
 - Evidence: stored-mesh vertices lie on these surfaces (6 parts, ground truth = CATIA's stored
   tessellation); p-curve line ends land on stored vertices within 2e-8; coedges meet their
   neighbours within 1.1e-7 (4 parts, all three stored forms).
-- Emitted only with `--pending`.
 
 ## 12: extrusion of a 3D curve (CGM class 210 whose profile is a 3D curve)
 
@@ -91,7 +89,7 @@ p = d[3] | profile          p(u, v) = C(u) + v d
   parameter (the knot parameter for form 3).
 - Evidence: on assembly A part-9e0a, 398 of 401 coedges meet their neighbours within 1e-4. The other 3 have
   vertex parameters that come through an edge-curve table map (map 5) and are off; that is open in
-  cadcore, not in the surface. Emitted only with `--pending`.
+  cadcore, not in the surface.
 
 ## P-curve kind 5: expression (CGM class 155)
 
@@ -113,7 +111,7 @@ node = code nvals vals[nvals] nkids node[nkids]
 - t0 t1 is the curve's range (coedge ranges lie in it). a b are kept as stored (not used).
 - Evidence: on all 35 parts that have them, the 816 checkable coedges on these curves meet their
   neighbours within 9.5e-6 of the part size; sphere curves match the projected neighbour edges;
-  stored-mesh vertices lie on them (cadcore FINDINGS.md). Emitted only with `--pending`.
+  stored-mesh vertices lie on them (cadcore FINDINGS.md).
 
 ## Still open (not emitted)
 
