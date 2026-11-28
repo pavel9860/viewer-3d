@@ -12,8 +12,9 @@ pub fn span(n: usize, p: usize, u: f64, k: &[f64]) -> usize {
 }
 /// largest supported degree
 pub const MAXP: usize = 15;
-/// basis functions and their derivatives up to order 2 (The NURBS Book, A2.3), allocation-free; entries 0..=p
-pub fn ders(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; 3] {
+/// triangular table of the basis functions of degrees 0..=p at `u` (The NURBS Book, A2.2 / A2.3 `ndu`); the
+/// order-0 basis is its last column
+fn basis_table(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; MAXP + 1] {
     assert!(p <= MAXP, "B-spline degree {p} > {MAXP}");
     let mut ndu = [[0.0; MAXP + 1]; MAXP + 1];
     let (mut left, mut right) = ([0.0; MAXP + 1], [0.0; MAXP + 1]);
@@ -24,6 +25,16 @@ pub fn ders(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; 3] {
         for r in 0..j { ndu[j][r] = right[r + 1] + left[j - r]; let t = if ndu[j][r] != 0.0 { ndu[r][j - 1] / ndu[j][r] } else { 0.0 }; ndu[r][j] = saved + right[r + 1] * t; saved = left[j - r] * t; }
         ndu[j][j] = saved;
     }
+    ndu
+}
+/// order-0 basis functions only; entries 0..=p equal `ders(..)[0]`
+pub fn basis(i: usize, u: f64, p: usize, k: &[f64]) -> [f64; MAXP + 1] {
+    let ndu = basis_table(i, u, p, k);
+    std::array::from_fn(|j| if j <= p { ndu[j][p] } else { 0.0 })
+}
+/// basis functions and their derivatives up to order 2 (The NURBS Book, A2.3), allocation-free; entries 0..=p
+pub fn ders(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; 3] {
+    let ndu = basis_table(i, u, p, k);
     let nd = 2.min(p);
     let mut out = [[0.0; MAXP + 1]; 3];
     for j in 0..=p { out[0][j] = ndu[j][p]; }
@@ -82,6 +93,8 @@ impl Surf for BspS {
 pub trait Crv: Send + Sync {
     fn ev(&self, t: f64) -> (V, V, V);
     fn range(&self) -> (f64, f64);
+    /// the point of `ev(t)`, without derivatives
+    fn point(&self, t: f64) -> V { self.ev(t).0 }
     fn periodic(&self) -> bool { false }
     /// closed-form parameter of the closest point, where one exists
     fn param_of(&self, _p: V) -> Option<f64> { None }
@@ -173,6 +186,14 @@ impl Crv for BspC {
         let d2 = mulv(sub(sub(g(a[2]), mulv(d1, 2.0 * a[1][3])), mulv(p, a[2][3])), 1.0 / w);
         (p, d1, d2)
     }
+    fn point(&self, t: f64) -> V {
+        let t = t.clamp(self.k[self.p], self.k[self.k.len() - 1 - self.p]);
+        let s = span(self.cp.len() - 1, self.p, t, &self.k);
+        let b = basis(s, t, self.p, &self.k);
+        let mut a = [0.0; 4];
+        for i in 0..=self.p { let c = self.cp[s - self.p + i]; for k in 0..4 { a[k] += b[i] * c[k]; } }
+        mulv([a[0], a[1], a[2]], 1.0 / a[3])
+    }
     fn range(&self) -> (f64, f64) { (self.k[self.p], self.k[self.k.len() - 1 - self.p]) }
 }
 /// closest curve parameter on the curve's range (closed form where the curve provides one)
@@ -181,7 +202,7 @@ pub fn t_of(c: &dyn Crv, p: V) -> f64 {
     let (a, b) = c.range();
     let n = 200;
     let mut best = (a, f64::MAX);
-    for i in 0..=n { let t = a + (b - a) * i as f64 / n as f64; let d = norm(sub(c.ev(t).0, p)); if d < best.1 { best = (t, d); } }
+    for i in 0..=n { let t = a + (b - a) * i as f64 / n as f64; let d = norm(sub(c.point(t), p)); if d < best.1 { best = (t, d); } }
     let mut t = best.0;
     for _ in 0..50 { let (q, d1, d2) = c.ev(t); let r = sub(q, p); let f = dot(r, d1); let fp = dot(d1, d1) + dot(r, d2); if !(fp.abs() > 1e-300) { break; } let nt = (t - f / fp).clamp(a, b); if (nt - t).abs() < 1e-16 { break; } t = nt; }
     t
