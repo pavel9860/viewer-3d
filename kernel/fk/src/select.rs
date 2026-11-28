@@ -50,15 +50,27 @@ fn on_planar_face(b: &Body, dir: V) -> Vec<bool> {
     on
 }
 
-/// `select_edges`: used edges of `b` passing every filter; `normal` = [0, 0, 0] means any face
-pub fn select(b: &Arc<Body>, created_by: &str, curve: &str, normal: V) -> R<EdgeSel> {
+/// straight edge parallel to `d` (either sense, within 1e-9 rad); a curved edge is never parallel
+fn parallel(e: &Edge, d: V) -> bool {
+    let Some(c) = e.curve.as_deref() else { return false };
+    if curve_kind(c, e.t) != "line" { return false; }
+    let (a, b) = (c.ev(e.t[0]).0, c.ev(e.t[1]).0);
+    let s = sub(b, a);
+    norm(s) > 0.0 && norm(cross(unit(s), d)) < 1e-9
+}
+
+/// `select_edges`: used edges of `b` passing every filter; `normal` = [0, 0, 0] means any face, `direction` =
+/// [0, 0, 0] any direction
+pub fn select(b: &Arc<Body>, created_by: &str, curve: &str, normal: V, direction: V) -> R<EdgeSel> {
     if !CREATED_BY.contains(&created_by) { return fail("E_PARAM", format!("`created_by` must be one of {CREATED_BY:?}, got \"{created_by}\"")); }
     if !CURVES.contains(&curve) { return fail("E_PARAM", format!("`curve` must be one of {CURVES:?}, got \"{curve}\"")); }
     let uses = b.edge_uses();
     let face_ok = (norm(normal) > 0.0).then(|| on_planar_face(b, normal));
+    let dir = (norm(direction) > 0.0).then(|| unit(direction));
     let kind = |e: &Edge| e.curve.as_deref().map_or("other", |c| curve_kind(c, e.t));
     let edges: Vec<Id<Edge>> = b.edges.iter().filter(|(id, e)| uses[id.ix()] > 0 && born(e.origin, created_by)
-        && face_ok.as_ref().map_or(true, |f| f[id.ix()]) && (curve == "any" || kind(e) == curve)).map(|(id, _)| id).collect();
+        && face_ok.as_ref().map_or(true, |f| f[id.ix()]) && (curve == "any" || kind(e) == curve)
+        && dir.map_or(true, |d| parallel(e, d))).map(|(id, _)| id).collect();
     if edges.is_empty() {
         let used: Vec<&Edge> = b.edges.iter().filter(|(id, _)| uses[id.ix()] > 0).map(|x| x.1).collect();
         let count = |by: &str| used.iter().filter(|e| born(e.origin, by)).count();

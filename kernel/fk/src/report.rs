@@ -162,14 +162,15 @@ pub fn report(src: &str, g: &Graph, ev: &Evaluation, diags: &[Diag], t: Timings,
                 f.extend([("actual", num(*a)), ("expected", num(*w)), ("tol", num(*tl)), ("delta", num(a - w))]);
                 if !pass { all.push(Diag::new("E_ASSERT", format!("assert failed: actual {a} differs from {w} by {} (tolerance {tl})", a - w), *span).hint("fix the model or the expected value")); }
             } else if let Value::Err(e) = &*va {
+                // the failure is reported once, at its root; here the assert is only marked as blocked
                 if !e.poisoned { f.push(("error", Json::str(&e.message))); }
-                if !pass { all.push(Diag::new("E_ASSERT", "assert could not be checked: its value failed to compute", *span)); }
+                f.push(("blocked", Json::Bool(true)));
             }
         } else if !pass {
             let cv = ev.arg(cond);
             let msg = match (&*cv, cond) {
-                // an input failed: its own diagnostic is the root cause
-                (Value::Err(_), _) => "assert could not be checked: its value failed to compute (see the error above)".to_string(),
+                // an input failed: its own diagnostic is the root cause, reported once; the assert is only marked as blocked
+                (Value::Err(_), _) => { asserts.push(Json::obj({ f.push(("blocked", Json::Bool(true))); f })); continue; }
                 // a comparison: show both sides
                 (_, Arg::Node(i)) if matches!(g.nodes[*i].op, NodeOp::Bin(_)) => {
                     let n = &g.nodes[*i];

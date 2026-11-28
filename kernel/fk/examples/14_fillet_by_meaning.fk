@@ -11,4 +11,16 @@ let removed = 2 * pi * (0.5 + r * (10 - 3 * pi) / (12 - 3 * pi)) * r * r * (1 - 
 assert volume(part) ~ volume(plate) - removed ± 1e-5
 let corners = box(2, 2, 2) |> chamfer(edges: select_edges(box(2, 2, 2)), d: 0.2)
 assert volume(corners) ~ 7.568 ± 1e-9
+# fillet faces carry their own origin, so they are not "base" faces
+assert count(select_faces(part, created_by: "fillet")) == 1
+# the 4 vertical corner edges of a plate are the straight edges along z: one fillet rounds them all
+let plate2 = box(80, 50, 6)
+let corners = select_edges(plate2, direction: [0, 0, 1])
+assert count(corners) == 4
+let rounded = plate2 |> fillet(edges: corners, r: 5)
+assert volume(rounded) ~ 80 * 50 * 6 - 4 * (25 - 25 * pi / 4) * 6 ± 1e-9 * 24000
+# a horizontal hole: `axis: "x"`, `at` is still the centre, `h` the full length along the axis
+let drilled = rounded |> cut(cylinder(r: 2, h: 100, axis: "x"))
+assert count(select_edges(drilled, created_by: "boolean", curve: "circle")) == 2
+assert valid(drilled)
 export part

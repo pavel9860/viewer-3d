@@ -196,3 +196,22 @@ let fil1 = count(select_edges(cut_round, created_by: \"fillet\"))";
     assert!(num(&r, "base1") > 0.0);
     assert!(num(&r, "fil0") > 0.0 && num(&r, "fil1") > 0.0, "{}", r.report().render(false));
 }
+
+/// `direction` keeps straight edges parallel to a vector (either sense): a box has 4 along each axis, a cylinder only its seam.
+#[test]
+fn edges_by_direction() {
+    let src = "let b = box(4, 3, 2)\nlet z = count(select_edges(b, direction: [0, 0, -1]))\nlet x = count(select_edges(b, direction: [2, 0, 0]))\nlet d = count(select_edges(b, direction: [1, 1, 0]))\nlet c = count(select_edges(cylinder(r: 1, h: 2), direction: [0, 0, 1]))";
+    let r = run(src, &mut Memo::new(), 1);
+    assert_eq!((num(&r, "z"), num(&r, "x"), num(&r, "c")), (4.0, 4.0, 1.0));
+    assert!(r.report().render(false).contains("no edge matches"), "a diagonal direction matches nothing");
+}
+
+/// A failure is reported once, at its root: asserts that depend on it are marked blocked, not reported again.
+#[test]
+fn dependent_asserts_are_blocked_not_reported() {
+    let src = "let s = box(2, 2, 2) |> fillet(edges: select_edges(box(2, 2, 2), created_by: \"fillet\"), r: 0.1)\nassert valid(s)\nassert volume(s) ~ 8 ± 1";
+    let rep = run(src, &mut Memo::new(), 1).report();
+    let Some(Json::Arr(d)) = rep.get("diagnostics") else { panic!() };
+    assert_eq!(d.len(), 1, "{}", rep.render(false));
+    assert!(rep.render(false).contains("\"blocked\":true"));
+}

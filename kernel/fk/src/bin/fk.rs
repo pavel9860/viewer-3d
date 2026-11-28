@@ -1,10 +1,10 @@
-//! `fk run FILE.fk [--workers N] [--json]` and `fk check FILE.fk`.
+//! `fk run FILE.fk [--workers N] [--json [--brief]]` and `fk check FILE.fk`.
 use fk::diag::Lines;
 use fk::eval::Memo;
 use fk::report::Json;
 use std::process::ExitCode;
 
-fn usage() -> ExitCode { eprintln!("usage: fk run FILE.fk [--workers N] [--json]\n       fk check FILE.fk\n       fk ops            (every op with its signature)"); ExitCode::from(2) }
+fn usage() -> ExitCode { eprintln!("usage: fk run FILE.fk [--workers N] [--json [--brief]]\n       fk check FILE.fk\n       fk ops            (every op with its signature)"); ExitCode::from(2) }
 
 fn print_diags(src: &str, diags: &[fk::diag::Diag]) {
     let lines = Lines::new(src);
@@ -29,20 +29,21 @@ fn main() -> ExitCode {
         }
         "run" => {
             let mut workers = 4;
-            let mut json = false;
+            let (mut json, mut brief) = (false, false);
             let mut it = args[2..].iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--json" => json = true,
+                    "--brief" => brief = true,
                     "--workers" => match it.next().and_then(|n| n.parse().ok()) { Some(n) => workers = n, None => return usage() },
                     _ => return usage(),
                 }
             }
             let run = fk::run(&src, &mut Memo::new(), workers);
             let rep = run.report();
-            if json { println!("{}", rep.render(true)); }
-            else { summarize(&rep); }
-            if matches!(rep.get("ok"), Some(Json::Bool(true))) { ExitCode::SUCCESS } else { ExitCode::from(1) }
+            let rep_ok = matches!(rep.get("ok"), Some(Json::Bool(true)));
+            if !json { summarize(&rep); } else { println!("{}", if brief { brief_of(rep) } else { rep }.render(true)); }
+            if rep_ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
         }
         _ => usage(),
     }
@@ -58,7 +59,12 @@ fn summarize(rep: &Json) {
     }
     for a in items("asserts") { println!("assert {} {}", a.get("span").map(|j| j.render(false)).unwrap_or_default(), if matches!(a.get("pass"), Some(Json::Bool(true))) { "ok" } else { "FAILED" }); }
     if let Some(Json::Arr(ds)) = rep.get("diagnostics") {
-        for d in ds { let f = |k: &str| d.get(k).map(|j| j.render(false)).unwrap_or_default(); eprintln!("error[{}] {}: {}\n    {}\n    hint: {}", f("code").trim_matches('"'), f("span").trim_matches('"'), f("message").trim_matches('"'), f("source").trim_matches('"'), f("hint").trim_matches('"')); }
+        for d in ds { let f = |k: &str| d.get(k).map(|j| j.render(false)).unwrap_or_default(); eprintln!("error[{}] {}: {}\n    {}", f("code").trim_matches('"'), f("span").trim_matches('"'), f("message").trim_matches('"'), f("source").trim_matches('"')); if !matches!(d.get("hint"), Some(Json::Null) | None) { eprintln!("    hint: {}", f("hint").trim_matches('"')); } }
     }
     if let Some(s) = rep.get("stats") { println!("{}", s.render(false)); }
+}
+
+/// `--brief`: the report without the per-binding entries (exports, asserts, diagnostics and stats stay).
+fn brief_of(rep: Json) -> Json {
+    match rep { Json::Obj(f) => Json::Obj(f.into_iter().filter(|(k, _)| k != "bindings").collect()), j => j }
 }

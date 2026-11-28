@@ -78,8 +78,9 @@ export part
   with `faces(...)`). `faces(s)` and `edges(s)` are counts; `select_faces`/`select_edges` are selections, `count(sel)` their size.
 - `center(s)` is the centre of the bounding box, not the centroid.
 - `a ~ b ± t`: `t` is absolute, in `a`'s unit, and works on numbers and vectors elementwise (`size(p) ~ [80, 50, 6] ± 1e-6`,
-  `bbox(p) ~ [[0, 0, 0], [80, 50, 6]] ± 1e-6`). The exact `volume` of curved solids is accurate to about 1e-6 relative:
-  use a tolerance of about 1e-5 × the volume there.
+  `bbox(p) ~ [[0, 0, 0], [80, 50, 6]] ± 1e-6`). `volume` is exact (integrated along the exact boundary curves): about
+  1e-12 relative for faces on planes, cylinders, cones, spheres and tori, so a hand-derived volume can be asserted with
+  `± 1e-9 * V`; on B-spline faces it follows the face's own tolerance, so use about `1e-6 * V` there.
 - A fillet removes material on a convex edge and adds it on a concave one.
 - `created_by: "boolean"` selects the edges a boolean created (intersection curves); a boolean creates no faces of its own (the
   walls of a hole are faces of the tool solid, `created_by: "base"`).
@@ -140,6 +141,8 @@ angles, `5` is *plain*. `volume(x)` is mm³, `area(x)` mm², `size`/`center`/`bb
   (`pi / 2`, `6`) pass as radians.
 - `if` branches, list elements and `~ ±` operands must unify; a list is all lengths or all angles.
 - The report adds `"unit"` to a number binding with a dimension.
+- A failure is reported once, at its root; an assert whose value depends on it is listed with `"blocked": true` and no
+  diagnostic of its own. `fk run FILE --json --brief` leaves out the per-binding entries (exports, asserts, diagnostics, stats stay).
 
 #### Logic
 
@@ -219,8 +222,12 @@ in agreed files (primitives, STEP reader, batch booleans, thread pool), rebased 
 ### Edge selections (implemented)
 
 `select_edges(s, created_by: "any"|"base"|"boolean"|"fillet"|"chamfer", curve: "any"|"line"|"circle"|"other",
-normal: vec3)` returns the used edges of `s` that pass every filter (`normal`: the edge bounds a planar face whose
-outward normal points that way; `[0, 0, 0]` = any face). `nearest_edge(s, to: p)` returns the single closest edge
+normal: vec3, direction: vec3)` returns the used edges of `s` that pass every filter (`normal`: the edge bounds a planar face whose
+outward normal points that way; `direction`: the edge is straight and parallel to the vector, either sense; `[0, 0, 0]` =
+any, for both). `select_edges(plate, direction: [0, 0, 1])` gives the vertical edges of a box, so its 4 corners are rounded
+with one `fillet`. Full circles (cylinder rims, hole rims) have a seam: on a z-axis primitive it is a straight edge at
+angle 0, the +x side, ending on the circles there. `nearest_edge` at a point on the seam is a tie (an error): query the
+opposite side, e.g. `[-r, 0, z]`. `nearest_edge(s, to: p)` returns the single closest edge
 (a tie is an error). `count(e)` gives the size. `fillet(s, edges: e, r)` and `chamfer(s, edges: e, d)` take a
 selection of the same solid. Empty, ambiguous or foreign selections are errors whose message lists what the solid has.
 
@@ -240,7 +247,7 @@ Empty, ambiguous or foreign selections are errors whose message lists what the s
 
 - `created_by: "boolean"` matches no face: brep gives every face of a boolean result `Origin { OP_BOOLEAN, src: input face index + 1 }`
   (`brep/src/boolean.rs:718`) while the rule for "boolean" is `src == 0` (the rule for edges, `select.rs` `born`). Faces made by `extrude`/`revolve`/primitives are `base`.
-- `volume` of curved solids is exact-quadrature accurate only to about 1e-6 relative (asserts on arcs use 1e-3).
+- `volume` on B-spline faces is accurate to the face's tolerance only (about 1e-6 relative), not to 1e-12.
 - `area(sketch)` uses the platform `atan2` for arc sweeps (not the own math), so its last bits may differ across platforms.
 - An invalid sketch (self-intersecting polygon, hole touching the outline) is only detected at `extrude`/`revolve`, because
   brep's `Profile::check` is private (`brep/src/make.rs:267`); `revolve` rejects holes (`make.rs:431`).

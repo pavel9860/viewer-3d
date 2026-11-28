@@ -163,7 +163,7 @@ fn op_sphere(a: &Args) -> R { made(brep::make::sphere(a.vec3(1)?, a.num(0)?)) }
 /// base circle r1 at `at`, top circle r2 at `at + h` along the axis
 fn op_cone(a: &Args) -> R { let (x, y, z) = axes(a, 4)?; made(brep::make::cone(a.vec3(3)?, a.num(0)?, a.num(1)?, a.num(2)?, x, y, z)) }
 fn op_torus(a: &Args) -> R { let (x, y, z) = axes(a, 3)?; made(brep::make::torus(a.vec3(2)?, a.num(0)?, a.num(1)?, x, y, z)) }
-fn op_select_edges(a: &Args) -> R { crate::select::select(a.solid(0)?, a.str(1)?, a.str(2)?, a.vec3(3)?).map(|s| Value::Edges(Arc::new(s))) }
+fn op_select_edges(a: &Args) -> R { crate::select::select(a.solid(0)?, a.str(1)?, a.str(2)?, a.vec3(3)?, a.vec3(4)?).map(|s| Value::Edges(Arc::new(s))) }
 fn op_nearest_edge(a: &Args) -> R { crate::select::nearest(a.solid(0)?, a.vec3(1)?).map(|s| Value::Edges(Arc::new(s))) }
 fn op_select_faces(a: &Args) -> R { crate::select::select_faces(a.solid(0)?, a.str(1)?, a.str(2)?, a.vec3(3)?).map(|s| Value::Faces(Arc::new(s))) }
 fn op_nearest_face(a: &Args) -> R { crate::select::nearest_face(a.solid(0)?, a.vec3(1)?).map(|s| Value::Faces(Arc::new(s))) }
@@ -288,7 +288,7 @@ const CONE: [Param; 5] = [len("r1"), len("r2"), len("h"), point("at", ORIGIN), p
 const TOR: [Param; 4] = [len("big"), len("r"), point("at", ORIGIN), p("axis", PK::Str, Def::Str("z"))];
 const MOVE: [Param; 2] = [solid("s"), point("by", Def::Req)];
 const ROT: [Param; 4] = [solid("s"), dir3("axis", Def::Req), ang("angle"), point("about", ORIGIN)];
-const SEL: [Param; 4] = [solid("s"), p("created_by", PK::Str, Def::Str("any")), p("curve", PK::Str, Def::Str("any")), dir3("normal", ORIGIN)];
+const SEL: [Param; 5] = [solid("s"), p("created_by", PK::Str, Def::Str("any")), p("curve", PK::Str, Def::Str("any")), dir3("normal", ORIGIN), dir3("direction", ORIGIN)];
 const SELF: [Param; 4] = [solid("s"), p("created_by", PK::Str, Def::Str("any")), p("surface", PK::Str, Def::Str("any")), dir3("normal", ORIGIN)];
 const NEAR: [Param; 2] = [solid("s"), point("to", Def::Req)];
 const CNT: [Param; 1] = [p("e", PK::Sel, Def::Req)];
