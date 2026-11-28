@@ -1,4 +1,4 @@
-// Read-only zip access over an in-memory buffer (miniz), shared by 3MF, FCStd, F3D, SKP.
+// Read-only zip access over an in-memory buffer (own reader and DEFLATE, codec/inflate.hpp), used by 3MF and 3DXML.
 #pragma once
 
 #include "core/buffer.hpp"
@@ -21,7 +21,7 @@ public:
 
     std::vector<std::string> names() const;
     // Entry contents, or nullopt when absent. Names compare case-insensitively
-    // (OPC part names are case-insensitive).
+    // (OPC part names are case-insensitive); of several entries with one name the first is read.
     std::optional<Buffer> read(std::string_view name) const;
 
 private:

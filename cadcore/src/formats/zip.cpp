@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <unordered_map>
 
 #include "cadcore/error.hpp"
 #include "codec/inflate.hpp"
@@ -37,6 +38,7 @@ std::string lower(std::string_view s) {
 struct ZipArchive::Impl {
     ByteView data;
     std::vector<Entry> entries;
+    std::unordered_map<std::string, std::size_t> by_name;  // lower-case name -> first entry of that name
 };
 
 ZipArchive::ZipArchive(ByteView data, unsigned threads) : threads_(threads), impl_(new Impl{data, {}}) {
@@ -96,6 +98,7 @@ ZipArchive::ZipArchive(ByteView data, unsigned threads) : threads_(threads), imp
             }
             c.seek(xend);
             c.skip(clen);
+            impl_->by_name.emplace(lower(e.name), impl_->entries.size());
             impl_->entries.push_back(std::move(e));
         }
     } catch (...) {
@@ -115,9 +118,9 @@ std::vector<std::string> ZipArchive::names() const {
 
 std::optional<Buffer> ZipArchive::read(std::string_view wanted) const {
     while (!wanted.empty() && wanted.front() == '/') wanted.remove_prefix(1);
-    const std::string key = lower(wanted);
-    for (const Entry& e : impl_->entries) {
-        if (lower(e.name) != key) continue;
+    const auto found = impl_->by_name.find(lower(wanted));
+    if (found != impl_->by_name.end()) {
+        const Entry& e = impl_->entries[found->second];
         if (e.flags & 1) fail(ErrorCode::Unsupported, "encrypted zip entry '" + e.name + "'");
         const ByteView& d = impl_->data;
         Reader l(d, std::size_t(e.local_offset));
