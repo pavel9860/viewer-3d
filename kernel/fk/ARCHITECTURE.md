@@ -47,9 +47,9 @@ Status: design, 2026-11-27. Built on `brep` (exact geometry, topology, booleans,
 
 ### Values
 
-`Num` (f64 with a unit dimension), `Vec3`, `Bool`, `List`, `Sketch` (planar profile: loops of lines/arcs/splines),
-`Solid` (an `Arc<brep::Body>` plus its content key), `Sel` (a selection of faces/edges of one solid, resolved
-through provenance), `Mesh`. All immutable; `Arc` sharing; no interior mutability.
+`Num` (f64; its dimension is static, see Dimensions), `Vec3`, `Bool`, `List`, `Sketch` (planar profile: an outer loop of
+lines/arcs and holes, brep's `Profile`), `Solid` (an `Arc<brep::Body>` plus its content key), `Edges` / `Faces` (selections
+of one solid, resolved through provenance and geometry), `Mesh`. All immutable; `Arc` sharing; no interior mutability.
 
 ### Language (sketch)
 
@@ -80,21 +80,73 @@ Design rules taken from the research and from KCL / CadQuery practice:
 program = { item } ;
 item    = "let" NAME "=" expr | "fn" NAME "(" [ NAME { "," NAME } ] ")" "=" expr
         | "assert" expr [ "~" add ( "±" | "+/-" ) add ] | "export" expr ;
-expr    = "for" NAME "in" range { "," NAME "in" range } "->" expr | pipe ;
-pipe    = cmp { "|>" NAME [ "(" args ")" ] } ;        (* a |> f(k: v)  ==  f(a, k: v) *)
-cmp     = range [ ("<"|"<="|">"|">="|"=="|"!=") range ] ;
-range   = add [ ".." add ] ;                           (* integers a .. b-1, constant bounds *)
+expr    = "for" NAME "in" range { "," NAME "in" range } "->" expr
+        | "if" expr "then" expr "else" expr                 (* the else branch extends as far right as possible *)
+        | pipe ;
+pipe    = or { "|>" NAME [ "(" args ")" ] } ;                (* a |> f(k: v)  ==  f(a, k: v) *)
+or      = and { "or" and } ;  and = not { "and" not } ;  not = "not" not | cmp ;
+cmp     = range [ ("<"|"<="|">"|">="|"=="|"!=") range ] ;   (* no chains: `a < b < c` is an error, write `a < b and b < c` *)
+range   = add [ ".." add ] ;                                 (* integers a .. b-1, constant bounds *)
 add     = mul { ("+"|"-") mul } ;  mul = unary { ("*"|"/") unary } ;  unary = "-" unary | primary ;
-primary = NUMBER [unit] | STRING | "true" | "false" | NAME [ "(" args ")" ] | "[" [ expr { "," expr } ] "]" | "(" expr ")" ;
+primary = NUMBER [UNIT] | STRING | "true" | "false" | NAME [ "(" args ")" ] | "[" [ expr { "," expr } ] "]" | "(" expr ")" ;
 args    = [ arg { "," arg } ] ;  arg = [ NAME ":" ] expr ;   (* positional first, then keywords *)
+UNIT    = "mm" | "cm" | "m" | "in" | "deg" | "rad" ;
 ```
 
-Units `mm` (default), `cm`, `m`, `in` scale lengths to mm; `deg`, `rad` give radians. `#` and `//` start comments.
-Vectors are lists of numbers (`[x, y, z]`, elementwise `+`/`-`, scalar `*`/`/`). `pi` is predefined. User functions are
-inlined at each call and see only their parameters and top-level names; they cannot recurse. Constant expressions
-(arithmetic, ranges, comprehension bounds, `sqrt abs floor sin cos min max get`) fold at lowering; only solid-dependent
-work becomes graph nodes. Every solid bound by `let`/`export` gets hidden metrics nodes (faces, edges, volume, bbox,
-valid) that share keys with the same calls written in the document. The op table is `fk/src/ops.rs` (`OPS`).
+`if` as an operand of `or`/`and`/`+` needs parentheses. A chain of operators (`a + b + c ...`, `x |> f |> g ...`) counts as
+nesting (limit 128), because the tree is as deep as the chain is long.
+
+Vectors are lists of numbers (`[x, y, z]`, elementwise `+`/`-`, scalar `*`/`/`). `pi` is predefined (a plain number). User
+functions are inlined at each call and see only their parameters and top-level names; they cannot recurse. Constant
+expressions (arithmetic, logic, ranges, comprehension bounds, `sqrt abs floor sin cos min max get`) fold at lowering; only
+solid-dependent work becomes graph nodes. Every solid bound by `let`/`export` gets hidden metrics nodes (faces, edges,
+volume, bbox, valid) that share keys with the same calls written in the document. The op table is `fk/src/ops.rs` (`OPS`).
+
+#### Dimensions (`src/units.rs`, checked at lowering)
+
+A number has a dimension: exponents of length (mm) and angle (rad). Literals: `5mm 2cm 1m 3in` are lengths, `90deg 1.5rad`
+angles, `5` is *plain*. `volume(x)` is mm³, `area(x)` mm², `size`/`center`/`bbox` lengths, counts plain.
+- `+ - < <= > >= == !=`: equal dimensions; a plain number adopts the other side's (`5mm + 3` is a length). Otherwise
+  `E_UNIT` ("cannot add length (mm) and angle (rad)") with the unit hint.
+- `*` adds exponents, `/` subtracts (`mm * mm` is an area, `volume / area` a length); `sqrt` halves (odd exponents are an error).
+- A parameter accepts its own dimension or a plain number. **A plain number is mm where a length is expected and radians
+  where an angle is expected** (as `sin`, `cos` and `pi` already assume). Because an LLM most often means degrees, a bare
+  literal beyond two turns in an angle parameter (`angle: 90`) is refused (`E_UNIT`, "write 90deg"); computed plain numbers
+  (`pi / 2`, `6`) pass as radians.
+- `if` branches, list elements and `~ ±` operands must unify; a list is all lengths or all angles.
+- The report adds `"unit"` to a number binding with a dimension.
+
+#### Logic
+
+`not a`, `a and b`, `a or b`, `if c then a else b`; conditions must be bool. `a and b` is `if a then b else false` and
+`a or b` is `if a then true else b`. Both branches are always lowered, so type and unit errors are found in either.
+- Constant condition: folds at lowering to the chosen branch. The other branch leaves no node in the graph and an error of
+  constant folding inside it (`1 / 0`) is not an error, so `if n > 0 then 1 / n else 0` is a guard.
+- Run-time condition (it depends on a solid): an `If` node `[cond, then, else]`. Nodes lowered inside a branch carry
+  `guards = [(cond, value)]`; the evaluator does not compute a node whose guard is not met (it is a poisoned `E_SKIP` value that
+  nothing reports; `Evaluation.skipped` counts them) and `If` reads only the taken branch. Guards are part of the node key, so a
+  node used inside and outside a branch exists twice and the outside one is always computed.
+
+#### Sketches (`src/sketch.rs`)
+
+A `Sketch` is brep's `Profile` (a plane frame, an outer loop of lines and arcs, holes) plus a flag `closed`. Placement is a
+parameter of every constructor: `on: "xy" | "yz" | "zx"` (the cyclic pairs, normals +z, +x, +y) and `origin: vec3`; 2D points are
+relative to it.
+```
+rect(w, h, at: [0, 0], on: "xy", origin: [0, 0, 0])         circle(r, at: [0, 0], on:, origin:)
+polygon(points: [[x, y], ...], on:, origin:)                 (* at least 3 points *)
+path(start: [x, y], on:, origin:) |> line_to([x, y]) |> arc_to([x, y], center: [x, y], dir: "ccw" | "cw") |> ... |> close()
+subtract(sketch, holes)         (* holes: a closed sketch or a list; same `on` and `origin` as the outer sketch *)
+extrude(sketch, h:, dir: [0, 0, 0])                          (* `dir` zero = the plane normal; h is the distance along it, may be negative *)
+revolve(sketch, axis_dir: vec3, axis_origin: [0, 0, 0], angle: 2 pi)   (* axis in the sketch plane; angle in (0, 2 pi] *)
+area(sketch)                                                 (* exact: loop areas with arc segments, minus holes *)
+```
+Why a pipe chain for paths: a path is drawn in order and each step is one plain call with keyword arguments, so no list of
+mixed segment records is needed (lists hold one kind of value) and an LLM can emit it step by step. An open path (before
+`close()`) can only be extended; `extrude`/`revolve`/`subtract` need a closed one. `close()` adds the line back to the start unless
+the path already ends there. A full circle is a one-arc path (`arc_to` to the start point) or `circle`. Arc ends must lie on one
+circle about `center` to 1e-9 relative (`E_SKETCH` lists both distances). `MakeError` from brep (self-intersecting loop, hole
+outside, axis crossing the profile, ...) is `E_MAKE` with brep's message.
 
 ### Evaluation
 
@@ -146,3 +198,24 @@ normal: vec3)` returns the used edges of `s` that pass every filter (`normal`: t
 outward normal points that way; `[0, 0, 0]` = any face). `nearest_edge(s, to: p)` returns the single closest edge
 (a tie is an error). `count(e)` gives the size. `fillet(s, edges: e, r)` and `chamfer(s, edges: e, d)` take a
 selection of the same solid. Empty, ambiguous or foreign selections are errors whose message lists what the solid has.
+
+### Face selections (implemented)
+
+`select_faces(s, created_by: "any"|"base"|"boolean"|"fillet"|"chamfer", surface: "any"|"plane"|"cylinder"|"cone"|"sphere"|"torus"|"other",
+normal: vec3)` returns the faces of `s` that pass every filter (`surface` is the analytic type; `other` = extrusion, revolution,
+B-spline, blend surfaces; `normal` matches planar faces whose outward normal points that way, never a curved face).
+`nearest_face(s, to: p)` returns the face closest to `p` (the foot of the perpendicular when it lies inside the face, else the
+nearest boundary edge; a tie is an error). `count(sel)` works for edges and faces. `edges_of(faces)` is the set of edges bounding
+the faces (outer and inner loops, each once) as an edge selection of the same solid, so `fillet(s, edges: edges_of(top), r)` works.
+Empty, ambiguous or foreign selections are errors whose message lists what the solid has (counts by origin and by surface).
+`created_by` uses the same provenance rule as edges; faces of a boolean result carry `src = input face + 1`, so only `base`
+(primitives, sketches) and the blend origins distinguish faces (see Limitations).
+
+### Limitations
+
+- `created_by: "boolean"` matches no face: brep gives every face of a boolean result `Origin { OP_BOOLEAN, src: input face index + 1 }`
+  (`brep/src/boolean.rs:718`) while the rule for "boolean" is `src == 0` (the rule for edges, `select.rs` `born`). Faces made by `extrude`/`revolve`/primitives are `base`.
+- `volume` of curved solids is exact-quadrature accurate only to about 1e-6 relative (asserts on arcs use 1e-3).
+- `area(sketch)` uses the platform `atan2` for arc sweeps (not the own math), so its last bits may differ across platforms.
+- An invalid sketch (self-intersecting polygon, hole touching the outline) is only detected at `extrude`/`revolve`, because
+  brep's `Profile::check` is private (`brep/src/make.rs:267`); `revolve` rejects holes (`make.rs:431`).

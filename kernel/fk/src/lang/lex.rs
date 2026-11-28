@@ -1,10 +1,11 @@
 //! Lexer: text to tokens with spans. Never fails: a bad character or unit is reported and skipped.
 use crate::diag::{Diag, Span};
+use crate::units::{Dim, UNIT_HINT};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
-    Num(f64), Ident(String), Str(String),
-    Let, Fn, Assert, Export, For, In, True, False,
+    Num(f64, Dim), Ident(String), Str(String),
+    Let, Fn, Assert, Export, For, In, True, False, If, Then, Else, And, Or, Not,
     LParen, RParen, LBrack, RBrack, Comma, Colon, Assign, Pipe, DotDot, Arrow,
     Plus, Minus, Star, Slash, Lt, Le, Gt, Ge, EqEq, Ne, Tilde, PlusMinus, Eof,
 }
@@ -12,9 +13,10 @@ impl Tok {
     /// How a token is named in "expected ..., found ..." messages.
     pub fn describe(&self) -> String {
         match self {
-            Tok::Num(_) => "a number".into(), Tok::Ident(n) => format!("name `{n}`"), Tok::Str(_) => "a string".into(),
+            Tok::Num(..) => "a number".into(), Tok::Ident(n) => format!("name `{n}`"), Tok::Str(_) => "a string".into(),
             Tok::Let => "`let`".into(), Tok::Fn => "`fn`".into(), Tok::Assert => "`assert`".into(), Tok::Export => "`export`".into(),
             Tok::For => "`for`".into(), Tok::In => "`in`".into(), Tok::True => "`true`".into(), Tok::False => "`false`".into(),
+            Tok::If => "`if`".into(), Tok::Then => "`then`".into(), Tok::Else => "`else`".into(), Tok::And => "`and`".into(), Tok::Or => "`or`".into(), Tok::Not => "`not`".into(),
             Tok::LParen => "`(`".into(), Tok::RParen => "`)`".into(), Tok::LBrack => "`[`".into(), Tok::RBrack => "`]`".into(),
             Tok::Comma => "`,`".into(), Tok::Colon => "`:`".into(), Tok::Assign => "`=`".into(), Tok::Pipe => "`|>`".into(),
             Tok::DotDot => "`..`".into(), Tok::Arrow => "`->`".into(), Tok::Plus => "`+`".into(), Tok::Minus => "`-`".into(),
@@ -28,11 +30,13 @@ impl Tok {
 #[derive(Clone, Debug)]
 pub struct Token { pub tok: Tok, pub span: Span }
 
-/// Unit suffix to factor: lengths to mm, angles to radians.
-pub fn unit_factor(u: &str) -> Option<f64> {
-    Some(match u { "mm" => 1.0, "cm" => 10.0, "m" => 1000.0, "in" => 25.4, "rad" => 1.0, "deg" => std::f64::consts::PI / 180.0, _ => return None })
+/// Unit suffix to factor and dimension: lengths to mm, angles to radians.
+pub fn unit_factor(u: &str) -> Option<(f64, Dim)> {
+    Some(match u {
+        "mm" => (1.0, Dim::LEN), "cm" => (10.0, Dim::LEN), "m" => (1000.0, Dim::LEN), "in" => (25.4, Dim::LEN),
+        "rad" => (1.0, Dim::ANG), "deg" => (std::f64::consts::PI / 180.0, Dim::ANG), _ => return None,
+    })
 }
-const UNITS: &str = "mm, cm, m, in, deg, rad";
 
 fn at(b: &[u8], i: usize) -> u8 { b.get(i).copied().unwrap_or(0) }
 
@@ -57,21 +61,23 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diag>) {
                 }
                 let mut v: f64 = src[start..i].parse().unwrap_or(f64::NAN);
                 let us = i;
+                let mut dim = Dim::NONE;
                 while at(b, i).is_ascii_alphabetic() { i += 1; }
                 if i > us {
                     match unit_factor(&src[us..i]) {
-                        Some(f) => v *= f,
-                        None => diags.push(Diag::new("E_UNIT", format!("unknown unit `{}`", &src[us..i]), Span::new(us, i)).hint(format!("units: {UNITS}"))),
+                        Some((f, d)) => { v *= f; dim = d; }
+                        None => diags.push(Diag::new("E_UNIT", format!("unknown unit `{}`", &src[us..i]), Span::new(us, i)).hint(UNIT_HINT)),
                     }
                 }
                 if !v.is_finite() { diags.push(Diag::new("E_NUMBER", "number out of range", Span::new(start, i))); v = 0.0; }
-                Tok::Num(v)
+                Tok::Num(v, dim)
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 while is_id(at(b, i)) { i += 1; }
                 match &src[start..i] {
                     "let" => Tok::Let, "fn" => Tok::Fn, "assert" => Tok::Assert, "export" => Tok::Export,
                     "for" => Tok::For, "in" => Tok::In, "true" => Tok::True, "false" => Tok::False,
+                    "if" => Tok::If, "then" => Tok::Then, "else" => Tok::Else, "and" => Tok::And, "or" => Tok::Or, "not" => Tok::Not,
                     s => Tok::Ident(s.to_string()),
                 }
             }
@@ -121,7 +127,11 @@ mod tests {
     use super::*;
     fn toks(s: &str) -> Vec<Tok> { lex(s).0.into_iter().map(|t| t.tok).collect() }
     #[test] fn numbers_units_ranges() {
-        assert_eq!(toks("10cm 0..8 1.5e1 2in"), vec![Tok::Num(100.0), Tok::Num(0.0), Tok::DotDot, Tok::Num(8.0), Tok::Num(15.0), Tok::Num(50.8), Tok::Eof]);
+        assert_eq!(toks("10cm 0..8 1.5e1 2in"), vec![Tok::Num(100.0, Dim::LEN), Tok::Num(0.0, Dim::NONE), Tok::DotDot, Tok::Num(8.0, Dim::NONE), Tok::Num(15.0, Dim::NONE), Tok::Num(50.8, Dim::LEN), Tok::Eof]);
+    }
+    #[test] fn units_carry_dimensions_and_keywords_lex() {
+        assert_eq!(toks("90deg 2mm"), vec![Tok::Num(90.0 * std::f64::consts::PI / 180.0, Dim::ANG), Tok::Num(2.0, Dim::LEN), Tok::Eof]);
+        assert_eq!(toks("if a and not b or c then d else e"), vec![Tok::If, Tok::Ident("a".into()), Tok::And, Tok::Not, Tok::Ident("b".into()), Tok::Or, Tok::Ident("c".into()), Tok::Then, Tok::Ident("d".into()), Tok::Else, Tok::Ident("e".into()), Tok::Eof]);
     }
     #[test] fn operators_and_comments() {
         assert_eq!(toks("a |> f # c\n// d\n~ ± +/- ->"), vec![Tok::Ident("a".into()), Tok::Pipe, Tok::Ident("f".into()), Tok::Tilde, Tok::PlusMinus, Tok::PlusMinus, Tok::Arrow, Tok::Eof]);

@@ -1,0 +1,29 @@
+# Face selections by meaning, like edge selections: filters AND together; `edges_of` gives the edges bounding faces.
+let plate = box(4, 4, 2) |> cut(cylinder(r: 1, h: 4))
+assert faces(plate) == 7
+
+# the face pointing +z: planar, outward normal +z
+let top = select_faces(plate, surface: "plane", normal: [0, 0, 1])
+assert count(top) == 1
+assert count(select_faces(plate, surface: "plane")) == 6
+assert count(select_faces(plate, surface: "cylinder")) == 1
+
+# the top face is bounded by its outer square (4 edges) and the hole's rim (1 edge)
+assert count(edges_of(top)) == 5
+# the hole wall touches the top and bottom rims: two circles
+assert count(edges_of(select_faces(plate, surface: "cylinder"))) == 3
+
+# the face nearest a point: 2 above the top face (the foot (1.5, 0, 1) lies inside it)
+let near = nearest_face(plate, to: [1.5, 0, 3])
+assert count(near) == 1
+assert count(edges_of(near)) == 5
+
+# blend the top face's whole boundary: the selection feeds `fillet` like an edge selection
+let soft = plate |> fillet(edges: edges_of(top), r: 0.1)
+assert valid(soft)
+assert faces(soft) == 12
+
+# faces made by a blend are found by `created_by`
+assert count(select_faces(soft, created_by: "fillet")) == 5
+assert count(select_faces(soft, created_by: "fillet", surface: "torus")) == 1
+export soft

@@ -91,3 +91,78 @@ pub fn nearest(b: &Arc<Body>, p: V) -> R<EdgeSel> {
 pub fn edges_of<'a>(sel: &'a EdgeSel, b: &Arc<Body>) -> R<&'a [Id<Edge>]> {
     if Arc::ptr_eq(&sel.body, b) { Ok(&sel.edges) } else { fail("E_SELECT", "the edge selection was taken from another solid; select the edges of the solid you blend") }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Face selections: the same conventions as edges (tied to one solid, filters AND together, an empty or ambiguous
+// result is an error that lists what the solid has).
+
+/// faces of one solid, ascending ids
+pub struct FaceSel { pub body: Arc<Body>, pub faces: Vec<Id<brep::topo::Face>> }
+
+pub const SURFACES: [&str; 7] = ["any", "plane", "cylinder", "cone", "sphere", "torus", "other"];
+
+/// surface type of a face: the analytic kind, or "other" (extrusion, revolution, B-spline, fillet surfaces)
+fn surface_kind(f: &brep::topo::Face) -> &'static str {
+    match f.surface.analytic() {
+        Some(Analytic::Plane { .. }) => "plane", Some(Analytic::Cylinder { .. }) => "cylinder", Some(Analytic::Cone { .. }) => "cone",
+        Some(Analytic::Sphere { .. }) => "sphere", Some(Analytic::Torus { .. }) => "torus", None => "other",
+    }
+}
+/// outward unit normal of a planar face
+fn outward_normal(f: &brep::topo::Face) -> Option<V> {
+    let Some(Analytic::Plane { n, .. }) = f.surface.analytic() else { return None };
+    Some(if f.sense { n } else { mulv(n, -1.0) })
+}
+
+/// `select_faces`: faces of `b` passing every filter. `normal` ([0, 0, 0] = any) matches planar faces whose outward
+/// normal points that way (within 1e-9 rad); a non-planar face never matches a given normal.
+pub fn select_faces(b: &Arc<Body>, created_by: &str, surface: &str, normal: V) -> R<FaceSel> {
+    if !CREATED_BY.contains(&created_by) { return fail("E_PARAM", format!("`created_by` must be one of {CREATED_BY:?}, got \"{created_by}\"")); }
+    if !SURFACES.contains(&surface) { return fail("E_PARAM", format!("`surface` must be one of {SURFACES:?}, got \"{surface}\"")); }
+    let want = (norm(normal) > 0.0).then(|| unit(normal));
+    let ok = |f: &brep::topo::Face| born(f.origin, created_by) && (surface == "any" || surface_kind(f) == surface)
+        && want.map_or(true, |d| outward_normal(f).is_some_and(|o| norm(cross(o, d)) < 1e-9 && dot(o, d) > 0.0));
+    let mut faces: Vec<Id<brep::topo::Face>> = b.shell_faces().filter(|&f| ok(b.faces.get(f))).collect();
+    faces.sort_by_key(|f| f.0);
+    if faces.is_empty() {
+        let all: Vec<&brep::topo::Face> = b.shell_faces().map(|f| b.faces.get(f)).collect();
+        let by = |c: &str| all.iter().filter(|f| born(f.origin, c)).count();
+        let kinds = |k: &str| all.iter().filter(|f| surface_kind(f) == k).count();
+        return fail("E_SELECT", format!("no face matches; the solid has {} faces: base {}, boolean {}, fillet {}, chamfer {}; plane {}, cylinder {}, cone {}, sphere {}, torus {}, other {}",
+            all.len(), by("base"), by("boolean"), by("fillet"), by("chamfer"), kinds("plane"), kinds("cylinder"), kinds("cone"), kinds("sphere"), kinds("torus"), kinds("other")));
+    }
+    Ok(FaceSel { body: b.clone(), faces })
+}
+
+/// distance from `p` to the closest point of the edge's curve
+fn edge_dist(e: &Edge, p: V) -> f64 {
+    let Some(c) = e.curve.as_deref() else { return f64::MAX };
+    let (lo, hi) = (e.t[0].min(e.t[1]), e.t[0].max(e.t[1]));
+    norm(sub(c.point(brep::nurbs::t_of(c, p).clamp(lo, hi)), p))
+}
+/// distance from `p` to a face: to the foot of the perpendicular on its surface when that lies inside the face,
+/// otherwise to the nearest boundary edge
+fn face_dist(b: &Body, f: Id<brep::topo::Face>, p: V) -> f64 {
+    let (fc, trim) = (b.faces.get(f), brep::mesh::face_trim(b, f));
+    let uv = trim.uv(fc.surface.as_ref(), p);
+    let [u, v] = trim.raw(uv);
+    if trim.inside(uv) { return norm(sub(fc.surface.ev(u, v).p, p)); }
+    b.face_coedges(f).map(|ce| edge_dist(b.edges.get(ce.edge), p)).fold(f64::MAX, f64::min)
+}
+/// `nearest_face`: the one face closest to `p`; ties within 1e-9 are ambiguous
+pub fn nearest_face(b: &Arc<Body>, p: V) -> R<FaceSel> {
+    let mut d: Vec<(f64, Id<brep::topo::Face>)> = b.shell_faces().map(|f| (face_dist(b, f, p), f)).collect();
+    d.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1 .0.cmp(&y.1 .0)));
+    match d.as_slice() {
+        [] => fail("E_SELECT", "the solid has no faces"),
+        [a, c, ..] if c.0 - a.0 <= 1e-9 * (1.0 + a.0) => fail("E_SELECT", format!("ambiguous: faces #{} and #{} are both {:.6} from the point", a.1 .0, c.1 .0, a.0)),
+        [a, ..] => Ok(FaceSel { body: b.clone(), faces: vec![a.1] }),
+    }
+}
+/// `edges_of`: every edge bounding a selected face (outer and inner loops), once, ascending ids
+pub fn boundary_edges(sel: &FaceSel) -> EdgeSel {
+    let mut edges: Vec<Id<Edge>> = sel.faces.iter().flat_map(|&f| sel.body.face_coedges(f).map(|ce| ce.edge)).collect();
+    edges.sort_by_key(|e| e.0);
+    edges.dedup();
+    EdgeSel { body: sel.body.clone(), edges }
+}

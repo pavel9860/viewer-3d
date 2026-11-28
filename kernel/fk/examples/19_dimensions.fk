@@ -1,0 +1,21 @@
+# Dimensions are checked when the document is compiled: length (mm), angle (rad), area, volume, plain number.
+#  - `5mm`, `2in` are lengths; `90deg`, `1.5rad` are angles; `5` is a plain number.
+#  - + - and comparisons need equal dimensions; a plain number adopts the other side's (so `5mm + 3` is a length).
+#  - * adds, / subtracts the exponents: mm * mm is an area, volume / area a length.
+#  - a plain number is mm where a length is expected and radians where an angle is expected; a bare literal
+#    beyond two turns (`angle: 90`) is refused, because it is almost surely degrees: write `90deg`.
+let a = box(10mm, 1cm, 0.4in)
+assert volume(a) ~ 1016 ± 1e-9
+let h = volume(a) / (10mm * 1cm)
+assert h ~ 10.16 ± 1e-9
+assert area(rect(2cm, 3cm)) ~ 600 ± 1e-9
+assert volume(a) / area(rect(10, 10)) ~ 10.16 ± 1e-9
+
+# angles: degrees are converted to radians where they are written
+let turned = rotate(a, axis: [1, 0, 0], angle: 90deg)
+assert get(size(turned), 2) ~ 10 ± 1e-9
+assert 180deg ~ pi ± 1e-12
+assert sin(30deg) ~ 0.5 ± 1e-12
+let r = sqrt(area(rect(4, 4)))
+assert r ~ 4 ± 1e-12
+export turned

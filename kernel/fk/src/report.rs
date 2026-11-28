@@ -4,7 +4,8 @@ use crate::diag::{Diag, Lines, Span};
 use crate::eval::Evaluation;
 use crate::graph::{Arg, Graph, Item};
 use crate::ops;
-use crate::value::Value;
+use crate::units::Dim;
+use crate::value::{Kind, Value};
 
 pub enum Json { Null, Bool(bool), Num(f64), Str(String), Arr(Vec<Json>), Obj(Vec<(String, Json)>) }
 impl Json {
@@ -61,12 +62,13 @@ pub struct Timings { pub parse_ms: f64, pub lower_ms: f64, pub eval_ms: f64 }
 fn num(x: f64) -> Json { Json::Num(x) }
 fn kind_name(v: &Value) -> String { match v { Value::Err(_) => "error".into(), v => v.kind().to_string() } }
 
-/// Value as plain JSON (solids and meshes by name only).
+/// Value as plain JSON (solids, meshes and sketches by name only; selections by size).
 fn plain(v: &Value) -> Json {
     match v {
         Value::Num(x) => num(*x), Value::Bool(b) => Json::Bool(*b), Value::Str(s) => Json::str(&**s),
         Value::List(l) => Json::Arr(l.iter().map(plain).collect()),
-        Value::Solid(_) => Json::str("solid"), Value::Mesh(_) => Json::str("mesh"), Value::Edges(e) => Json::obj(vec![("edges", num(e.edges.len() as f64))]), Value::Err(_) => Json::Null,
+        Value::Solid(_) => Json::str("solid"), Value::Mesh(_) => Json::str("mesh"), Value::Edges(e) => Json::obj(vec![("edges", num(e.edges.len() as f64))]),
+        Value::Faces(f) => Json::obj(vec![("faces", num(f.faces.len() as f64))]), Value::Sketch(_) => Json::str("sketch"), Value::Err(_) => Json::Null,
     }
 }
 /// `(fields, hash)` describing a binding's value: its plain value, or metrics (from the probe nodes) for solids/meshes.
@@ -88,6 +90,13 @@ fn describe(v: &Value, probes: &[(&'static str, Arg)], ev: &Evaluation) -> (Vec<
             (vec![("metrics", Json::Obj(met)), ("valid", valid)], hash(ops::digest(v)))
         }
         Value::Mesh(m) => (vec![("metrics", Json::obj(vec![("triangles", num(m.triangles as f64)), ("volume", num(m.volume)), ("closed", Json::Bool(m.closed())), ("open_edges", num(m.open_edges as f64)), ("nonmanifold_edges", num(m.nonmanifold as f64))]))], ops::digest(v)),
+        Value::Sketch(s) => {
+            let (loops, segments) = crate::sketch::counts(s);
+            let mut m = vec![("loops", num(loops as f64)), ("segments", num(segments as f64)), ("closed", Json::Bool(s.closed))];
+            if s.closed { m.push(("area", num(crate::sketch::area(s)))); }
+            m.push(("normal", plain(&Value::List(brep::geom::cross(s.prof.x, s.prof.y).iter().map(|x| Value::Num(*x)).collect()))));
+            (vec![("metrics", Json::obj(m))], ops::digest(v))
+        }
         v => (vec![("value", plain(v))], ops::digest(v)),
     }
 }
@@ -119,7 +128,7 @@ pub fn report(src: &str, g: &Graph, ev: &Evaluation, diags: &[Diag], t: Timings,
     }
     let ref_of = |a: &Arg| -> (Json, Json, Json, Json) {
         match a {
-            Arg::Const(_) => (Json::Null, num(0.0), Json::Bool(false), Json::str("const")),
+            Arg::Const(..) => (Json::Null, num(0.0), Json::Bool(false), Json::str("const")),
             Arg::Node(i) => (Json::str(format!("{:032x}", g.nodes[*i].key)), num(ev.ms[*i]), Json::Bool(ev.cached[*i]), Json::Null),
         }
     };
@@ -129,7 +138,10 @@ pub fn report(src: &str, g: &Graph, ev: &Evaluation, diags: &[Diag], t: Timings,
         let (key, ms, cached, _) = ref_of(arg);
         let mut f: Vec<(&str, Json)> = vec![];
         if is_let { f.push(("name", Json::str(name))); }
-        f.extend([("kind", Json::str(kind_name(&v))), ("span", Json::str(lines.range(span)))]);
+        f.extend([("kind", Json::str(kind_name(&v)))]);
+        // the static dimension of a number (volume, length, ...), when it has one
+        if let Kind::Num(d) = g.kind(arg) { if d != Dim::NONE { f.push(("unit", Json::str(d.name()))); } }
+        f.push(("span", Json::str(lines.range(span))));
         match &*v {
             Value::Err(e) => f.push(("error", Json::obj(vec![("code", Json::str(e.code)), ("message", Json::str(&e.message)), ("poisoned", Json::Bool(e.poisoned))]))),
             v => { let (d, h) = describe(v, probes, ev); f.extend(d); f.push(("hash", Json::str(format!("{h:016x}")))); }
