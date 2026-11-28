@@ -290,12 +290,22 @@ impl Weld {
 }
 
 /// a region of a face: loops of (edge, coedge sense), outer first
+/// marks a pole-line connector in an arrangement: part of the parameter-space boundary, not an edge
+fn no_edge() -> Id<Edge> { Id::new(u32::MAX as usize) }
 struct Region { loops: Vec<Vec<(Id<Edge>, bool)>>, probe: P2 }
 
 /// arrangement of a face's split boundary and cuts in UV: regions inside the face, and the dangling count
 fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>]) -> (Vec<Region>, usize) {
     // items: (edge, polyline along the edge use, use sense, end vertices)
     let mut items: Vec<(Id<Edge>, Vec<P2>, bool, [Id<Vertex>; 2])> = tr.loops.iter().flatten().map(|it| (it.e, it.uv.clone(), it.sense, it.v)).collect();
+    // a loop that passes a pole jumps along the pole line (one vertex, two parameters): a connector with no edge
+    for l in &tr.loops {
+        for (i, it) in l.iter().enumerate() {
+            let nx = &l[(i + 1) % l.len()];
+            let (a, b) = (it.uv[it.uv.len() - 1], nx.uv[0]);
+            if a != b { items.push((no_edge(), vec![a, b], true, [it.v[1], nx.v[0]])); }
+        }
+    }
     for &e in cuts {
         let ed = w.edges.get(e);
         let c = ed.curve.as_deref().unwrap();
@@ -375,7 +385,7 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>]) -> (Vec<Region>
         let m = [(a[0] + b[0]) / 2.0 - (b[1] - a[1]) * d, (a[1] + b[1]) / 2.0 + (b[0] - a[0]) * d];
         if let Some(r) = (0..regs.len()).filter(|&r| in_poly(m, &regs[r].1)).min_by(|&x, &y| area(&regs[x].1).total_cmp(&area(&regs[y].1))) { regs[r].2.push(hi); }
     }
-    let lp = |cyc: &[usize]| cyc.iter().map(|&h| (items[h / 2].0, items[h / 2].2 == (h % 2 == 0))).collect::<Vec<_>>();
+    let lp = |cyc: &[usize]| cyc.iter().filter(|&&h| items[h / 2].0 != no_edge()).map(|&h| (items[h / 2].0, items[h / 2].2 == (h % 2 == 0))).collect::<Vec<_>>();
     let regions = regs.iter().filter_map(|(c, p, hs)| {
         let hp: Vec<&Vec<P2>> = hs.iter().map(|&i| &holes[i].1).collect();
         let m = probe(p, &|m| !hp.iter().any(|h| in_poly(m, h)))?;
@@ -427,12 +437,24 @@ fn box_pairs(boxes: &[[f64; 6]], body: &[usize]) -> Vec<(usize, usize)> {
 /// boolean of two closed bodies
 pub fn boolean(a: &Body, b: &Body, op: Op, workers: usize) -> (Body, Stats) { boolean_many(a, &[b], op, workers) }
 
-/// `a` − (⋃ tools) for a difference, ⋃ of all bodies for a union, ⋂ of all for an intersection, in one pass: every
-/// face pair of different bodies is intersected once, every face gets one arrangement, every region is classified
-/// against every other body (bodies far from the probe are rejected by their boxes). A face of body k is kept when
-/// its region is outside all other bodies (union), inside all (intersection), or for a difference: a face of `a`
-/// outside all tools, a face of a tool inside `a` and outside the other tools (reversed).
+/// `a` − (⋃ tools) for a difference, ⋃ of all bodies for a union, ⋂ of all for an intersection. Every face pair of
+/// different bodies is intersected once, every face gets one arrangement, every region is classified against every
+/// other body (bodies far from the probe are rejected by their boxes). A face of body k is kept when its region is
+/// outside all other bodies (union), inside all (intersection), or for a difference: a face of `a` outside all tools,
+/// a face of a tool inside `a` and outside the other tools (reversed).
+///
+/// Curves of three bodies meet in points that no pair of faces knows about, so in one pass no two of the bodies
+/// that are cut against each other may overlap: tools whose boxes overlap are united first (a difference), bodies
+/// whose boxes overlap likewise (a union), and an intersection of several bodies is the fold of the pairwise ones.
 pub fn boolean_many(a: &Body, tools: &[&Body], op: Op, workers: usize) -> (Body, Stats) {
+    if op == Op::Intersection && tools.len() > 1 {
+        return tools.iter().fold((a.clone(), Stats::default()), |(acc, _), t| many(&acc, &[t], op, workers, false));
+    }
+    many(a, tools, op, workers, true)
+}
+
+/// one pass; `unite`: first replace overlapping bodies by their unions (see `boolean_many`)
+fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool) -> (Body, Stats) {
     let mut st = Stats::default();
     let clock = std::time::Instant::now();
     let lap = |what: &str| if crate::debug("time") { eprintln!("  {what}: {:.2} ms", clock.elapsed().as_secs_f64() * 1e3); };
@@ -448,6 +470,28 @@ pub fn boolean_many(a: &Body, tools: &[&Body], op: Op, workers: usize) -> (Body,
     let trims: Vec<Trim> = par::map(faces.len(), workers, |i| { let fc = w.faces.get(faces[i]); Trim::topo(&w, fc.surface.as_ref(), fc.sense, &loops0[i]) });
     lap("trims");
     let boxes: Vec<[f64; 6]> = par::map(faces.len(), workers, |i| face_box(&w, faces[i], &trims[i]));
+    if unite && op != Op::Intersection && nb > 2 {
+        // bodies cut against each other: the tools of a difference, all bodies of a union
+        let first = (op == Op::Difference) as usize;
+        let bb: Vec<[f64; 6]> = (first..nb).map(|k| {
+            let mut x = [f64::MAX, f64::MIN, f64::MAX, f64::MIN, f64::MAX, f64::MIN];
+            for b in boxes.iter().zip(&body).filter(|(_, &bk)| bk == k).map(|(b, _)| b) { for c in 0..3 { x[2 * c] = x[2 * c].min(b[2 * c]); x[2 * c + 1] = x[2 * c + 1].max(b[2 * c + 1]); } }
+            x
+        }).collect();
+        let mut dsu = Dsu::new(bb.len());
+        for (i, j) in box_pairs(&bb, &(0..bb.len()).collect::<Vec<_>>()) { dsu.union(i as u32, j as u32); }
+        let roots: Vec<u32> = (0..bb.len() as u32).map(|i| dsu.find(i)).collect();
+        if roots.iter().enumerate().any(|(i, &r)| r != i as u32) {
+            let all: Vec<&Body> = std::iter::once(a).chain(tools.iter().copied()).collect();
+            let mut united: Vec<Body> = vec![];
+            for i in (0..roots.len()).filter(|&i| roots[i] == i as u32) {
+                let members: Vec<usize> = (0..roots.len()).filter(|&m| roots[m] == i as u32).map(|m| m + first).collect();
+                united.push(members[1..].iter().fold(all[members[0]].clone(), |acc, &m| many(&acc, &[all[m]], Op::Union, workers, false).0));
+            }
+            let head: Body = if first == 1 { a.clone() } else { united.remove(0) };
+            return many(&head, &united.iter().collect::<Vec<_>>(), op, workers, false);
+        }
+    }
     let pairs: Vec<(Id<Face>, Id<Face>)> = box_pairs(&boxes, &body).into_iter().map(|(i, j)| (faces[i], faces[j])).collect();
     st.pairs = pairs.len();
     lap("trims, boxes, pairs");
