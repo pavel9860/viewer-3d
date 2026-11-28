@@ -39,6 +39,21 @@ pub fn intersect(a: &dyn Surf, b: &dyn Surf) -> Option<Vec<Cut>> {
     Some(exact.into_iter().flat_map(|e| clip(e, a, b)).collect())
 }
 
+/// whether two elementary surfaces are the same point set within `tol` (same plane with either normal; same sphere,
+/// cylinder, torus; same cone on the same nappe): their intersection is the whole surface, not curves
+pub fn coincident(a: Analytic, b: Analytic, tol: f64) -> bool {
+    let (near, same_dir) = (|x: f64, y: f64| (x - y).abs() <= tol, |a: V, b: V| norm(cross(a, b)) < 1e-9);
+    let at = |p: V, q: V| norm(sub(p, q)) <= tol;
+    match (a, b) {
+        (Analytic::Plane { o, n }, Analytic::Plane { o: p, n: m }) => same_dir(n, m) && dot(n, sub(p, o)).abs() <= tol,
+        (Analytic::Sphere { c, r }, Analytic::Sphere { c: d, r: s }) => at(c, d) && near(r, s),
+        (Analytic::Cylinder { o, axis, r }, Analytic::Cylinder { o: p, axis: b, r: s }) => same_dir(axis, b) && off_axis(p, o, axis) <= tol && near(r, s),
+        (Analytic::Cone { apex, axis, half_angle }, Analytic::Cone { apex: q, axis: b, half_angle: h }) => at(apex, q) && same_dir(axis, b) && dot(axis, b) > 0.0 && (half_angle - h).abs() <= 1e-9,
+        (Analytic::Torus { c, axis, big, r }, Analytic::Torus { c: d, axis: b, big: g, r: s }) => at(c, d) && same_dir(axis, b) && near(big, g) && near(r, s),
+        _ => false,
+    }
+}
+
 fn perp_frame(a: V) -> (V, V) {
     let h = if a[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
     let e1 = unit(cross(a, h));
