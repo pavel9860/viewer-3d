@@ -98,8 +98,15 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     // edge tolerances: start at the chord; edges whose tessellation makes loops cross (loops closer than the chord)
     // or whose UV segments leave the chord tolerance are refined, for every face that uses them
     let mut sag: HashMap<Id<Edge>, f64> = HashMap::new();
+    let t0 = std::time::Instant::now();
+    // only faces using an edge refined in the previous round can change: the others are not rebuilt (a sewn model
+    // has edges that never resolve, and rebuilding every face's trim each round cost 8 passes over the model)
+    let mut users: HashMap<Id<Edge>, Vec<usize>> = HashMap::new();
+    for (i, &f) in faces.iter().enumerate() { for l in b.face_loops(f) { for (e, _) in l { users.entry(e).or_default().push(i); } } }
+    let mut todo: Vec<usize> = (0..faces.len()).collect();
     for _ in 0..8 {
-        let bad: Vec<Vec<Id<Edge>>> = par::map(faces.len(), workers, |i| {
+        let bad: Vec<Vec<Id<Edge>>> = par::map(todo.len(), workers, |j| {
+            let i = todo[j];
             let fc = b.faces.get(faces[i]);
             let t = Trim::with_edge_sag(b, fc.surface.as_ref(), fc.sense, &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.chord));
             let mut v = t.crossing_edges();
@@ -107,11 +114,18 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
             v
         });
         if crate::debug("tess") { eprintln!("refine round: {} edges in {} faces", bad.iter().map(|v| v.len()).sum::<usize>(), bad.iter().filter(|v| !v.is_empty()).count()); }
-        let mut any = false;
-        for e in bad.into_iter().flatten() { let v = sag.entry(e).or_insert(o.chord); *v *= 0.25; any = true; }
-        if !any { break; }
+        let mut changed: Vec<Id<Edge>> = bad.into_iter().flatten().collect();
+        changed.sort_unstable_by_key(|e| e.0);
+        changed.dedup();
+        if changed.is_empty() { break; }
+        for &e in &changed { let v = sag.entry(e).or_insert(o.chord); *v *= 0.25; }
+        todo = changed.iter().flat_map(|e| users.get(e).into_iter().flatten().copied()).collect();
+        todo.sort_unstable();
+        todo.dedup();
     }
+    let t1 = std::time::Instant::now();
     let fms: Vec<FaceMesh> = par::map(faces.len(), workers, |i| face_mesh(b, i as u32, faces[i], o, &sag));
+    let t2 = std::time::Instant::now();
     let mut st = Stats { faces: faces.len(), ..Default::default() };
     let mut m = Mesh::default();
     let mut index: HashMap<Key, u32> = HashMap::new();
@@ -128,6 +142,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
             m.face.push(fi as u32);
         }
     }
+    if crate::debug("time") { eprintln!("tessellate: edge rounds {:.0} ms, faces {:.0} ms, merge {:.0} ms ({workers} workers)", (t1 - t0).as_secs_f64() * 1e3, (t2 - t1).as_secs_f64() * 1e3, t2.elapsed().as_secs_f64() * 1e3); }
     (m, st)
 }
 

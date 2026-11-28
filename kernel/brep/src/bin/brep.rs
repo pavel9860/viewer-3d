@@ -98,7 +98,7 @@ fn unmatched(r: &Body) {
 /// tessellate every shell; closed shells must give closed meshes. Volume and area vs the exact face integrals are
 /// indicators (area per face catches facets that cut across their surface, which volume does not).
 fn mesh_file(f: &str, chord: f64, out: Option<&str>) -> usize {
-    use brep::tess::{mesh_volume, open_edges, tessellate, Opts};
+    use brep::tess::{open_edges, tessellate, Opts};
     let Some(mut im) = import(f) else { return 1 };
     let tol = im.body.tol;
     let sewn = brep::sew::sew(&mut im.body, tol);
@@ -109,40 +109,47 @@ fn mesh_file(f: &str, chord: f64, out: Option<&str>) -> usize {
     let o = Opts { chord, ..Default::default() };
     // tessellation time only: the exact volume and area checks are not part of it
     let mut t = 0.0;
-    let (mut tris, mut open, mut nonman, mut empty, mut coarse, mut dev, mut vrel) = (0, 0, 0, 0, 0, 0.0f64, 0.0f64);
+    let (mut open, mut nonman, mut empty, mut coarse, mut dev, mut vrel) = (0, 0, 0, 0, 0.0f64, 0.0f64);
     let (mut mv, mut ev) = (0.0, 0.0);
     let (mut ma, mut ea, mut arel) = (0.0, 0.0, 0.0f64);
     let mut all = brep::tess::Mesh::default();
-    for (_, sh) in b.shells.iter() {
-        let t0 = Instant::now();
-        let (m, st) = tessellate(b, &sh.faces, &o, WORKERS);
-        t += ms(t0);
-        if out.is_some() {
-            let (base, fbase) = (all.pos.len() as u32, all.face.iter().max().map_or(0, |x| x + 1));
-            all.pos.extend(&m.pos);
-            all.tri.extend(m.tri.iter().map(|t| t.map(|i| i + base)));
-            all.face.extend(m.face.iter().map(|x| x + fbase));
-        }
-        tris += m.tri.len();
-        // area per face: mesh vs exact
-        let mut fa = vec![0.0f64; sh.faces.len()];
-        for (t, &fi) in m.tri.iter().zip(&m.face) { let [p, q, r] = t.map(|i| m.pos[i as usize]); fa[fi as usize] += 0.5 * norm(cross(sub(q, p), sub(r, p))); }
-        let ex = brep::par::map(sh.faces.len(), WORKERS, |i| mesh::area_of(b, &sh.faces[i..i + 1]).0);
-        for (a, e) in fa.iter().zip(&ex) { ma += a; ea += e; arel = arel.max((a - e).abs() / e.abs().max(1e-30)); }
-        empty += st.empty;
-        coarse += st.coarse;
-        dev = dev.max(st.max_dev);
+    // one tessellation over every shell's faces (shells share no edges; a sewn model has thousands of small shells,
+    // and meshing them one by one left the workers idle), then the checks per shell on its part of the mesh
+    let shells: Vec<&Shell> = b.shells.iter().map(|(_, sh)| sh).collect();
+    let faces: Vec<Id<Face>> = shells.iter().flat_map(|sh| sh.faces.iter().copied()).collect();
+    let t0 = Instant::now();
+    let (whole, st) = tessellate(b, &faces, &o, WORKERS);
+    t += ms(t0);
+    empty += st.empty;
+    coarse += st.coarse;
+    dev = dev.max(st.max_dev);
+    let tris = whole.tri.len();
+    // area per face, mesh vs exact (one parallel pass over all faces)
+    let mut fa = vec![0.0f64; faces.len()];
+    for (t, &fi) in whole.tri.iter().zip(&whole.face) { let [p, q, r] = t.map(|i| whole.pos[i as usize]); fa[fi as usize] += 0.5 * norm(cross(sub(q, p), sub(r, p))); }
+    let ex = brep::par::map(faces.len(), WORKERS, |i| mesh::area_of(b, &faces[i..i + 1]).0);
+    for (a, e) in fa.iter().zip(&ex) { ma += a; ea += e; arel = arel.max((a - e).abs() / e.abs().max(1e-30)); }
+    // closure and volume per closed shell, on its triangles
+    let mut start = 0u32;
+    for sh in &shells {
+        let end = start + sh.faces.len() as u32;
         if sh.closed {
+            let mut m = brep::tess::Mesh::default();
+            for (t, &f) in whole.tri.iter().zip(&whole.face) { if f >= start && f < end { m.tri.push(*t); m.face.push(f - start); } }
             let (op, nm) = open_edges(&m);
-            if op + nm > 0 && brep::debug("check") { mesh_defects(b, &sh.faces, &m); }
+            if op + nm > 0 && brep::debug("check") { m.pos = whole.pos.clone(); mesh_defects(b, &sh.faces, &m); }
             open += op;
             nonman += nm;
             let (v, _) = mesh::volume(b, &sh.faces);
-            mv += mesh_volume(&m);
+            let p = |i: u32| whole.pos[i as usize];
+            let mvs = m.tri.iter().map(|t| dot(p(t[0]), cross(p(t[1]), p(t[2])))).sum::<f64>() / 6.0;
+            mv += mvs;
             ev += v;
-            vrel = vrel.max((mesh_volume(&m) - v).abs() / v.abs().max(1e-30));
+            vrel = vrel.max((mvs - v).abs() / v.abs().max(1e-30));
         }
+        start = end;
     }
+    if out.is_some() { all = whole; }
     let mut lods = String::new();
     if let Some(dir) = out {
         // tolerances from a quarter of the chord, doubling
