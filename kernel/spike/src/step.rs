@@ -16,7 +16,7 @@
 use crate::geom::*;
 use crate::ms;
 use crate::nurbs::*;
-use crate::p21::*;
+use crate::p21::{ADVANCED_FACE, T};
 use crate::ssi::{gauss_newton, intersect, intersect_tol};
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
@@ -36,42 +36,33 @@ struct Model { name: String, faces: usize, surfs: Vec<Option<(Box<dyn Surf>, &'s
 
 fn load(path: &str, pair: Option<&str>) -> Model {
     let raw = std::fs::read(path).unwrap();
-    let e = parse(&raw);
-    let txt = String::from_utf8_lossy(&raw);
-    let model_tol = txt.find("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(").and_then(|i| txt[i + 45..].split(')').next()?.trim().parse::<f64>().ok()).unwrap_or(1e-6);
-    // normalize by the vertex bounding box
-    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for ent in e.values() {
-        if let Ent::Simple(n, a) = ent { if n == "VERTEX_POINT" { if let Some(Ent::Simple(_, pa)) = e.get(&rf(&a[1])) { let c = lst(&pa[1]); for k in 0..3 { lo[k] = lo[k].min(num(&c[k])); hi[k] = hi[k].max(num(&c[k])); } } } }
-    }
-    let diag = norm(sub(hi, lo)).max(1e-9);
-    let m = M { e, sc: 1.0 / diag, off: mulv(addv(lo, hi), 0.5) };
-    let mut faces: Vec<u32> = m.e.iter().filter(|(_, v)| matches!(v, Ent::Simple(n, _) if n == "ADVANCED_FACE")).map(|(k, _)| *k).collect();
-    faces.sort_unstable();
+    let (m, model_tol) = brep::step::model(&raw, WORKERS).unwrap();
+    let diag = m.diag;
+    let faces: Vec<u32> = m.e.ents().iter().filter(|e| e.ty == ADVANCED_FACE).map(|e| e.id).collect();
     // face -> edge curves (via bounds, loops, oriented edges)
     let mut edge_faces: HashMap<u32, Vec<usize>> = HashMap::new();
     let face_edges: Vec<Vec<u32>> = faces.iter().enumerate().map(|(fi, &fid)| {
         let mut es = vec![];
-        for b in lst(&m.simple(fid).1[1]) {
-            let (_, la) = m.simple(rf(&m.simple(rf(b)).1[1]));
-            if let Val::List(oes) = &la[1] { for oe in oes { let ec = rf(&m.simple(rf(oe)).1[3]); es.push(ec); edge_faces.entry(ec).or_default().push(fi); } }
+        for b in m.e.args(fid).unwrap().list(1).unwrap().refs().unwrap() {
+            let la = m.e.args(m.e.args(b).unwrap().rf(1).unwrap()).unwrap();
+            if let Some(oes) = la.try_list(1).unwrap() { for oe in oes.refs().unwrap() { let ec = m.e.args(oe).unwrap().rf(3).unwrap(); es.push(ec); edge_faces.entry(ec).or_default().push(fi); } }
         }
         es
     }).collect();
     // 7 interior samples of each stored edge curve, in edge direction
     let samples: HashMap<u32, Vec<V>> = edge_faces.keys().filter_map(|&ec| {
-        let (_, a) = m.simple(ec);
-        let (p1, p2) = (m.vertex(rf(&a[1])), m.vertex(rf(&a[2])));
-        let c = curve(&m, rf(&a[3]))?;
-        let same = matches!(&a[4], Val::Enum(s) if s == "T");
+        let a = m.e.args(ec).unwrap();
+        let (p1, p2) = (m.vertex(a.rf(1).unwrap()).unwrap(), m.vertex(a.rf(2).unwrap()).unwrap());
+        let c = curve(&m, a.rf(3).unwrap()).unwrap()?;
+        let same = a.is_enum(4, T);
         let (ta, mut tb) = if same { (t_of(c.as_ref(), p1), t_of(c.as_ref(), p2)) } else { (t_of(c.as_ref(), p2), t_of(c.as_ref(), p1)) };
         if c.periodic() { while tb <= ta + 1e-12 { tb += 2.0 * PI; } }
         Some((ec, (1..8).map(|i| c.ev(ta + (tb - ta) * i as f64 / 8.0).0).collect()))
     }).collect();
     let surfs: Vec<_> = faces.iter().enumerate().map(|(fi, &fid)| {
         let mut pts: Vec<V> = face_edges[fi].iter().filter_map(|e| samples.get(e)).flatten().cloned().collect();
-        pts.extend(face_edges[fi].iter().map(|e| m.vertex(rf(&m.simple(*e).1[1]))));
-        surface(&m, rf(&m.simple(fid).1[2]), &pts)
+        pts.extend(face_edges[fi].iter().map(|e| m.vertex(m.e.args(*e).unwrap().rf(1).unwrap()).unwrap()));
+        surface(&m, m.e.args(fid).unwrap().rf(2).unwrap(), &pts).unwrap()
     }).collect();
     let mut ids: Vec<&u32> = edge_faces.keys().collect();
     ids.sort_unstable();

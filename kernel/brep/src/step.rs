@@ -1,105 +1,133 @@
 //! STEP (ISO 10303-21) exact B-rep import: geometry builders and a `Body` with shared edges and vertices.
+//!
+//! Import runs in phases: parse (parallel, see `p21`), vertex ids (sequential: first use fixes the id), edges and
+//! faces (parallel per entity, results assembled in entity-id order so ids and floats do not depend on threads).
 use crate::geom::*;
 use crate::nurbs::*;
 use crate::p21::*;
 use crate::topo::*;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+const WORKERS: usize = 4;
+/// `SURFACE_CURVE` chains deeper than this are cyclic or corrupt
+const MAX_CURVE_DEPTH: u32 = 16;
+
 // ------------------------------------------------------------------ model
-/// STEP model access; points are mapped by (p - off) * sc
-pub struct M { pub e: HashMap<u32, Ent>, pub sc: f64, pub off: V }
+/// STEP model access; points are mapped by (p - off) * sc, with sc = 1 / diag (the vertex box diagonal)
+pub struct M { pub e: Model, pub sc: f64, pub off: V, pub diag: f64 }
 impl M {
-    pub fn simple(&self, id: u32) -> (&str, &Vec<Val>) { match &self.e[&id] { Ent::Simple(n, a) => (n, a), Ent::Complex(p) => (&p[0].0, &p[0].1) } }
-    pub fn part(&self, id: u32, name: &str) -> Option<&Vec<Val>> { match &self.e[&id] { Ent::Simple(n, a) => (n == name).then_some(a), Ent::Complex(p) => p.iter().find(|x| x.0 == name).map(|x| &x.1) } }
-    pub fn kind(&self, id: u32) -> String {
-        match &self.e[&id] {
-            Ent::Simple(n, _) => n.clone(),
-            Ent::Complex(p) => p.iter().map(|x| x.0.as_str()).find(|n| n.starts_with("B_SPLINE_SURFACE_WITH_KNOTS") || n.starts_with("B_SPLINE_CURVE_WITH_KNOTS")).map(|n| format!("RATIONAL_{n}")).unwrap_or_else(|| p[0].0.clone()),
-        }
-    }
+    /// entity `id` as (kind, first-part arguments)
+    pub fn kind(&self, id: u32) -> R<Cow<'_, str>> { Ok(self.e.kind(self.e.ent(id)?)) }
     /// point in normalized model units (centred, scaled to unit diagonal)
-    pub fn pt(&self, id: u32) -> V { let c = lst(&self.simple(id).1[1]); [0, 1, 2].map(|k| (num(&c[k]) - self.off[k]) * self.sc) }
-    pub fn dir(&self, id: u32) -> V { let c = lst(&self.simple(id).1[1]); unit([num(&c[0]), num(&c[1]), num(&c[2])]) }
-    pub fn vertex(&self, id: u32) -> V { self.pt(rf(&self.simple(id).1[1])) }
+    pub fn pt(&self, id: u32) -> R<V> {
+        let c = self.e.args(id)?.list(1)?;
+        Ok([(c.num(0)? - self.off[0]) * self.sc, (c.num(1)? - self.off[1]) * self.sc, (c.num(2)? - self.off[2]) * self.sc])
+    }
+    pub fn dir(&self, id: u32) -> R<V> { let c = self.e.args(id)?.list(1)?; Ok(unit([c.num(0)?, c.num(1)?, c.num(2)?])) }
+    pub fn vertex(&self, id: u32) -> R<V> { self.pt(self.e.args(id)?.rf(1)?) }
     /// AXIS2_PLACEMENT_3D -> (origin, x, y, z)
-    pub fn ax2(&self, id: u32) -> (V, V, V, V) {
-        let (_, a) = self.simple(id);
-        let o = self.pt(rf(&a[1]));
-        let z = if let Val::Ref(r) = a[2] { self.dir(r) } else { [0.0, 0.0, 1.0] };
-        let xr = if let Val::Ref(r) = a[3] { self.dir(r) } else if z[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    pub fn ax2(&self, id: u32) -> R<(V, V, V, V)> {
+        let a = self.e.args(id)?;
+        let o = self.pt(a.rf(1)?)?;
+        let z = match a.opt_ref(2)? { Some(r) => self.dir(r)?, None => [0.0, 0.0, 1.0] };
+        let xr = match a.opt_ref(3)? { Some(r) => self.dir(r)?, None if z[0].abs() < 0.9 => [1.0, 0.0, 0.0], None => [0.0, 1.0, 0.0] };
         let x = unit(sub(xr, mulv(z, dot(xr, z))));
-        (o, x, cross(z, x), z)
+        Ok((o, x, cross(z, x), z))
     }
 }
-pub fn expand(mults: &[Val], knots: &[Val]) -> Vec<f64> { mults.iter().zip(knots).flat_map(|(m, v)| std::iter::repeat(num(v)).take(num(m) as usize)).collect() }
+/// knot vector from multiplicities and distinct knots
+pub fn expand(mults: Args, knots: Args) -> R<Vec<f64>> {
+    let mut k = vec![];
+    for (m, v) in mults.nums()?.into_iter().zip(knots.nums()?) { k.extend(std::iter::repeat(v).take(m as usize)); }
+    Ok(k)
+}
 
-pub fn curve(m: &M, id: u32) -> Option<Box<dyn Crv>> {
-    let (_, a) = m.simple(id);
-    match m.kind(id).as_str() {
-        "LINE" => { let (_, va) = m.simple(rf(&a[2])); Some(Box::new(LineC { o: m.pt(rf(&a[1])), d: mulv(m.dir(rf(&va[1])), num(&va[2]) * m.sc) })) }
-        "CIRCLE" => { let (c, x, y, _) = m.ax2(rf(&a[1])); let r = num(&a[2]) * m.sc; Some(Box::new(ConicC { c, x, y, a: r, b: r })) }
-        "ELLIPSE" => { let (c, x, y, _) = m.ax2(rf(&a[1])); Some(Box::new(ConicC { c, x, y, a: num(&a[2]) * m.sc, b: num(&a[3]) * m.sc })) }
-        "SURFACE_CURVE" | "SEAM_CURVE" => curve(m, rf(&a[1])),
+pub fn curve(m: &M, id: u32) -> R<Option<Box<dyn Crv>>> { curve_at(m, id, 0) }
+
+fn curve_at(m: &M, id: u32, depth: u32) -> R<Option<Box<dyn Crv>>> {
+    let e = m.e.ent(id)?;
+    let a = m.e.args_of(e);
+    Ok(match m.e.kind(e).as_ref() {
+        "LINE" => { let va = m.e.args(a.rf(2)?)?; Some(Box::new(LineC { o: m.pt(a.rf(1)?)?, d: mulv(m.dir(va.rf(1)?)?, va.num(2)? * m.sc) })) }
+        "CIRCLE" => { let (c, x, y, _) = m.ax2(a.rf(1)?)?; let r = a.num(2)? * m.sc; Some(Box::new(ConicC { c, x, y, a: r, b: r })) }
+        "ELLIPSE" => { let (c, x, y, _) = m.ax2(a.rf(1)?)?; Some(Box::new(ConicC { c, x, y, a: a.num(2)? * m.sc, b: a.num(3)? * m.sc })) }
+        "SURFACE_CURVE" | "SEAM_CURVE" if depth < MAX_CURVE_DEPTH => curve_at(m, a.rf(1)?, depth + 1)?,
         "B_SPLINE_CURVE_WITH_KNOTS" | "RATIONAL_B_SPLINE_CURVE_WITH_KNOTS" => {
-            let (deg, pts, mults, knots) = match m.part(id, "B_SPLINE_CURVE") {
-                Some(b) => { let kk = m.part(id, "B_SPLINE_CURVE_WITH_KNOTS")?; (num(&b[0]), lst(&b[1]), lst(&kk[0]), lst(&kk[1])) }
-                None => (num(&a[1]), lst(&a[2]), lst(&a[6]), lst(&a[7])),
+            let (deg, pts, mults, knots) = match m.e.part(id, "B_SPLINE_CURVE")? {
+                Some(b) => { let Some(kk) = m.e.part(id, "B_SPLINE_CURVE_WITH_KNOTS")? else { return Ok(None) }; (b.num(0)?, b.list(1)?, kk.list(0)?, kk.list(1)?) }
+                None => (a.num(1)?, a.list(2)?, a.list(6)?, a.list(7)?),
             };
-            let w: Vec<f64> = m.part(id, "RATIONAL_B_SPLINE_CURVE").map(|r| lst(&r[0]).iter().map(num).collect()).unwrap_or(vec![1.0; pts.len()]);
-            let cp = pts.iter().zip(&w).map(|(p, w)| { let q = m.pt(rf(p)); [q[0] * w, q[1] * w, q[2] * w, *w] }).collect();
+            let w = match m.e.part(id, "RATIONAL_B_SPLINE_CURVE")? { Some(r) => r.list(0)?.nums()?, None => vec![1.0; pts.len()] };
+            let cp = pts.refs()?.into_iter().zip(&w).map(|(p, w)| { let q = m.pt(p)?; Ok([q[0] * w, q[1] * w, q[2] * w, *w]) }).collect::<R<_>>()?;
             // degrees above MAXP are reported as unsupported
-            (deg as usize <= MAXP).then(|| Box::new(BspC { p: deg as usize, k: expand(mults, knots), cp }) as Box<dyn Crv>)
+            if deg as usize > MAXP { return Ok(None); }
+            Some(Box::new(BspC { p: deg as usize, k: expand(mults, knots)?, cp }))
         }
         _ => None,
-    }
+    })
 }
 
 /// face surface; `pts` (boundary samples) bound the infinite analytic surfaces
-pub fn surface(m: &M, id: u32, pts: &[V]) -> Option<(Box<dyn Surf>, &'static str)> {
+pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static str)>> {
     const MARGIN: f64 = 0.05;
-    let (_, a) = m.simple(id);
+    let e = m.e.ent(id)?;
+    let a = m.e.args_of(e);
     let range = |o: V, z: V| pts.iter().map(|p| dot(sub(*p, o), z)).fold((f64::MAX, f64::MIN), |(l, h), t| (l.min(t), h.max(t)));
     let unitz = |r: f64, h: f64| Box::new(Cyl { r, h, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }) as Box<dyn Surf>;
     let placed = |s: Box<dyn Surf>, x: V, y: V, z: V, t: V| Box::new(Moved { s, r: frame(x, y, z), t }) as Box<dyn Surf>;
-    Some(match m.kind(id).as_str() {
+    Ok(Some(match m.e.kind(e).as_ref() {
         "PLANE" => {
-            let (o, x, y, _) = m.ax2(rf(&a[1]));
+            let (o, x, y, _) = m.ax2(a.rf(1)?)?;
             let ((ux, vx), (uy, vy)) = (range(o, x), range(o, y));
             let c = addv(o, addv(mulv(x, (ux + vx) / 2.0), mulv(y, (uy + vy) / 2.0)));
             (Box::new(Plane { o: c, a: x, b: y, ext: 0.5 * (vx - ux).max(vy - uy) + MARGIN }), "plane")
         }
         "CYLINDRICAL_SURFACE" => {
-            let (o, x, y, z) = m.ax2(rf(&a[1]));
+            let (o, x, y, z) = m.ax2(a.rf(1)?)?;
             let (lo, hi) = range(o, z);
-            (placed(unitz(num(&a[2]) * m.sc, (hi - lo) / 2.0 + MARGIN), x, y, z, addv(o, mulv(z, (lo + hi) / 2.0))), "cylinder")
+            (placed(unitz(a.num(2)? * m.sc, (hi - lo) / 2.0 + MARGIN), x, y, z, addv(o, mulv(z, (lo + hi) / 2.0))), "cylinder")
         }
         "CONICAL_SURFACE" => {
-            let (o, x, y, z) = m.ax2(rf(&a[1]));
-            let (r, t) = (num(&a[2]) * m.sc, num(&a[3]).tan());
-            if t.abs() < 1e-12 { return None; }
+            let (o, x, y, z) = m.ax2(a.rf(1)?)?;
+            let (r, t) = (a.num(2)? * m.sc, a.num(3)?.tan());
+            if t.abs() < 1e-12 { return Ok(None); }
             let apex = sub(o, mulv(z, r / t));
             let (lo, hi) = range(apex, z);
             let (v0, v1) = if t > 0.0 { ((lo - MARGIN).max(1e-6), hi + MARGIN) } else { (lo - MARGIN, (hi + MARGIN).min(-1e-6)) };
             (placed(Box::new(Cone { t, v0, v1 }), x, y, z, apex), "cone")
         }
-        "SPHERICAL_SURFACE" => { let (o, x, y, z) = m.ax2(rf(&a[1])); (placed(Box::new(Sphere { r: num(&a[2]) * m.sc }), x, y, z, o), "sphere") }
-        "TOROIDAL_SURFACE" => { let (o, x, y, z) = m.ax2(rf(&a[1])); (placed(Box::new(Torus { big: num(&a[2]) * m.sc, r: num(&a[3]) * m.sc }), x, y, z, o), "torus") }
+        "SPHERICAL_SURFACE" => { let (o, x, y, z) = m.ax2(a.rf(1)?)?; (placed(Box::new(Sphere { r: a.num(2)? * m.sc }), x, y, z, o), "sphere") }
+        "TOROIDAL_SURFACE" => { let (o, x, y, z) = m.ax2(a.rf(1)?)?; (placed(Box::new(Torus { big: a.num(2)? * m.sc, r: a.num(3)? * m.sc }), x, y, z, o), "torus") }
         "B_SPLINE_SURFACE_WITH_KNOTS" | "RATIONAL_B_SPLINE_SURFACE_WITH_KNOTS" => {
-            let (pu, pv, rows, ku, kv) = match m.part(id, "B_SPLINE_SURFACE") {
-                Some(b) => { let kk = m.part(id, "B_SPLINE_SURFACE_WITH_KNOTS")?; (num(&b[0]), num(&b[1]), lst(&b[2]), expand(lst(&kk[0]), lst(&kk[2])), expand(lst(&kk[1]), lst(&kk[3]))) }
-                None => (num(&a[1]), num(&a[2]), lst(&a[3]), expand(lst(&a[8]), lst(&a[10])), expand(lst(&a[9]), lst(&a[11]))),
+            let (pu, pv, rows, ku, kv) = match m.e.part(id, "B_SPLINE_SURFACE")? {
+                Some(b) => { let Some(kk) = m.e.part(id, "B_SPLINE_SURFACE_WITH_KNOTS")? else { return Ok(None) }; (b.num(0)?, b.num(1)?, b.list(2)?, expand(kk.list(0)?, kk.list(2)?)?, expand(kk.list(1)?, kk.list(3)?)?) }
+                None => (a.num(1)?, a.num(2)?, a.list(3)?, expand(a.list(8)?, a.list(10)?)?, expand(a.list(9)?, a.list(11)?)?),
             };
-            if pu as usize > MAXP || pv as usize > MAXP { return None; }
-            let w: Option<Vec<Vec<f64>>> = m.part(id, "RATIONAL_B_SPLINE_SURFACE").map(|r| lst(&r[0]).iter().map(|row| lst(row).iter().map(num).collect()).collect());
-            let cp = rows.iter().enumerate().map(|(i, row)| lst(row).iter().enumerate().map(|(j, p)| { let q = m.pt(rf(p)); let ww = w.as_ref().map_or(1.0, |w| w[i][j]); [q[0] * ww, q[1] * ww, q[2] * ww, ww] }).collect()).collect();
+            if pu as usize > MAXP || pv as usize > MAXP { return Ok(None); }
+            let w: Option<Vec<Vec<f64>>> = match m.e.part(id, "RATIONAL_B_SPLINE_SURFACE")? {
+                Some(r) => { let g = r.list(0)?; Some((0..g.len()).map(|i| g.list(i)?.nums()).collect::<R<_>>()?) }
+                None => None,
+            };
+            let mut cp = vec![];
+            for i in 0..rows.len() {
+                let row = rows.list(i)?;
+                let mut out = vec![];
+                for (j, p) in row.refs()?.into_iter().enumerate() {
+                    let q = m.pt(p)?;
+                    let ww = match &w { None => 1.0, Some(w) => *w.get(i).and_then(|r| r.get(j)).ok_or(Error { at: UNLOCATED, msg: "weight grid smaller than control grid".into() })? };
+                    out.push([q[0] * ww, q[1] * ww, q[2] * ww, ww]);
+                }
+                cp.push(out);
+            }
             (Box::new(BspS { pu: pu as usize, pv: pv as usize, ku, kv, cp }), "bspline")
         }
         "SURFACE_OF_LINEAR_EXTRUSION" => {
-            let c = curve(m, rf(&a[1]))?;
-            let (_, va) = m.simple(rf(&a[2]));
-            let d = mulv(m.dir(rf(&va[1])), num(&va[2]) * m.sc);
+            let Some(c) = curve(m, a.rf(1)?)? else { return Ok(None) };
+            let va = m.e.args(a.rf(2)?)?;
+            let d = mulv(m.dir(va.rf(1)?)?, va.num(2)? * m.sc);
             let (o, l, du) = (c.ev(c.range().0).0, norm(d), unit(d));
             let (lo, hi) = range(o, du);
             // u: profile parameters of the boundary samples (projected along d), unless the profile is periodic
@@ -112,90 +140,156 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> Option<(Box<dyn Surf>, &'static str
             (Box::new(ExtrS { c, d, u0, u1, v0: (lo - MARGIN) / l, v1: (hi + MARGIN) / l }), "extrusion")
         }
         "SURFACE_OF_REVOLUTION" => {
-            let c = curve(m, rf(&a[1]))?;
-            let (_, ax) = m.simple(rf(&a[2]));
-            (Box::new(RevS { c, a: m.pt(rf(&ax[1])), z: m.dir(rf(&ax[2])) }), "revolution")
+            let Some(c) = curve(m, a.rf(1)?)? else { return Ok(None) };
+            let ax = m.e.args(a.rf(2)?)?;
+            (Box::new(RevS { c, a: m.pt(ax.rf(1)?)?, z: m.dir(ax.rf(2)?)? }), "revolution")
         }
-        _ => return None,
-    })
+        _ => return Ok(None),
+    }))
 }
 
-
+// ------------------------------------------------------------------ import
 /// result of importing one STEP file
 pub struct Import { pub body: Body, pub diag: f64, pub unsupported: HashMap<String, usize> }
 
+/// `LENGTH_MEASURE(x)` of the first `UNCERTAINTY_MEASURE_WITH_UNIT` in the file, if any
+fn model_tolerance(e: &Model) -> Option<f64> {
+    let first = e.ents().iter().filter(|x| x.ty == UNCERTAINTY).min_by_key(|x| x.at)?;
+    let (ty, v) = e.args_of(first).typed(0).ok()?;
+    if ty == LENGTH_MEASURE { v.num(0).ok() } else { None }
+}
+
+/// bounding box of the vertex points
+fn vertex_box(e: &Model) -> R<(V, V)> {
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for ent in e.ents().iter().filter(|x| x.ty == VERTEX_POINT) {
+        let c = e.args(e.args_of(ent).rf(1)?).and_then(|p| p.list(1)).map_err(|x| x.located(ent.at as usize))?;
+        for k in 0..3 { let v = c.num(k).map_err(|x| x.located(ent.at as usize))?; lo[k] = lo[k].min(v); hi[k] = hi[k].max(v); }
+    }
+    Ok((lo, hi))
+}
+
+/// edge geometry computed per EDGE_CURVE: curve and the parameters at its start and end vertex
+struct EdgeBuild { curve: Option<Box<dyn Crv>>, t: [f64; 2], missing: Option<String> }
+
+fn build_edge(m: &M, a: Args, p: [V; 2]) -> R<EdgeBuild> {
+    let cid = a.rf(3)?;
+    let curve = curve(m, cid)?;
+    let missing = if curve.is_none() { Some(format!("curve {}", m.kind(cid)?)) } else { None };
+    let same = a.get(4).map(|_| a.is_enum(4, T))?;
+    // parameters at the edge's start and end vertex, in edge direction (v0 -> v1)
+    let t = curve.as_ref().map_or([0.0, 0.0], |c| {
+        let (mut t0, mut t1) = (t_of(c.as_ref(), p[0]), t_of(c.as_ref(), p[1]));
+        if c.periodic() {
+            // the edge runs along the curve when same_sense, else against it; full circles when v0 == v1
+            if same { while t1 <= t0 + 1e-12 { t1 += 2.0 * PI; } } else { while t0 <= t1 + 1e-12 { t0 += 2.0 * PI; } }
+        }
+        [t0, t1]
+    });
+    Ok(EdgeBuild { curve, t, missing })
+}
+
+/// face geometry computed per ADVANCED_FACE: loops of (edge, along-edge) pairs in loop direction, and the surface
+struct FaceBuild { sense: bool, loops: Vec<Vec<(Id<Edge>, bool)>>, surface: Option<Box<dyn Surf>>, missing: Option<String> }
+
+fn build_face(m: &M, b: &Body, emap: &[Option<Id<Edge>>], a: Args) -> R<FaceBuild> {
+    let (mut loops, mut samples) = (vec![], vec![]);
+    for bound in a.list(1)?.refs()? {
+        let ba = m.e.args(bound)?;
+        let la = m.e.args(ba.rf(1)?)?;
+        let Some(oes) = la.try_list(1)? else { continue }; // VERTEX_LOOP: point bound (apex), no coedges
+        let mut ces = vec![];
+        for oe in oes.refs()? {
+            let oa = m.e.args(oe)?;
+            let eid = m.e.slot(oa.rf(3)?).and_then(|s| emap[s]).ok_or(Error { at: UNLOCATED, msg: "oriented edge does not refer to an edge curve".into() })?;
+            ces.push((eid, oa.get(4).map(|_| oa.is_enum(4, T))?));
+        }
+        if !ba.get(2).map(|_| ba.is_enum(2, T))? { ces.reverse(); for c in ces.iter_mut() { c.1 = !c.1; } }
+        for &(e, _) in &ces {
+            let ed = b.edges.get(e);
+            samples.push(b.vertices.get(ed.v[0]).p);
+            if let Some(c) = &ed.curve { samples.extend((1..8).map(|k| c.ev(ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 8.0).0)); }
+        }
+        loops.push(ces);
+    }
+    let sid = a.rf(2)?;
+    let surface = surface(m, sid, &samples)?.map(|s| s.0);
+    let missing = if surface.is_none() { Some(format!("surface {}", m.kind(sid)?)) } else { None };
+    Ok(FaceBuild { sense: a.get(3).map(|_| a.is_enum(3, T))?, loops, surface, missing })
+}
+
 /// Import all B-rep faces of a STEP file into one `Body`. Coordinates are normalized to a unit model diagonal
 /// (`diag` gives the scale back to model units); edges and vertices shared by faces are shared in the body.
-pub fn import(path: &str) -> std::io::Result<Import> {
+pub fn import(path: &str) -> std::io::Result<Import> { import_with(path, WORKERS) }
+
+pub fn import_with(path: &str, workers: usize) -> std::io::Result<Import> {
     let raw = std::fs::read(path)?;
-    let e = parse(&raw);
-    let txt = String::from_utf8_lossy(&raw);
-    let model_tol = txt.find("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(").and_then(|i| txt[i + 45..].split(')').next()?.trim().parse::<f64>().ok()).unwrap_or(1e-6);
-    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for ent in e.values() {
-        if let Ent::Simple(n, a) = ent { if n == "VERTEX_POINT" { if let Some(Ent::Simple(_, pa)) = e.get(&rf(&a[1])) { let c = lst(&pa[1]); for k in 0..3 { lo[k] = lo[k].min(num(&c[k])); hi[k] = hi[k].max(num(&c[k])); } } } }
-    }
+    from_bytes(&raw, workers).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// parse a STEP file and normalize it: the model and the model tolerance (model units)
+pub fn model(raw: &[u8], workers: usize) -> R<(M, f64)> {
+    let e = parse(raw, workers)?;
+    let (lo, hi) = vertex_box(&e)?;
     let diag = norm(sub(hi, lo)).max(1e-9);
-    let m = M { e, sc: 1.0 / diag, off: mulv(addv(lo, hi), 0.5) };
+    let tol = model_tolerance(&e).unwrap_or(1e-6);
+    Ok((M { e, sc: 1.0 / diag, off: mulv(addv(lo, hi), 0.5), diag }, tol))
+}
+
+/// import from the bytes of a STEP file; malformed input is an `Error` with the byte offset
+pub fn from_bytes(raw: &[u8], workers: usize) -> R<Import> {
+    let (m, model_tol) = model(raw, workers)?;
+    let diag = m.diag;
     let mut b = Body { tol: model_tol / diag, ..Default::default() };
     let mut unsupported: HashMap<String, usize> = HashMap::new();
-    let is_t = |v: &Val| matches!(v, Val::Enum(s) if s == "T");
-    // vertices and edges (shared by every face that uses them)
-    let mut vmap: HashMap<u32, Id<Vertex>> = HashMap::new();
-    let mut emap: HashMap<u32, Id<Edge>> = HashMap::new();
-    let mut ids: Vec<u32> = m.e.keys().copied().collect();
-    ids.sort_unstable();
-    for &id in &ids {
-        if !matches!(&m.e[&id], Ent::Simple(n, _) if n == "EDGE_CURVE") { continue; }
-        let (_, a) = m.simple(id);
-        let mut vid = |r: u32, b: &mut Body| *vmap.entry(r).or_insert_with(|| b.vertices.push(Vertex { p: m.vertex(r), tol: b.tol }));
-        let (v0, v1) = (vid(rf(&a[1]), &mut b), vid(rf(&a[2]), &mut b));
-        let crv = curve(&m, rf(&a[3]));
-        if crv.is_none() { *unsupported.entry(format!("curve {}", m.kind(rf(&a[3])))).or_default() += 1; }
-        // parameters at the edge's start and end vertex, in edge direction (v0 -> v1)
-        let t = crv.as_ref().map_or([0.0, 0.0], |c| {
-            let (p0, p1) = (b.vertices.get(v0).p, b.vertices.get(v1).p);
-            let (mut t0, mut t1) = (t_of(c.as_ref(), p0), t_of(c.as_ref(), p1));
-            if c.periodic() {
-                // the edge runs along the curve when same_sense, else against it; full circles when v0 == v1
-                if is_t(&a[4]) { while t1 <= t0 + 1e-12 { t1 += 2.0 * PI; } } else { while t0 <= t1 + 1e-12 { t0 += 2.0 * PI; } }
-            }
-            [t0, t1]
-        });
-        let eid = b.edges.push(Edge { curve: crv.map(Arc::from), v: [v0, v1], t, tol: b.tol, origin: Origin { op: 0, src: id } });
-        emap.insert(id, eid);
+    let ents = m.e.ents();
+    let located = |x: Error, ent: &Ent| x.located(ent.at as usize);
+    let of_ty = |ty: u32| ents.iter().enumerate().filter(move |(_, x)| x.ty == ty).collect::<Vec<_>>();
+    // vertices: ids follow first use by the edges (start vertex before end vertex)
+    let (edges, mut vmap) = (of_ty(EDGE_CURVE), vec![None; ents.len()]);
+    let mut ends = Vec::with_capacity(edges.len());
+    for &(_, ent) in &edges {
+        let a = m.e.args_of(ent);
+        let mut vid = |r: u32| -> R<Id<Vertex>> {
+            let s = m.e.slot(r).ok_or(Error { at: UNLOCATED, msg: format!("reference to missing entity #{r}") })?;
+            if vmap[s].is_none() { vmap[s] = Some(b.vertices.push(Vertex { p: m.vertex(r)?, tol: b.tol })); }
+            Ok(vmap[s].unwrap())
+        };
+        let v0 = vid(a.rf(1).map_err(|x| located(x, ent))?).map_err(|x| located(x, ent))?;
+        ends.push([v0, vid(a.rf(2).map_err(|x| located(x, ent))?).map_err(|x| located(x, ent))?]);
+    }
+    // edges (shared by every face that uses them)
+    let built = map(edges.len(), workers, |i| {
+        let p = ends[i].map(|v| b.vertices.get(v).p);
+        build_edge(&m, m.e.args_of(edges[i].1), p).map_err(|x| located(x, edges[i].1))
+    });
+    let mut emap: Vec<Option<Id<Edge>>> = vec![None; ents.len()];
+    for (((slot, ent), v), eb) in edges.into_iter().zip(ends).zip(built) {
+        let eb = eb?;
+        if let Some(k) = eb.missing { *unsupported.entry(k).or_default() += 1; }
+        emap[slot] = Some(b.edges.push(Edge { curve: eb.curve.map(Arc::from), v, t: eb.t, tol: b.tol, origin: Origin { op: 0, src: ent.id } }));
     }
     // faces with loops of coedges
-    let mut fmap: HashMap<u32, Id<Face>> = HashMap::new();
-    for &id in &ids {
-        if !matches!(&m.e[&id], Ent::Simple(n, _) if n == "ADVANCED_FACE") { continue; }
-        let (_, a) = m.simple(id);
+    let faces = of_ty(ADVANCED_FACE);
+    let built = map(faces.len(), workers, |i| build_face(&m, &b, &emap, m.e.args_of(faces[i].1)).map_err(|x| located(x, faces[i].1)));
+    let mut fmap: Vec<Option<Id<Face>>> = vec![None; ents.len()];
+    for ((slot, ent), fb) in faces.into_iter().zip(built) {
+        let fb = fb?;
         let mut loops = vec![];
-        let mut samples = vec![];
-        for bound in lst(&a[1]) {
-            let (_, ba) = m.simple(rf(bound));
-            let (_, la) = m.simple(rf(&ba[1]));
-            let Val::List(oes) = &la[1] else { continue }; // VERTEX_LOOP: point bound (apex), no coedges
-            let mut ces: Vec<(Id<Edge>, bool)> = oes.iter().map(|oe| { let (_, oa) = m.simple(rf(oe)); (emap[&rf(&oa[3])], is_t(&oa[4])) }).collect();
-            if !is_t(&ba[2]) { ces.reverse(); for c in ces.iter_mut() { c.1 = !c.1; } }
-            for &(e, _) in &ces {
-                let ed = b.edges.get(e);
-                samples.push(b.vertices.get(ed.v[0]).p);
-                if let Some(c) = &ed.curve { samples.extend((1..8).map(|k| c.ev(ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 8.0).0)); }
-            }
+        for ces in fb.loops {
             let coedges = ces.into_iter().map(|(edge, sense)| b.coedges.push(Coedge { edge, sense })).collect();
             loops.push(b.loops.push(Loop { coedges }));
         }
-        let sid = rf(&a[2]);
-        let Some((s, _)) = surface(&m, sid, &samples) else { *unsupported.entry(format!("surface {}", m.kind(sid))).or_default() += 1; continue };
-        fmap.insert(id, b.faces.push(Face { surface: Arc::from(s), sense: is_t(&a[3]), loops, tol: b.tol, origin: Origin { op: 0, src: id } }));
+        match (fb.surface, fb.missing) {
+            (Some(s), _) => fmap[slot] = Some(b.faces.push(Face { surface: Arc::from(s), sense: fb.sense, loops, tol: b.tol, origin: Origin { op: 0, src: ent.id } })),
+            (None, k) => *unsupported.entry(k.unwrap_or_default()).or_default() += 1,
+        }
     }
     // shells
-    for &id in &ids {
-        let (n, a) = m.simple(id);
-        let closed = match n { "CLOSED_SHELL" => true, "OPEN_SHELL" => false, _ => continue };
-        let faces = lst(&a[1]).iter().filter_map(|f| fmap.get(&rf(f)).copied()).collect();
-        b.shells.push(Shell { faces, closed });
+    for ent in ents.iter().filter(|x| x.ty == CLOSED_SHELL || x.ty == OPEN_SHELL) {
+        let faces = m.e.args_of(ent).list(1).and_then(|l| l.refs()).map_err(|x| located(x, ent))?;
+        let faces = faces.into_iter().filter_map(|f| m.e.slot(f).and_then(|s| fmap[s])).collect();
+        b.shells.push(Shell { faces, closed: ent.ty == CLOSED_SHELL });
     }
     Ok(Import { body: b, diag, unsupported })
 }
