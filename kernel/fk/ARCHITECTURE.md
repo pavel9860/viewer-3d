@@ -83,8 +83,10 @@ export part
 - A fillet removes material on a convex edge and adds it on a concave one.
 - `created_by: "boolean"` selects the edges a boolean created (intersection curves); a boolean creates no faces of its own (the
   walls of a hole are faces of the tool solid, `created_by: "base"`).
-- Known limit: a `union` of solids that only touch along a face (for example coaxial cylinders stacked end to end) fails
-  (`E_BOOLEAN ... unclassified regions`); overlap them, or build the profile with `revolve`/`extrude`.
+- Solids may touch or overlap along faces (stacked coaxial cylinders, a box on a box, a peg flush with a plate, a tool sharing a face with the
+  base): `union`, `cut` and `intersect` handle faces on the same plane, sphere, cylinder, cone or torus. Known limit: coincident faces of
+  B-spline, extruded or revolved surfaces (not elementary) are not detected; such a result is right only where the neighbouring faces cross
+  them transversally, else the boolean fails with `E_BOOLEAN ... unclassified regions`.
 
 Design rules taken from the research and from KCL / CadQuery practice:
 - One way to write each thing; keyword arguments for every parameter after the first (LLMs get positional

@@ -338,6 +338,23 @@ mod tests {
         }
     }
     #[test]
+    fn coincident_surfaces_are_the_same_point_set() {
+        let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let plane = |o: V, n: V| Analytic::Plane { o, n };
+        assert!(coincident(plane([0.0, 0.0, 1.0], z), plane([5.0, 3.0, 1.0], mulv(z, -1.0)), 1e-7));
+        assert!(!coincident(plane([0.0, 0.0, 1.0], z), plane([0.0, 0.0, 1.1], z), 1e-7));
+        assert!(!coincident(plane([0.0; 3], z), plane([0.0; 3], x), 1e-7));
+        let cyl = |o: V, axis: V, r: f64| Analytic::Cylinder { o, axis, r };
+        assert!(coincident(cyl([0.0; 3], z, 2.0), cyl([0.0, 0.0, 7.0], mulv(z, -1.0), 2.0), 1e-7));
+        assert!(!coincident(cyl([0.0; 3], z, 2.0), cyl([0.0; 3], z, 2.5), 1e-7));
+        assert!(!coincident(cyl([0.0; 3], z, 2.0), cyl([0.0; 3], y, 2.0), 1e-7));
+        let sph = |c: V, r: f64| Analytic::Sphere { c, r };
+        assert!(coincident(sph(x, 1.0), sph(x, 1.0), 1e-7) && !coincident(sph(x, 1.0), sph(y, 1.0), 1e-7));
+        let cone = |axis: V| Analytic::Cone { apex: [0.0; 3], axis, half_angle: 0.3 };
+        assert!(coincident(cone(z), cone(z), 1e-7) && !coincident(cone(z), cone(mulv(z, -1.0)), 1e-7));
+        assert!(!coincident(sph(x, 1.0), plane(x, z), 1e-7));
+    }
+    #[test]
     fn plane_cylinder_perpendicular_is_one_full_circle() {
         let cyl = moved(Box::new(Cyl { r: 4.0, h: 15.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]);
         let pl = Plane { o: [0.0, 0.0, 10.0], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], ext: 16.0 };

@@ -3,7 +3,7 @@
 //! tessellation closed, volume against the closed form, and the same body at 1 and 4 workers.
 mod make_util;
 use brep::boolean::{boolean, Op, Stats};
-use brep::make::{block, cylinder, sphere};
+use brep::make::{block, cone, cylinder, sphere, torus};
 use brep::topo::*;
 use make_util::*;
 
@@ -98,4 +98,53 @@ fn op<'a>(a: &'a Body, b: &'a Body, o: Op) -> impl Fn(usize) -> (Body, Stats) + 
     let (a, b) = (sphere(O, 1.0).unwrap(), sphere(O, 1.0).unwrap());
     check("sphere U sphere", &op(&a, &b, Op::Union), 4.0 / 3.0 * PI, CURVED, 0);
     check("sphere ^ sphere", &op(&a, &b, Op::Intersection), 4.0 / 3.0 * PI, CURVED, 0);
+}
+
+/// the sphere again with its seam meridians turned: every face of one overlaps two faces of the other, and no face
+/// pair has a transversal neighbour, so the cuts are the boundary edges alone
+#[test] fn sphere_with_turned_seams() {
+    let a = sphere(O, 1.0).unwrap();
+    for deg in [90.0f64, 37.0] {
+        let b = brep::xform::rotate(&a, O, Z, deg.to_radians()).unwrap();
+        let r = check(&format!("sphere U sphere turned {deg}"), &op(&a, &b, Op::Union), 4.0 / 3.0 * PI, CURVED, 0);
+        assert_eq!(r.shell_faces().count(), 4, "the two faces of the first, each cut by a meridian of the other");
+    }
+}
+/// a body with itself: union and intersection are the body, the difference is empty
+#[test] fn body_with_itself() {
+    for (name, a, v) in [("box", block(O, [1.0, 2.0, 3.0]), 48.0), ("cylinder", cyl(O, 10.0, 2.0), 400.0 * PI)] {
+        check(&format!("{name} U itself"), &op(&a, &a, Op::Union), v, CURVED, 0);
+        check(&format!("{name} ^ itself"), &op(&a, &a, Op::Intersection), v, CURVED, 0);
+        let (r, st) = boolean(&a, &a, Op::Difference, 1);
+        assert_eq!((r.faces.len(), st.on, st.dangling), (0, 0, 0), "{name} - itself");
+    }
+}
+/// equal cylinders overlapping in height: the lateral faces overlap, each end circle lies inside the other's face
+#[test] fn overlapping_equal_cylinders() {
+    let (a, b) = (cyl([0.0, 0.0, 15.0], 10.0, 15.0), cyl([0.0, 0.0, 30.0], 10.0, 20.0));
+    check("equal cyls, union", &op(&a, &b, Op::Union), PI * 100.0 * 50.0, CURVED, 0);
+    check("equal cyls, a - b", &op(&a, &b, Op::Difference), PI * 100.0 * 10.0, CURVED, 0);
+    check("equal cyls, a ^ b", &op(&a, &b, Op::Intersection), PI * 100.0 * 20.0, CURVED, 0);
+}
+/// two boxes side by side with coplanar tops, bottoms and sides: the faces stay separate, sharing their edges
+#[test] fn coplanar_neighbours() {
+    let (a, b) = (block([1.0, 1.0, 0.5], [1.0, 1.0, 0.5]), block([3.0, 1.0, 0.5], [1.0, 1.0, 0.5]));
+    check("L bar", &op(&a, &b, Op::Union), 8.0, PLANAR, 0);
+}
+/// a slot cut through a block with the tool's top flush with the block's top
+#[test] fn slot_flush_with_the_top() {
+    let (a, b) = (block(O, [2.0, 2.0, 2.0]), block([0.0, 0.0, 1.5], [3.0, 1.0, 0.5]));
+    check("slot", &op(&a, &b, Op::Difference), 64.0 - 8.0, PLANAR, 0);
+}
+/// frusta of one cone stacked: the lateral faces lie on the same cone surface
+#[test] fn stacked_frusta_of_one_cone() {
+    let (a, b) = (cone(O, 4.0, 2.0, 2.0, X, Y, Z).unwrap(), cone([0.0, 0.0, 2.0], 2.0, 1.0, 1.0, X, Y, Z).unwrap());
+    check("cone stack", &op(&a, &b, Op::Union), 21.0 * PI, CURVED, 0);
+}
+/// the same torus twice is that torus (compared with the volume of the torus itself: the closed form 6 pi^2 is
+/// not met by the volume integral of a torus face, with or without a boolean)
+#[test] fn identical_tori() {
+    let (a, b) = (torus(O, 3.0, 1.0, X, Y, Z).unwrap(), torus(O, 3.0, 1.0, X, Y, Z).unwrap());
+    let want = brep::mesh::volume(&a, &a.shell_faces().collect::<Vec<_>>()).0;
+    check("torus U torus", &op(&a, &b, Op::Union), want, 1e-9, 0);
 }

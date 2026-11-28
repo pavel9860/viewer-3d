@@ -4,10 +4,14 @@
 //! 2. Face pairs of different bodies whose boxes overlap (sweep over the sorted boxes), in parallel: SSI curves
 //!    restricted to both faces, with exact points (edge curve ∩ other surface) where they cross or touch either
 //!    face's edges. Closed-form curves (lines, conics) stay exact curves; only their sampling is coarse.
-//! 3. Vertices are welded globally; original edges are split at those points; curve pieces become edges shared
-//!    by the two faces (or are identified with an existing edge they run along).
+//!    Faces on one surface (coincident planes, same sphere, cylinder, cone, torus) have no intersection curves: each
+//!    face's boundary edges, restricted to the other face, are the cuts (`imprint`).
+//! 3. Vertices of different bodies at one point are one vertex; event points are welded; original edges are split at
+//!    them (also where a piece runs along an edge, `along_events`); curve pieces become edges shared by the two
+//!    faces (or are identified with an existing edge); edges on the same curve between the same vertices are one.
 //! 4. Per face, in parallel: arrangement of its split boundary and its cuts in UV (half-edges) -> regions;
-//!    each region is classified against every other body and kept by the operation.
+//!    each region is classified against every other body and kept by the operation: a region on another body's
+//!    boundary (coincident faces) by the material on its two sides (`boundary_rule`), any other by its probe point.
 //! 5. Kept regions become the faces of the result (the tools' reversed for a difference).
 //!
 //! The topology steps (events, arrangement, classification) work on polylines sampled at `TOPO_REL` of each
@@ -317,12 +321,14 @@ fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>, cur
             if c.own.map_or(false, |o| o.1 == k) { continue; }
             boundary_events(w, &trims[f.ix()], s, other, weld, c.sag, c.own.map(|o| o.0), &mut pts, &mut ev);
         }
-        if let Some(k) = c.crv.as_deref() { along_events(w, trims, weld, c.sag, [fa, fb], k, &mut pts, &mut ev); }
-        // a point of the curve is in a face when it is inside its sampled boundary or on a boundary edge (a piece that
-        // runs along one: the sampled boundary and the sampled piece differ by their chordal tolerances there)
-        let inside = |p: V| [(fa, sa), (fb, sb)].iter().all(|&(f, s)| {
+        let along = c.crv.as_deref().map(|k| along_events(w, trims, weld, c.sag, [fa, fb], k, &mut pts, &mut ev)).unwrap_or_default();
+        // a point of the curve is in a face when it is inside its sampled boundary or on a boundary edge along the curve
+        // (the sampled boundary and the sampled curve differ by their chordal tolerances there)
+        let inside = |p: V| [(fa, sa), (fb, sb)].iter().enumerate().all(|(k, &(f, s))| {
             let t = &trims[f.ix()];
-            t.covers(t.uv(s, p), UV_ON) || c.crv.as_deref().map_or(false, |k| on_boundary(w, t, s, k.point(t_of(k, p)), weld))
+            // the chord's point moved onto the curve
+            let q = c.crv.as_deref().map_or(p, |x| x.point(t_of(x, p)));
+            t.covers(t.uv(s, p), UV_ON) || along[k].iter().any(|&e| { let ed = w.edges.get(e); let c = ed.curve.as_deref().unwrap(); let t = t_of(c, q); on_edge(ed, c, t).is_some() && norm(sub(c.point(t), q)) <= weld })
         });
         // an exact curve changes sides only at its events (every crossing of a boundary is one): one test per run between
         // events. A traced polyline is tested per segment.
@@ -374,51 +380,38 @@ fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>, cur
     out
 }
 
-/// whether `p` (on the face's surface) lies on the exact curve of one of the face's boundary edges, within `weld`
-fn on_boundary(w: &Body, tr: &Trim, s: &dyn Surf, p: V, weld: f64) -> bool {
-    let uv = tr.uv(s, p);
-    let pad = TOUCH + 2.0 * tr.sag * tr.uv_scale;
-    let mut on = false;
-    for sh in tr.shifts() {
-        let bb = [uv[0] + sh[0] - pad, uv[0] + sh[0] + pad, uv[1] + sh[1] - pad, uv[1] + sh[1] + pad];
-        tr.each_segment_near(bb, |it, _| {
-            let ed = w.edges.get(it.e);
-            on |= ed.curve.as_deref().map_or(false, |c| { let t = t_of(c, p); on_edge(ed, c, t).is_some() && norm(sub(c.point(t), p)) <= weld });
-        });
-    }
-    on
-}
-
 /// Boundary edges of the faces that run along the exact curve `crv` of a piece (an edge the intersection curve
 /// coincides with, or a face's own edge in an imprint) make their end vertices vertices of the piece, and every event
 /// of the piece that lies on such an edge splits it too: the piece and the edges along it are then cut at the same
-/// points, so that the pieces between them are identified with the edges.
-fn along_events(w: &Body, trims: &[Trim], weld: f64, sag: f64, faces: [Id<Face>; 2], crv: &dyn Crv, pts: &mut Vec<V>, ev: &mut Vec<Vec<Ev>>) {
+/// points, so that the pieces between them are identified with the edges. Returns those edges per face.
+fn along_events(w: &Body, trims: &[Trim], weld: f64, sag: f64, faces: [Id<Face>; 2], crv: &dyn Crv, pts: &mut Vec<V>, ev: &mut Vec<Vec<Ev>>) -> [Vec<Id<Edge>>; 2] {
     let on_crv = |q: V| norm(sub(crv.point(t_of(crv, q)), q)) <= weld;
     let mut edges: Vec<(Id<Edge>, [V; 2])> = vec![];
-    for it in faces.iter().flat_map(|f| trims[f.ix()].loops.iter().flatten()) {
-        let n = it.p.len();
-        if !edges.iter().any(|x| x.0 == it.e) && [0, n / 4, n / 2, 3 * n / 4, n - 1].iter().all(|&i| on_crv(it.p[i])) { edges.push((it.e, [it.p[0], it.p[n - 1]])); }
+    let mut of_face: [Vec<Id<Edge>>; 2] = Default::default();
+    for (k, f) in faces.iter().enumerate() {
+        for it in trims[f.ix()].loops.iter().flatten() {
+            let n = it.p.len();
+            if !of_face[k].contains(&it.e) && [0, n / 4, n / 2, 3 * n / 4, n - 1].iter().all(|&i| on_crv(it.p[i])) {
+                of_face[k].push(it.e);
+                if !edges.iter().any(|x| x.0 == it.e) { edges.push((it.e, [it.p[0], it.p[n - 1]])); }
+            }
+        }
     }
-    if edges.is_empty() { return; }
+    if edges.is_empty() { return of_face; }
     // candidate points: the piece's events and the ends of the edges along it
     let mut cand: Vec<V> = (0..pts.len()).filter(|&i| !ev[i].is_empty()).map(|i| pts[i]).collect();
     cand.extend(edges.iter().flat_map(|x| x.1));
     let closed = norm(sub(pts[0], pts[pts.len() - 1])) < weld;
     for q in cand {
         // the polyline point or chord the point belongs to (none: it is not on this part of the curve)
-        let mut at = None;
-        for k in 0..pts.len() {
-            if norm(sub(pts[k], q)) < weld { at = Some((k, false)); break; }
-        }
+        let mut at = (0..pts.len()).find(|&k| norm(sub(pts[k], q)) < weld).map(|k| (k, false));
         if at.is_none() {
-            let best = (0..pts.len() - 1).filter_map(|k| {
+            at = (0..pts.len() - 1).filter_map(|k| {
                 let ab = sub(pts[k + 1], pts[k]);
                 let raw = dot(sub(q, pts[k]), ab) / dot(ab, ab).max(1e-300);
                 let d = norm(sub(q, addv(pts[k], mulv(ab, raw.clamp(0.0, 1.0)))));
                 (raw > 0.0 && raw < 1.0 && d <= 10.0 * sag.max(SSI_SAG) && on_crv(q)).then_some((d, k))
-            }).min_by(|a, b| a.0.total_cmp(&b.0));
-            at = best.map(|b| (b.1, true));
+            }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| (b.1, true));
         }
         let Some((k, split)) = at else { continue };
         let evs: Vec<Ev> = edges.iter().filter_map(|&(e, _)| {
@@ -437,6 +430,7 @@ fn along_events(w: &Body, trims: &[Trim], weld: f64, sag: f64, faces: [Id<Face>;
         for x in last.into_iter().chain(first) { if !ev[0].iter().any(|y| y.e == x.e) { ev[0].push(x); } }
         ev[n] = ev[0].clone();
     }
+    of_face
 }
 
 /// the surface over the face's parameter box (raw parameters), padded by 2%
@@ -623,11 +617,19 @@ fn loops_of(w: &Body, f: Id<Face>, split: &HashMap<Id<Edge>, Vec<Id<Edge>>>, ali
 /// vertices of different bodies within `tol` are one vertex (the lowest id), so that bodies meeting in a point, along
 /// an edge or over a face share the vertices there; `starts[k]` = first vertex of body k. Edges are rewired.
 fn merge_vertices(w: &mut Body, starts: &[u32], tol: f64) {
+    let n = w.vertices.len();
     let body_of = |v: usize| starts.partition_point(|&s| s as usize <= v) - 1;
+    // only vertices inside the box of another body's vertices can meet one of its vertices
+    let boxes: Vec<[f64; 6]> = (0..starts.len()).map(|k| {
+        let r = starts[k] as usize..starts.get(k + 1).map_or(n, |&s| s as usize);
+        r.fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, v| { let p = w.vertices.get(Id::new(v)).p; [0, 1, 2].map(|a| [b[2 * a].min(p[a] - tol), b[2 * a + 1].max(p[a] + tol)]).concat().try_into().unwrap() })
+    }).collect();
+    let near_other = |v: usize, p: V| (0..boxes.len()).any(|k| k != body_of(v) && (0..3).all(|a| p[a] >= boxes[k][2 * a] && p[a] <= boxes[k][2 * a + 1]));
     let mut grid = Weld { tol, grid: HashMap::new() };
     let mut rep: Vec<Id<Vertex>> = w.vertices.ids().collect();
-    for v in w.vertices.ids().collect::<Vec<_>>() {
+    for v in w.vertices.ids() {
         let p = w.vertices.get(v).p;
+        if !near_other(v.ix(), p) { continue; }
         let k = grid.key(p);
         let mut best: Option<(f64, Id<Vertex>)> = None;
         for dx in -1..=1 { for dy in -1..=1 { for dz in -1..=1 {
@@ -981,6 +983,22 @@ mod tests {
         assert_eq!(rep.violations(), 0, "{name}: checker {rep:?}");
         assert_eq!(rep.nonmanifold, nonmanifold, "{name}: non-manifold edges");
         assert!(rel < 1e-4, "{name}: volume {v} vs {want}");
+    }
+    /// the boundary rule (regions on other bodies' boundaries) agrees with the single-probe rule on regions that are on
+    /// no other body's boundary: every operation, number of bodies, own body and combination of containing bodies
+    #[test] fn boundary_rule_agrees_with_the_probe_rule_on_generic_regions() {
+        for op in [Op::Union, Op::Intersection, Op::Difference] {
+            for nb in 2..=4usize {
+                for own in 0..nb {
+                    for mask in 0..1u32 << nb {
+                        let inside: Vec<bool> = (0..nb).map(|j| mask >> j & 1 == 1).collect();
+                        let probe = (0..nb).filter(|&j| j != own).all(|j| keeps(op, own, j, inside[j])).then_some(op == Op::Difference && own > 0);
+                        let (minus, plus): (Vec<bool>, Vec<bool>) = (0..nb).map(|j| if j == own { (true, false) } else { (inside[j], inside[j]) }).unzip();
+                        assert_eq!(boundary_rule(op, &minus, &plus), probe, "{op:?} bodies {nb} own {own} inside {inside:?}");
+                    }
+                }
+            }
+        }
     }
     #[test] fn s1_disjoint_union() { run("S1 cube U far cube", block(O, [1.0; 3]), block([10.0, 0.0, 0.0], [1.0; 3]), Op::Union, 16.0, 0) }
     #[test] fn s2_cylinder_alone() { run("S2 cylinder U far cube", cylinder(O, 0.5, 2.0, X, Y, Z), block([10.0, 0.0, 0.0], [1.0; 3]), Op::Union, 8.0 + PI, 0) }
