@@ -277,7 +277,10 @@ impl Surf for CgmFillet {
             self.h.eval(u, &mut s);
             let (p1, p2, c, th) = (v3(&s, 0), v3(&s, 3), v3(&s, 6), s[9]);
             let f = th * (v - self.v0) / (self.v1 - self.v0);
-            lin(c, &[(sub(p1, c), (th - f).sin() / th.sin()), (sub(p2, c), f.sin() / th.sin())])
+            // sin(th - f) / sin th and sin f / sin th; their limits (th - f) / th and f / th where the arc closes up
+            // (th -> 0 at a fillet's collapsed end: 0 / 0 otherwise)
+            let (w1, w2) = if th.sin().abs() > 1e-9 { ((th - f).sin() / th.sin(), f.sin() / th.sin()) } else { let s = (v - self.v0) / (self.v1 - self.v0); (1.0 - s, s) };
+            lin(c, &[(sub(p1, c), w1), (sub(p2, c), w2)])
         }, u, v)
     }
     fn dom(&self) -> [f64; 4] { let (a, b) = self.h.range(); [a, b, self.v0.min(self.v1), self.v0.max(self.v1)] }
