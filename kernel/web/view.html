@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Mesh viewer (WebGL 2)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1b1d21; color: #ddd; font: 13px system-ui, sans-serif; overflow: hidden }
+  canvas { display: block; width: 100%; height: 100% }
+  #ui { position: absolute; top: 10px; left: 10px; background: #000a; padding: 8px 10px; border-radius: 6px }
+  #ui select, #ui label { margin-right: 8px }
+  #info { margin-top: 6px; color: #aaa }
+</style>
+<canvas id="c"></canvas>
+<div id="ui">
+  <select id="file"></select>
+  <label><input type="checkbox" id="wire" checked> edges</label>
+  <label><input type="checkbox" id="borders"> face boundaries only</label>
+  <label><input type="checkbox" id="faces" checked> face colours</label>
+  <div id="info">drag: rotate · shift+drag / right-drag: pan · wheel: zoom</div>
+</div>
+<script type="module">
+import { prepare } from './raster.js';
+import { createGlRenderer } from './gl.js';
+// Viewer for `brep mesh --out` files on the GPU (gl.js). One frame per input event, at the screen's physical resolution.
+const cv = document.getElementById('c'), info = document.getElementById('info'), sel = document.getElementById('file');
+const R = createGlRenderer(cv, { desynchronized: new URLSearchParams(location.search).has('desync') });
+let ready = false, rot = [0.6, -0.5], pan = [0, 0], dist = 2.5, queued = false;
+async function load(name) {
+  const m = prepare(await (await fetch('meshes/' + name)).arrayBuffer());
+  const s = R.load(m);
+  info.textContent = `${name}: ${s.vertices} vertices, ${m.nt} triangles, ${new Set(m.F).size} faces, ${s.edges} edges (${s.borders} on face boundaries) · WebGL 2${m.closed ? ', closed' : ''}`;
+  ready = true; frame();
+}
+function frame() {
+  if (!ready) return;
+  const w = Math.round(cv.clientWidth * devicePixelRatio), h = Math.round(cv.clientHeight * devicePixelRatio);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  R.draw(rot, pan, dist, { edges: document.getElementById('wire').checked, borders: document.getElementById('borders').checked, faces: document.getElementById('faces').checked });
+}
+// input changes the view now; the browser presents at most one frame per display refresh
+const draw = () => frame();
+let drag = null;
+cv.oncontextmenu = e => e.preventDefault();
+cv.onpointerdown = e => { drag = { x: e.clientX, y: e.clientY, pan: e.shiftKey || e.button === 2 }; cv.setPointerCapture?.(e.pointerId); };
+cv.onpointerup = () => { drag = null; };
+cv.onpointermove = e => { if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.pan) { pan[0] += dx * dist / 800; pan[1] -= dy * dist / 800; } else { rot[1] += dx / 200; rot[0] += dy / 200; } draw(); };
+cv.onwheel = e => { e.preventDefault(); dist = Math.min(50, Math.max(0.02, dist * Math.exp(e.deltaY / 500))); draw(); };
+onresize = draw;
+document.getElementById('wire').onchange = draw; document.getElementById('borders').onchange = draw; document.getElementById('faces').onchange = draw;
+sel.onchange = () => load(sel.value);
+fetch('meshes/index.json').then(r => r.json()).then(list => { for (const n of list) sel.add(new Option(n, n)); const q = new URLSearchParams(location.search).get('m'); if (q) sel.value = q; load(sel.value); });
+</script>

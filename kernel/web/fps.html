@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Viewer frame-time benchmark</title>
+<style>html, body { margin: 0; height: 100%; overflow: hidden; background: #000 } iframe { border: 0; width: 100%; height: 100% }</style>
+<iframe id="f"></iframe>
+<script type="module">
+// Frame-time benchmark of a viewer page: ?page=mesh.html&m=a.mesh,b.mesh&frames=120&wire=0 (wire=0: edges off; borders: face-boundary edges only; sync=0: no readback, so the interval is the pipelined frame time, which shows the headroom when
+// Chrome runs with --disable-gpu-vsync --disable-frame-rate-limit).
+// Loads each mesh in the page, then forces a redraw per frame (a zero wheel event) while the view turns, and measures
+// (1) CPU+GPU time per frame, synchronised by a 1-pixel readPixels (gl.finish does not wait under ANGLE), (2) the presented frame interval through requestAnimationFrame.
+// The canvas backing store is set to the screen's physical size (4K on a 4K panel). The log is POSTed to /result.
+const q = new URLSearchParams(location.search);
+const page = q.get('page') || 'mesh.html', frames = +(q.get('frames') || 120);
+const meshes = (q.get('m') || 'Screw.mesh,3D1.4.0.mesh,1.0.mesh').split(',');
+const f = document.getElementById('f'), lines = [];
+const log = s => { lines.push(s); console.log(s); };
+const raf = () => new Promise(r => requestAnimationFrame(r));
+const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+log(`${navigator.userAgent}\nscreen ${screen.width}x${screen.height} dpr ${devicePixelRatio} window ${innerWidth}x${innerHeight}`);
+for (const m of meshes) {
+  f.src = `${page}?m=${encodeURIComponent(m)}${q.has("desync") ? "&desync" : ""}`;
+  await new Promise(r => f.onload = r);
+  const d = f.contentDocument, cv = d.getElementById('c');
+  for (let i = 0; i < 200 && !/triangles/.test(d.getElementById('info').textContent); i++) await new Promise(r => setTimeout(r, 50));
+  if (q.has('borders')) d.getElementById('borders').checked = true;
+  if (q.get('wire') === '0') d.getElementById('wire').checked = false;
+  const gl = cv.getContext('webgl2') || cv.getContext('webgl');
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  const px = new Uint8Array(4), sync = q.get('sync') === '0' ? () => {} : () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const kick = (dx) => { cv.dispatchEvent(new PointerEvent('pointerdown', { clientX: 0, clientY: 0, pointerId: 1, button: 0 })); cv.dispatchEvent(new PointerEvent('pointermove', { clientX: dx, clientY: 0, pointerId: 1 })); cv.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 })); };
+  for (let i = 0; i < 10; i++) { kick(3); sync(); await raf(); }
+  // GPU time per frame from EXT_disjoint_timer_query_webgl2 when the browser exposes it (results arrive a few frames later)
+  const tq = gl.getExtension('EXT_disjoint_timer_query_webgl2'), gpu = [], pending = [];
+  const harvest = () => { while (pending.length && gl.getQueryParameter(pending[0], gl.QUERY_RESULT_AVAILABLE)) { const x = pending.shift(); if (!gl.getParameter(tq.GPU_DISJOINT_EXT)) gpu.push(gl.getQueryParameter(x, gl.QUERY_RESULT) / 1e6); gl.deleteQuery(x); } };
+  const timed = fn => { if (!tq) return fn(); const x = gl.createQuery(); gl.beginQuery(tq.TIME_ELAPSED_EXT, x); fn(); gl.endQuery(tq.TIME_ELAPSED_EXT); pending.push(x); };
+  const work = [], interval = [];
+  let last = performance.now();
+  for (let i = 0; i < frames; i++) {
+    const t0 = performance.now();
+    timed(() => kick(3)); sync(); harvest();
+    work.push(performance.now() - t0);
+    await raf();
+    const t = performance.now(); interval.push(t - last); last = t;
+  }
+  for (let i = 0; i < 30 && pending.length; i++) { await raf(); harvest(); }
+  const fps = 1000 / (interval.reduce((a, b) => a + b, 0) / interval.length);
+  log(`${m}: ${d.getElementById('info').textContent.split('·')[0].trim()} | ${renderer} | canvas ${cv.width}x${cv.height} | work median ${pct(work, 0.5).toFixed(2)} p95 ${pct(work, 0.95).toFixed(2)} ms | gpu ${gpu.length ? `median ${pct(gpu, 0.5).toFixed(2)} p95 ${pct(gpu, 0.95).toFixed(2)} ms` : 'n/a'} | interval p95 ${pct(interval, 0.95).toFixed(2)} ms | drops ${interval.filter(x => x > 1.5 * pct(interval, 0.5)).length}/${frames} | ${fps.toFixed(1)} fps`);
+}
+await fetch('/result', { method: 'POST', body: lines.join('\n') });
+log('done');
+</script>
