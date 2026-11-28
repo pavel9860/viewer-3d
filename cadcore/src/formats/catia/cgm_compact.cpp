@@ -16,6 +16,9 @@ using namespace compact_io;
 
 using Box = std::array<double, 4>;    // u0 u1 v0 v1
 using Range = std::array<double, 2>;  // t0 t1
+// The model space box (+-1e6, research/cgm/NOTES.md): a stored parameter at or past it is the infinite
+// default (+-1e7), not a position.
+constexpr double kModelBox = 1e6;
 
 int pm(int bit) { return bit ? 1 : -1; }
 bool is_edge_curve(std::uint16_t t) { return t >= 191 && t <= 193; }
@@ -103,7 +106,9 @@ Knots knot_vector(In& in, Out& o) {
     const std::uint8_t z = in.u8();
     if (z & ~0x0cu) bad("knot-vector form byte", in.at);
     const int x = z & 4 ? 0 : in.i32();
-    if (n < 2 || n > 100000 || deg < 1 || deg > 30) bad("knot vector size", in.at);
+    // limits from the record itself: n f64 knots follow, and a spline of degree d has at least d + 1 poles
+    // of at least two f64 each
+    if (n < 2 || std::size_t(n) > in.left() / 8 || deg < 1 || std::size_t(deg) + 1 > in.left() / 16) bad("knot vector size", in.at);
     o.i32(deg); o.i32(0); o.i32(x); o.i32(n); o.i32(0);
     Knots kv;
     kv.n = n;
@@ -281,7 +286,7 @@ bool edge_map(In& in, Out& o, int m, F64 f64) {
     if (m == 3) { o.f64(in.f64()); o.f64(in.f64()); }
     else if (m == 5) {
         const std::uint32_t N = in.count();
-        if (N > 100000) bad("edge-curve table size", in.at);
+        if (N > in.left() / 16) bad("edge-curve table size", in.at);  // 2 f64 per entry
         o.count(N);
         f64s(in, o, 2 * std::size_t(N));
     } else if (m != 2) bad("edge-curve map " + std::to_string(m), in.at);
@@ -368,9 +373,9 @@ void edge_curve_derived(In& in, Out& o, const std::vector<std::uint32_t>& refs, 
     if (tail) { o.f64(x & 1 ? f0 : in.f64()); o.f64(x & 2 ? f1 : in.f64()); o.f64(h & 1 ? 0.0 : in.f64()); }
     for (int i = 0; i < 4; ++i) o.u8(0);
     // points take start / end from this range, or from the first curve's when this one is the infinite
-    // default (|t| >= 1e6) or, for an edge curve of one edge, wider than it (a full period around a half)
+    // default (|t| >= the model box) or, for an edge curve of one edge, wider than it (a full period around a half)
     auto it = cx.range.find(refs.at(0));
-    const bool infinite = std::abs(f0) >= 1e6 || std::abs(f1) >= 1e6;
+    const bool infinite = std::abs(f0) >= kModelBox || std::abs(f1) >= kModelBox;
     bool wider = false;
     if (it != cx.range.end()) {
         auto u = cx.edge_uses.find(self);
@@ -401,7 +406,7 @@ void point_derived(In& in, Out& o, Canonical& c, Ctx& cx, std::size_t at) {
     const bool shared = (cd & 0x80) && refs.size() > 1;
     const EdgeCurve* ec = nullptr;
     std::size_t on = 0;
-    auto finite = [&](std::uint32_t ref) { auto r = cx.range.find(ref); return r != cx.range.end() && std::abs(r->second[0]) < 1e6 && std::abs(r->second[1]) < 1e6; };
+    auto finite = [&](std::uint32_t ref) { auto r = cx.range.find(ref); return r != cx.range.end() && std::abs(r->second[0]) < kModelBox && std::abs(r->second[1]) < kModelBox; };
     if (shared && c0 != 0 && finite(refs[1]) && cx.range.count(refs[0]))
         if (auto e = cx.edge_curve.find(refs[0]); e != cx.edge_curve.end() && e->second.refs.size() == e->second.maps.size())
             for (std::size_t i = 0; i < e->second.refs.size(); ++i)
@@ -807,7 +812,7 @@ std::vector<CanonicalRecord> canonical_records(const Stream& s, const CompactLay
             }
         }
         // extrusions (210): u along the profile (its range), v from the payload (d[3] v0 v1); p-curves on
-        // them are tried again once known. Unbounded ones (|v| >= 1e6) get no box: their v start is not established.
+        // them are tried again once known. Unbounded ones (|v| >= the model box) get no box: their v start is not established.
         if (p == 1 && L.derived) {
             bool added = false;
             for (std::size_t i = 0; i < recs.size(); ++i) {
@@ -819,7 +824,7 @@ std::vector<CanonicalRecord> canonical_records(const Stream& s, const CompactLay
                 if (rg == cx.range.end()) continue;
                 const std::uint8_t* q = out[i].c.payload.data();
                 const double v0 = load_f64_le(q + 24), v1 = load_f64_le(q + 32);
-                if (std::abs(v0) >= 1e6 || std::abs(v1) >= 1e6) continue;
+                if (std::abs(v0) >= kModelBox || std::abs(v1) >= kModelBox) continue;
                 cx.box[r.id] = {rg->second[0], rg->second[1], v0, v1};
                 added = true;
             }

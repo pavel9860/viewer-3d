@@ -305,6 +305,24 @@ runs unchanged on canonical records. Reference transcoder: `spike/c11.py`.
   tag 5 row's b stand for (its listed weights are 1 within 1e-15, or one repeated value, in every
   instance): such a row is set to its first listed weight and reported (Ir::warnings, 32 surfaces in 7
   parts); partial masks (for example 0x8f over 18 weights) occur in tag 5 rows.
+- Open item 3 (2012+ half-circle edges whose two points resolve to one end), root cause measured, rule not
+  adopted. In a slot's half-circle edge (edge curve of a line and a circle, map 3 with s = -1, edge range
+  4.712 .. 9.425 in the line's parameter) the two points are coded 0x24 (refs[0] end of range, refs[1]
+  start) and 0x10 (refs[0] stored value 0.0, refs[1] end): the stored value is 0.0 where the point's
+  position is the range start, 4.712, so it is an offset from the start of the range the edge covers; the
+  derived value on refs[1], mapped back through the edge curve's map, gives 4.712 and is consistent with the
+  other point. Same pattern in a second part (stored 3.0 / 0.0 on a range of length 3). Applying "stored =
+  offset from the edge range start" to every stored value is wrong (kernel failed faces on the 417 parts
+  it changes: 3,998 -> 30,145). Taking the derived value of refs[1] whenever one exists: 143 parts changed,
+  failed faces 3,752 -> 3,206 and open edges 62,141 -> 50,789 but 37 of the 143 get worse. Restricted to
+  points where the stored value equals the offset (q - extent start) to rounding: 28 parts, 7 better and
+  17 worse. No field separates the two encodings yet (the point's code byte is the same), so nothing is
+  changed; this stays open.
+- Open item 4 (zero UV length between distinct vertices): 1,331 coedges in 63 parts (lines and circles). On the
+  four parts with the most (86 edges checked through the kernel's edge evaluation) every one is zero length
+  in 3D, first and last point equal to 1e-14: genuine degenerate edges whose end vertices are two ids at one
+  position, not collapsed full turns. Not a decoding defect; the kernel (or a vertex merge by position) has to
+  treat them as degenerate.
 - All newer kinds (4, 5, 9, 10, 11, 12) are emitted by default (kernel support, 2026-11-27); fillet
   edges meet within 1.3e-6 of the part diagonal (kernel BREP_DEBUG=gaps). Default: 479,480 -> 487,731 faces; no part loses faces.
 - Results (155 as IR p-curve kind 5, [newer kinds, now always emitted]): 488,806 -> 489,893 faces, 1,109 -> 1,141

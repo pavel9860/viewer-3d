@@ -28,7 +28,8 @@ std::vector<std::uint32_t> abs_refs(In& in) {
 struct Knots { int n = 0, b = 0; std::size_t poles = 0; };
 Knots knot_vector(In& in, Out& o) {
     const int deg = in.i32(), a = in.i32(), x = in.i32(), n = in.i32(), b = in.i32();
-    if (n < 2 || n > 100000 || deg < 1 || deg > 30) bad("knot vector size", in.at);
+    // limits from the record itself (see cgm_compact.cpp knot_vector)
+    if (n < 2 || std::size_t(n) > in.left() / 8 || deg < 1 || std::size_t(deg) + 1 > in.left() / 16) bad("knot vector size", in.at);
     o.i32(deg); o.i32(a); o.i32(x); o.i32(n); o.i32(b);
     for (int i = 0; i < n; ++i) o.f64(in.f64());
     std::size_t sum = 0;
@@ -101,7 +102,7 @@ Canonical canonical_2009(const Record& r, bool compact_ints) {
                 if (m == 3) f64s(in, o, 2);
                 else if (m == 5) {
                     const std::uint32_t N = in.count();
-                    if (N > 100000) bad("edge-curve table size", r.offset);
+                    if (N > r.body.size / 16) bad("edge-curve table size", r.offset);
                     o.count(N);
                     f64s(in, o, 2 * std::size_t(N));
                 } else if (m != 2) bad("edge-curve map " + std::to_string(m), r.offset);
