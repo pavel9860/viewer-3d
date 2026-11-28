@@ -32,7 +32,7 @@ fn box_minus_cylinder_matches_closed_form() {
 
 /// The exact `volume` of a plate with 16 holes takes minutes in brep (adaptive quadrature to 1e-12 on every cylinder
 /// triangle), so the volume check goes through the tessellation. Hole walls are exact circles meshed to the chord, so
-/// the mesh volume error scales with it (chord 0.01: 5e-5 relative on this part; chord 0.1 gives 5e-4).
+/// the mesh volume may differ from the exact one by at most the curved area times the chord (hole walls: 16·2π·2·5).
 #[test]
 fn plate_with_4x4_holes_via_comprehension() {
     let _g = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
@@ -40,7 +40,7 @@ fn plate_with_4x4_holes_via_comprehension() {
     let r = run(src, &mut Memo::new(), 4);
     let want = 100.0 * 100.0 * 5.0 - 16.0 * PI * 4.0 * 5.0;
     assert!(r.diags.is_empty(), "{:?}", r.diags);
-    assert!((num(&r, "v") - want).abs() / want < 1e-4, "{} vs {want}", num(&r, "v"));
+    assert!((num(&r, "v") - want).abs() <= 16.0 * 2.0 * PI * 2.0 * 5.0 * 0.01, "{} vs {want}", num(&r, "v"));
     assert_eq!(num(&r, "f"), 22.0);
 }
 
