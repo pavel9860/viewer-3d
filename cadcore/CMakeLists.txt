@@ -58,7 +58,16 @@ add_library(cadcore STATIC
   src/formats/dxf/draw.cpp
   src/formats/dxf/colors.cpp
   src/formats/dxf/proxy.cpp
-  src/formats/dxf/clip.cpp)
+  src/formats/dxf/clip.cpp
+  src/encode/common.cpp
+  src/encode/float_text.cpp
+  src/encode/registry.cpp
+  src/encode/scene_diff.cpp
+  src/encode/round_trip.cpp
+  src/encode/stl.cpp
+  src/encode/obj.cpp
+  src/encode/ply.cpp
+  src/encode/off.cpp)
 target_include_directories(cadcore PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(cadcore PUBLIC Threads::Threads)
@@ -83,7 +92,7 @@ if(CADCORE_TESTS AND NOT EMSCRIPTEN)
   target_link_libraries(cadcli PRIVATE cadcore cadcore_testgen)
   target_include_directories(cadcli PRIVATE src)  # debug commands read internal CATIA structures
 
-  add_executable(cadcore_tests tests/test_main.cpp tests/test_generated.cpp tests/test_robustness.cpp tests/test_codecs.cpp tests/test_draco.cpp tests/test_catproduct.cpp tests/test_threedxml.cpp tests/test_cgr.cpp tests/test_catia_grammar.cpp tests/test_dxf.cpp tests/test_cgm.cpp tests/test_cgm_compact.cpp tests/assembly_gt.cpp)
+  add_executable(cadcore_tests tests/test_main.cpp tests/test_generated.cpp tests/test_robustness.cpp tests/test_codecs.cpp tests/test_draco.cpp tests/test_catproduct.cpp tests/test_threedxml.cpp tests/test_cgr.cpp tests/test_catia_grammar.cpp tests/test_dxf.cpp tests/test_cgm.cpp tests/test_cgm_compact.cpp tests/test_encode.cpp tests/test_encode_corpus.cpp tests/assembly_gt.cpp)
   target_include_directories(cadcore_tests PRIVATE src)
   set(CADCORE_CATIA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../samples/catia" CACHE PATH "Folder with the CATIA ground-truth projects (CATProduct + STEP exports)")
   target_compile_definitions(cadcore_tests PRIVATE CADCORE_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../samples"

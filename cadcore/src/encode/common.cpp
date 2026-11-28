@@ -1,0 +1,323 @@
+#include "encode/common.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "cadcore/traverse.hpp"
+#include "core/parallel.hpp"
+
+namespace cadcore {
+
+const char* to_string(EncodeErrorCode code) noexcept {
+    switch (code) {
+        case EncodeErrorCode::UnknownFormat: return "unknown-format";
+        case EncodeErrorCode::UnknownVariant: return "unknown-variant";
+        case EncodeErrorCode::InvalidScene: return "invalid-scene";
+        case EncodeErrorCode::Unsupported: return "unsupported";
+    }
+    return "?";
+}
+
+EncodeError::EncodeError(EncodeErrorCode code, const std::string& message)
+    : std::runtime_error(std::string(to_string(code)) + ": " + message), code_(code), message_(message) {}
+
+}  // namespace cadcore
+
+namespace cadcore::enc {
+
+void fail(EncodeErrorCode code, const std::string& message) { throw EncodeError(code, message); }
+
+void Losses::add(std::string feature, std::string detail) {
+    for (const Loss& l : list_)
+        if (l.feature == feature) return;
+    list_.push_back({std::move(feature), std::move(detail)});
+}
+
+char* put_uint(char* d, std::uint64_t v) {
+    static const char pairs[] =
+        "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+        "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
+    char tmp[kUintMax];
+    char* e = tmp + sizeof tmp;
+    char* q = e;
+    while (v >= 100) {
+        const unsigned r = unsigned(v % 100) * 2;
+        v /= 100;
+        *--q = pairs[r + 1];
+        *--q = pairs[r];
+    }
+    if (v >= 10) {
+        *--q = pairs[v * 2 + 1];
+        *--q = pairs[v * 2];
+    } else {
+        *--q = char('0' + v);
+    }
+    const std::size_t n = std::size_t(e - q);
+    std::memcpy(d, q, n);
+    return d + n;
+}
+
+std::vector<TextBuf> format_ranges(std::size_t n, std::size_t bytes_per_item, unsigned threads,
+                                   const std::function<void(std::size_t, std::size_t, TextBuf&)>& fn) {
+    const std::size_t parts = n < 2 * kGrain ? 1 : thread_count(threads);
+    std::vector<Slot<TextBuf>> out(parts);
+    std::vector<std::function<void()>> tasks;
+    for (std::size_t k = 0; k < parts; ++k)
+        tasks.push_back([&, k] {
+            const std::size_t b = n * k / parts, e = n * (k + 1) / parts;
+            out[k].value = TextBuf((e - b) * bytes_per_item);
+            fn(b, e, out[k].value);
+        });
+    run_all(tasks, threads);
+    std::vector<TextBuf> pieces;
+    for (auto& s : out) pieces.push_back(std::move(s.value));
+    return pieces;
+}
+
+std::vector<std::uint8_t> Pieces::finish(unsigned threads) const {
+    std::vector<std::size_t> at(list_.size() + 1, 0);
+    for (std::size_t i = 0; i < list_.size(); ++i) at[i + 1] = at[i] + list_[i].size();
+    std::vector<std::uint8_t> out(at.back());
+    parallel_for(list_.size(), 1, at.back() < (1u << 20) ? 1 : threads, [&](std::size_t b, std::size_t e) {
+        for (std::size_t i = b; i < e; ++i) std::memcpy(out.data() + at[i], list_[i].data(), list_[i].size());
+    });
+    return out;
+}
+
+bool has_vertex_colors(const Mesh& m) { return !m.colors.empty(); }
+
+// --- validation -----------------------------------------------------------------------------------
+
+void validate(const Scene& scene) {
+    for (std::size_t i = 0; i < scene.meshes.size(); ++i) {
+        const Mesh& m = scene.meshes[i];
+        const std::string at = "mesh " + std::to_string(i) + ": ";
+        if (m.positions.size() % 3) fail(EncodeErrorCode::InvalidScene, at + "positions is not a multiple of 3");
+        const std::size_t nv = m.vertex_count();
+        if (!m.normals.empty() && m.normals.size() != m.positions.size()) fail(EncodeErrorCode::InvalidScene, at + "normals do not parallel positions");
+        if (!m.colors.empty() && m.colors.size() != nv * 4) fail(EncodeErrorCode::InvalidScene, at + "colors is not 4 bytes per vertex");
+        if (m.topology == Topology::Points) {
+            if (!m.indices.empty()) fail(EncodeErrorCode::InvalidScene, at + "point cloud with indices");
+            continue;
+        }
+        if (m.indices.size() % 3) fail(EncodeErrorCode::InvalidScene, at + "indices is not a multiple of 3");
+        for (std::uint32_t v : m.indices)
+            if (v >= nv) fail(EncodeErrorCode::InvalidScene, at + "index " + std::to_string(v) + " >= vertex count " + std::to_string(nv));
+        const std::uint64_t tris = m.triangle_count();
+        for (const FaceGroup& g : m.groups)
+            if (std::uint64_t(g.first) + g.count > tris) fail(EncodeErrorCode::InvalidScene, at + "group leaves the triangle range");
+    }
+    for (std::size_t i = 0; i < scene.polylines.size(); ++i)
+        if (scene.polylines[i].points.size() % 3) fail(EncodeErrorCode::InvalidScene, "polyline " + std::to_string(i) + ": points is not a multiple of 3");
+    for (std::size_t i = 0; i < scene.nodes.size(); ++i) {
+        const Node& n = scene.nodes[i];
+        for (auto c : n.children)
+            if (c >= scene.nodes.size()) fail(EncodeErrorCode::InvalidScene, "node " + std::to_string(i) + ": child index out of range");
+        for (auto c : n.meshes)
+            if (c >= scene.meshes.size()) fail(EncodeErrorCode::InvalidScene, "node " + std::to_string(i) + ": mesh index out of range");
+        for (auto c : n.polylines)
+            if (c >= scene.polylines.size()) fail(EncodeErrorCode::InvalidScene, "node " + std::to_string(i) + ": polyline index out of range");
+    }
+}
+
+// --- flattening -----------------------------------------------------------------------------------
+
+namespace {
+
+void bake(const Matrix4& t, Part& p) {
+    const Mesh& m = *p.mesh;
+    p.identity = false;
+    p.baked_positions.resize(m.positions.size());
+    for (std::size_t i = 0; i + 2 < m.positions.size(); i += 3) {
+        const auto r = apply(t, &m.positions[i]);
+        for (int k = 0; k < 3; ++k) p.baked_positions[i + std::size_t(k)] = float(r[std::size_t(k)]);
+    }
+    if (m.normals.empty()) return;
+    // Normals follow the inverse transpose of the linear part: the cofactor matrix over the determinant's sign.
+    double a[3][3];
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) a[r][c] = t[std::size_t(c * 4 + r)];
+    double cof[3][3];
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) {
+            const int r1 = (r + 1) % 3, r2 = (r + 2) % 3, c1 = (c + 1) % 3, c2 = (c + 2) % 3;
+            cof[r][c] = a[r1][c1] * a[r2][c2] - a[r1][c2] * a[r2][c1];
+        }
+    const double det = a[0][0] * cof[0][0] + a[0][1] * cof[0][1] + a[0][2] * cof[0][2];
+    const double sign = det < 0 ? -1.0 : 1.0;
+    p.baked_normals.resize(m.normals.size());
+    for (std::size_t i = 0; i + 2 < m.normals.size(); i += 3) {
+        double v[3];
+        for (int r = 0; r < 3; ++r) v[r] = sign * (cof[r][0] * m.normals[i] + cof[r][1] * m.normals[i + 1] + cof[r][2] * m.normals[i + 2]);
+        const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        for (int r = 0; r < 3; ++r) p.baked_normals[i + std::size_t(r)] = float(len > 0 ? v[r] / len : v[r]);
+    }
+}
+
+}  // namespace
+
+Parts collect(const Scene& scene, Losses& losses) {
+    validate(scene);
+    Parts out;
+    std::vector<bool> mesh_used(scene.meshes.size(), false);
+    std::size_t non_identity = 0, with_properties = 0;
+    auto add_mesh = [&](std::uint32_t mi, const Matrix4& world) {
+        mesh_used[mi] = true;
+        Part p;
+        p.mesh = &scene.meshes[mi];
+        if (world != kIdentity) {
+            bake(world, p);
+            ++non_identity;
+        }
+        out.meshes.push_back(std::move(p));
+    };
+    auto add_line = [&](std::uint32_t li, const Matrix4& world) {
+        const Polyline& pl = scene.polylines[li];
+        Line l{pl.points, pl.color};
+        if (world != kIdentity) {
+            for (std::size_t i = 0; i + 2 < pl.points.size(); i += 3) {
+                const auto r = apply(world, &pl.points[i]);
+                for (int k = 0; k < 3; ++k) l.points[i + std::size_t(k)] = float(r[std::size_t(k)]);
+            }
+            ++non_identity;
+        }
+        out.lines.push_back(std::move(l));
+    };
+    std::vector<bool> line_seen(scene.polylines.size(), false);
+    if (scene.nodes.empty()) {
+        for (std::uint32_t i = 0; i < scene.meshes.size(); ++i) add_mesh(i, kIdentity);
+        for (std::uint32_t i = 0; i < scene.polylines.size(); ++i) add_line(i, kIdentity);
+    } else {
+        auto visit = [&](auto&& self, std::uint32_t id, const Matrix4& parent, int depth) -> void {
+            if (depth > 512) fail(EncodeErrorCode::InvalidScene, "node tree deeper than 512 (cycle?)");
+            const Node& n = scene.nodes[id];
+            const Matrix4 world = depth == 0 ? n.transform : multiply(parent, n.transform);
+            if (!n.properties.empty()) ++with_properties;
+            for (auto mi : n.meshes) add_mesh(mi, world);
+            for (auto li : n.polylines) { add_line(li, world); line_seen[li] = true; }
+            for (auto c : n.children) self(self, c, world, depth + 1);
+        };
+        visit(visit, 0, kIdentity, 0);
+    }
+    if (scene.nodes.size() > 1) {
+        std::size_t instances = out.meshes.size() + out.lines.size();
+        losses.add("node-tree", std::to_string(scene.nodes.size()) + " nodes flattened into one list of " + std::to_string(instances) +
+                                    " objects (instances written once each; node names and hierarchy not stored)");
+    }
+    if (non_identity) losses.add("transforms", std::to_string(non_identity) + " node transforms applied to the coordinates");
+    if (with_properties) losses.add("node-properties", std::to_string(with_properties) + " nodes carry named properties, not stored");
+    const auto unused = std::count(mesh_used.begin(), mesh_used.end(), false);
+    if (unused) losses.add("unreferenced-meshes", std::to_string(unused) + " meshes are not reachable from the root node and were not written");
+    const auto lines_unused = std::count(line_seen.begin(), line_seen.end(), false);
+    if (!scene.nodes.empty() && lines_unused)
+        losses.add("unreferenced-polylines", std::to_string(lines_unused) + " polylines are not reachable from the root node and were not written");
+    if (scene.unit_to_mm != 1.0) losses.add("units", "coordinates are in units of " + std::to_string(scene.unit_to_mm) + " mm; the format has no unit field");
+    std::size_t kinds = 0;
+    for (const Part& p : out.meshes) kinds += p.mesh->kind != BodyKind::Unknown;
+    if (kinds) losses.add("body-kind", std::to_string(kinds) + " meshes are marked solid or surface, not stored");
+    return out;
+}
+
+// --- colours --------------------------------------------------------------------------------------
+
+std::vector<Run> colour_runs(const Mesh& m, bool& exact) {
+    const std::uint32_t tris = std::uint32_t(m.triangle_count());
+    std::vector<Run> runs;
+    exact = true;
+    std::uint32_t cursor = 0;
+    for (const FaceGroup& g : m.groups) {
+        if (g.count == 0) continue;
+        if (g.first < cursor) { exact = false; break; }
+        if (g.first > cursor) runs.push_back({cursor, g.first - cursor, m.color});
+        runs.push_back({g.first, g.count, g.color});
+        cursor = g.first + g.count;
+    }
+    if (exact) {
+        if (cursor < tris) runs.push_back({cursor, tris - cursor, m.color});
+        return runs;
+    }
+    // Overlapping or unordered groups: later groups win, runs follow the triangles.
+    std::vector<Color> per(tris, m.color);
+    for (const FaceGroup& g : m.groups)
+        for (std::uint32_t t = g.first; t < g.first + g.count; ++t) per[t] = g.color;
+    runs.clear();
+    for (std::uint32_t t = 0; t < tris; ++t) {
+        if (!runs.empty() && runs.back().color == per[t]) ++runs.back().count;
+        else runs.push_back({t, 1, per[t]});
+    }
+    return runs;
+}
+
+std::vector<Color> triangle_colors(const Mesh& m, bool& varying) {
+    const std::size_t tris = m.triangle_count();
+    std::vector<Color> out(tris, m.color);
+    varying = false;
+    if (has_vertex_colors(m)) {
+        auto at = [&](std::uint32_t v) { return Color{m.colors[v * 4], m.colors[v * 4 + 1], m.colors[v * 4 + 2], m.colors[v * 4 + 3]}; };
+        for (std::size_t t = 0; t < tris; ++t) {
+            out[t] = at(m.indices[t * 3]);
+            varying |= !(at(m.indices[t * 3 + 1]) == out[t] && at(m.indices[t * 3 + 2]) == out[t]);
+        }
+        return out;
+    }
+    bool exact;
+    for (const Run& r : colour_runs(m, exact))
+        for (std::uint32_t t = r.first; t < r.first + r.count; ++t) out[t] = r.color;
+    return out;
+}
+
+// --- merge ----------------------------------------------------------------------------------------
+
+Merged merge(const Parts& parts, Losses& losses) {
+    Merged out;
+    std::size_t named = 0, point_parts = 0, triangle_parts = 0, with_normals = 0, with_colors = 0, face_colored = 0;
+    for (const Part& p : parts.meshes) {
+        const Mesh& m = *p.mesh;
+        named += !m.name.empty();
+        (m.topology == Topology::Points ? point_parts : triangle_parts) += 1;
+        with_normals += !m.normals.empty();
+        with_colors += has_vertex_colors(m);
+        if (m.topology == Topology::Triangles && m.triangle_count() > 0 && (!m.groups.empty() || !(m.color == kDefaultColor))) ++face_colored;
+    }
+    if (parts.meshes.size() > 1) losses.add("mesh-boundaries", std::to_string(parts.meshes.size()) + " meshes merged into one vertex and face list");
+    if (named) losses.add("mesh-names", std::to_string(named) + " mesh names not stored");
+    if (point_parts && triangle_parts) losses.add("topology", "point clouds and triangle meshes share one vertex list; the points become unreferenced vertices");
+    out.points_only = point_parts > 0 && triangle_parts == 0;
+    if (with_normals && with_normals < parts.meshes.size()) losses.add("normals", "meshes without normals get 0 0 0 normals");
+    const bool face_colors = face_colored > 0;
+    bool groups_inexact = false, boundaries_lost = false;
+    for (const Part& p : parts.meshes) {
+        const Mesh& m = *p.mesh;
+        const std::uint32_t base = std::uint32_t(out.xyz.size() / 3);
+        const std::size_t nv = m.vertex_count();
+        out.xyz.insert(out.xyz.end(), p.positions().begin(), p.positions().end());
+        if (with_normals) {
+            if (m.normals.empty()) out.normals.insert(out.normals.end(), nv * 3, 0.0f);
+            else out.normals.insert(out.normals.end(), p.normals().begin(), p.normals().end());
+        }
+        if (with_colors) {
+            if (has_vertex_colors(m)) out.rgba.insert(out.rgba.end(), m.colors.begin(), m.colors.end());
+            else
+                for (std::size_t i = 0; i < nv; ++i) out.rgba.insert(out.rgba.end(), {m.color.r, m.color.g, m.color.b, m.color.a});
+        }
+        if (m.topology == Topology::Triangles) {
+            for (std::uint32_t v : m.indices) out.indices.push_back(base + v);
+            if (face_colors) {
+                bool exact;
+                const auto runs = colour_runs(m, exact);
+                groups_inexact |= !exact;
+                for (std::size_t r = 0; r < runs.size(); ++r) {
+                    if (r > 0 && runs[r].color == runs[r - 1].color && !m.groups.empty()) boundaries_lost = true;
+                    out.face_colors.insert(out.face_colors.end(), runs[r].count, runs[r].color);
+                }
+            }
+        }
+    }
+    if (groups_inexact) losses.add("groups", "overlapping or unordered face groups resolved to one colour per triangle");
+    if (boundaries_lost) losses.add("group-boundaries", "adjacent face groups of equal colour are stored as one run of faces");
+    out.lines = parts.lines;
+    return out;
+}
+
+}  // namespace cadcore::enc

@@ -1,0 +1,28 @@
+#include "encode/round_trip.hpp"
+
+#include <optional>
+
+#include "cadcore/decode.hpp"
+#include "encode/common.hpp"
+
+namespace cadcore {
+
+RoundTrip round_trip(const Scene& scene, std::string_view encoder_id, const EncodeOptions& options, const SceneDiffOptions& compare) {
+    const Encoder* e = find_encoder(encoder_id);
+    if (!e) enc::fail(EncodeErrorCode::UnknownFormat, "no encoder '" + std::string(encoder_id) + "'");
+    RoundTrip r;
+    r.encoded = e->encode(scene, options);
+    DecodeOptions d;
+    d.threads = options.threads;
+    d.load_resource = [&](std::string_view path) -> std::optional<std::vector<std::uint8_t>> {
+        for (const OutputFile& f : r.encoded.files)
+            if (f.path == path) return f.bytes;
+        return std::nullopt;
+    };
+    const OutputFile& main = r.encoded.files.front();
+    r.decoded = decode(ByteView(main.bytes.data(), main.bytes.size()), main.path, d);
+    r.diff = diff_scenes(scene, r.decoded, compare);
+    return r;
+}
+
+}  // namespace cadcore
