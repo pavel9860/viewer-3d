@@ -141,8 +141,8 @@ GroupStream read_ascii(ByteView data, unsigned threads) {
     GroupStream gs;
     const std::string_view t = without_bom(data.text());
     const std::size_t base = data.size - t.size();
-    constexpr std::size_t kMinPiece = 2 << 20;
-    const std::size_t parts = std::max<std::size_t>(1, std::min<std::size_t>(thread_count(threads), t.size() / kMinPiece));
+    constexpr double kNsPerByte = 4;  // groups read and typed (measured: 10 MB in about 40 ms on one thread)
+    const std::size_t parts = pieces_for(t.size(), kNsPerByte, threads, 4);
     if (parts == 1) {
         gs.groups.reserve(t.size() / 16 + 16);
         gs.saw_eof = read_ascii_range(t, base, 0, t.size(), true, gs.groups);

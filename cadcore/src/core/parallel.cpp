@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <exception>
 
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
@@ -17,8 +18,13 @@ namespace cadcore {
 
 unsigned thread_count(unsigned requested) {
 #ifdef CADCORE_THREADS
+    // 0 asks for the default: CADCORE_THREADS when set (0 or unparsable: ignored), else every core.
+    static const unsigned preset = [] {
+        const char* v = std::getenv("CADCORE_THREADS");
+        return v ? unsigned(std::max(0, std::atoi(v))) : 0u;
+    }();
     const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
-    return std::min(kMaxThreads, requested ? requested : hw);
+    return std::min(kMaxThreads, requested ? requested : preset ? preset : hw);
 #else
     (void)requested;
     return 1;
@@ -111,6 +117,14 @@ void run_all(std::vector<std::function<void()>>& tasks, unsigned threads) {
     }
     for (auto& e : errors)
         if (e) std::rethrow_exception(e);
+}
+
+std::size_t pieces_for(std::size_t items, double ns_per_item, unsigned threads, unsigned per_thread) {
+    const unsigned t = thread_count(threads);
+    if (t < 2) return 1;
+    const double work_ns = double(items) * ns_per_item;
+    const auto by_work = static_cast<std::size_t>(std::min(work_ns / kMinPieceNs, 1e9));
+    return std::max<std::size_t>(1, std::min<std::size_t>(by_work, std::size_t(t) * per_thread));
 }
 
 void parallel_for(std::size_t n, std::size_t grain, unsigned threads, const std::function<void(std::size_t, std::size_t)>& fn) {

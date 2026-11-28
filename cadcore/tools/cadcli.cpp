@@ -93,7 +93,6 @@ static const std::map<std::string, fs::path>& document_index() {
 
 static DecodeOptions options_for(const fs::path& file) {
     DecodeOptions o;
-    if (const char* t = std::getenv("CADCORE_THREADS")) o.threads = unsigned(std::atoi(t));  // 0 or unset: all cores (max 6)
     const fs::path dir = file.parent_path();
     o.load_resource = [dir](std::string_view rel) -> std::optional<std::vector<std::uint8_t>> {
         std::string r(rel);

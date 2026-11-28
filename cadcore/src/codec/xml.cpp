@@ -337,8 +337,8 @@ Document::Document(Buffer&& bytes, std::vector<std::string_view> raw_elements) :
 void Document::for_each_element(const Element& parent, unsigned threads, std::size_t& pieces, const std::function<void(std::size_t, const Element&)>& fn) {
     const std::string_view c = parent.raw;
     char* const w = reinterpret_cast<char*>(buf_.data()) + (c.data() - reinterpret_cast<const char*>(buf_.data()));
-    constexpr std::size_t kMinPiece = 1 << 20;
-    const std::size_t n = parent.raw_flat ? std::max<std::size_t>(1, std::min<std::size_t>(thread_count(threads), c.size() / kMinPiece)) : 1;
+    constexpr double kNsPerByte = 3;  // elements parsed and handed to fn (measured on 3MF vertex lists)
+    const std::size_t n = parent.raw_flat ? pieces_for(c.size(), kNsPerByte, threads) : 1;  // callers size their slots by thread_count
     std::vector<std::size_t> cut{0};
     for (std::size_t k = 1; k < n; ++k) {
         const std::size_t at = c.find('<', std::max(cut.back(), c.size() * k / n));

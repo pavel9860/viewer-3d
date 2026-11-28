@@ -689,8 +689,8 @@ std::uint32_t crc32_combine(std::uint32_t crc_a, std::uint32_t crc_b, std::size_
 }
 
 std::uint32_t crc32_parallel(const std::uint8_t* data, std::size_t size, unsigned threads) {
-    constexpr std::size_t kMinPiece = 4 << 20;
-    const std::size_t n = std::max<std::size_t>(1, std::min<std::size_t>(thread_count(threads), size / kMinPiece));
+    constexpr double kNsPerByte = 0.4;  // slicing-by-8, about 2.7 GB/s
+    const std::size_t n = pieces_for(size, kNsPerByte, threads, 4);
     if (n == 1) return crc32(data, size);
     std::vector<Slot<std::uint32_t>> part(n);
     parallel_for(n, 1, threads, [&](std::size_t b, std::size_t e) {
