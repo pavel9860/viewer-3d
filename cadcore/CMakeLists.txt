@@ -59,7 +59,16 @@ add_library(cadcore STATIC
   src/formats/dxf/draw.cpp
   src/formats/dxf/colors.cpp
   src/formats/dxf/proxy.cpp
-  src/formats/dxf/clip.cpp)
+  src/formats/dxf/clip.cpp
+  src/encode/common.cpp
+  src/encode/float_text.cpp
+  src/encode/registry.cpp
+  src/encode/scene_diff.cpp
+  src/encode/round_trip.cpp
+  src/encode/stl.cpp
+  src/encode/obj.cpp
+  src/encode/ply.cpp
+  src/encode/off.cpp)
 target_include_directories(cadcore PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(cadcore PUBLIC Threads::Threads)

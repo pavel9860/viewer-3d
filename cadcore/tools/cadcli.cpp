@@ -10,6 +10,12 @@
 //   cadcli ply FILE OUT.ply        write the assembled world-space triangles with face colours
 //   cadcli dxfcheck FILE...        decoded bounding box against AutoCAD's stored extents
 //   cadcli svg FILE OUT.svg [PX]   top view (x right, y up) of triangles, polylines and points, for review
+//   cadcli convert IN OUT [--format ID] [--variant V] [--threads N] [--strict]
+//                                  decode IN, encode to OUT (format from --format or OUT's extension); side files
+//                                  go next to OUT; the losses are printed, --strict fails when there are any
+//   cadcli roundtrip PATH... [--max-mb N] [--threads N]
+//                                  for every file an encoder exists for: decode, encode (every variant), decode again,
+//                                  compare with the first decode; prints the mismatches and a summary per variant
 //   cadcli benchsuite DIR... [--write BASE.tsv] [--check BASE.tsv] [--speedup K] [--threads A,B]
 //                                  min-of-5 decode time of every file; --write records a baseline,
 //                                  --check fails when a file got > 1.5x (+2 ms) slower than its baseline
@@ -29,6 +35,8 @@
 #include "cadcore/catia.hpp"
 #include "cadcore/compare.hpp"
 #include "cadcore/decode.hpp"
+#include "cadcore/encode.hpp"
+#include "encode/round_trip.hpp"
 #include "cadcore/stats.hpp"
 #include "formats/catia/cgm_model.hpp"
 #include "formats/catia/cgm_compact.hpp"
@@ -953,9 +961,108 @@ static int cmd_objects(int argc, char** argv) {
     return 0;
 }
 
+
+static int cmd_convert(int argc, char** argv) {
+    if (argc < 4) return 2;
+    const fs::path in = argv[2], out = argv[3];
+    std::string format;
+    EncodeOptions opt;
+    bool strict = false;
+    for (int i = 4; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--format" && i + 1 < argc) format = argv[++i];
+        else if (a == "--variant" && i + 1 < argc) opt.variant = argv[++i];
+        else if (a == "--threads" && i + 1 < argc) opt.threads = unsigned(std::atoi(argv[++i]));
+        else if (a == "--strict") strict = true;
+        else { std::fprintf(stderr, "convert: unknown argument %s\n", a.c_str()); return 2; }
+    }
+    try {
+        auto bytes = read_file(in);
+        DecodeOptions dopt = options_for(in);
+        const Scene scene = decode(ByteView(bytes.data(), bytes.size()), in.filename().string(), dopt);
+        opt.base_name = out.stem().string();
+        const EncodeResult r = encode(scene, format.empty() ? out.filename().string() : format, opt);
+        const fs::path dir = out.parent_path();
+        for (std::size_t k = 0; k < r.files.size(); ++k) {
+            const fs::path target = k == 0 ? out : dir / r.files[k].path;
+            std::ofstream(target, std::ios::binary).write(reinterpret_cast<const char*>(r.files[k].bytes.data()), std::streamsize(r.files[k].bytes.size()));
+            std::printf("wrote %s (%zu bytes)\n", target.string().c_str(), r.files[k].bytes.size());
+        }
+        for (const Loss& l : r.losses) std::printf("loss: %s: %s\n", l.feature.c_str(), l.detail.c_str());
+        return strict && !r.losses.empty() ? 1 : 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "convert: %s\n", e.what());
+        return 1;
+    }
+}
+
+static int cmd_roundtrip(int argc, char** argv) {
+    double max_mb = 1e9;
+    unsigned threads = 0;
+    std::vector<fs::path> files;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--max-mb" && i + 1 < argc) { max_mb = std::atof(argv[++i]); continue; }
+        if (a == "--threads" && i + 1 < argc) { threads = unsigned(std::atoi(argv[++i])); continue; }
+        std::error_code ec;
+        if (fs::is_directory(argv[i], ec)) {
+            for (fs::recursive_directory_iterator it(argv[i], fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec))
+                if (!ec && it->is_regular_file(ec)) files.push_back(it->path());
+        } else {
+            files.push_back(argv[i]);
+        }
+    }
+    std::sort(files.begin(), files.end());
+    struct Tally { int files = 0, exact = 0, diff = 0, error = 0, lossy = 0; };
+    std::map<std::string, Tally> tally;
+    int skipped = 0;
+    for (const fs::path& p : files) {
+        std::string ext = p.extension().string();
+        if (!ext.empty()) ext.erase(0, 1);
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        const Encoder* e = find_encoder_for_extension(ext);
+        if (!e) continue;
+        std::error_code ec;
+        if (double(fs::file_size(p, ec)) > max_mb * 1e6) { ++skipped; continue; }
+        Scene scene;
+        auto bytes = read_file(p);
+        try {
+            scene = decode(ByteView(bytes.data(), bytes.size()), p.filename().string(), options_for(p));
+        } catch (const std::exception&) {
+            continue;  // not decodable: the corpus command reports those
+        }
+        std::vector<std::string_view> variants = e->info().variants;
+        if (variants.empty()) variants.push_back("");
+        for (std::string_view v : variants) {
+            Tally& t = tally[std::string(e->info().id) + (v.empty() ? "" : "/" + std::string(v))];
+            ++t.files;
+            EncodeOptions opt;
+            opt.variant = std::string(v);
+            opt.threads = threads;
+            try {
+                const RoundTrip r = round_trip(scene, e->info().id, opt);
+                t.lossy += !r.encoded.losses.empty();
+                if (r.diff.empty()) { ++t.exact; continue; }
+                ++t.diff;
+                std::printf("DIFF %s [%s]: %s\n", p.string().c_str(), std::string(v).c_str(), r.diff.front().c_str());
+                for (const Loss& l : r.encoded.losses) std::printf("     loss %s: %s\n", l.feature.c_str(), l.detail.c_str());
+            } catch (const std::exception& ex) {
+                ++t.error;
+                std::printf("ERROR %s [%s]: %s\n", p.string().c_str(), std::string(v).c_str(), ex.what());
+            }
+        }
+    }
+    for (const auto& [name, t] : tally)
+        std::printf("%-14s files %4d  exact %4d  differ %3d  error %3d  with losses %3d\n", name.c_str(), t.files, t.exact, t.diff, t.error, t.lossy);
+    if (skipped) std::printf("skipped %d files above %g MB\n", skipped, max_mb);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const std::string cmd = argc > 1 ? argv[1] : "";
     if (cmd == "info") return cmd_info(argc, argv);
+    if (cmd == "convert") return cmd_convert(argc, argv);
+    if (cmd == "roundtrip") return cmd_roundtrip(argc, argv);
     if (cmd == "gen") return cmd_gen(argc, argv);
     if (cmd == "corpus") return cmd_corpus(argc, argv);
     if (cmd == "bench") return cmd_bench(argc, argv);
@@ -971,6 +1078,6 @@ int main(int argc, char** argv) {
     if (cmd == "streams") return cmd_streams(argc, argv);
     if (cmd == "cgm") return cmd_cgm(argc, argv);
     if (cmd == "cgmrec") return cmd_cgmrec(argc, argv);
-    std::fprintf(stderr, "usage: cadcli info FILE... | gen OUT_DIR | corpus DIR... | bench FILE [N] | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite DIR... [--write F] [--check F] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw]\n");
+    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | bench FILE [N] | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite DIR... [--write F] [--check F] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw]\n");
     return 2;
 }
