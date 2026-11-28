@@ -107,14 +107,17 @@ fn mesh_file(f: &str, chord: f64, out: Option<&str>) -> usize {
         format!(" | sewn: {} free edges -> {}, {} shells -> {} ({} closed), {} orientation conflicts", sewn.free_before, sewn.free_after, sewn.shells_before, sewn.shells_after, sewn.closed_after, sewn.conflicts)
     } else { String::new() };
     let b = &im.body;
-    let t0 = Instant::now();
     let o = Opts { chord, ..Default::default() };
+    // tessellation time only: the exact volume and area checks are not part of it
+    let mut t = 0.0;
     let (mut tris, mut open, mut nonman, mut empty, mut coarse, mut dev, mut vrel) = (0, 0, 0, 0, 0, 0.0f64, 0.0f64);
     let (mut mv, mut ev) = (0.0, 0.0);
     let (mut ma, mut ea, mut arel) = (0.0, 0.0, 0.0f64);
     let mut all = brep::tess::Mesh::default();
     for (_, sh) in b.shells.iter() {
+        let t0 = Instant::now();
         let (m, st) = tessellate(b, &sh.faces, &o, WORKERS);
+        t += ms(t0);
         if out.is_some() {
             let (base, fbase) = (all.pos.len() as u32, all.face.iter().max().map_or(0, |x| x + 1));
             all.pos.extend(&m.pos);
@@ -141,7 +144,6 @@ fn mesh_file(f: &str, chord: f64, out: Option<&str>) -> usize {
             vrel = vrel.max((mesh_volume(&m) - v).abs() / v.abs().max(1e-30));
         }
     }
-    let t = ms(t0);
     let mut lods = String::new();
     if let Some(dir) = out {
         // tolerances from a quarter of the chord, doubling

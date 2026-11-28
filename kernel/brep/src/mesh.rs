@@ -4,6 +4,9 @@ use crate::topo::*;
 use crate::trim::{area, Trim, P2};
 
 
+/// relative accuracy of the exact integrals (per face)
+const REL: f64 = 1e-8;
+
 /// integrand over the parameter plane, from the surface point and derivatives
 type Integrand = fn(&D2) -> f64;
 /// volume element: (1/3) p . (Su x Sv) (divergence theorem)
@@ -25,16 +28,47 @@ fn rule(s: &dyn Surf, g: Integrand, a: P2, b: P2, c: P2) -> f64 {
         w * g(&d)
     }).sum::<f64>() * jac
 }
-/// adaptive quadrature: a triangle is split into 4 while the children's sum differs from its own rule by more than
-/// `tol` (absolute, shared out over the children); independent of the parameterization's scale
-fn integrate(s: &dyn Surf, g: Integrand, a: P2, b: P2, c: P2, whole: f64, tol: f64, depth: u32) -> f64 {
+/// a quadrature cell: its triangle, the integral as the sum of its 4 children's rules, and the error estimate
+/// (that sum against the cell's own rule)
+struct Cell { t: [P2; 3], value: f64, err: f64 }
+impl PartialEq for Cell { fn eq(&self, o: &Self) -> bool { self.err == o.err } }
+impl Eq for Cell {}
+impl PartialOrd for Cell { fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
+impl Ord for Cell { fn cmp(&self, o: &Self) -> std::cmp::Ordering { self.err.total_cmp(&o.err) } }
+
+/// the 4 children of a triangle (corners and edge midpoints)
+fn split(t: [P2; 3]) -> [[P2; 3]; 4] {
     let m = |p: P2, q: P2| [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
+    let [a, b, c] = t;
     let (ab, bc, ca) = (m(a, b), m(b, c), m(c, a));
-    let k = [(a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)];
-    let parts = k.map(|t| rule(s, g, t.0, t.1, t.2));
-    let sum: f64 = parts.iter().sum();
-    if depth >= 10 || (sum - whole).abs() <= tol { return sum; }
-    (0..4).map(|i| integrate(s, g, k[i].0, k[i].1, k[i].2, parts[i], tol / 4.0, depth + 1)).sum()
+    [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
+}
+
+fn cell(s: &dyn Surf, g: Integrand, t: [P2; 3], whole: f64) -> Cell {
+    let value: f64 = split(t).iter().map(|k| rule(s, g, k[0], k[1], k[2])).sum();
+    Cell { t, value, err: (value - whole).abs() }
+}
+
+/// global adaptive quadrature over the triangles of one face (as QUADPACK's qag in two dimensions): the cell with
+/// the largest error estimate is split until the face's total estimate is within `REL` of its magnitude, or the
+/// split budget runs out. The budget bounds the work where the integrand is not smooth (a singular point, a
+/// trimmed corner), where a per-cell local test never passes
+fn integrate(s: &dyn Surf, g: Integrand, tris: &[[P2; 3]]) -> f64 {
+    const SPLITS: usize = 1024;
+    let mut heap: std::collections::BinaryHeap<Cell> = tris.iter().map(|&t| cell(s, g, t, rule(s, g, t[0], t[1], t[2]))).collect();
+    let mag = heap.iter().map(|c| c.value.abs()).sum::<f64>();
+    let mut err: f64 = heap.iter().map(|c| c.err).sum();
+    for _ in 0..SPLITS {
+        if err <= REL * mag { break; }
+        let Some(worst) = heap.pop() else { break };
+        err -= worst.err;
+        for k in split(worst.t) {
+            let c = cell(s, g, k, rule(s, g, k[0], k[1], k[2]));
+            err += c.err;
+            heap.push(c);
+        }
+    }
+    heap.iter().map(|c| c.value).sum()
 }
 
 pub fn face_trim(b: &Body, f: Id<Face>) -> Trim {
@@ -69,7 +103,8 @@ fn integral(b: &Body, faces: &[Id<Face>], g: Integrand, unsigned: bool) -> (f64,
                 if let Ok(d) = std::env::var("BREP_DUMP") { let _ = std::fs::write(format!("{d}/face{}.txt", b.faces.get(f).origin.src), std::iter::once(o).chain(hs.iter()).map(|r| r.iter().map(|q| format!("{} {}", q[0], q[1])).collect::<Vec<_>>().join(";")).collect::<Vec<_>>().join("\n")); }
                 if crate::debug("mesh") { eprintln!("triangulation lost area: face src {} outer {} pts, {} holes, area {want:.3e} got {got:.3e}", b.faces.get(f).origin.src, o.len(), hs.len()); }
             }
-            sum += tris.iter().map(|tr| { let (a, b, c) = (t.raw(pts[tr[0]]), t.raw(pts[tr[1]]), t.raw(pts[tr[2]])); integrate(s, g, a, b, c, rule(s, g, a, b, c), 1e-12, 0) }).sum::<f64>();
+            let cells: Vec<[P2; 3]> = tris.iter().map(|tr| [t.raw(pts[tr[0]]), t.raw(pts[tr[1]]), t.raw(pts[tr[2]])]).collect();
+            sum += integrate(s, g, &cells);
         }
         if unsigned { sum.abs() } else { sum }
     }).sum();
