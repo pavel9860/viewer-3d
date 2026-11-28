@@ -4,12 +4,15 @@
 //   (normal f32x3, 3 vertices f32x3, u16 attribute). A file is binary when its
 //   size is exactly 84 + 50 n; ASCII files can also start with "solid", so the
 //   size law takes precedence.
+// Normals: the facet normal becomes the normal of its three vertices; a mesh whose facet normals are all
+//   zero (many writers leave them unset) has no normals.
 // Colour: Materialise writes "COLOR=r g b a" in the header, and a facet attribute
 //   with bit 15 clear carries its own RGB555 colour. VisCAM/SolidView set bit 15
 //   to mark a valid per-facet RGB555 colour (blue in the low bits).
 // ASCII: solid / facet normal / outer loop / vertex x3+ / endloop / endfacet / endsolid.
 //   Several solids per file become several meshes; loops with more than three
 //   vertices are fan-triangulated.
+#include <algorithm>
 #include <cstring>
 
 #include <functional>
@@ -65,6 +68,7 @@ Scene decode_binary(ByteView d, unsigned threads) {
     if (materialise) mesh.color = Color{d[color_at + 6], d[color_at + 7], d[color_at + 8], d[color_at + 9]};
     mesh.positions.resize(std::size_t(n) * 9);
     mesh.indices.resize(std::size_t(n) * 3);
+    mesh.normals.resize(std::size_t(n) * 9);
     std::vector<std::uint16_t> attrs(n);
     // records: 12 bytes normal (recomputed from the vertices by consumers), 36 bytes vertices,
     // u16 attribute; all n lie inside the data (checked above)
@@ -72,6 +76,7 @@ Scene decode_binary(ByteView d, unsigned threads) {
         for (std::size_t i = b0; i < e0; ++i) {
             const std::uint8_t* rec = d.data + 84 + i * 50;
             std::memcpy(&mesh.positions[i * 9], rec + 12, 36);  // little-endian hosts only (x86, wasm)
+            for (int k = 0; k < 3; ++k) std::memcpy(&mesh.normals[i * 9 + std::size_t(k) * 3], rec, 12);
             attrs[i] = std::uint16_t(rec[48] | rec[49] << 8);
             const auto v = std::uint32_t(i * 3);
             mesh.indices[i * 3] = v;
@@ -79,6 +84,7 @@ Scene decode_binary(ByteView d, unsigned threads) {
             mesh.indices[i * 3 + 2] = v + 2;
         }
     });
+    if (std::all_of(mesh.normals.begin(), mesh.normals.end(), [](float v) { return v == 0.0f; })) mesh.normals.clear();
     bool any_viscam = false, any_materialise = false;
     for (auto at : attrs) {
         any_viscam |= (at & 0x8000) != 0;
@@ -102,6 +108,7 @@ struct Op {
     enum Kind { Solid, Facets, End } kind;
     std::string name;
     std::vector<float> positions;
+    std::vector<float> normals;          // parallel to positions
     std::vector<std::uint32_t> indices;  // into this op's positions
     std::size_t skipped = 0;             // facets with fewer than 3 vertices
 };
@@ -114,7 +121,7 @@ std::vector<Op> parse_range(std::string_view text, std::size_t begin, std::size_
     float loop[3 * 64];
     auto facets = [&]() -> Op& {
         if (ops.empty() || ops.back().kind != Op::Facets) {
-            ops.push_back({Op::Facets, {}, {}, {}, 0});
+            ops.push_back({Op::Facets, {}, {}, {}, {}, 0});
             const std::size_t facets_guess = (end - begin) / 200;  // ~250 bytes per written facet
             ops.back().positions.reserve(facets_guess * 9);
             ops.back().indices.reserve(facets_guess * 3);
@@ -125,8 +132,12 @@ std::vector<Op> parse_range(std::string_view text, std::size_t begin, std::size_
         std::string_view kw = c.token_any();
         if (kw.empty()) break;
         if (kw == "solid") {
-            ops.push_back({Op::Solid, std::string(c.rest_of_line()), {}, {}, 0});
+            ops.push_back({Op::Solid, std::string(c.rest_of_line()), {}, {}, {}, 0});
         } else if (kw == "facet") {
+            float normal[3] = {0, 0, 0};
+            if (c.token() == "normal")
+                for (float& v : normal)
+                    if (!c.try_number(v)) break;
             c.next_line();
             if (c.token_any() != "outer") fail(ErrorCode::Malformed, "expected 'outer loop'", c.offset());
             c.next_line();
@@ -148,10 +159,11 @@ std::vector<Op> parse_range(std::string_view text, std::size_t begin, std::size_
             if (nv < 3) { ++f.skipped; continue; }
             const auto base = static_cast<std::uint32_t>(f.positions.size() / 3);
             f.positions.insert(f.positions.end(), loop, loop + nv * 3);
+            for (int k = 0; k < nv; ++k) f.normals.insert(f.normals.end(), normal, normal + 3);
             for (int k = 1; k + 1 < nv; ++k) f.indices.insert(f.indices.end(), {base, base + std::uint32_t(k), base + std::uint32_t(k) + 1});
         } else if (kw == "endsolid") {
             c.next_line();
-            ops.push_back({Op::End, {}, {}, {}, 0});
+            ops.push_back({Op::End, {}, {}, {}, {}, 0});
         } else {
             fail(ErrorCode::Malformed, "unexpected token '" + std::string(kw.substr(0, 32)) + "'", c.offset());
         }
@@ -218,6 +230,7 @@ Scene decode_ascii(ByteView d, unsigned threads) {
         }
     for (std::size_t m = 0; m < scene.meshes.size(); ++m) {
         scene.meshes[m].positions.resize(sizes[m].first);
+        scene.meshes[m].normals.resize(sizes[m].first);
         scene.meshes[m].indices.resize(sizes[m].second);
     }
     std::vector<std::function<void()>> copies;
@@ -225,10 +238,13 @@ Scene decode_ascii(ByteView d, unsigned threads) {
         copies.push_back([&scene, p] {
             Mesh& m = scene.meshes[p.mesh];
             std::copy(p.op->positions.begin(), p.op->positions.end(), m.positions.begin() + std::ptrdiff_t(p.pos_at));
+            std::copy(p.op->normals.begin(), p.op->normals.end(), m.normals.begin() + std::ptrdiff_t(p.pos_at));
             for (std::size_t k = 0; k < p.op->indices.size(); ++k) m.indices[p.idx_at + k] = p.base + p.op->indices[k];
         });
     run_all(copies, threads);
     if (scene.meshes.empty()) fail(ErrorCode::Malformed, "ASCII STL without solids");
+    for (Mesh& m : scene.meshes)
+        if (std::all_of(m.normals.begin(), m.normals.end(), [](float v) { return v == 0.0f; })) m.normals.clear();
     return scene;
 }
 

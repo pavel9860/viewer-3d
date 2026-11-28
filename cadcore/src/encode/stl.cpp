@@ -11,12 +11,12 @@
 //   With no colour at all (everything the default colour) the header is the plain name and the attributes are 0.
 // ASCII: "solid name", per triangle facet normal / outer loop / 3 vertex / endloop / endfacet, "endsolid name";
 //   one solid per mesh. Floats are written as the shortest decimal text that reads back as the same float.
-// Normals: STL stores one normal per facet; it is written as the unit normal of the triangle (right-hand rule).
-// Not storable, returned as losses: tree, transforms (applied), per-vertex normals, polylines, point
+// Normals: STL stores one normal per facet. A mesh with normals writes the normal of each triangle's first corner
+//   (exact when the three agree, as in every decoded STL); without normals the facet normal is 0 0 0 ("compute it").
+// Not storable, returned as losses: tree, transforms (applied), per-vertex normals that differ within a triangle, polylines, point
 // clouds, face-group ranges, vertex sharing is expanded (no loss: the corners keep their values),
 // ASCII colours, facet alpha, per-vertex colours that differ within a triangle.
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 
 #include "core/parallel.hpp"
@@ -28,17 +28,14 @@ namespace {
 
 struct Tri {
     const float* p[3];
+    const float* normal;  // the stored normal of the first corner, or null
 };
 
+// The stored normal of the triangle's first corner; 0 0 0 without normals, which readers take as "compute it" (and
+// which the decoder reads back as "no normals", so scenes without normals round-trip exactly).
 void facet_normal(const Tri& t, float out[3]) {
-    double a[3], b[3];
-    for (int k = 0; k < 3; ++k) {
-        a[k] = double(t.p[1][k]) - double(t.p[0][k]);
-        b[k] = double(t.p[2][k]) - double(t.p[0][k]);
-    }
-    double n[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-    const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    for (int k = 0; k < 3; ++k) out[k] = len > 0 && std::isfinite(len) ? float(n[k] / len) : 0.0f;
+    if (t.normal) std::memcpy(out, t.normal, 12);
+    else out[0] = out[1] = out[2] = 0.0f;
 }
 
 // The 5-bit value whose decoded channel (v * 255 / 31) is nearest to c; `exact` when it equals c.
@@ -66,7 +63,11 @@ Collected gather(const Scene& scene, Losses& losses) {
     std::size_t points = 0, normals = 0, groups = 0;
     for (std::size_t i = 0; i < c.parts.meshes.size(); ++i) {
         const Mesh& m = *c.parts.meshes[i].mesh;
-        normals += !m.normals.empty();
+        if (!m.normals.empty() && m.topology == Topology::Triangles) {
+            for (std::size_t t = 0; t < m.triangle_count() && !normals; ++t)
+                for (std::size_t k = 1; k < 3; ++k)
+                    if (std::memcmp(&c.parts.meshes[i].normals()[std::size_t(c.parts.meshes[i].index(t, 0)) * 3], &c.parts.meshes[i].normals()[std::size_t(c.parts.meshes[i].index(t, k)) * 3], 12) != 0) normals = 1;
+        }
         groups += !m.groups.empty();
         if (m.topology == Topology::Points) { ++points; continue; }
         c.tri_meshes.push_back(i);
@@ -75,7 +76,7 @@ Collected gather(const Scene& scene, Losses& losses) {
     }
     if (points) losses.add("point-clouds", std::to_string(points) + " point clouds not stored (STL holds triangles only)");
     if (!c.parts.lines.empty()) losses.add("polylines", std::to_string(c.parts.lines.size()) + " polylines not stored");
-    if (normals) losses.add("normals", "per-vertex normals not stored; each facet normal is computed from its corners");
+    if (normals) losses.add("normals", "per-vertex normals that differ within a triangle: the first corner's normal is written for the facet");
     if (groups) losses.add("group-boundaries", "face group ranges not stored (group colours are kept per facet in binary STL)");
     return c;
 }
@@ -83,7 +84,8 @@ Collected gather(const Scene& scene, Losses& losses) {
 Tri tri_of(const Part& p, std::size_t t) {
     const Mesh& m = *p.mesh;
     const float* pos = p.positions().data();
-    return {{pos + std::size_t(p.index(t, 0)) * 3, pos + std::size_t(p.index(t, 1)) * 3, pos + std::size_t(p.index(t, 2)) * 3}};
+    return {{pos + std::size_t(p.index(t, 0)) * 3, pos + std::size_t(p.index(t, 1)) * 3, pos + std::size_t(p.index(t, 2)) * 3},
+            m.normals.empty() ? nullptr : p.normals().data() + std::size_t(p.index(t, 0)) * 3};
 }
 
 // Calls fn(part, local triangle, global triangle) for the global triangles [begin, end), in order.
