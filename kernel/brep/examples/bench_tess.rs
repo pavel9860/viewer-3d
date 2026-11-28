@@ -14,12 +14,20 @@ fn run(name: &str, b: &Body, chord: f64, scale: f64) {
         let mut res = (0, 0, 0, 0.0f64, 0, 0);
         for _ in 0..3 {
             let t = Instant::now();
-            let mut r = (0, 0, 0, 0.0f64, 0, 0);
-            for (_, sh) in b.shells.iter() {
-                let (m, st) = tessellate(b, &sh.faces, &o, w);
-                let (open, nonman) = open_edges(&m);
-                r = (r.0 + m.tri.len(), r.1 + if sh.closed { open } else { 0 }, r.2 + nonman, r.3.max(st.max_dev), r.4 + st.coarse, r.5 + st.empty);
+            // one call over every shell's faces (shells share no edges): the faces are meshed in one parallel pass,
+            // not shell by shell (a sewn model has thousands of small shells); open edges counted per closed shell
+            let shells: Vec<_> = b.shells.iter().map(|(_, sh)| sh).collect();
+            let faces: Vec<_> = shells.iter().flat_map(|sh| sh.faces.iter().copied()).collect();
+            let (m, st) = tessellate(b, &faces, &o, w);
+            let mut r = (m.tri.len(), 0, open_edges(&m).1, st.max_dev, st.coarse, st.empty);
+            let mut start = 0u32;
+            let mut closed_tris = brep::tess::Mesh { pos: m.pos.clone(), ..Default::default() };
+            for sh in &shells {
+                let end = start + sh.faces.len() as u32;
+                if sh.closed { for (t, &f) in m.tri.iter().zip(&m.face) { if f >= start && f < end { closed_tris.tri.push(*t); closed_tris.face.push(f); } } }
+                start = end;
             }
+            r.1 = open_edges(&closed_tris).0;
             best = best.min(t.elapsed().as_secs_f64() * 1e3);
             res = r;
         }
