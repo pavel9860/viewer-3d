@@ -162,7 +162,7 @@ public:
                 if (std::find(visible_[j].begin(), visible_[j].end(), rec.id) != visible_[j].end()) bd.flags |= 2u << j;
             out_.bodies.push_back(std::move(bd));
         }
-        out_.vertices = std::uint32_t(vertex_.size());
+        out_.vertices.resize(vertex_.size());
         return std::move(out_);
     }
 
@@ -575,6 +575,10 @@ private:
             if (e.refs.size() < 4) bad("edge without its points", e.at);
             c.t0 = point_param(e.refs[e.refs.size() - 2], pcid);
             c.t1 = point_param(e.refs[e.refs.size() - 1], pcid);
+            // equal parameters at two distinct vertices: a degenerate edge (zero length in 3D in every case
+            // checked), or a point that resolves to the same end twice (FINDINGS, open item 3)
+            if (const auto& ed = out_.edges[c.edge]; ed.v0 != ed.v1 && std::abs(c.t1 - c.t0) <= 1e-9 * std::max({1.0, std::abs(c.t0), std::abs(c.t1)}))
+                warn("coedge with equal start and end parameters between distinct vertices (degenerate edge, or a point resolved to the same end twice)", eid);
             ces.push_back(c);
         }
         out_.loops.push_back({std::uint32_t(out_.coedges.size()), std::uint32_t(n)});
@@ -656,7 +660,7 @@ std::vector<std::uint8_t> serialize(const Ir& ir) {
     Out o;
     const char magic[8] = {'C', 'G', 'M', 'I', 'R', 0, 0, 2};
     o.b.assign(magic, magic + 8);
-    for (std::size_t n : {ir.surfaces.size(), ir.pcurves.size(), std::size_t(ir.vertices), ir.edges.size(), ir.coedges.size(), ir.loops.size(), ir.faces.size(), ir.shells.size(), ir.bodies.size(), ir.skipped.size()}) o.u32(std::uint32_t(n));
+    for (std::size_t n : {ir.surfaces.size(), ir.pcurves.size(), ir.vertices.size(), ir.edges.size(), ir.coedges.size(), ir.loops.size(), ir.faces.size(), ir.shells.size(), ir.bodies.size(), ir.skipped.size()}) o.u32(std::uint32_t(n));
     for (const auto& s : ir.surfaces) { o.u32(s.kind); o.u32(s.id); o.u32(std::uint32_t(s.p.size())); for (double d : s.p) o.f64(d); }
     for (const auto& c : ir.pcurves) { o.u32(c.kind); o.u32(c.surface); o.u32(c.id); o.u32(std::uint32_t(c.p.size())); for (double d : c.p) o.f64(d); }
     for (const auto& e : ir.edges) { o.u32(e.v0); o.u32(e.v1); o.u32(e.id); }

@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include "cadcore/brep.hpp"
 #include "formats/catia/cgm.hpp"
 
 namespace cadcore::formats::catia::cgm {
@@ -63,33 +64,8 @@ enum PCurveKind : std::uint32_t {
                     //   7: v4 + v0 atan(v1 cos(v2 t + v3))
 };
 
-struct Ir {
-    struct Surface { std::uint32_t kind = 0, id = 0; std::vector<double> p; };
-    struct PCurve { std::uint32_t kind = 0, surface = 0, id = 0; std::vector<double> p; };
-    struct Edge { std::uint32_t v0 = 0, v1 = 0, id = 0; };
-    struct Coedge { std::uint32_t pcurve = 0, edge = 0; std::int32_t sense = 1; double t0 = 0, t1 = 0; };
-    struct Loop { std::uint32_t first = 0, count = 0; };
-    struct Face { std::uint32_t surface = 0; std::int32_t sense = 1; std::uint32_t first_loop = 0, loops = 0, id = 0; };
-    struct Shell { std::uint32_t id = 0; bool solid = false; std::vector<std::uint32_t> faces; std::vector<std::int32_t> senses; };  // solid: bounds a volume (513)
-    struct Skip { std::uint32_t id = 0, type = 0; std::string why; };  // a face (or shell) left out
-    // decoded, but with part of the record not decoded: `count` surfaces, the first one's id (not serialized)
-    struct Warning { std::string why; std::uint32_t count = 0, first_id = 0; };
-
-    std::vector<Surface> surfaces;
-    std::vector<PCurve> pcurves;
-    std::uint32_t vertices = 0;
-    std::vector<Edge> edges;
-    std::vector<Coedge> coedges;
-    std::vector<Loop> loops;
-    std::vector<Face> faces;
-    std::vector<Shell> shells;
-    // a CGM body (500): its shells (indices into `shells`); flags bit 0: named by the stream header's
-    // roots; bit 1 + j: listed in list j of the part's CATSeeBodyCont
-    struct Body { std::uint32_t id = 0, flags = 0; std::vector<std::uint32_t> shells; };
-    std::vector<Body> bodies;
-    std::vector<Skip> skipped;
-    std::vector<Warning> warnings;
-};
+// The IR is the shared B-rep model (cadcore/brep.hpp); CGM fills the v2 part (vertices.size() is the vertex count).
+using Ir = brep::Model;
 
 struct DecodeOptions {};  // no options at present (every IR kind is emitted)
 // The B-rep of a framed stream (varint dialect, or compact through cgm_compact.hpp). Faces whose

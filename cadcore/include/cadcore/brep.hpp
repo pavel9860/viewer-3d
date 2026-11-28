@@ -1,7 +1,7 @@
 // Exact B-rep model (PROPOSAL, header only: nothing implements it yet).
 //
 // Design note
-//   * The model is the CGM IR (src/formats/catia/cgm_model.hpp, "CGMIR v2") in structured form plus the
+//   * The model is the CGM IR (src/formats/catia/cgm_model.hpp, "CGMIR v2"; cgm::Ir is an alias of Model) plus the
 //     additions of IR v3 (research/cgm/KERNEL_SPEC.md): vertex positions, 3D edge curves, optional
 //     p-curves. cgm::Ir becomes an alias of brep::Model, so there is one model for every B-rep format
 //     (CATIA CGM, STEP, IGES, OCCT BREP, SAT, Parasolid, 3DM ...) and for the encoders (STEP writer).
@@ -53,6 +53,9 @@ struct Skip { std::uint32_t id = 0, type = 0; std::string why; };               
 struct Warning { std::string why; std::uint32_t count = 0, first_id = 0; };           // decoded with a part undecoded
 
 struct Model {
+    using Surface = brep::Surface; using PCurve = brep::PCurve; using Curve3 = brep::Curve3; using Vertex = brep::Vertex;
+    using Edge = brep::Edge; using Coedge = brep::Coedge; using Loop = brep::Loop; using Face = brep::Face;
+    using Shell = brep::Shell; using Body = brep::Body; using Skip = brep::Skip; using Warning = brep::Warning;
     std::uint32_t version = 2;  // 2: p-curves only (CGM); 3: vertex positions, 3D edge curves
     std::vector<Surface> surfaces;
     std::vector<PCurve> pcurves;
