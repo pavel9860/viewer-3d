@@ -38,6 +38,10 @@ struct CompareOptions {
     // orientation is kept) or point set, ignoring vertex/face order and the way colour is stored
     // (group, vertex colour or mesh colour); normals, groups and indices are not compared then.
     bool triangle_set = false;
+    // Ordered, per corner: triangle t's corner c must have the same position, normal and vertex colour
+    // in both scenes (two meshes that differ only in vertex sharing and vertex order are equal); group
+    // ranges and colours are compared as stored. Ignored when triangle_set is set.
+    bool expand_vertices = false;
     bool triangle_colors = true;  // triangle_set only: colours are part of the match (false for formats that store none)
 
     bool names = true;          // mesh, node and polyline names

@@ -30,13 +30,12 @@ std::vector<Input> cycle_inputs() {
 
 }  // namespace
 
-TEST_CASE("encoders: ids are unique, every variant is listed, find_encoder agrees with encoders()") {
+TEST_CASE("encoders: ids are unique, find_encoder agrees with encoders()") {
     std::set<std::string> ids;
     for (const cadcore::Encoder* e : cadcore::encoders()) {
         const std::string id(e->info().id);
         CAPTURE(id);
         CHECK(ids.insert(id).second);
-        CHECK(!e->info().variants.empty());
         CHECK(cadcore::find_encoder(id) == e);
     }
     CHECK(!ids.empty());

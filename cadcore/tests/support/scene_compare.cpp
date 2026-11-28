@@ -141,6 +141,38 @@ void compare_triangle_sets(Diff& d, const std::string& path, const Mesh& a, cons
     }
 }
 
+// Corner by corner in triangle order: position, normal, vertex colour (a missing array must be missing on both sides).
+void compare_corners(Diff& d, const std::string& path, const Mesh& a, const Mesh& b, const CompareOptions& o) {
+    if (a.topology == Topology::Points || b.topology == Topology::Points) {
+        compare_floats(d, path + ".positions", a.positions, b.positions, o.position, 3);
+        return;
+    }
+    if (a.indices.size() != b.indices.size()) {
+        d.add(path + ".indices.size()", std::to_string(a.indices.size()) + " vs " + std::to_string(b.indices.size()));
+        return;
+    }
+    auto has = [](const std::vector<float>& v) { return !v.empty(); };
+    const bool normals = o.normals && has(a.normals) && has(b.normals), colors = o.vertex_colors && !a.colors.empty() && !b.colors.empty();
+    if (o.normals && has(a.normals) != has(b.normals)) d.add(path + ".normals", "present in only one scene");
+    if (o.vertex_colors && a.colors.empty() != b.colors.empty()) d.add(path + ".colors", "present in only one scene");
+    for (std::size_t i = 0; i < a.indices.size() && !d.full(); ++i) {
+        const std::size_t va = a.indices[i], vb = b.indices[i];
+        const std::string corner = path + ".triangle[" + std::to_string(i / 3) + "].corner[" + std::to_string(i % 3) + "]";
+        if (3 * va + 2 >= a.positions.size() || 3 * vb + 2 >= b.positions.size()) {
+            d.add(corner, "index out of range");
+            return;
+        }
+        for (int k = 0; k < 3; ++k) {
+            const std::size_t ka = 3 * va + std::size_t(k), kb = 3 * vb + std::size_t(k);
+            if (!same_number(a.positions[ka], b.positions[kb], o.position)) { d.add(corner + ".position." + "xyz"[k], num(a.positions[ka]) + " vs " + num(b.positions[kb]) + " (tolerance " + num(o.position) + ")"); return; }
+            if (normals && ka < a.normals.size() && kb < b.normals.size() && !same_number(a.normals[ka], b.normals[kb], o.normal)) { d.add(corner + ".normal." + "xyz"[k], num(a.normals[ka]) + " vs " + num(b.normals[kb])); return; }
+        }
+        if (colors)
+            for (std::size_t k = 0; k < 4; ++k)
+                if (4 * va + k < a.colors.size() && 4 * vb + k < b.colors.size() && std::abs(int(a.colors[4 * va + k]) - int(b.colors[4 * vb + k])) > o.color) { d.add(corner + ".color." + "rgba"[k], std::to_string(a.colors[4 * va + k]) + " vs " + std::to_string(b.colors[4 * vb + k])); return; }
+    }
+}
+
 void compare_mesh(Diff& d, const std::string& path, const Mesh& a, const Mesh& b, const CompareOptions& o) {
     if (o.names && a.name != b.name) d.add(path + ".name", "'" + a.name + "' vs '" + b.name + "'");
     if (o.kinds) {
@@ -151,17 +183,19 @@ void compare_mesh(Diff& d, const std::string& path, const Mesh& a, const Mesh& b
         compare_triangle_sets(d, path, a, b, o);
         return;
     }
-    compare_floats(d, path + ".positions", a.positions, b.positions, o.position, 3);
-    if (o.normals) compare_floats(d, path + ".normals", a.normals, b.normals, o.normal, 3);
-    if (o.vertex_colors) {
-        if (same_size(d, path + ".colors", a.colors, b.colors))
+    if (o.expand_vertices) {
+        compare_corners(d, path, a, b, o);
+    } else {
+        compare_floats(d, path + ".positions", a.positions, b.positions, o.position, 3);
+        if (o.normals) compare_floats(d, path + ".normals", a.normals, b.normals, o.normal, 3);
+        if (o.vertex_colors && same_size(d, path + ".colors", a.colors, b.colors))
             for (std::size_t i = 0; i < a.colors.size(); ++i)
                 if (std::abs(int(a.colors[i]) - int(b.colors[i])) > o.color) {
                     d.add(path + ".colors[" + std::to_string(i / 4) + "]." + "rgba"[i % 4], std::to_string(a.colors[i]) + " vs " + std::to_string(b.colors[i]));
                     break;
                 }
+        compare_exact(d, path + ".indices", a.indices, b.indices);
     }
-    compare_exact(d, path + ".indices", a.indices, b.indices);
     if (o.groups && same_size(d, path + ".groups", a.groups, b.groups))
         for (std::size_t i = 0; i < a.groups.size(); ++i) {
             const std::string gp = path + ".groups[" + std::to_string(i) + "]";

@@ -264,3 +264,31 @@ TEST_CASE("writer cycle: dense model, three representative formats") {
         return m.name == "dense_cylinder35k" && (v.id == "stl-binary" || v.id == "glb" || v.id == "catpart-table");
     });
 }
+
+TEST_CASE("scene comparator: expand_vertices ignores vertex sharing and order, not corner values") {
+    // the same triangles with every corner as its own vertex
+    const Scene base = cube_scene();
+    Scene split = base;
+    Mesh& m = split.meshes[0];
+    const Mesh& src = base.meshes[0];
+    m.positions.clear();
+    m.normals.clear();
+    m.colors.clear();
+    for (std::size_t i = 0; i < src.indices.size(); ++i) {
+        const std::ptrdiff_t v = std::ptrdiff_t(src.indices[i]);
+        m.positions.insert(m.positions.end(), src.positions.begin() + 3 * v, src.positions.begin() + 3 * v + 3);
+        m.normals.insert(m.normals.end(), src.normals.begin() + 3 * v, src.normals.begin() + 3 * v + 3);
+        m.colors.insert(m.colors.end(), src.colors.begin() + 4 * v, src.colors.begin() + 4 * v + 4);
+        m.indices[i] = std::uint32_t(i);
+    }
+    CompareOptions o;
+    CHECK(first_difference(base, split, o).has_value());  // the indexed comparison sees different arrays
+    o.expand_vertices = true;
+    CHECK(!first_difference(base, split, o).has_value());
+    split.meshes[0].normals[10] += 0.5f;
+    const auto d = first_difference(base, split, o);
+    REQUIRE(d.has_value());
+    CHECK(d->path.find("normal") != std::string::npos);
+    o.normals = false;
+    CHECK(!first_difference(base, split, o).has_value());
+}

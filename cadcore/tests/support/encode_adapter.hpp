@@ -1,14 +1,8 @@
 // The only place that knows the encoder API (include/cadcore/encode.hpp). Compiled when that header
 // exists (CADCORE_HAS_ENCODE); everything else in the test kit is independent of it.
 //
-// Assumed API shape (agent 2's design; adapt encode_adapter.cpp when it differs):
-//   struct EncodeOptions { std::string variant; unsigned threads = 0; };
-//   struct EncodedFile   { std::string name; std::vector<std::uint8_t> bytes; };
-//   struct EncodeResult  { std::vector<EncodedFile> files; std::vector<std::string> losses; };
-//   struct EncoderInfo   { std::string_view id, description; std::vector<std::string_view> extensions;
-//                          std::vector<VariantInfo> variants; };   // VariantInfo { std::string_view id, description; }
-//   class Encoder { const EncoderInfo& info() const; EncodeResult encode(const Scene&, const EncodeOptions&) const; };
-//   const std::vector<const Encoder*>& encoders();  const Encoder* find_encoder(std::string_view id);
+// Encoder API: include/cadcore/encode.hpp (Encoder::info().variants are strings, "" = default; an
+// OutputFile has `path` and `bytes`; losses are {feature, detail}; EncodeOptions carries variant, threads).
 #pragma once
 
 #ifdef CADCORE_HAS_ENCODE
@@ -23,7 +17,7 @@ namespace testsupport::rt {
 // What a format holds: the attributes decode(encode(x)) must give back. Everything not listed as
 // lost is compared; a relaxation here is a recorded, reviewed loss of that format.
 struct Capability {
-    bool colors = true, tree = true, names = true, normals = true, properties = true, polylines = true;
+    bool colors = true, tree = true, names = true, normals = true, properties = true, polylines = true, groups = true;  // groups: face-group boundaries (colour runs)
     double position = 0;  // absolute tolerance (0 = exact float32)
 };
 // Table lookup by encoder id and variant id (prefix match, longest first); strict defaults for unknown ids.
