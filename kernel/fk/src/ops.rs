@@ -129,10 +129,13 @@ fn many_boolean(a: &Args, op: Op) -> R {
 fn op_cut(a: &Args) -> R { many_boolean(a, Op::Difference) }
 fn op_union(a: &Args) -> R { many_boolean(a, Op::Union) }
 fn op_intersect(a: &Args) -> R { many_boolean(a, Op::Intersection) }
+/// a STEP file in its own units (mm for the usual files)
 fn op_import(a: &Args) -> R {
-    match brep::step::import(a.str(0)?) {
+    let path = a.str(0)?;
+    let raw = std::fs::read(path).or_else(|e| fail("E_IO", format!("cannot read `{path}`: {e}")))?;
+    match brep::step::from_bytes_in(&raw, a.workers, brep::step::Units::Model) {
         Ok(i) => Ok(Value::Solid(Arc::new(i.body))),
-        Err(e) => fail("E_IO", format!("cannot import `{}`: {e}", a.str(0)?)),
+        Err(e) => fail("E_IMPORT", format!("cannot import `{path}`: {e}")),
     }
 }
 

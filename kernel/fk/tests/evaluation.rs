@@ -156,3 +156,20 @@ fn edge_selection_errors_explain_themselves() {
     assert!(rep.contains("`curve` must be one of"), "{rep}");
     assert_eq!(num(&r, "n"), 1.0);
 }
+
+/// `import` depends on the file's content, not only its path: an unchanged file is reused, an edited one is read again.
+#[test]
+fn import_is_keyed_by_file_content() {
+    let path = std::env::temp_dir().join(format!("fk_import_key_{}.stp", std::process::id()));
+    let src = format!("let s = import(\"{}\")", path.display());
+    let mut memo = Memo::new();
+    std::fs::write(&path, "not a STEP file").unwrap();
+    let first = run(&src, &mut memo, 1);
+    assert!(first.report().render(false).contains("E_IMPORT"));
+    let again = run(&src, &mut memo, 1);
+    assert_eq!(again.eval.computed, 0, "unchanged file: everything reused");
+    std::fs::write(&path, "still not a STEP file").unwrap();
+    let edited = run(&src, &mut memo, 1);
+    assert!(edited.eval.computed > 0, "edited file: read again");
+    std::fs::remove_file(&path).unwrap();
+}

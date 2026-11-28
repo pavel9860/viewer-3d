@@ -17,7 +17,7 @@ const MAX_CURVE_DEPTH: u32 = 16;
 
 // ------------------------------------------------------------------ model
 /// STEP model access; points are mapped by (p - off) * sc, with sc = 1 / diag (the vertex box diagonal)
-pub struct M { pub e: Model, pub sc: f64, pub off: V, pub diag: f64 }
+pub struct M { pub e: Model, pub sc: f64, pub off: V, pub diag: f64, /** the vertex-box diagonal in body units (1 when normalized) */ pub unit: f64 }
 impl M {
     /// entity `id` as (kind, first-part arguments)
     pub fn kind(&self, id: u32) -> R<Cow<'_, str>> { Ok(self.e.kind(self.e.ent(id)?)) }
@@ -72,7 +72,9 @@ fn curve_at(m: &M, id: u32, depth: u32) -> R<Option<Box<dyn Crv>>> {
 
 /// face surface; `pts` (boundary samples) bound the infinite analytic surfaces
 pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static str)>> {
-    const MARGIN: f64 = 0.05;
+    // margins scale with the model: 5% of its vertex-box diagonal, in the body's units
+    let scale = m.unit;
+    let margin = 0.05 * scale;
     let e = m.e.ent(id)?;
     let a = m.e.args_of(e);
     let range = |o: V, z: V| pts.iter().map(|p| dot(sub(*p, o), z)).fold((f64::MAX, f64::MIN), |(l, h), t| (l.min(t), h.max(t)));
@@ -83,12 +85,12 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
             let (o, x, y, _) = m.ax2(a.rf(1)?)?;
             let ((ux, vx), (uy, vy)) = (range(o, x), range(o, y));
             let c = addv(o, addv(mulv(x, (ux + vx) / 2.0), mulv(y, (uy + vy) / 2.0)));
-            (Box::new(Plane { o: c, a: x, b: y, ext: 0.5 * (vx - ux).max(vy - uy) + MARGIN }), "plane")
+            (Box::new(Plane { o: c, a: x, b: y, ext: 0.5 * (vx - ux).max(vy - uy) + margin }), "plane")
         }
         "CYLINDRICAL_SURFACE" => {
             let (o, x, y, z) = m.ax2(a.rf(1)?)?;
             let (lo, hi) = range(o, z);
-            (placed(unitz(a.num(2)? * m.sc, (hi - lo) / 2.0 + MARGIN), x, y, z, addv(o, mulv(z, (lo + hi) / 2.0))), "cylinder")
+            (placed(unitz(a.num(2)? * m.sc, (hi - lo) / 2.0 + margin), x, y, z, addv(o, mulv(z, (lo + hi) / 2.0))), "cylinder")
         }
         "CONICAL_SURFACE" => {
             let (o, x, y, z) = m.ax2(a.rf(1)?)?;
@@ -96,7 +98,7 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
             if t.abs() < 1e-12 { return Ok(None); }
             let apex = sub(o, mulv(z, r / t));
             let (lo, hi) = range(apex, z);
-            let (v0, v1) = if t > 0.0 { ((lo - MARGIN).max(1e-6), hi + MARGIN) } else { (lo - MARGIN, (hi + MARGIN).min(-1e-6)) };
+            let (v0, v1) = if t > 0.0 { ((lo - margin).max(1e-6 * scale), hi + margin) } else { (lo - margin, (hi + margin).min(-1e-6 * scale)) };
             (placed(Box::new(Cone { t, v0, v1 }), x, y, z, apex), "cone")
         }
         "SPHERICAL_SURFACE" => { let (o, x, y, z) = m.ax2(a.rf(1)?)?; (placed(Box::new(Sphere { r: a.num(2)? * m.sc }), x, y, z, o), "sphere") }
@@ -137,7 +139,7 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
                 let pad = 0.05 * (th - tl).max(1e-6);
                 ((tl - pad).max(r0), (th + pad).min(r1))
             };
-            (Box::new(ExtrS { c, d, u0, u1, v0: (lo - MARGIN) / l, v1: (hi + MARGIN) / l }), "extrusion")
+            (Box::new(ExtrS { c, d, u0, u1, v0: (lo - margin) / l, v1: (hi + margin) / l }), "extrusion")
         }
         "SURFACE_OF_REVOLUTION" => {
             let Some(c) = curve(m, a.rf(1)?)? else { return Ok(None) };
@@ -233,14 +235,22 @@ pub fn model(raw: &[u8], workers: usize) -> R<(M, f64)> {
     let (lo, hi) = vertex_box(&e)?;
     let diag = norm(sub(hi, lo)).max(1e-9);
     let tol = model_tolerance(&e).unwrap_or(1e-6);
-    Ok((M { e, sc: 1.0 / diag, off: mulv(addv(lo, hi), 0.5), diag }, tol))
+    Ok((M { e, sc: 1.0 / diag, off: mulv(addv(lo, hi), 0.5), diag, unit: 1.0 }, tol))
 }
 
-/// import from the bytes of a STEP file; malformed input is an `Error` with the byte offset
-pub fn from_bytes(raw: &[u8], workers: usize) -> R<Import> {
-    let (m, model_tol) = model(raw, workers)?;
+/// coordinates of an imported body: normalized (centred, unit vertex-box diagonal; `Import::diag` scales back) or as
+/// written in the file (model units)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Units { Normalized, Model }
+
+/// import from the bytes of a STEP file, normalized; malformed input is an `Error` with the byte offset
+pub fn from_bytes(raw: &[u8], workers: usize) -> R<Import> { from_bytes_in(raw, workers, Units::Normalized) }
+/// `from_bytes` with the choice of coordinates
+pub fn from_bytes_in(raw: &[u8], workers: usize, units: Units) -> R<Import> {
+    let (mut m, model_tol) = model(raw, workers)?;
+    if units == Units::Model { m.sc = 1.0; m.off = [0.0; 3]; m.unit = m.diag; }
     let diag = m.diag;
-    let mut b = Body { tol: model_tol / diag, ..Default::default() };
+    let mut b = Body { tol: if units == Units::Model { model_tol } else { model_tol / diag }, ..Default::default() };
     let mut unsupported: HashMap<String, usize> = HashMap::new();
     let ents = m.e.ents();
     let located = |x: Error, ent: &Ent| x.located(ent.at as usize);
