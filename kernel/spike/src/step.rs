@@ -28,7 +28,7 @@ use std::time::Instant;
 const ANG_TOL: f64 = 1e-2;
 const WORKERS: usize = 4;
 
-use brep::step::{curve, surface, M};
+use brep::step::{curve, surface};
 
 /// an edge between two distinct faces, sampled from its stored curve
 struct Edge { fa: usize, fb: usize, samples: Vec<V>, cat: String }
