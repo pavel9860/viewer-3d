@@ -9,10 +9,18 @@
 //!
 //! Every other pair, and every tangential, coincident or degenerate configuration (meridians touching, a crossing
 //! on the axis, coincident surfaces), returns `None` so the general tracer handles it.
-//! Curves are clipped to both surfaces' parameter domains (bisection to the boundary) and sampled within `sag`.
+//! Curves are clipped to both surfaces' parameter domains (bisection to the boundary). Each piece keeps its exact
+//! curve (a line or a conic) and a sampling of it within `TOPO_REL` of its size, for the topology steps.
 use crate::geom::*;
-use crate::ssi::{Curve, End, Kind};
+use crate::nurbs::{ConicC, Crv, LineC};
+use crate::trim::TOPO_REL;
 use std::f64::consts::PI;
+use std::sync::Arc;
+
+/// a piece of an intersection curve inside both surfaces: the exact curve (parameters of its closed form), points
+/// on it in parameter order (the first and last are the piece's ends; a closed curve repeats its first point) and
+/// the sampling's chordal tolerance
+pub struct Cut { pub crv: Arc<dyn Crv>, pub pts: Vec<V>, pub closed: bool, pub sag: f64 }
 
 /// relative tolerance for parallel/perpendicular directions and coincident axes
 const EPS: f64 = 1e-12;
@@ -24,10 +32,10 @@ const TANGENT: f64 = 1e-6;
 enum Exact { Conic { c: V, x: V, y: V }, Line { o: V, d: V } }
 
 /// intersection curves of two bounded surfaces, if both are elementary and the case has a closed form
-pub fn intersect(a: &dyn Surf, b: &dyn Surf, sag: f64) -> Option<Vec<Curve>> {
+pub fn intersect(a: &dyn Surf, b: &dyn Surf) -> Option<Vec<Cut>> {
     let (qa, qb) = (a.analytic()?, b.analytic()?);
     let exact = coaxial(qa, qb).or_else(|| pairwise(qa, qb)).or_else(|| pairwise(qb, qa))?;
-    Some(exact.into_iter().flat_map(|e| clip(e, a, b, sag)).collect())
+    Some(exact.into_iter().flat_map(|e| clip(e, a, b)).collect())
 }
 
 fn perp_frame(a: V) -> (V, V) {
@@ -204,11 +212,15 @@ fn line_range(o: V, d: V, a: &dyn Surf, b: &dyn Surf) -> (f64, f64) {
     }
     (lo, hi)
 }
-/// the curve's pieces inside both surfaces' domains, as polylines within `sag`
-fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf, sag: f64) -> Vec<Curve> {
+/// the curve's pieces inside both surfaces' domains
+fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf) -> Vec<Cut> {
+    let (crv, sag): (Arc<dyn Crv>, f64) = match e {
+        Exact::Conic { c, x, y } => (Arc::new(ConicC { c, x: unit(x), y: unit(y), a: norm(x), b: norm(y) }), TOPO_REL * norm(x).max(norm(y))),
+        Exact::Line { o, d } => (Arc::new(LineC { o, d }), 0.0),
+    };
     let (at, t0, t1, n, closed): (Box<dyn Fn(f64) -> V>, f64, f64, usize, bool) = match e {
         Exact::Conic { c, x, y } => {
-            let m = (dot(x, x) + dot(y, y)).sqrt();
+            let m = norm(x).max(norm(y));
             let h = 2.0 * (1.0 - sag / m).max(-1.0).acos();
             (Box::new(move |t: f64| addv(c, addv(mulv(x, t.cos()), mulv(y, t.sin())))), 0.0, 2.0 * PI, ((2.0 * PI / h).ceil() as usize).max(8), true)
         }
@@ -223,7 +235,7 @@ fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf, sag: f64) -> Vec<Curve> {
     let is_line = matches!(e, Exact::Line { .. });
     if closed && flags.iter().all(|&f| f) {
         let pts = ts.iter().map(|&t| at(t)).collect::<Vec<_>>();
-        return vec![Curve { pts: { let mut p = pts; let f = p[0]; *p.last_mut().unwrap() = f; p }, ends: (End::Closed, End::Closed), kind: Kind::Transversal }];
+        return vec![Cut { crv, pts: { let mut p = pts; let f = p[0]; *p.last_mut().unwrap() = f; p }, closed: true, sag }];
     }
     // boundary between an inside and an outside parameter, the inside side kept
     let edge = |mut tin: f64, mut tout: f64| { for _ in 0..60 { let m = 0.5 * (tin + tout); if ins(m) { tin = m } else { tout = m } } tin };
@@ -232,81 +244,83 @@ fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf, sag: f64) -> Vec<Curve> {
     let idx = |k: usize| if closed { (start + k) % n } else { k };
     let par = |k: usize| if closed && start + k >= n { ts[(start + k) % n] + (t1 - t0) } else { ts[idx(k)] };
     let mut out = vec![];
-    let mut cur: Option<(Vec<f64>, End)> = if !closed && flags[0] { Some((vec![ts[0]], End::Boundary)) } else { None };
+    let mut cur: Option<Vec<f64>> = if !closed && flags[0] { Some(vec![ts[0]]) } else { None };
     for k in 0..n {
         let (fa, fb) = (flags[idx(k)], flags[idx(k + 1)]);
         let (ta, tb) = (par(k), par(k + 1));
         match (fa, fb) {
-            (false, true) => cur = Some((vec![edge(tb, ta)], End::Boundary)),
-            (true, true) => if let Some(c) = cur.as_mut() { if !is_line { c.0.push(tb) } },
-            (true, false) => if let Some((mut c, e0)) = cur.take() { c.push(edge(ta, tb)); out.push((c, e0, End::Boundary)); },
+            (false, true) => cur = Some(vec![edge(tb, ta)]),
+            (true, true) => if let Some(c) = cur.as_mut() { if !is_line { c.push(tb) } },
+            (true, false) => if let Some(mut c) = cur.take() { c.push(edge(ta, tb)); out.push(c); },
             (false, false) => {}
         }
     }
-    if let Some((mut c, e0)) = cur.take() { if is_line { c.push(*ts.last().unwrap()); } out.push((c, e0, End::Boundary)); }
-    out.into_iter().filter(|(c, _, _)| c.len() >= 2).map(|(c, e0, e1)| Curve { pts: c.into_iter().map(|t| at(t)).collect(), ends: (e0, e1), kind: Kind::Transversal }).collect()
+    if let Some(mut c) = cur.take() { if is_line { c.push(*ts.last().unwrap()); } out.push(c); }
+    out.into_iter().filter(|c| c.len() >= 2).map(|c| Cut { crv: crv.clone(), pts: c.into_iter().map(|t| at(t)).collect(), closed: false, sag }).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn moved(s: Box<dyn Surf>, x: V, y: V, z: V, t: V) -> Moved { Moved { s, r: frame(x, y, z), t } }
-    /// every point lies on both surfaces (exact implicit distances), the polyline is within `sag` (midpoints)
-    fn exact_on(a: &dyn Surf, b: &dyn Surf, cs: &[Curve], sag: f64) {
+    /// every sampled point lies on both surfaces (exact implicit distances), chords are within the sampling's `sag`
+    /// of the surfaces, and the exact curve lies on both surfaces between samples
+    fn exact_on(a: &dyn Surf, b: &dyn Surf, cs: &[Cut]) {
         for c in cs {
             for p in &c.pts { for s in [a, b] { assert!(s.implicit(*p).unwrap() < 1e-12 * (1.0 + norm(*p)), "{p:?} off surface"); } }
-            for w in c.pts.windows(2) { let m = mulv(addv(w[0], w[1]), 0.5); assert!(a.implicit(m).unwrap() <= 1.01 * sag + 1e-12 && b.implicit(m).unwrap() <= 1.01 * sag + 1e-12); }
+            for w in c.pts.windows(2) { let m = mulv(addv(w[0], w[1]), 0.5); assert!(a.implicit(m).unwrap() <= 1.01 * c.sag + 1e-12 && b.implicit(m).unwrap() <= 1.01 * c.sag + 1e-12); }
+            let (t0, t1) = (c.crv.param_of(c.pts[0]).unwrap(), c.crv.param_of(c.pts[c.pts.len() / 2]).unwrap());
+            for k in 0..=8 { let t = t0 + (t1 - t0) * k as f64 / 8.0; let p = c.crv.ev(t).0; for s in [a, b] { assert!(s.implicit(p).unwrap() < 1e-12 * (1.0 + norm(p)), "{p:?} off surface"); } }
         }
     }
-    const SAG: f64 = 1e-5;
     #[test]
     fn plane_cylinder_perpendicular_is_one_full_circle() {
         let cyl = moved(Box::new(Cyl { r: 4.0, h: 15.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]);
         let pl = Plane { o: [0.0, 0.0, 10.0], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], ext: 16.0 };
-        let cs = intersect(&pl, &cyl, SAG).unwrap();
+        let cs = intersect(&pl, &cyl).unwrap();
         assert_eq!(cs.len(), 1);
-        assert_eq!(cs[0].ends.0, End::Closed);
-        exact_on(&pl, &cyl, &cs, SAG);
+        assert!(cs[0].closed);
+        exact_on(&pl, &cyl, &cs);
     }
     #[test]
     fn plane_cylinder_parallel_gives_two_clipped_lines() {
         let cyl = Cyl { r: 2.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
         let pl = Plane { o: [1.0, 0.0, 0.0], a: [0.0, 1.0, 0.0], b: [0.0, 0.0, 1.0], ext: 3.0 };
-        let cs = intersect(&pl, &cyl, SAG).unwrap();
+        let cs = intersect(&pl, &cyl).unwrap();
         assert_eq!(cs.len(), 2);
         for c in &cs { assert_eq!(c.pts.len(), 2); assert!((norm(sub(c.pts[1], c.pts[0])) - 6.0).abs() < 1e-9, "{:?}", c.pts); }
-        exact_on(&pl, &cyl, &cs, SAG);
+        exact_on(&pl, &cyl, &cs);
     }
     #[test]
     fn oblique_plane_cuts_an_ellipse_and_spheres_meet_in_a_circle() {
         let cyl = Cyl { r: 2.0, h: 50.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
         let pl = Plane { o: [0.0; 3], a: [1.0, 0.0, 1.0], b: [0.0, 1.0, 0.0], ext: 10.0 };
-        let cs = intersect(&pl, &cyl, SAG).unwrap();
-        assert_eq!((cs.len(), cs[0].ends.0), (1, End::Closed));
-        exact_on(&pl, &cyl, &cs, SAG);
+        let cs = intersect(&pl, &cyl).unwrap();
+        assert_eq!((cs.len(), cs[0].closed), (1, true));
+        exact_on(&pl, &cyl, &cs);
         let (s1, s2) = (Sphere { r: 5.0 }, moved(Box::new(Sphere { r: 4.0 }), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [3.0, 2.0, 1.0]));
-        let cs = intersect(&s1, &s2, SAG).unwrap();
+        let cs = intersect(&s1, &s2).unwrap();
         assert_eq!(cs.len(), 1);
-        exact_on(&s1, &s2, &cs, SAG);
+        exact_on(&s1, &s2, &cs);
     }
     #[test]
     fn torus_and_coaxial_cylinder_meet_in_two_circles() {
         let t = Torus { big: 10.0, r: 2.0 };
         let c = Cyl { r: 11.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
-        let cs = intersect(&t, &c, SAG).unwrap();
+        let cs = intersect(&t, &c).unwrap();
         assert_eq!(cs.len(), 2);
-        exact_on(&t, &c, &cs, SAG);
+        exact_on(&t, &c, &cs);
     }
     #[test]
     fn tangent_and_singular_cases_go_to_the_tracer() {
         let cyl = Cyl { r: 2.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
         let touching = Plane { o: [2.0, 0.0, 0.0], a: [0.0, 1.0, 0.0], b: [0.0, 0.0, 1.0], ext: 3.0 };
-        assert!(intersect(&touching, &cyl, SAG).is_none());
+        assert!(intersect(&touching, &cyl).is_none());
         let cone = Cone { t: 1.0, v0: 0.0, v1: 5.0 };
         let through_apex = Plane { o: [0.0; 3], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], ext: 3.0 };
-        assert!(intersect(&through_apex, &cone, SAG).is_none());
+        assert!(intersect(&through_apex, &cone).is_none());
         // equal crossing cylinders (a branch point): not a closed-form case here
         let c2 = moved(Box::new(Cyl { r: 2.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0; 3]);
-        assert!(intersect(&cyl, &c2, SAG).is_none());
+        assert!(intersect(&cyl, &c2).is_none());
     }
 }

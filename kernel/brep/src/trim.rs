@@ -3,11 +3,21 @@
 //! Periodic directions are unwrapped continuously along each loop; points are tested on every periodic sheet.
 use crate::exact::orient2d;
 use crate::geom::*;
-use crate::nurbs::tess;
+use crate::nurbs::{tess, Crv};
 use crate::topo::*;
 
 /// chordal tolerance of edge tessellation (model units)
 pub const SAG: f64 = 1e-5;
+/// chordal tolerance of the topology steps (boundary events, arrangement, classification) relative to an edge's
+/// extent: they decide which side of which curve a point is on, never a distance, so they need no finer sampling
+/// (the geometry stays exact on the edge curves); shorter chords than `SAG` are never needed
+pub const TOPO_REL: f64 = 1e-3;
+/// `TOPO_REL` of the extent of the curve over [t0, t1] (box diagonal of 9 samples), at least `SAG`
+pub fn topo_sag(c: &dyn Crv, t0: f64, t1: f64) -> f64 {
+    let mut bb = [f64::MAX, f64::MIN, f64::MAX, f64::MIN, f64::MAX, f64::MIN];
+    for i in 0..9 { let p = c.point(t0 + (t1 - t0) * i as f64 / 8.0); for k in 0..3 { bb[2 * k] = bb[2 * k].min(p[k]); bb[2 * k + 1] = bb[2 * k + 1].max(p[k]); } }
+    (TOPO_REL * ((bb[1] - bb[0]).hypot(bb[3] - bb[2]).hypot(bb[5] - bb[4]))).max(SAG)
+}
 
 pub type P2 = [f64; 2];
 
@@ -22,6 +32,9 @@ pub struct Trim {
     pub loops: Vec<Vec<Item>>,
     poly: Vec<Vec<P2>>,
     pub bb: [f64; 4],
+    /// largest chordal tolerance of the edge samplings, and the largest UV length per unit of 3D length of a sampled segment
+    pub sag: f64,
+    pub uv_scale: f64,
     /// segments of `poly` (polygon, index) and of the loop items (flat item number, index), binned by box
     poly_grid: Grid,
     item_grid: Grid,
@@ -92,18 +105,23 @@ pub fn seg_dist(a: P2, b: P2, c: P2, d: P2) -> f64 {
 
 impl Trim {
     pub fn new(b: &Body, s: &dyn Surf, sense: bool, loops: &[Vec<(Id<Edge>, bool)>]) -> Trim { Self::with_sag(b, s, sense, loops, SAG) }
+    /// edges sampled at the topology tolerance (`topo_sag`)
+    pub fn topo(b: &Body, s: &dyn Surf, sense: bool, loops: &[Vec<(Id<Edge>, bool)>]) -> Trim {
+        Self::with_edge_sag(b, s, sense, loops, &|e| { let ed = b.edges.get(e); ed.curve.as_deref().map_or(SAG, |c| topo_sag(c, ed.t[0], ed.t[1])) })
+    }
     /// edges tessellated to chordal tolerance `sag`
     pub fn with_sag(b: &Body, s: &dyn Surf, sense: bool, loops: &[Vec<(Id<Edge>, bool)>], sag: f64) -> Trim { Self::with_edge_sag(b, s, sense, loops, &|_| sag) }
     /// each edge tessellated to its own chordal tolerance (shared edges get the same value in every face)
     pub fn with_edge_sag(b: &Body, s: &dyn Surf, sense: bool, loops: &[Vec<(Id<Edge>, bool)>], sag: &dyn Fn(Id<Edge>) -> f64) -> Trim {
         let d = s.dom();
         let per = [if s.per_u() { d[1] - d[0] } else { 0.0 }, if s.per_v() { d[3] - d[2] } else { 0.0 }];
-        let mut t = Trim { sg: if sense { 1.0 } else { -1.0 }, per, loops: vec![], poly: vec![], bb: [f64::MAX, f64::MIN, f64::MAX, f64::MIN], poly_grid: Grid::default(), item_grid: Grid::default() };
+        let mut t = Trim { sg: if sense { 1.0 } else { -1.0 }, per, loops: vec![], poly: vec![], bb: [f64::MAX, f64::MIN, f64::MAX, f64::MIN], sag: 0.0, uv_scale: 0.0, poly_grid: Grid::default(), item_grid: Grid::default() };
         for l in loops {
             let mut items: Vec<Item> = vec![];
             let mut prev: Option<P2> = None;
             for &(e, sense) in l {
                 let ed = b.edges.get(e);
+                t.sag = t.sag.max(sag(e));
                 let v = if sense { ed.v } else { [ed.v[1], ed.v[0]] };
                 let (mut ts, mut p) = match &ed.curve {
                     Some(c) => { let ts = tess(c.as_ref(), ed.t[0], ed.t[1], sag(e)); let p = ts.iter().map(|&x| c.ev(x).0).collect(); (ts, p) }
@@ -159,6 +177,7 @@ impl Trim {
             }
         }
         t.poly = t.loops.iter().map(|l| Self::ring(l)).collect();
+        for it in t.loops.iter().flatten() { for (w, q) in it.uv.windows(2).zip(it.p.windows(2)) { let l = norm(sub(q[1], q[0])); if l > 0.0 { t.uv_scale = t.uv_scale.max((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / l); } } }
         for q in t.poly.iter().flatten() { t.bb = [t.bb[0].min(q[0]), t.bb[1].max(q[0]), t.bb[2].min(q[1]), t.bb[3].max(q[1])]; }
         let poly = &t.poly;
         t.poly_grid = Grid::new(t.bb, poly.iter().enumerate().flat_map(|(k, p)| (0..p.len()).map(move |i| (p[i], p[(i + 1) % p.len()], [k as u32, i as u32]))));

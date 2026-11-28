@@ -110,7 +110,7 @@ pub fn tess(c: &dyn Crv, t0: f64, t1: f64, sag: f64) -> Vec<f64> {
     if let Some(b) = c.breaks(t0, t1) { return b; }
     fn rec(c: &dyn Crv, a: (f64, V), b: (f64, V), sag: f64, depth: u32, out: &mut Vec<f64>) {
         let tm = 0.5 * (a.0 + b.0);
-        let pm = c.ev(tm).0;
+        let pm = c.point(tm);
         if depth < 12 && norm(sub(pm, mulv(addv(a.1, b.1), 0.5))) > sag {
             rec(c, a, (tm, pm), sag, depth + 1, out);
             rec(c, (tm, pm), b, sag, depth + 1, out);
@@ -162,14 +162,24 @@ impl Crv for LineC {
     fn ev(&self, t: f64) -> (V, V, V) { (addv(self.o, mulv(self.d, t)), self.d, [0.0; 3]) }
     fn range(&self) -> (f64, f64) { (-1e300, 1e300) }
     fn param_of(&self, p: V) -> Option<f64> { Some(dot(sub(p, self.o), self.d) / dot(self.d, self.d)) }
+    fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { Some(vec![t0, t1]) }
 }
-/// circle (a = b) or ellipse
+/// circle (a = b) or ellipse: c + a cos t x + b sin t y, with x, y unit vectors (conjugate directions, not
+/// necessarily orthogonal)
 pub struct ConicC { pub c: V, pub x: V, pub y: V, pub a: f64, pub b: f64 }
 impl Crv for ConicC {
     fn ev(&self, t: f64) -> (V, V, V) { let (s, c) = t.sin_cos(); (addv(self.c, addv(mulv(self.x, self.a * c), mulv(self.y, self.b * s))), addv(mulv(self.x, -self.a * s), mulv(self.y, self.b * c)), addv(mulv(self.x, -self.a * c), mulv(self.y, -self.b * s))) }
     fn range(&self) -> (f64, f64) { (0.0, 2.0 * PI) }
     fn periodic(&self) -> bool { true }
-    fn param_of(&self, p: V) -> Option<f64> { let q = sub(p, self.c); Some((dot(q, self.y) / self.b).atan2(dot(q, self.x) / self.a).rem_euclid(2.0 * PI)) }
+    fn point(&self, t: f64) -> V { let (s, c) = t.sin_cos(); addv(self.c, addv(mulv(self.x, self.a * c), mulv(self.y, self.b * s))) }
+    /// q - c = a cos t x + b sin t y solved in the plane of x and y (least squares through the Gram matrix)
+    fn param_of(&self, p: V) -> Option<f64> {
+        let q = sub(p, self.c);
+        let (xy, r1, r2) = (dot(self.x, self.y), dot(q, self.x), dot(q, self.y));
+        let det = 1.0 - xy * xy;
+        let (al, be) = ((r1 - xy * r2) / det, (r2 - xy * r1) / det);
+        Some((be / self.b).atan2(al / self.a).rem_euclid(2.0 * PI))
+    }
 }
 pub struct BspC { pub p: usize, pub k: Vec<f64>, pub cp: Vec<[f64; 4]> }
 impl Crv for BspC {

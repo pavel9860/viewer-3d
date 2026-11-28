@@ -1,19 +1,78 @@
-//! Deterministic parallel map: work-stealing over indices, results in index order.
+//! Deterministic parallel map on a persistent pool: work-stealing over indices, results in index order.
+//!
+//! The pool (at most `MAX_HELPERS` threads, started on first use, std only) removes the thread spawn cost of
+//! small operations; a call with one worker, or with one item, runs inline. The calling thread always works too,
+//! so a nested `map` (called from inside a job) cannot deadlock: it finishes its own indices without waiting for
+//! helpers that never started. The result is independent of the worker count and of timing.
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+/// background threads of the pool (callers add themselves: 4 workers in all)
+const MAX_HELPERS: usize = 3;
+
+type Job = Box<dyn FnOnce() + Send>;
+struct Pool { q: Mutex<VecDeque<Job>>, cv: Condvar }
+
+fn pool() -> &'static Pool {
+    static P: OnceLock<&'static Pool> = OnceLock::new();
+    P.get_or_init(|| {
+        let p: &'static Pool = Box::leak(Box::new(Pool { q: Mutex::new(VecDeque::new()), cv: Condvar::new() }));
+        for _ in 0..MAX_HELPERS {
+            std::thread::spawn(move || loop {
+                let job = { let mut q = p.q.lock().unwrap(); loop { if let Some(j) = q.pop_front() { break j; } q = p.cv.wait(q).unwrap(); } };
+                job();
+            });
+        }
+        p
+    })
+}
+
+/// helpers that registered while the call is open; the call closes it before the borrowed closure goes away
+struct Gate { open: bool, active: usize, failed: bool }
+struct Shared { gate: Mutex<Gate>, idle: Condvar }
 
 pub fn map<T: Send>(n: usize, workers: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let helpers = workers.clamp(1, n.max(1)).min(MAX_HELPERS + 1) - 1;
+    if helpers == 0 { return (0..n).map(f).collect(); }
     let next = AtomicUsize::new(0);
-    let mut parts: Vec<(usize, T)> = std::thread::scope(|sc| {
-        let hs: Vec<_> = (0..workers.clamp(1, n.max(1))).map(|_| sc.spawn(|| {
-            let mut out = vec![];
-            loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                if i >= n { break out; }
-                out.push((i, f(i)));
-            }
-        })).collect();
-        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
-    });
+    let parts: Mutex<Vec<(usize, T)>> = Mutex::new(Vec::with_capacity(n));
+    let work = || {
+        let mut out = vec![];
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n { break; }
+            out.push((i, f(i)));
+        }
+        parts.lock().unwrap().extend(out);
+    };
+    let sh = Arc::new(Shared { gate: Mutex::new(Gate { open: true, active: 0, failed: false }), idle: Condvar::new() });
+    // SAFETY: a helper dereferences `work` only between registering (gate open) and deregistering; the caller closes
+    // the gate and waits for every registered helper before `work`, `f`, `next` and `parts` are dropped
+    let fat: [usize; 2] = unsafe { std::mem::transmute::<*const (dyn Fn() + '_), [usize; 2]>(&work as *const (dyn Fn() + '_)) };
+    {
+        let mut q = pool().q.lock().unwrap();
+        for _ in 0..helpers {
+            let sh = sh.clone();
+            q.push_back(Box::new(move || {
+                { let mut g = sh.gate.lock().unwrap(); if !g.open { return; } g.active += 1; }
+                let w: *const (dyn Fn() + Sync) = unsafe { std::mem::transmute::<[usize; 2], *const (dyn Fn() + Sync)>(fat) };
+                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*w)() })).is_ok();
+                let mut g = sh.gate.lock().unwrap();
+                g.active -= 1;
+                g.failed |= !ok;
+                if g.active == 0 { sh.idle.notify_all(); }
+            }));
+        }
+    }
+    pool().cv.notify_all();
+    work();
+    let mut g = sh.gate.lock().unwrap();
+    g.open = false;
+    while g.active > 0 { g = sh.idle.wait(g).unwrap(); }
+    assert!(!g.failed, "a pool worker panicked");
+    drop(g);
+    let mut parts = parts.into_inner().unwrap();
     parts.sort_unstable_by_key(|p| p.0);
     parts.into_iter().map(|p| p.1).collect()
 }

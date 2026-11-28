@@ -1,20 +1,25 @@
 //! Boolean operations on bodies: union, intersection, difference.
 //!
-//! 1. Both bodies are merged into one working body (B's ids offset).
-//! 2. Per face pair, in parallel: SSI curves restricted to both faces, with exact points (edge curve ∩ other
-//!    surface) where they cross or touch either face's edges.
+//! 1. All bodies (the first, then the tools) are merged into one working body (ids offset).
+//! 2. Face pairs of different bodies whose boxes overlap (sweep over the sorted boxes), in parallel: SSI curves
+//!    restricted to both faces, with exact points (edge curve ∩ other surface) where they cross or touch either
+//!    face's edges. Closed-form curves (lines, conics) stay exact curves; only their sampling is coarse.
 //! 3. Vertices are welded globally; original edges are split at those points; curve pieces become edges shared
 //!    by the two faces (or are identified with an existing edge they run along).
 //! 4. Per face, in parallel: arrangement of its split boundary and its cuts in UV (half-edges) -> regions;
-//!    each region is classified against the other body and kept by the operation.
-//! 5. Kept regions become the faces of the result (B's reversed for a difference).
+//!    each region is classified against every other body and kept by the operation.
+//! 5. Kept regions become the faces of the result (the tools' reversed for a difference).
+//!
+//! The topology steps (events, arrangement, classification) work on polylines sampled at `TOPO_REL` of each
+//! edge's extent: they decide sides, never distances, and every distance comes from the exact curves.
 use crate::classify::{Side, Solid};
 use crate::geom::*;
 use crate::nurbs::{t_of, tess, Crv, PolyC};
 use crate::par;
 use crate::ssi::{intersect, solve_n, End, Kind, SAG as SSI_SAG};
+use crate::ssi_analytic::Cut;
 use crate::topo::*;
-use crate::trim::{area, in_poly, seg_cross, seg_dist, Trim, P2, SAG};
+use crate::trim::{area, in_poly, seg_cross, seg_dist, topo_sag, Trim, P2};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -47,8 +52,11 @@ pub struct Stats {
 
 #[derive(Clone)]
 struct Ev { e: Id<Edge>, t: f64, p: V }
-/// part of an intersection curve inside both faces; `ev[i]` = edges point i lies on
-struct Piece { f: [Id<Face>; 2], pts: Vec<V>, ev: Vec<Vec<Ev>>, closed: bool }
+/// part of an intersection curve inside both faces; `ev[i]` = edges point i lies on. `crv` is the exact curve
+/// the points lie on (closed-form intersections); traced curves have none: the polyline is the curve.
+struct Piece { f: [Id<Face>; 2], pts: Vec<V>, ev: Vec<Vec<Ev>>, closed: bool, crv: Option<Arc<dyn Crv>> }
+/// an intersection curve of two surfaces, before restriction to the faces
+struct Raw { pts: Vec<V>, closed: bool, crv: Option<Arc<dyn Crv>>, sag: f64 }
 
 /// append `o` to `w`, returning the face id offset
 fn append(w: &mut Body, o: &Body) -> u32 {
@@ -102,16 +110,19 @@ fn on_edge(e: &Edge, c: &dyn Crv, t: f64) -> Option<f64> {
 
 /// exact points where the polyline `pts` (on the face's surface and on `other`) crosses or touches the face's edges
 /// event points within `weld` of a polyline point are that point
-fn boundary_events(w: &Body, tr: &Trim, s: &dyn Surf, other: &dyn Surf, weld: f64, pts: &mut Vec<V>, ev: &mut Vec<Vec<Ev>>) {
+fn boundary_events(w: &Body, tr: &Trim, s: &dyn Surf, other: &dyn Surf, weld: f64, sag: f64, pts: &mut Vec<V>, ev: &mut Vec<Vec<Ev>>) {
     let mut k = 0;
     while k + 1 < pts.len() {
         let (p0, p1) = (pts[k], pts[k + 1]);
         let a = tr.uv(s, p0);
         let b = tr.unwrap(Some(a), tr.uv(s, p1));
         let mut hits: Vec<(f64, Ev)> = vec![];
+        // a chord is within the samplings' tolerances of its curve, so a touch may show as a gap of that size in UV
+        let touch = TOUCH + 2.0 * (tr.sag + sag) * tr.uv_scale;
         for sh in tr.shifts() {
             let (a, b) = ([a[0] + sh[0], a[1] + sh[1]], [b[0] + sh[0], b[1] + sh[1]]);
-            let bb = [a[0].min(b[0]) - TOUCH, a[0].max(b[0]) + TOUCH, a[1].min(b[1]) - TOUCH, a[1].max(b[1]) + TOUCH];
+            let bb = [a[0].min(b[0]) - touch, a[0].max(b[0]) + touch, a[1].min(b[1]) - touch, a[1].max(b[1]) + touch];
+            if bb[1] < tr.bb[0] || bb[0] > tr.bb[1] || bb[3] < tr.bb[2] || bb[2] > tr.bb[3] { continue; }
             {
                 for (it, j) in tr.item_segments_near(bb) {
                     let ed = w.edges.get(it.e);
@@ -120,7 +131,7 @@ fn boundary_events(w: &Body, tr: &Trim, s: &dyn Surf, other: &dyn Surf, weld: f6
                     if c0[0].max(c1[0]) < bb[0] || c0[0].min(c1[0]) > bb[1] || c0[1].max(c1[1]) < bb[2] || c0[1].min(c1[1]) > bb[3] { continue; }
                     let (sa, sb) = match seg_cross(a, b, c0, c1) {
                         Some(x) => x,
-                        None if seg_dist(a, b, c0, c1) <= TOUCH => (0.5, 0.5),
+                        None if seg_dist(a, b, c0, c1) <= touch => (0.5, 0.5),
                         None => continue,
                     };
                     let g = addv(p0, mulv(sub(p1, p0), sa));
@@ -138,7 +149,7 @@ fn boundary_events(w: &Body, tr: &Trim, s: &dyn Surf, other: &dyn Surf, weld: f6
                     let slack = weld / norm(ab).max(1e-300);
                     if raw < -slack || raw > 1.0 + slack { continue; }
                     let along = raw.clamp(0.0, 1.0);
-                    if norm(sub(q, addv(p0, mulv(ab, along)))) > 10.0 * SSI_SAG { continue; }
+                    if norm(sub(q, addv(p0, mulv(ab, along)))) > 10.0 * sag.max(SSI_SAG) { continue; }
                     if !hits.iter().any(|h| h.1.e == it.e && norm(sub(h.1.p, q)) < weld) { hits.push((along, Ev { e: it.e, t, p: q })); }
                 }
             }
@@ -164,24 +175,26 @@ fn pair_pieces(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>) 
     // only the parts under the faces matter: intersect the surfaces over the faces' parameter boxes
     let (wa, wb) = (window(sa, &trims[fa.ix()]), window(sb, &trims[fb.ix()]));
     let t0 = std::time::Instant::now();
-    let curves = crate::ssi_analytic::intersect(&wa, &wb, SSI_SAG).unwrap_or_else(|| intersect(&wa, &wb).0);
+    let curves: Vec<Raw> = match crate::ssi_analytic::intersect(&wa, &wb) {
+        Some(cs) => cs.into_iter().map(|Cut { crv, pts, closed, sag }| Raw { pts, closed, crv: Some(crv), sag }).collect(),
+        None => intersect(&wa, &wb).0.into_iter().filter(|c| c.kind != Kind::Isolated).map(|c| Raw { closed: c.ends.0 == End::Closed && norm(sub(c.pts[0], c.pts[c.pts.len() - 1])) < 1e-12, pts: c.pts, crv: None, sag: SSI_SAG }).collect(),
+    };
     if crate::debug("time") && t0.elapsed().as_secs_f64() > 0.5 { eprintln!("  ssi {:.1} s, {} curves", t0.elapsed().as_secs_f64(), curves.len()); }
-    let out = restrict(w, trims, weld, fa, fb, curves);
-    out
+    restrict(w, trims, weld, fa, fb, curves)
 }
 
 /// intersection curves of two faces' surfaces restricted to both faces, with boundary events
-fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>, curves: Vec<crate::ssi::Curve>) -> Vec<Piece> {
+fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>, curves: Vec<Raw>) -> Vec<Piece> {
     let (sa, sb) = (w.faces.get(fa).surface.as_ref(), w.faces.get(fb).surface.as_ref());
     let mut out = vec![];
     for c in curves {
-        if c.kind == Kind::Isolated || c.pts.len() < 2 { continue; }
+        if c.pts.len() < 2 { continue; }
         let mut pts = c.pts;
         let mut ev = vec![vec![]; pts.len()];
-        for (f, s, other) in [(fa, sa, sb), (fb, sb, sa)] { boundary_events(w, &trims[f.ix()], s, other, weld, &mut pts, &mut ev); }
+        for (f, s, other) in [(fa, sa, sb), (fb, sb, sa)] { boundary_events(w, &trims[f.ix()], s, other, weld, c.sag, &mut pts, &mut ev); }
         let inside = |p: V| [(fa, sa), (fb, sb)].iter().all(|&(f, s)| { let t = &trims[f.ix()]; t.covers(t.uv(s, p), UV_ON) });
         let mut seg_in: Vec<bool> = pts.windows(2).map(|w| inside(mulv(addv(w[0], w[1]), 0.5))).collect();
-        let closed = c.ends.0 == End::Closed && norm(sub(pts[0], pts[pts.len() - 1])) < 1e-12;
+        let closed = c.closed;
         if closed {
             // cyclic: start at an outside segment, else at an event, else keep as a closed piece
             let n = pts.len() - 1;
@@ -196,7 +209,7 @@ fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>, cur
                     pts.push(pts[0]); ev.push(ev[0].clone());
                 }
                 Some(_) => {}
-                None => { out.push(Piece { f: [fa, fb], pts, ev, closed: true }); continue; }
+                None => { out.push(Piece { f: [fa, fb], pts, ev, closed: true, crv: c.crv.clone() }); continue; }
             }
         }
         let mut k = 0;
@@ -210,7 +223,7 @@ fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>, cur
             let arc = |a: usize, b: usize| pts[a..=b].windows(2).map(|q| norm(sub(q[1], q[0]))).sum::<f64>();
             if ev[i0].is_empty() { if let Some(j) = (i0 + 1..i1).find(|&j| !ev[j].is_empty()) { if arc(i0, j) <= weld { i0 = j; } } }
             if ev[i1].is_empty() { if let Some(j) = (i0 + 1..i1).rev().find(|&j| !ev[j].is_empty()) { if arc(j, i1) <= weld { i1 = j; } } }
-            out.push(Piece { f: [fa, fb], pts: pts[i0..=i1].to_vec(), ev: ev[i0..=i1].to_vec(), closed: false });
+            out.push(Piece { f: [fa, fb], pts: pts[i0..=i1].to_vec(), ev: ev[i0..=i1].to_vec(), closed: false, crv: c.crv.clone() });
         }
     }
     out
@@ -254,7 +267,7 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>]) -> (Vec<Region>
     for &e in cuts {
         let ed = w.edges.get(e);
         let c = ed.curve.as_deref().unwrap();
-        let mut p: Vec<V> = tess(c, ed.t[0], ed.t[1], SAG).into_iter().map(|t| c.ev(t).0).collect();
+        let mut p: Vec<V> = tess(c, ed.t[0], ed.t[1], topo_sag(c, ed.t[0], ed.t[1])).into_iter().map(|t| c.point(t)).collect();
         let n = p.len();
         p[0] = w.vertices.get(ed.v[0]).p;
         p[n - 1] = w.vertices.get(ed.v[1]).p;
@@ -363,31 +376,49 @@ fn loops_of(w: &Body, f: Id<Face>, split: &HashMap<Id<Edge>, Vec<Id<Edge>>>) -> 
     }).collect()).collect()
 }
 
+/// pairs of faces of different bodies whose boxes overlap, in (lower id, higher id) order: sweep over the boxes
+/// sorted by their lower x
+fn box_pairs(boxes: &[[f64; 6]], body: &[usize]) -> Vec<(usize, usize)> {
+    let mut idx: Vec<usize> = (0..boxes.len()).collect();
+    idx.sort_by(|&i, &j| boxes[i][0].total_cmp(&boxes[j][0]).then(i.cmp(&j)));
+    let mut out = vec![];
+    for (k, &i) in idx.iter().enumerate() {
+        for &j in &idx[k + 1..] {
+            if boxes[j][0] > boxes[i][1] { break; }
+            if body[i] != body[j] && (1..3).all(|a| boxes[i][2 * a] <= boxes[j][2 * a + 1] && boxes[j][2 * a] <= boxes[i][2 * a + 1]) { out.push((i.min(j), i.max(j))); }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 /// boolean of two closed bodies
-pub fn boolean(a: &Body, b: &Body, op: Op, workers: usize) -> (Body, Stats) {
+pub fn boolean(a: &Body, b: &Body, op: Op, workers: usize) -> (Body, Stats) { boolean_many(a, &[b], op, workers) }
+
+/// `a` − (⋃ tools) for a difference, ⋃ of all bodies for a union, ⋂ of all for an intersection, in one pass: every
+/// face pair of different bodies is intersected once, every face gets one arrangement, every region is classified
+/// against every other body (bodies far from the probe are rejected by their boxes). A face of body k is kept when
+/// its region is outside all other bodies (union), inside all (intersection), or for a difference: a face of `a`
+/// outside all tools, a face of a tool inside `a` and outside the other tools (reversed).
+pub fn boolean_many(a: &Body, tools: &[&Body], op: Op, workers: usize) -> (Body, Stats) {
     let mut st = Stats::default();
     let clock = std::time::Instant::now();
-    let lap = |what: &str| if crate::debug("time") { eprintln!("  {what}: {:.0} ms", clock.elapsed().as_secs_f64() * 1e3); };
+    let lap = |what: &str| if crate::debug("time") { eprintln!("  {what}: {:.2} ms", clock.elapsed().as_secs_f64() * 1e3); };
     let mut w = a.clone();
-    w.tol = a.tol.max(b.tol);
-    let boff = append(&mut w, b);
+    w.tol = tools.iter().fold(a.tol, |t, b| t.max(b.tol));
+    let mut starts = vec![0u32];
+    for t in tools { starts.push(append(&mut w, t)); }
+    let nb = starts.len();
     let faces: Vec<Id<Face>> = w.faces.ids().collect();
-    let (fa, fb): (Vec<Id<Face>>, Vec<Id<Face>>) = faces.iter().partition(|f| f.0 < boff);
+    let body: Vec<usize> = faces.iter().map(|f| starts.partition_point(|&s| s <= f.0) - 1).collect();
     let mut loops0: Vec<Vec<Vec<(Id<Edge>, bool)>>> = faces.iter().map(|&f| loops_of(&w, f, &HashMap::new())).collect();
-    let trims: Vec<Trim> = par::map(faces.len(), workers, |i| { let fc = w.faces.get(faces[i]); Trim::new(&w, fc.surface.as_ref(), fc.sense, &loops0[i]) });
+    let trims: Vec<Trim> = par::map(faces.len(), workers, |i| { let fc = w.faces.get(faces[i]); Trim::topo(&w, fc.surface.as_ref(), fc.sense, &loops0[i]) });
     let boxes: Vec<[f64; 6]> = par::map(faces.len(), workers, |i| face_box(&w, faces[i], &trims[i]));
-    let overlap = |p: &[f64; 6], q: &[f64; 6]| (0..3).all(|k| p[2 * k] <= q[2 * k + 1] && q[2 * k] <= p[2 * k + 1]);
-    let pairs: Vec<(Id<Face>, Id<Face>)> = fa.iter().flat_map(|&x| fb.iter().map(move |&y| (x, y))).filter(|(x, y)| overlap(&boxes[x.ix()], &boxes[y.ix()])).collect();
+    let pairs: Vec<(Id<Face>, Id<Face>)> = box_pairs(&boxes, &body).into_iter().map(|(i, j)| (faces[i], faces[j])).collect();
     st.pairs = pairs.len();
     lap("trims, boxes, pairs");
     let weld_tol = w.tol.max(1e-7);
-    let pieces: Vec<Piece> = par::map(pairs.len(), workers, |i| {
-        let t0 = std::time::Instant::now();
-        let r = pair_pieces(&w, &trims, weld_tol, pairs[i].0, pairs[i].1);
-        let dt = t0.elapsed().as_secs_f64();
-        if dt > 0.5 && crate::debug("time") { eprintln!("  slow pair: faces src {} x {}: {dt:.1} s, {} pieces", w.faces.get(pairs[i].0).origin.src, w.faces.get(pairs[i].1).origin.src, r.len()); }
-        r
-    }).into_iter().flatten().collect();
+    let pieces: Vec<Piece> = par::map(pairs.len(), workers, |i| pair_pieces(&w, &trims, weld_tol, pairs[i].0, pairs[i].1)).into_iter().flatten().collect();
     st.pieces = pieces.len();
     lap(&format!("face-pair intersections (tol {:.1e}, weld {weld_tol:.1e})", w.tol));
 
@@ -418,14 +449,6 @@ pub fn boolean(a: &Body, b: &Body, op: Op, workers: usize) -> (Body, Stats) {
         if pc.closed { pv[n - 1] = pv[0]; }
         pverts.push(pv);
     }
-    // debug: BREP_V=<vertex id> prints the edges and pieces meeting at that vertex
-    if let Ok(v) = std::env::var("BREP_V") {
-        let v: u32 = v.parse().unwrap();
-        let mut ef: HashMap<Id<Edge>, Vec<u32>> = HashMap::new();
-        for &f in &faces { for ce in w.face_coedges(f) { ef.entry(ce.edge).or_default().push(w.faces.get(f).origin.src); } }
-        for (e, sp) in &splits { if sp.iter().any(|x| x.1 .0 == v) { eprintln!("vertex {v}: on edge {e:?} (STEP #{}) of faces STEP {:?}", w.edges.get(*e).origin.src, ef.get(e)); } }
-        for (pc, pv) in pieces.iter().zip(&pverts) { if pv.iter().any(|x| x.map_or(false, |x| x.0 == v)) { eprintln!("vertex {v}: piece of faces STEP {} x {} ({} pts) vertices {:?} len {:.3e}", w.faces.get(pc.f[0]).origin.src, w.faces.get(pc.f[1]).origin.src, pc.pts.len(), pv.iter().flatten().collect::<Vec<_>>(), pc.pts.windows(2).map(|q| norm(sub(q[1], q[0]))).sum::<f64>()); } }
-    }
     // split edges at their event vertices
     let mut split: HashMap<Id<Edge>, Vec<Id<Edge>>> = HashMap::new();
     let mut ekeys: Vec<Id<Edge>> = splits.keys().copied().collect();
@@ -453,12 +476,21 @@ pub fn boolean(a: &Body, b: &Body, op: Op, workers: usize) -> (Body, Stats) {
         for s in idx.windows(2) {
             let (i, j) = (s[0], s[1]);
             let (va, vb) = (pv[i].unwrap(), pv[j].unwrap());
+            let (pa, pb) = (w.vertices.get(va).p, w.vertices.get(vb).p);
             let mut p = pc.pts[i..=j].to_vec();
-            p[0] = w.vertices.get(va).p;
-            *p.last_mut().unwrap() = w.vertices.get(vb).p;
+            p[0] = pa;
+            *p.last_mut().unwrap() = pb;
             // a piece shorter than the weld tolerance that closes on one vertex is below model resolution
             if va == vb && p.windows(2).map(|q| norm(sub(q[1], q[0]))).sum::<f64>() <= weld_tol { continue; }
-            let mid = p[p.len() / 2];
+            // an exact piece runs along its curve over [ta, tb] (a period further on for a closed piece); the midpoint
+            // is the curve's, a traced piece's is its middle point
+            let range = pc.crv.as_ref().map(|c| {
+                let ta = t_of(c.as_ref(), pa);
+                let mut tb = t_of(c.as_ref(), pb);
+                if c.periodic() { while tb <= ta + 1e-12 { tb += 2.0 * PI; } }
+                [ta, tb]
+            });
+            let mid = match (&pc.crv, range) { (Some(c), Some(r)) => c.point(0.5 * (r[0] + r[1])), _ => p[p.len() / 2] };
             let same = by_ends.get(&key(va, vb)).into_iter().flatten().copied().find(|&e| {
                 let ed = w.edges.get(e);
                 ed.curve.as_deref().map_or(false, |c| { let t = t_of(c, mid); on_edge(ed, c, t).is_some() && norm(sub(c.ev(t).0, mid)) < weld_tol.max(4.0 * SSI_SAG) })
@@ -467,18 +499,25 @@ pub fn boolean(a: &Body, b: &Body, op: Op, workers: usize) -> (Body, Stats) {
             if let Some(e) = same {
                 let ed = w.edges.get(e);
                 let c = ed.curve.clone().unwrap();
-                let dev = tess(c.as_ref(), ed.t[0], ed.t[1], SAG).into_iter().map(|t| c.ev(t).0)
+                let dev = tess(c.as_ref(), ed.t[0], ed.t[1], topo_sag(c.as_ref(), ed.t[0], ed.t[1])).into_iter().map(|t| c.point(t))
                     .map(|q| pc.f.iter().map(|&f| dist(w.faces.get(f).surface.as_ref(), q)).fold(0.0, f64::max)).fold(0.0, f64::max);
                 let tol = &mut w.edges.get_mut(e).tol;
                 *tol = tol.max(2.0 * dev);
             }
             let e = same.unwrap_or_else(|| {
-                let (sa, sb) = (w.faces.get(pc.f[0]).surface.clone(), w.faces.get(pc.f[1]).surface.clone());
-                let dev = p.windows(2).flat_map(|q| [q[0], mulv(addv(q[0], q[1]), 0.5)]).map(|q| dist(sa.as_ref(), q).max(dist(sb.as_ref(), q))).fold(0.0, f64::max);
-                let c = PolyC::new(p);
-                let t = [0.0, c.range().1];
+                let (curve, t, dev): (Arc<dyn Crv>, [f64; 2], f64) = match (&pc.crv, range) {
+                    // the exact curve lies on both surfaces: only the end vertices can be off it
+                    (Some(c), Some(r)) => (c.clone(), r, norm(sub(c.point(r[0]), pa)).max(norm(sub(c.point(r[1]), pb)))),
+                    _ => {
+                        let (sa, sb) = (w.faces.get(pc.f[0]).surface.clone(), w.faces.get(pc.f[1]).surface.clone());
+                        let dev = p.windows(2).flat_map(|q| [q[0], mulv(addv(q[0], q[1]), 0.5)]).map(|q| dist(sa.as_ref(), q).max(dist(sb.as_ref(), q))).fold(0.0, f64::max);
+                        let c = PolyC::new(p);
+                        let t = [0.0, c.range().1];
+                        (Arc::new(c), t, dev)
+                    }
+                };
                 st.cut_edges += 1;
-                let e = w.edges.push(Edge { curve: Some(Arc::new(c)), v: [va, vb], t, tol: (2.0 * dev).max(w.tol), origin: Origin { op: OP_BOOLEAN, src: 0 } });
+                let e = w.edges.push(Edge { curve: Some(curve), v: [va, vb], t, tol: (2.0 * dev).max(w.tol), origin: Origin { op: OP_BOOLEAN, src: 0 } });
                 by_ends.entry(key(va, vb)).or_default().push(e);
                 e
             });
@@ -487,33 +526,37 @@ pub fn boolean(a: &Body, b: &Body, op: Op, workers: usize) -> (Body, Stats) {
     }
 
     lap("vertices, splits, cut edges");
-    // per face: arrangement, classification against the other body, selection
-    for (i, &f) in faces.iter().enumerate() { loops0[i] = loops_of(&w, f, &split); }
-    let (sol_a, sol_b) = (Solid::new(&w, &fa), Solid::new(&w, &fb));
+    // per face: arrangement, classification against the other bodies, selection
+    let touched: Vec<bool> = faces.iter().enumerate().map(|(i, _)| !cuts[i].is_empty() || loops0[i].iter().flatten().any(|(e, _)| split.contains_key(e))).collect();
+    for (i, &f) in faces.iter().enumerate() { if touched[i] { loops0[i] = loops_of(&w, f, &split); } }
+    let sols: Vec<Solid> = (0..nb).map(|k| {
+        let r = starts[k] as usize..starts.get(k + 1).map_or(faces.len(), |&s| s as usize);
+        Solid::new(&w, &faces[r.clone()], &trims[r.clone()], &boxes[r])
+    }).collect();
     let debug = crate::debug("bool");
     let res: Vec<(Vec<(Region, bool)>, usize, usize, usize)> = par::map(faces.len(), workers, |i| {
         let f = faces[i];
         let fc = w.faces.get(f);
         let s = fc.surface.as_ref();
-        let tr = Trim::new(&w, s, fc.sense, &loops0[i]);
+        let own;
+        let tr = if touched[i] { own = Trim::topo(&w, s, fc.sense, &loops0[i]); &own } else { &trims[i] };
         let bnd: Vec<Id<Edge>> = loops0[i].iter().flatten().map(|x| x.0).collect();
         let cs: Vec<Id<Edge>> = cuts[i].iter().copied().filter(|e| !bnd.contains(e)).collect();
-        let (regions, dangling) = arrange(&w, s, &tr, &cs);
-        let in_b = f.0 >= boff;
-        let other = if in_b { &sol_a } else { &sol_b };
+        let (regions, dangling) = arrange(&w, s, tr, &cs);
         let (n, mut on) = (regions.len(), 0);
         if debug { eprintln!("face {i} (src {}) loops {} cuts {} regions {n} dangling {dangling} trim bb {:?}", fc.origin.src, loops0[i].len(), cs.len(), tr.bb); }
         let kept = regions.into_iter().filter_map(|r| {
             let q = tr.raw(r.probe);
-            let side = other.side(s.ev(q[0], q[1]).p, 1e3 * ACC);
-            if debug { eprintln!("   region loops {} probe {:?} p {:?} -> {side:?}", r.loops.len(), r.probe, s.ev(q[0], q[1]).p); }
-            if side == Side::On { on += 1; return None; }
-            let inside = side == Side::In;
-            match (op, in_b, inside) {
-                (Op::Union, _, false) | (Op::Intersection, _, true) | (Op::Difference, false, false) => Some((r, false)),
-                (Op::Difference, true, true) => Some((r, true)),
-                _ => None,
+            let p = s.ev(q[0], q[1]).p;
+            for j in (0..nb).filter(|&j| j != body[i]) {
+                let side = sols[j].side(p, 1e3 * ACC);
+                if debug { eprintln!("   region loops {} probe {:?} p {:?} vs body {j} -> {side:?}", r.loops.len(), r.probe, p); }
+                if side == Side::On { on += 1; return None; }
+                // outside every other body, except: inside all for an intersection, inside the first for a tool's face of a difference
+                let want_in = match op { Op::Union => false, Op::Intersection => true, Op::Difference => body[i] > 0 && j == 0 };
+                if (side == Side::In) != want_in { return None; }
             }
+            Some((r, op == Op::Difference && body[i] > 0))
         }).collect();
         (kept, n, dangling, on)
     });
@@ -546,6 +589,7 @@ pub fn boolean(a: &Body, b: &Body, op: Op, workers: usize) -> (Body, Stats) {
         }
     }
     r.shells.push(Shell { faces: shell, closed: true });
+    lap("result");
     (r, st)
 }
 
@@ -581,3 +625,4 @@ mod tests {
     #[test] fn b4_tangent_hole() { run("B4 cube - cylinder r1 (tangent)", block(O, [1.0; 3]), cylinder(O, 1.0, 2.0, X, Y, Z), Op::Difference, 8.0 - 2.0 * PI, 4) }
     #[test] fn b5_axis_on_face() { run("B5 cube ^ cylinder on face x=1", block(O, [1.0; 3]), cylinder(X, 0.8, 2.0, X, Y, Z), Op::Intersection, PI * 0.64, 0) }
 }
+
