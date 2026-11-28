@@ -406,14 +406,17 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_pts: &HashM
     // a cycle of cuts only (a cut loop inside a region) is tested at a point
     let material = |c: &[usize], p: &[P2]| match c.iter().find(|&&h| h / 2 < nbi) { Some(&h) => h % 2 == 0, None => probe(p, &|m| tr.inside(m)).is_some() };
     let mut regs: Vec<(Vec<usize>, Vec<P2>, Vec<usize>)> = outer.into_iter().filter(|(c, p)| material(c, p)).map(|(c, p)| (c, p, vec![])).collect();
-    // holes: clockwise cycles, owned by the smallest region containing a point just left of them
+    // holes: clockwise cycles, owned by the smallest region containing a point just left of them (regions whose box
+    // excludes the point cannot contain it)
+    let rbox: Vec<([f64; 4], f64)> = regs.iter().map(|(_, p, _)| (p.iter().fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, q| [b[0].min(q[0]), b[1].max(q[0]), b[2].min(q[1]), b[3].max(q[1])]), area(p))).collect();
     for (hi, (_, hp)) in holes.iter().enumerate() {
         let n = hp.len();
         let Some(i) = (0..n).max_by(|&i, &j| { let l = |i: usize| (hp[(i + 1) % n][0] - hp[i][0]).hypot(hp[(i + 1) % n][1] - hp[i][1]); l(i).total_cmp(&l(j)) }) else { continue };
         let (a, b) = (hp[i], hp[(i + 1) % n]);
         let d = 1e-7 / (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-300);
         let m = [(a[0] + b[0]) / 2.0 - (b[1] - a[1]) * d, (a[1] + b[1]) / 2.0 + (b[0] - a[0]) * d];
-        if let Some(r) = (0..regs.len()).filter(|&r| in_poly(m, &regs[r].1)).min_by(|&x, &y| area(&regs[x].1).total_cmp(&area(&regs[y].1))) { regs[r].2.push(hi); }
+        let in_box = |r: usize| { let b = rbox[r].0; m[0] >= b[0] && m[0] <= b[1] && m[1] >= b[2] && m[1] <= b[3] };
+        if let Some(r) = (0..regs.len()).filter(|&r| in_box(r) && in_poly(m, &regs[r].1)).min_by(|&x, &y| rbox[x].1.total_cmp(&rbox[y].1)) { regs[r].2.push(hi); }
     }
     let lp = |cyc: &[usize]| cyc.iter().filter(|&&h| items[h / 2].0 != no_edge()).map(|&h| (items[h / 2].0, items[h / 2].2 == (h % 2 == 0))).collect::<Vec<_>>();
     let regions = regs.iter().filter_map(|(c, p, hs)| {
@@ -638,8 +641,10 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool) -> (Body
 
     lap("vertices, splits, cut edges");
     // per face: arrangement, classification against the other bodies, selection
-    let touched: Vec<bool> = faces.iter().enumerate().map(|(i, _)| !cuts[i].is_empty() || loops0[i].iter().flatten().any(|(e, _)| split.contains_key(e))).collect();
-    for (i, &f) in faces.iter().enumerate() { if touched[i] { loops0[i] = loops_of(&w, f, &split); } }
+    // a face whose boundary edges were split gets new loops (and a new trim); cuts alone keep both
+    let resplit: Vec<bool> = loops0.iter().map(|l| l.iter().flatten().any(|(e, _)| split.contains_key(e))).collect();
+    let touched: Vec<bool> = (0..faces.len()).map(|i| !cuts[i].is_empty() || resplit[i]).collect();
+    for (i, &f) in faces.iter().enumerate() { if resplit[i] { loops0[i] = loops_of(&w, f, &split); } }
     let sols: Vec<Solid> = (0..nb).map(|k| {
         let r = starts[k] as usize..starts.get(k + 1).map_or(faces.len(), |&s| s as usize);
         Solid::new(&w, &faces[r.clone()], &trims[r.clone()], &boxes[r])
@@ -655,7 +660,7 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool) -> (Body
             return (kept, 1, 0, 0);
         }
         let own;
-        let tr = if touched[i] { own = Trim::topo(&w, s, fc.sense, &loops0[i]); &own } else { &trims[i] };
+        let tr = if resplit[i] { own = Trim::topo(&w, s, fc.sense, &loops0[i]); &own } else { &trims[i] };
         let bnd: Vec<Id<Edge>> = loops0[i].iter().flatten().map(|x| x.0).collect();
         let cs: Vec<Id<Edge>> = cuts[i].iter().copied().filter(|e| !bnd.contains(e)).collect();
         let (regions, dangling) = arrange(&w, s, tr, &cs, &cut_pts);

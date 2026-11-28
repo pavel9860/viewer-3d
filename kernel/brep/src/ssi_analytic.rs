@@ -218,10 +218,14 @@ fn pairwise(qa: Analytic, qb: Analytic) -> Option<Vec<Exact>> {
 
 // ---------------- clipping and sampling ----------------
 
-fn inside(s: &dyn Surf, p: V) -> bool {
-    let q = s.uv_of(p);
-    let d = s.dom();
-    (s.per_u() || (q[0] >= d[0] && q[0] <= d[1])) && (s.poles_v() || s.per_v() || (q[1] >= d[2] && q[1] <= d[3]))
+/// membership in a surface's parameter domain; periodic directions (and v between poles) are unbounded
+struct Dom<'a> { s: &'a dyn Surf, d: [f64; 4], free: [bool; 2] }
+impl<'a> Dom<'a> {
+    fn new(s: &'a dyn Surf) -> Self { Dom { s, d: s.dom(), free: [s.per_u(), s.poles_v() || s.per_v()] } }
+    fn inside(&self, p: V) -> bool {
+        let q = self.s.uv_of(p);
+        (self.free[0] || (q[0] >= self.d[0] && q[0] <= self.d[1])) && (self.free[1] || (q[1] >= self.d[2] && q[1] <= self.d[3]))
+    }
 }
 /// parameter range of a line that covers both bounded surfaces (their sampled boxes, widened by one cell)
 fn line_range(o: V, d: V, a: &dyn Surf, b: &dyn Surf) -> (f64, f64) {
@@ -248,12 +252,13 @@ fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf) -> Vec<Cut> {
         Exact::Line { o, d } => (Arc::new(LineC { o, d }), 0.0),
     };
     let at = |t: f64| crv.point(t);
-    let ins = |t: f64| { let p = at(t); inside(a, p) && inside(b, p) };
+    let (da, db) = (Dom::new(a), Dom::new(b));
+    let ins = |t: f64| { let p = at(t); da.inside(p) && db.inside(p) };
     // boundary between an inside and an outside parameter, the inside side kept
     let edge = |mut tin: f64, mut tout: f64| { for _ in 0..60 { let m = 0.5 * (tin + tout); if ins(m) { tin = m } else { tout = m } } tin };
     let cut = |c: Vec<f64>| Cut { crv: crv.clone(), pts: c.into_iter().map(at).collect(), closed: false, sag };
     // the parameter pieces of the curve over [t0, t1] sampled n times; `closed`: [t0, t1] is a whole period
-    let walk = |t0: f64, t1: f64, n: usize, closed: bool, is_line: bool| -> Vec<Vec<f64>> {
+    let walk = |t0: f64, t1: f64, n: usize, closed: bool, is_line: bool| -> (Vec<Vec<f64>>, bool) {
         let ts: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
         let flags: Vec<bool> = ts.iter().map(|&t| ins(t)).collect();
         // walk the samples once (a closed curve starting from an outside sample, wrapping around)
@@ -273,18 +278,18 @@ fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf) -> Vec<Cut> {
             }
         }
         if let Some(mut c) = cur.take() { if is_line { c.push(*ts.last().unwrap()); } out.push(c); }
-        out.into_iter().filter(|c| c.len() >= 2).collect()
+        (out.into_iter().filter(|c| c.len() >= 2).collect(), flags.iter().all(|&f| f))
     };
     match e {
-        Exact::Line { o, d } => { let (l, h) = line_range(o, d, a, b); walk(l, h, 64, false, true).into_iter().map(cut).collect() }
+        Exact::Line { o, d } => { let (l, h) = line_range(o, d, a, b); walk(l, h, 64, false, true).0.into_iter().map(cut).collect() }
         Exact::Conic { x, y, ref brk, .. } => {
             let m = norm(x).max(norm(y));
             let h = 2.0 * (1.0 - sag / m).max(-1.0).acos();
             let n = ((2.0 * PI / h).ceil() as usize).max(8);
             if brk.is_empty() {
-                let pieces = walk(0.0, 2.0 * PI, n, true, false);
+                let (pieces, all_in) = walk(0.0, 2.0 * PI, n, true, false);
                 // a closed curve entirely inside: one closed piece
-                if pieces.is_empty() && ins(0.0) && (0..=n).all(|i| ins(2.0 * PI * i as f64 / n as f64)) {
+                if pieces.is_empty() && all_in {
                     let mut pts: Vec<V> = (0..=n).map(|i| at(2.0 * PI * i as f64 / n as f64)).collect();
                     pts[n] = pts[0];
                     return vec![Cut { crv: crv.clone(), pts, closed: true, sag }];
@@ -296,7 +301,7 @@ fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf) -> Vec<Cut> {
                 bs.sort_by(f64::total_cmp);
                 let first = bs[0];
                 bs.push(first + 2.0 * PI);
-                bs.windows(2).flat_map(|w| walk(w[0], w[1], ((n as f64 * (w[1] - w[0]) / (2.0 * PI)).ceil() as usize).max(4), false, false)).map(cut).collect()
+                bs.windows(2).flat_map(|w| walk(w[0], w[1], ((n as f64 * (w[1] - w[0]) / (2.0 * PI)).ceil() as usize).max(4), false, false).0).map(cut).collect()
             }
         }
     }
