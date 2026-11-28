@@ -224,7 +224,7 @@ impl<'a> Lowerer<'a> {
                 NodeOp::Bin(o) => ops::binary(o, &vs[0], &vs[1]),
                 NodeOp::Neg => ops::negate(&vs[0]),
                 NodeOp::Approx => ops::approx(&vs[0], &vs[1], &vs[2]),
-                NodeOp::Call(i) => (OPS[i].run)(&ops::Args { v: &vs, workers: 1 }),
+                NodeOp::Call(i) => (OPS[i].run)(&ops::Args { v: &vs, workers: 1, faces: &brep::face_cache::FaceCache::none() }),
                 NodeOp::List => return None,
             };
             return match r { Ok(v) => Some(konst(v)), Err(f) => self.err(f.code, f.message, span, None) };

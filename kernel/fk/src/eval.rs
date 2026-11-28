@@ -15,7 +15,7 @@ pub const KEEP_GENERATIONS: u64 = 8;
 
 /// Node key to value, kept across evaluations. Only `evaluate` mutates it.
 #[derive(Default)]
-pub struct Memo { map: HashMap<u128, (Arc<Value>, u64)>, generation: u64 }
+pub struct Memo { map: HashMap<u128, (Arc<Value>, u64)>, generation: u64, /** face data shared by the geometric ops */ faces: Arc<brep::face_cache::FaceCache> }
 impl Memo {
     pub fn new() -> Memo { Memo::default() }
     pub fn len(&self) -> usize { self.map.len() }
@@ -49,10 +49,10 @@ impl Evaluation {
 fn poisoned() -> Value { Value::Err(Arc::new(Failure { code: "E_DEP", message: "depends on a failed computation".into(), poisoned: true })) }
 
 /// Compute one node from its input values (pure).
-fn run_node(n: &Node, inputs: &[Arc<Value>], workers: usize) -> Value {
+fn run_node(n: &Node, inputs: &[Arc<Value>], workers: usize, faces: &brep::face_cache::FaceCache) -> Value {
     if inputs.iter().any(|v| matches!(**v, Value::Err(_))) { return poisoned(); }
     let r = ops::guard(|| match n.op {
-        NodeOp::Call(i) => (OPS[i].run)(&Args { v: inputs, workers }),
+        NodeOp::Call(i) => (OPS[i].run)(&Args { v: inputs, workers, faces }),
         NodeOp::Bin(o) => ops::binary(o, &inputs[0], &inputs[1]),
         NodeOp::Neg => ops::negate(&inputs[0]),
         NodeOp::List => Ok(Value::List(inputs.iter().map(|v| (**v).clone()).collect())),
@@ -76,6 +76,7 @@ pub fn evaluate(g: &Graph, memo: &mut Memo, workers: usize) -> Evaluation {
     let mut values: Vec<Arc<Value>> = vec![hole; n];
     let (mut ms, mut cached) = (vec![0.0; n], vec![false; n]);
     let (mut computed, mut reused) = (0, 0);
+    let faces = memo.faces.clone();
     for wave in &waves {
         let mut todo = Vec::new();
         for &i in wave {
@@ -89,7 +90,7 @@ pub fn evaluate(g: &Graph, memo: &mut Memo, workers: usize) -> Evaluation {
             let node = &g.nodes[todo[k]];
             let inputs: Vec<Arc<Value>> = node.args.iter().map(|a| match a { Arg::Const(v) => v.clone(), Arg::Node(j) => values[*j].clone() }).collect();
             let t = Instant::now();
-            let v = run_node(node, &inputs, inner);
+            let v = run_node(node, &inputs, inner, &faces);
             (Arc::new(v), t.elapsed().as_secs_f64() * 1e3)
         });
         for (&i, (v, t)) in todo.iter().zip(results) {

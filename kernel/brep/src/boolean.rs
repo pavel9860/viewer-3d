@@ -489,7 +489,6 @@ pub fn boolean_many_with(a: &Body, tools: &[&Body], op: Op, workers: usize, cach
     let r = if op == Op::Intersection && tools.len() > 1 {
         tools.iter().fold((a.clone(), Stats::default()), |(acc, _), t| many(&acc, &[t], op, workers, false, cache))
     } else { many(a, tools, op, workers, true, cache) };
-    cache.sweep();
     r
 }
 

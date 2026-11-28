@@ -5,13 +5,17 @@
 //! unchanged into new bodies with new ids; the cache recognises them by that content and hands back the stored trim
 //! relabelled with the new ids, so results are identical to computing it again. Keys hold the shared surface and
 //! curve handles, so an address in a key can never be reused by other geometry while the entry lives. Entries not
-//! used during an operation are dropped at its end (`sweep`), which bounds the cache to one operation's faces.
+//! unused for `KEEP` operations are dropped when the next one begins, which bounds the cache. Eviction only costs a
+//! recomputation, never a different result, so operations running at the same time may share one cache.
 //! Loops are cached on their own as well: a face that gained a loop (a new hole) reuses the samples of the others.
 use crate::nurbs::Crv;
 use crate::topo::*;
 use crate::trim::{Item, Trim};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+/// operations an unused entry survives
+const KEEP: u64 = 8;
 
 struct LoopEntry { items: Vec<Item>, sag: f64, used: u64, _keep: (Arc<dyn crate::geom::Surf>, Vec<Arc<dyn Crv>>) }
 struct Entry { trim: Trim, bbox: [f64; 6], used: u64, _keep: (Arc<dyn crate::geom::Surf>, Vec<Arc<dyn Crv>>) }
@@ -76,9 +80,13 @@ impl FaceCache {
         g.0.insert(k, Entry { trim: trim.clone(), bbox, used, _keep: (b.faces.get(f).surface.clone(), keep) });
         (trim, bbox)
     }
-    /// start an operation: entries used from now on survive the next `sweep`
-    pub fn begin(&self) { self.m.lock().unwrap().1 += 1; }
-    /// drop the entries not used since `begin`
-    pub fn sweep(&self) { let mut g = self.m.lock().unwrap(); let gen = g.1; g.0.retain(|_, e| e.used == gen); self.loops.lock().unwrap().retain(|_, e| e.used == gen); }
+    /// start an operation: drop entries unused for `KEEP` operations
+    pub fn begin(&self) {
+        let mut g = self.m.lock().unwrap();
+        g.1 += 1;
+        let gen = g.1;
+        g.0.retain(|_, e| gen - e.used <= KEEP);
+        self.loops.lock().unwrap().retain(|_, e| gen - e.used <= KEEP);
+    }
     pub fn len(&self) -> usize { self.m.lock().unwrap().0.len() }
 }

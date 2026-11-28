@@ -70,7 +70,7 @@ fn cyl(c: [f64; 3], r: f64, h: f64) -> Body { cylinder(c, r, h, X, Y, Z) }
 }
 
 /// A sequence of booleans reusing face data through a `FaceCache` gives bit-identical bodies to one without, and the
-/// cache keeps only the faces of the latest operation.
+/// cache stays bounded (entries unused for a few operations are dropped).
 #[test]
 fn face_cache_reuse_is_exact_and_bounded() {
     use brep::boolean::boolean_with;
@@ -83,6 +83,6 @@ fn face_cache_reuse_is_exact_and_bounded() {
     let mut sizes = vec![];
     let cached = tools.iter().fold(plate, |a, t| { let r = boolean_with(&a, t, Op::Difference, 2, &cache).0; sizes.push(cache.len()); r });
     assert_eq!(fingerprint(&plain), fingerprint(&cached));
-    // the faces of one operation's inputs: the plate's faces and holes so far, plus one tool
-    for (k, n) in sizes.iter().enumerate() { assert!(*n <= 6 + 2 * k + 3, "step {k}: {n} entries"); }
+    // at most the input faces of the last few operations: plate faces, holes so far, tools
+    for (k, n) in sizes.iter().enumerate() { assert!(*n <= 9 * (6 + 2 * k + 3), "step {k}: {n} entries"); }
 }
