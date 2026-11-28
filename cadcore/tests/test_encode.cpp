@@ -170,14 +170,19 @@ TEST_CASE("encode stl: binary size law, header and facet normals") {
     const auto f = encode(s, "stl").files.front();
     CHECK(f.bytes.size() == 84 + 3 * 50);
     CHECK(std::memcmp(f.bytes.data(), "n", 1) == 0);
-    // unit normal of a right-handed triangle (0,0,0) (1,0,0) (0,1,0) is +z
+    // a mesh with normals stores the first corner's normal; without normals the facet normal is 0 0 0
     Mesh m;
     m.positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
     m.indices = {0, 1, 2};
-    const auto g = encode(flat_scene({m}), "stl").files.front();
-    float nz;
-    std::memcpy(&nz, g.bytes.data() + 84 + 8, 4);
+    float nz = 7;
+    std::memcpy(&nz, encode(flat_scene({m}), "stl").files.front().bytes.data() + 84 + 8, 4);
+    CHECK(nz == 0.0f);
+    m.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1};
+    std::memcpy(&nz, encode(flat_scene({m}), "stl").files.front().bytes.data() + 84 + 8, 4);
     CHECK(nz == 1.0f);
+    const Scene sn = flat_scene({m});
+    check_exact(sn, trip(sn, "stl").scene);
+    check_exact(sn, trip(sn, "stl", "ascii").scene);
 }
 
 TEST_CASE("encode stl: object colour and per-facet colours round-trip exactly") {
@@ -223,7 +228,7 @@ TEST_CASE("encode stl: a Materialise header whose name ends inside the colour is
 TEST_CASE("encode stl: losses are reported, never silent") {
     Mesh m = soup(4, 2, "solid thing");
     m.color = {250, 3, 9, 100};
-    m.normals.assign(m.positions.size(), 0.5f);
+    for (std::size_t i = 0; i < m.positions.size(); ++i) m.normals.push_back(float(i) * 0.1f);  // differs between the corners
     m.groups = {{0, 2, {1, 1, 1, 255}}, {2, 2, {9, 9, 9, 100}}};
     m.kind = BodyKind::Solid;
     Polyline pl;
