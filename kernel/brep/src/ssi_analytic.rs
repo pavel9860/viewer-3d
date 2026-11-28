@@ -243,6 +243,36 @@ impl<'a> Dom<'a> {
         (self.free[0] || (q[0] >= self.d[0] && q[0] <= self.d[1])) && (self.free[1] || q[1] >= self.d[2]) && (self.free[2] || q[1] <= self.d[3])
     }
 }
+impl Dom<'_> {
+    /// the parameter interval of the curve `at` over [l, h] inside the domain, when the surface's (u, v) is affine along
+    /// it (a line on a plane, or along a ruling: checked at the midpoint and quarter points), else None
+    fn line_interval(&self, at: &dyn Fn(f64) -> V, l: f64, h: f64) -> Option<(f64, f64)> {
+        let q = |s: f64| self.s.uv_of(at(l + (h - l) * s));
+        let (q0, q1) = (q(0.0), q(1.0));
+        let scale = (q1[0] - q0[0]).abs() + (q1[1] - q0[1]).abs() + q0[0].abs() + q0[1].abs() + 1.0;
+        for s in [0.25, 0.5, 0.75] {
+            let m = q(s);
+            if (0..2).any(|k| (m[k] - (q0[k] + (q1[k] - q0[k]) * s)).abs() > 1e-9 * scale) { return None; }
+        }
+        // s in [0, 1] with lo <= q0[k] + (q1[k] - q0[k]) s <= hi for each bounded coordinate
+        let (mut s0, mut s1) = (0.0f64, 1.0f64);
+        let bounds = [(0, !self.free[0], self.d[0], !self.free[0], self.d[1]), (1, !self.free[1], self.d[2], !self.free[2], self.d[3])];
+        for (k, has_lo, lo, has_hi, hi) in bounds {
+            let dq = q1[k] - q0[k];
+            if dq.abs() < 1e-300 {
+                if (has_lo && q0[k] < lo) || (has_hi && q0[k] > hi) { return Some((l, l)); }
+                continue;
+            }
+            for (has, bound, below) in [(has_lo, lo, true), (has_hi, hi, false)] {
+                if !has { continue; }
+                let sb = (bound - q0[k]) / dq;
+                // `below`: q >= bound; increasing q (dq > 0) keeps s >= sb
+                if below == (dq > 0.0) { s0 = s0.max(sb) } else { s1 = s1.min(sb) }
+            }
+        }
+        Some((l + (h - l) * s0, l + (h - l) * s1))
+    }
+}
 /// parameter range of a line that covers both bounded surfaces (their sampled boxes, widened by one cell)
 fn line_range(o: V, d: V, a: &dyn Surf, b: &dyn Surf) -> (f64, f64) {
     let (mut lo, mut hi) = (f64::MAX, f64::MIN);
@@ -297,7 +327,14 @@ fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf) -> Vec<Cut> {
         (out.into_iter().filter(|c| c.len() >= 2).collect(), flags.iter().all(|&f| f))
     };
     match e {
-        Exact::Line { o, d } => { let (l, h) = line_range(o, d, a, b); walk(l, h, 64, false, true).0.into_iter().map(cut).collect() }
+        Exact::Line { o, d } => {
+            let (l, h) = line_range(o, d, a, b);
+            match [&da, &db].iter().map(|dm| dm.line_interval(&at, l, h)).collect::<Option<Vec<_>>>() {
+                // both surfaces map the line affinely to (u, v): the inside part is one exact interval
+                Some(iv) => { let (t0, t1) = iv.iter().fold((l, h), |(x, y), &(p, q)| (x.max(p), y.min(q))); if t1 > t0 { vec![cut(vec![t0, t1])] } else { vec![] } }
+                None => walk(l, h, 64, false, true).0.into_iter().map(cut).collect(),
+            }
+        }
         Exact::Conic { x, y, ref brk, .. } => {
             let m = norm(x).max(norm(y));
             let h = 2.0 * (1.0 - sag / m).max(-1.0).acos();

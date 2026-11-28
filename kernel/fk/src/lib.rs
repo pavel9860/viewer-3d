@@ -1,5 +1,6 @@
 //! fk: the pure functional modelling layer. Text language -> op graph -> memoised parallel evaluation -> JSON report.
 //! See ARCHITECTURE.md.
+pub mod describe;
 pub mod diag;
 pub mod eval;
 pub mod graph;

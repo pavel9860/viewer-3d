@@ -65,7 +65,8 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
 
   function draw(rot, pan, dist, { edges = true, borders = false, faces = true } = {}) {
     if (!mesh) return;
-    const w = cv.width, h = cv.height, cam = camera(rot, pan, dist), r = cam.r, t = cam.t;
+    // `rot`: [about x, about y] (the viewer's drag angles), or the 9 rows of a world -> camera rotation
+    const w = cv.width, h = cv.height, cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist), r = rot.length === 9 ? rot : cam.r, t = cam.t;
     const mv = new Float32Array([r[0], r[3], r[6], 0, r[1], r[4], r[7], 0, r[2], r[5], r[8], 0, t[0], t[1], t[2], 1]);
     const f = 1 / cam.tanHalf, a = w / h, fr = dist + 2, nr = Math.max(dist - 2, fr * 1e-4); // the model fits in a sphere of radius 1
     const proj = new Float32Array([f / a, 0, 0, 0, 0, f, 0, 0, 0, 0, (fr + nr) / (nr - fr), -1, 0, 0, 2 * fr * nr / (nr - fr), 0]);

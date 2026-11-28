@@ -4,7 +4,7 @@ use fk::eval::Memo;
 use fk::report::Json;
 use std::process::ExitCode;
 
-fn usage() -> ExitCode { eprintln!("usage: fk run FILE.fk [--workers N] [--json [--brief]]\n       fk check FILE.fk\n       fk ops            (every op with its signature)"); ExitCode::from(2) }
+fn usage() -> ExitCode { eprintln!("usage: fk run FILE.fk [--workers N] [--json [--brief]]\n       fk check FILE.fk\n       fk describe FILE.fk [--section x|y|z=VALUE]...   (each exported solid as text)\n       fk mesh FILE.fk --out DIR [--chord C]   (each exported solid as DIR/NAME-K.mesh for web/view.html)\n       fk ops            (every op with its signature)"); ExitCode::from(2) }
 
 fn print_diags(src: &str, diags: &[fk::diag::Diag]) {
     let lines = Lines::new(src);
@@ -45,8 +45,77 @@ fn main() -> ExitCode {
             if !json { summarize(&rep); } else { println!("{}", if brief { brief_of(rep) } else { rep }.render(true)); }
             if rep_ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
         }
+        "describe" => {
+            let mut cuts = vec![];
+            let mut it = args[2..].iter();
+            while let Some(a) = it.next() {
+                let parsed = (a == "--section").then(|| it.next()).flatten().and_then(|c| c.split_once('=')).and_then(|(k, v)| Some((["x", "y", "z"].iter().position(|n| *n == k)?, v.parse::<f64>().ok()?)));
+                match parsed { Some(c) => cuts.push(c), None => return usage() }
+            }
+            let run = fk::run(&src, &mut Memo::new(), 4);
+            let rep = run.report();
+            if !matches!(rep.get("ok"), Some(Json::Bool(true))) { summarize(&rep); return ExitCode::from(1); }
+            let mut k = 0;
+            for item in &run.graph.items {
+                let fk::graph::Item::Export { arg, .. } = item else { continue };
+                let v = run.eval.arg(arg);
+                let fk::value::Value::Solid(b) = &*v else { continue };
+                k += 1;
+                println!("export {k}");
+                let text = fk::describe::describe(b).and_then(|mut t| { for &(ax, at) in &cuts { t += &fk::describe::section(b, ax, at, 4)?; } Ok(t) });
+                match text { Ok(t) => print!("{t}"), Err(e) => { eprintln!("error: {}", e.message); return ExitCode::from(1); } }
+            }
+            ExitCode::SUCCESS
+        }
+        "mesh" => {
+            let (mut dir, mut chord) = (None, 0.01);
+            let mut it = args[2..].iter();
+            while let Some(a) = it.next() {
+                match (a.as_str(), it.next()) {
+                    ("--out", Some(d)) => dir = Some(d.clone()),
+                    ("--chord", Some(c)) => match c.parse() { Ok(c) => chord = c, Err(_) => return usage() },
+                    _ => return usage(),
+                }
+            }
+            let Some(dir) = dir else { return usage() };
+            let run = fk::run(&src, &mut Memo::new(), 4);
+            let rep = run.report();
+            if !matches!(rep.get("ok"), Some(Json::Bool(true))) { summarize(&rep); return ExitCode::from(1); }
+            let stem = std::path::Path::new(file).file_stem().map_or("part".into(), |s| s.to_string_lossy().to_string());
+            let mut k = 0;
+            for item in &run.graph.items {
+                let fk::graph::Item::Export { arg, .. } = item else { continue };
+                let v = run.eval.arg(arg);
+                let fk::value::Value::Solid(b) = &*v else { continue };
+                k += 1;
+                let name = format!("{stem}-{k}.mesh");
+                if let Err(e) = write_mesh(b, chord, &dir, &name) { eprintln!("cannot write {dir}/{name}: {e}"); return ExitCode::from(2); }
+                println!("{dir}/{name}");
+            }
+            ExitCode::SUCCESS
+        }
         _ => usage(),
     }
+}
+
+/// The viewer's mesh file (the base block of `brep mesh --out`): u32 vertex count, u32 triangle count, f32 xyz per
+/// vertex, u32 x3 per triangle, u32 face id per triangle, little-endian; DIR/index.json lists the files.
+fn write_mesh(b: &brep::topo::Body, chord: f64, dir: &str, name: &str) -> std::io::Result<()> {
+    let faces: Vec<_> = b.shell_faces().collect();
+    let (m, _) = brep::tess::tessellate(b, &faces, &brep::tess::Opts { chord, ..Default::default() }, 4);
+    let mut out: Vec<u8> = vec![];
+    out.extend((m.pos.len() as u32).to_le_bytes());
+    out.extend((m.tri.len() as u32).to_le_bytes());
+    for p in &m.pos { for x in p { out.extend((*x as f32).to_le_bytes()); } }
+    for t in &m.tri { for i in t { out.extend(i.to_le_bytes()); } }
+    for f in &m.face { out.extend(f.to_le_bytes()); }
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(format!("{dir}/{name}"), out)?;
+    let idx = format!("{dir}/index.json");
+    let mut list: Vec<String> = std::fs::read_to_string(&idx).ok().map(|s| s.trim().trim_matches(|c| c == '[' || c == ']').split(',').map(|x| x.trim().trim_matches('"').to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+    if !list.iter().any(|x| x == name) { list.push(name.to_string()); }
+    list.sort();
+    std::fs::write(idx, format!("[{}]", list.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(",")))
 }
 
 /// One line per binding, then diagnostics and stats.

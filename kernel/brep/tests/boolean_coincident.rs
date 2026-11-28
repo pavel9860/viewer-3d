@@ -1,5 +1,6 @@
 //! Booleans of bodies whose faces coincide (lie on the same surface): stacked cylinders, box on box, a notch sharing
-//! a face, a peg flush with a plate, solids touching along an edge, identical spheres. Each result: checker clean,
+//! a face, a peg flush with a plate, solids touching along an edge, identical spheres; and a thin slab cut by a large
+//! half-space at every offset (a short intersection line on a large face). Each result: checker clean,
 //! tessellation closed, volume against the closed form, and the same body at 1 and 4 workers.
 mod make_util;
 use brep::boolean::{boolean, Op, Stats};
@@ -147,4 +148,15 @@ fn op<'a>(a: &'a Body, b: &'a Body, o: Op) -> impl Fn(usize) -> (Body, Stats) + 
     let (a, b) = (torus(O, 3.0, 1.0, X, Y, Z).unwrap(), torus(O, 3.0, 1.0, X, Y, Z).unwrap());
     let want = brep::mesh::volume(&a, &a.shell_faces().collect::<Vec<_>>()).0;
     check("torus U torus", &op(&a, &b, Op::Union), want, 1e-9, 0);
+}
+
+/// A 4 mm thin slab against a 200 mm half-space block, the slab moved along the thin direction in 1 mm steps: the
+/// plane/plane cut lines are short against the block's face, and must be found at every placement (they were missed
+/// when the line was clipped to the surfaces by sampling).
+#[test] fn thin_slab_cut_by_a_large_half_space_at_every_offset() {
+    let half = block([30.0, 20.0, -25.0], [100.0, 100.0, 50.0]);
+    for y in 0..40 {
+        let slab = block([21.0, y as f64 + 2.0, 21.0], [15.0, 2.0, 15.0]);
+        check(&format!("slab at y {y}"), &op(&slab, &half, Op::Intersection), 30.0 * 4.0 * 19.0, PLANAR, 0);
+    }
 }

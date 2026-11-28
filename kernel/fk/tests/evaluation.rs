@@ -215,3 +215,28 @@ fn dependent_asserts_are_blocked_not_reported() {
     assert_eq!(d.len(), 1, "{}", rep.render(false));
     assert!(rep.render(false).contains("\"blocked\":true"));
 }
+
+fn solid(r: &Run, name: &str) -> std::sync::Arc<brep::topo::Body> {
+    let i = r.graph.items.iter().find_map(|it| match it { Item::Let { name: n, arg, .. } if n == name => Some(arg), _ => None }).unwrap();
+    match &*r.eval.arg(i) { Value::Solid(b) => b.clone(), _ => panic!("{name} is not a solid") }
+}
+
+/// `describe` states features by meaning: a through hole opens into faces at both ends, a blind one has a floor,
+/// corner fillets are partial convex cylinders, planes carry their extent; `section` gives exact contours.
+#[test]
+fn describe_and_section_state_features_exactly() {
+    let src = "let p = box(80, 50, 6) |> fillet(edges: select_edges(box(80, 50, 6), direction: [0, 0, 1]), r: 5) |> cut(cylinder(r: 3, h: 10, at: [32, 17, 0])) |> cut(cylinder(r: 2, h: 4, at: [-32, 17, 3]))";
+    let r = run(src, &mut Memo::new(), 1);
+    let p = solid(&r, "p");
+    let d = fk::describe::describe(&p).unwrap_or_else(|e| panic!("{}", e.message));
+    assert!(d.contains("hole: diameter 6, axis +z, at (x, y) = (32, 17), z -3 .. 3, length 6; end -3: opens into a plane face; end 3: opens into a plane face"), "{d}");
+    assert!(d.contains("hole: diameter 4, axis +z, at (x, y) = (-32, 17), z 1 .. 3, length 2; end 1: closed by a plane floor; end 3: opens into a plane face"), "{d}");
+    assert_eq!(d.matches("convex cylinder (outside fillet or rounded edge): diameter 10").count(), 4, "{d}");
+    assert!(d.contains("sweeps 90°"), "{d}");
+    assert!(d.contains("plane, outward -y, at y = -25, spans x -35 .. 35, z -3 .. 3: area 420"), "{d}");
+    let s = fk::describe::section(&p, 2, 0.0, 1).unwrap_or_else(|e| panic!("{}", e.message));
+    assert!(s.contains("arc centre (-35, -20, 0) radius 5"), "{s}");
+    assert!(s.contains("circle centre (32, 17, 0) radius 3"), "{s}");
+    assert!(!s.contains("radius 2"), "the blind hole does not reach z = 0: {s}");
+    assert!(fk::describe::section(&p, 2, 9.0, 1).is_err(), "a plane that misses the solid is an error");
+}

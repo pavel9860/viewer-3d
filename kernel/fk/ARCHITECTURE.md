@@ -243,6 +243,16 @@ Empty, ambiguous or foreign selections are errors whose message lists what the s
 `created_by` uses the same provenance rule as edges; faces of a boolean result carry `src = input face + 1`, so only `base`
 (primitives, sketches) and the blend origins distinguish faces (see Limitations).
 
+### Geometry as text (implemented)
+
+`fk describe FILE [--section x|y|z=V]...` prints each exported solid for a reader without images (`fk/src/describe.rs`):
+faces grouped by analytic surface into features (planes with outward normal, offset, extent, area and openings;
+holes, bosses, fillets, cones, spheres and tori with axis, diameter or radius, position, extent and swept angle;
+how each end of a hole is closed, open or by a floor), then exact plane sections (lines, arcs, circles, loop areas).
+In a defect-detection test with LLM judges (10 parts, a correct and a defective version each), this text found every
+seeded defect, while global metrics (volume, box, counts) found half. `fk mesh FILE --out DIR` writes the exported
+solids for `web/view.html`.
+
 ### Limitations
 
 - `created_by: "boolean"` matches no face: brep gives every face of a boolean result `Origin { OP_BOOLEAN, src: input face index + 1 }`
