@@ -93,11 +93,24 @@ fn op_box(a: &Args) -> R {
     let h = [positive("x", a.num(0)?)? / 2.0, positive("y", a.num(1)?)? / 2.0, positive("z", a.num(2)?)? / 2.0];
     Ok(Value::Solid(Arc::new(brep::make::block(a.vec3(3)?, h))))
 }
+/// frame (x, y, z) whose z is the named axis
+fn axes(a: &Args, i: usize) -> R<(V, V, V)> {
+    match a.str(i)? { "z" => Ok((X, Y, Z)), "x" => Ok((Y, Z, X)), "y" => Ok((Z, X, Y)), o => fail("E_PARAM", format!("`axis` must be \"x\", \"y\" or \"z\", got \"{o}\"")) }
+}
+fn made(r: Result<Body, brep::make::MakeError>) -> R { r.map(|b| Value::Solid(Arc::new(b))).or_else(|e| fail("E_PARAM", e.to_string())) }
+fn moved(r: Result<Body, brep::xform::XformError>) -> R { r.map(|b| Value::Solid(Arc::new(b))).or_else(|e| fail("E_PARAM", format!("{e:?}"))) }
 fn op_cylinder(a: &Args) -> R {
     let (r, h) = (positive("r", a.num(0)?)?, positive("h", a.num(1)?)?);
-    let (x, y, z) = match a.str(3)? { "z" => (X, Y, Z), "x" => (Y, Z, X), "y" => (Z, X, Y), o => return fail("E_PARAM", format!("`axis` must be \"x\", \"y\" or \"z\", got \"{o}\"")) };
+    let (x, y, z) = axes(a, 3)?;
     Ok(Value::Solid(Arc::new(brep::make::cylinder(a.vec3(2)?, r, h / 2.0, x, y, z))))
 }
+fn op_sphere(a: &Args) -> R { made(brep::make::sphere(a.vec3(1)?, a.num(0)?)) }
+/// base circle r1 at `at`, top circle r2 at `at + h` along the axis
+fn op_cone(a: &Args) -> R { let (x, y, z) = axes(a, 4)?; made(brep::make::cone(a.vec3(3)?, a.num(0)?, a.num(1)?, a.num(2)?, x, y, z)) }
+fn op_torus(a: &Args) -> R { let (x, y, z) = axes(a, 3)?; made(brep::make::torus(a.vec3(2)?, a.num(0)?, a.num(1)?, x, y, z)) }
+fn op_translate(a: &Args) -> R { moved(brep::xform::translate(a.solid(0)?, a.vec3(1)?)) }
+/// right-handed rotation by `angle` (radians; write `30deg` for degrees) about the line through `about` along `axis`
+fn op_rotate(a: &Args) -> R { moved(brep::xform::rotate(a.solid(0)?, a.vec3(3)?, a.vec3(1)?, a.num(2)?)) }
 /// `base` combined with each tool in turn.
 /// BATCH BOOLEAN GOES HERE: a list of tools is currently a fold of binary booleans (cut by each tool in turn equals
 /// cut by their union; union and intersection are associative); the batch boolean replaces this loop with one call.
@@ -198,6 +211,11 @@ fn op_cos(a: &Args) -> R { finite(kcore::own_sin(a.num(0)? + std::f64::consts::F
 
 const BOX: [Param; 4] = [num("x"), num("y"), num("z"), p("at", PK::Vec3, ORIGIN)];
 const CYL: [Param; 4] = [num("r"), num("h"), p("at", PK::Vec3, ORIGIN), p("axis", PK::Str, Def::Str("z"))];
+const SPH: [Param; 2] = [num("r"), p("at", PK::Vec3, ORIGIN)];
+const CONE: [Param; 5] = [num("r1"), num("r2"), num("h"), p("at", PK::Vec3, ORIGIN), p("axis", PK::Str, Def::Str("z"))];
+const TOR: [Param; 4] = [num("big"), num("r"), p("at", PK::Vec3, ORIGIN), p("axis", PK::Str, Def::Str("z"))];
+const MOVE: [Param; 2] = [solid("s"), p("by", PK::Vec3, Def::Req)];
+const ROT: [Param; 4] = [solid("s"), p("axis", PK::Vec3, Def::Req), num("angle"), p("about", PK::Vec3, ORIGIN)];
 const BOOL: [Param; 2] = [solid("a"), tools("tools")];
 const S: [Param; 1] = [solid("s")];
 const MESH: [Param; 2] = [solid("s"), p("chord", PK::Num, Def::Num(0.01))];
@@ -211,6 +229,11 @@ const AB: [Param; 2] = [num("a"), num("b")];
 pub static OPS: &[OpDef] = &[
     OpDef { name: "box", npos: 3, params: &BOX, ret: || Kind::Solid, fold: false, run: op_box },
     OpDef { name: "cylinder", npos: 0, params: &CYL, ret: || Kind::Solid, fold: false, run: op_cylinder },
+    OpDef { name: "sphere", npos: 1, params: &SPH, ret: || Kind::Solid, fold: false, run: op_sphere },
+    OpDef { name: "cone", npos: 0, params: &CONE, ret: || Kind::Solid, fold: false, run: op_cone },
+    OpDef { name: "torus", npos: 0, params: &TOR, ret: || Kind::Solid, fold: false, run: op_torus },
+    OpDef { name: "translate", npos: 1, params: &MOVE, ret: || Kind::Solid, fold: false, run: op_translate },
+    OpDef { name: "rotate", npos: 1, params: &ROT, ret: || Kind::Solid, fold: false, run: op_rotate },
     OpDef { name: "cut", npos: 2, params: &BOOL, ret: || Kind::Solid, fold: false, run: op_cut },
     OpDef { name: "union", npos: 2, params: &BOOL, ret: || Kind::Solid, fold: false, run: op_union },
     OpDef { name: "intersect", npos: 2, params: &BOOL, ret: || Kind::Solid, fold: false, run: op_intersect },

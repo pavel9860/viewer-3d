@@ -156,9 +156,25 @@ impl Surf for Bez {
 
 /// rigid placement of any surface: p' = R p + t (R given by rows)
 pub struct Moved { pub s: Box<dyn Surf>, pub r: [V; 3], pub t: V }
+/// rotation (rows) applied to a direction
+pub fn rot(r: &[V; 3], a: V) -> V { [dot(r[0], a), dot(r[1], a), dot(r[2], a)] }
+/// inverse of p -> R p + t (R orthonormal)
+pub fn rot_inv(r: &[V; 3], t: V, p: V) -> V { let q = sub(p, t); [r[0][0] * q[0] + r[1][0] * q[1] + r[2][0] * q[2], r[0][1] * q[0] + r[1][1] * q[1] + r[2][1] * q[2], r[0][2] * q[0] + r[1][2] * q[1] + r[2][2] * q[2]] }
 impl Moved {
-    fn rot(&self, a: V) -> V { [dot(self.r[0], a), dot(self.r[1], a), dot(self.r[2], a)] }
-    fn inv(&self, p: V) -> V { let q = sub(p, self.t); [self.r[0][0] * q[0] + self.r[1][0] * q[1] + self.r[2][0] * q[2], self.r[0][1] * q[0] + self.r[1][1] * q[1] + self.r[2][1] * q[2], self.r[0][2] * q[0] + self.r[1][2] * q[1] + self.r[2][2] * q[2]] }
+    fn rot(&self, a: V) -> V { rot(&self.r, a) }
+    fn inv(&self, p: V) -> V { rot_inv(&self.r, self.t, p) }
+}
+/// a shared surface used where an owned one is expected (e.g. `Moved` of a body's face surface)
+impl Surf for std::sync::Arc<dyn Surf> {
+    fn ev(&self, u: f64, v: f64) -> D2 { (**self).ev(u, v) }
+    fn dom(&self) -> [f64; 4] { (**self).dom() }
+    fn per_u(&self) -> bool { (**self).per_u() }
+    fn per_v(&self) -> bool { (**self).per_v() }
+    fn periods(&self) -> [f64; 2] { (**self).periods() }
+    fn poles_v(&self) -> bool { (**self).poles_v() }
+    fn implicit(&self, p: V) -> Option<f64> { (**self).implicit(p) }
+    fn uv_of(&self, p: V) -> [f64; 2] { (**self).uv_of(p) }
+    fn analytic(&self) -> Option<Analytic> { (**self).analytic() }
 }
 impl Surf for Moved {
     fn ev(&self, u: f64, v: f64) -> D2 {
@@ -168,6 +184,7 @@ impl Surf for Moved {
     fn dom(&self) -> [f64; 4] { self.s.dom() }
     fn per_u(&self) -> bool { self.s.per_u() }
     fn per_v(&self) -> bool { self.s.per_v() }
+    fn periods(&self) -> [f64; 2] { self.s.periods() }
     fn poles_v(&self) -> bool { self.s.poles_v() }
     fn implicit(&self, p: V) -> Option<f64> { self.s.implicit(self.inv(p)) }
     fn analytic(&self) -> Option<Analytic> { self.s.analytic().map(|a| a.moved(|d| self.rot(d), self.t)) }
@@ -196,6 +213,7 @@ impl Surf for Window<'_> {
     fn per_u(&self) -> bool { self.s.per_u() && self.dom[0] <= self.s.dom()[0] && self.dom[1] >= self.s.dom()[1] }
     fn per_v(&self) -> bool { self.s.per_v() && self.dom[2] <= self.s.dom()[2] && self.dom[3] >= self.s.dom()[3] }
     fn poles_v(&self) -> bool { self.s.poles_v() && self.dom[2] <= self.s.dom()[2] && self.dom[3] >= self.s.dom()[3] }
+    fn periods(&self) -> [f64; 2] { let p = self.s.periods(); [if self.per_u() { p[0] } else { 0.0 }, if self.per_v() { p[1] } else { 0.0 }] }
     fn implicit(&self, p: V) -> Option<f64> { self.s.implicit(p) }
     fn analytic(&self) -> Option<Analytic> { self.s.analytic() }
     /// the global inverse, moved by whole periods to the copy nearest the window

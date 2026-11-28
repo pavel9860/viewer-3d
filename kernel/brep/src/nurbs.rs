@@ -104,6 +104,28 @@ pub trait Crv: Send + Sync {
     fn breaks(&self, _t0: f64, _t1: f64) -> Option<Vec<f64>> { None }
 }
 
+/// rigid placement of any curve: p' = R p + t (R given by rows, orthonormal)
+pub struct MovedC<C: Crv> { pub c: C, pub r: [V; 3], pub t: V }
+impl<C: Crv> Crv for MovedC<C> {
+    fn ev(&self, t: f64) -> (V, V, V) { let (p, d, dd) = self.c.ev(t); (addv(rot(&self.r, p), self.t), rot(&self.r, d), rot(&self.r, dd)) }
+    fn point(&self, t: f64) -> V { addv(rot(&self.r, self.c.point(t)), self.t) }
+    fn range(&self) -> (f64, f64) { self.c.range() }
+    fn spans(&self) -> usize { self.c.spans() }
+    fn periodic(&self) -> bool { self.c.periodic() }
+    fn param_of(&self, p: V) -> Option<f64> { self.c.param_of(rot_inv(&self.r, self.t, p)) }
+    fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { self.c.breaks(t0, t1) }
+}
+/// a shared curve used where an owned one is expected
+impl Crv for std::sync::Arc<dyn Crv> {
+    fn ev(&self, t: f64) -> (V, V, V) { (**self).ev(t) }
+    fn point(&self, t: f64) -> V { (**self).point(t) }
+    fn range(&self) -> (f64, f64) { (**self).range() }
+    fn spans(&self) -> usize { (**self).spans() }
+    fn periodic(&self) -> bool { (**self).periodic() }
+    fn param_of(&self, p: V) -> Option<f64> { (**self).param_of(p) }
+    fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { (**self).breaks(t0, t1) }
+}
+
 /// tessellation parameters of [t0, t1] (either direction): the curve's own breakpoints, else bisection of
 /// 4 spans until each chord is within `sag` of the curve at its midpoint
 pub fn tess(c: &dyn Crv, t0: f64, t1: f64, sag: f64) -> Vec<f64> {
