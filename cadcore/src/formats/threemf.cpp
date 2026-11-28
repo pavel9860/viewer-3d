@@ -63,6 +63,17 @@ long long to_int(std::string_view s, const char* what) {
     return v;
 }
 
+// The values of the named attributes of `e` (first occurrence, prefix ignored) in one pass over its
+// attribute list; `has[k]` tells whether names[k] is present.
+template <std::size_t N> void pick(const xml::Element& e, const std::string_view (&names)[N], std::string_view (&value)[N], bool (&has)[N]) {
+    for (std::size_t k = 0; k < N; ++k) has[k] = false;
+    for (const auto& a : e.attributes) {
+        const std::string_view ln = xml::local_name(a.name);
+        for (std::size_t k = 0; k < N; ++k)
+            if (!has[k] && ln == names[k]) { has[k] = true; value[k] = a.value; break; }
+    }
+}
+
 bool parse_color(std::string_view s, Color& out) {
     if ((s.size() != 7 && s.size() != 9) || s[0] != '#') return false;
     auto h = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
@@ -180,7 +191,12 @@ private:
             std::size_t n = 0;
             mf.doc->for_each_element(*verts, threads_, n, [&](std::size_t k, const xml::Element& v) {
                 if (v.local() != "vertex") return;
-                piece[k].value.insert(piece[k].value.end(), {to_float(v.attr("x"), "x"), to_float(v.attr("y"), "y"), to_float(v.attr("z"), "z")});
+                static constexpr std::string_view names[3] = {"x", "y", "z"};
+                std::string_view val[3];
+                bool has[3];
+                pick(v, names, val, has);
+                const float x = to_float(val[0], "x"), y = to_float(val[1], "y"), z = to_float(val[2], "z");
+                piece[k].value.insert(piece[k].value.end(), {x, y, z});
             });
             m.positions = join(piece, n);
         }
@@ -202,12 +218,15 @@ private:
             std::size_t n = 0;
             mf.doc->for_each_element(*tris, threads_, n, [&](std::size_t k, const xml::Element& t) {
                 if (t.local() != "triangle") return;
-                const long long a = to_int(t.attr("v1"), "v1"), b = to_int(t.attr("v2"), "v2"), c = to_int(t.attr("v3"), "v3");
+                static constexpr std::string_view names[5] = {"v1", "v2", "v3", "pid", "p1"};
+                std::string_view val[5];
+                bool has[5];
+                pick(t, names, val, has);
+                const long long a = to_int(val[0], "v1"), b = to_int(val[1], "v2"), c = to_int(val[2], "v3");
                 if (a < 0 || b < 0 || c < 0 || a >= nv || b >= nv || c >= nv) fail(ErrorCode::Malformed, "3MF triangle index out of range in object " + id);
                 piece[k].value.insert(piece[k].value.end(), {std::uint32_t(a), std::uint32_t(b), std::uint32_t(c)});
                 Color col = obj_color;
-                if (t.has_attr("pid") || t.has_attr("p1"))
-                    lookup(t.has_attr("pid") ? std::string(t.attr("pid")) : obj_pid, t.has_attr("p1") ? to_int(t.attr("p1"), "p1") : obj_pindex, col);
+                if (has[3] || has[4]) lookup(has[3] ? std::string(val[3]) : obj_pid, has[4] ? to_int(val[4], "p1") : obj_pindex, col);
                 colors[k].value.push_back(col);
             });
             m.indices = join(piece, n);
