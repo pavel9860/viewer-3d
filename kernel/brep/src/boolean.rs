@@ -391,7 +391,10 @@ fn along_events(w: &Body, trims: &[Trim], weld: f64, sag: f64, faces: [Id<Face>;
     for (k, f) in faces.iter().enumerate() {
         for it in trims[f.ix()].loops.iter().flatten() {
             let n = it.p.len();
-            if !of_face[k].contains(&it.e) && [0, n / 4, n / 2, 3 * n / 4, n - 1].iter().all(|&i| on_crv(it.p[i])) {
+            // along the whole edge: every sample and the edge's own point between consecutive samples (an edge that only
+            // touches the curve at some samples fails between them)
+            let mid = |i: usize| w.edges.get(it.e).curve.as_deref().map(|c| c.point(0.5 * (it.t[i] + it.t[i + 1])));
+            if !of_face[k].contains(&it.e) && it.p.iter().all(|&q| on_crv(q)) && (0..n - 1).all(|i| mid(i).map_or(true, |q| on_crv(q))) {
                 of_face[k].push(it.e);
                 if !edges.iter().any(|x| x.0 == it.e) { edges.push((it.e, [it.p[0], it.p[n - 1]])); }
             }
