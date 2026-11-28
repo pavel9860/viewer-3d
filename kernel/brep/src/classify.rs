@@ -44,6 +44,8 @@ impl<'a> Solid<'a> {
         for x in boxes { for a in 0..3 { bb[2 * a] = bb[2 * a].min(x[2 * a]); bb[2 * a + 1] = bb[2 * a + 1].max(x[2 * a + 1]); } }
         Solid { b, faces: faces.iter().zip(trims).zip(boxes).map(|((&f, t), &x)| (f, t, x)).collect(), edges, bb }
     }
+    /// whether the box overlaps the solid's box (a face whose box does not is outside the solid)
+    pub fn near(&self, b: &[f64; 6]) -> bool { (0..3).all(|k| b[2 * k] <= self.bb[2 * k + 1] && self.bb[2 * k] <= b[2 * k + 1]) }
     fn normal(&self, f: Id<Face>, p: V) -> V {
         let fc = self.b.faces.get(f);
         let uv = fc.surface.uv_of(p);

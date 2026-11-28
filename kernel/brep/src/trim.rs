@@ -12,7 +12,7 @@ pub const SAG: f64 = 1e-5;
 /// chordal tolerance of the topology steps (boundary events, arrangement, classification) relative to an edge's
 /// extent: they decide which side of which curve a point is on, never a distance, so they need no finer sampling
 /// (the geometry stays exact on the edge curves); shorter chords than `SAG` are never needed
-pub const TOPO_REL: f64 = 1e-3;
+pub const TOPO_REL: f64 = 4e-3;
 /// `TOPO_REL` of the extent of the curve over [t0, t1] (box diagonal of 9 samples), at least `SAG`
 pub fn topo_sag(c: &dyn Crv, t0: f64, t1: f64) -> f64 {
     let mut bb = [f64::MAX, f64::MIN, f64::MAX, f64::MIN, f64::MAX, f64::MIN];

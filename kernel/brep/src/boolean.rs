@@ -182,7 +182,7 @@ fn boundary_events(w: &Body, tr: &Trim, s: &dyn Surf, other: &dyn Surf, weld: f6
     }
 }
 
-pub static PROF: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+pub static PROF: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
 fn prof<T>(k: usize, f: impl FnOnce() -> T) -> T { let t = std::time::Instant::now(); let r = f(); PROF[k].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed); r }
 /// SSI of two faces restricted to both, with boundary events
 fn pair_pieces(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>) -> Vec<Piece> {
@@ -306,6 +306,8 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>]) -> (Vec<Region>
             if a != b { items.push((no_edge(), vec![a, b], true, [it.v[1], nx.v[0]])); }
         }
     }
+    let t_a = std::time::Instant::now();
+    let nbi = items.len();
     for &e in cuts {
         let ed = w.edges.get(e);
         let c = ed.curve.as_deref().unwrap();
@@ -315,10 +317,15 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>]) -> (Vec<Region>
         p[n - 1] = w.vertices.get(ed.v[1]).p;
         items.push((e, tr.polyline(s, &p), true, ed.v));
     }
+    PROF[8].fetch_add(t_a.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    let t_b = std::time::Instant::now();
     let mut nodes: Vec<(Id<Vertex>, P2)> = vec![];
+    let mut of_vertex: HashMap<Id<Vertex>, Vec<usize>> = HashMap::new();
     let mut node = |v: Id<Vertex>, q: P2| -> usize {
-        if let Some(i) = nodes.iter().position(|n| n.0 == v && (n.1[0] - q[0]).hypot(n.1[1] - q[1]) < NODE) { return i; }
+        let at = of_vertex.entry(v).or_default();
+        if let Some(&i) = at.iter().find(|&&i| (nodes[i].1[0] - q[0]).hypot(nodes[i].1[1] - q[1]) < NODE) { return i; }
         nodes.push((v, q));
+        at.push(nodes.len() - 1);
         nodes.len() - 1
     };
     let ends: Vec<[usize; 2]> = items.iter().map(|it| [node(it.3[0], it.1[0]), node(it.3[1], it.1[it.1.len() - 1])]).collect();
@@ -327,7 +334,13 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>]) -> (Vec<Region>
     let from = |h: usize| ends[h / 2][h % 2];
     let to = |h: usize| ends[h / 2][1 - h % 2];
     let path = |h: usize| -> Vec<P2> { let p = &items[h / 2].1; if h % 2 == 0 { p.clone() } else { p.iter().rev().copied().collect() } };
-    let angle = |h: usize| { let p = path(h); let o = p[0]; let q = p.iter().find(|q| **q != o).copied().unwrap_or(o); (q[1] - o[1]).atan2(q[0] - o[0]) };
+    let angle = |h: usize| {
+        let p = &items[h / 2].1;
+        let at = |i: usize| if h % 2 == 0 { p[i] } else { p[p.len() - 1 - i] };
+        let o = at(0);
+        let q = (1..p.len()).map(at).find(|q| *q != o).unwrap_or(o);
+        (q[1] - o[1]).atan2(q[0] - o[0])
+    };
     let mut out: Vec<Vec<usize>> = vec![vec![]; nodes.len()];
     for h in 0..nh { out[from(h)].push(h); }
     let ang: Vec<f64> = (0..nh).map(angle).collect();
@@ -344,6 +357,8 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>]) -> (Vec<Region>
             eprintln!("   dangling node {n} vertex {:?} uv {:?} item edge {:?} ({} pts, len uv {:.2e}) nodes of same vertex {same_v:?}", nodes[n].0, nodes[n].1, items[h / 2].0, items[h / 2].1.len(), { let p = &items[h / 2].1; p.windows(2).map(|q| (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1])).sum::<f64>() });
         }
     }
+    PROF[9].fetch_add(t_b.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    let t_c = std::time::Instant::now();
     let mut pos = vec![0usize; nh];
     for l in &out { for (k, &h) in l.iter().enumerate() { pos[h] = k; } }
     let next = |h: usize| { let l = &out[to(h)]; l[(pos[h ^ 1] + l.len() - 1) % l.len()] };
@@ -358,6 +373,7 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>]) -> (Vec<Region>
         let a = area(&poly);
         if a > 0.0 { outer.push((cyc, poly)); } else if a < 0.0 { holes.push((cyc, poly)); }
     }
+    PROF[10].fetch_add(t_c.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     // a point left of the longest segments of `poly`, strictly inside it, accepted by `ok`
     let probe = |poly: &[P2], ok: &dyn Fn(P2) -> bool| -> Option<P2> {
         let n = poly.len();
@@ -375,7 +391,12 @@ fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>]) -> (Vec<Region>
         None
     };
     // regions: counter-clockwise cycles bounding face material (not the inside of a face hole)
-    let mut regs: Vec<(Vec<usize>, Vec<P2>, Vec<usize>)> = outer.into_iter().filter(|(_, p)| probe(p, &|m| tr.inside(m)).is_some()).map(|(c, p)| (c, p, vec![])).collect();
+    let t_d = std::time::Instant::now();
+    // a cycle through a boundary item has face material on its left exactly when it runs along the loop (forward half-edge);
+    // a cycle of cuts only (a cut loop inside a region) is tested at a point
+    let material = |c: &[usize], p: &[P2]| match c.iter().find(|&&h| h / 2 < nbi) { Some(&h) => h % 2 == 0, None => probe(p, &|m| tr.inside(m)).is_some() };
+    let mut regs: Vec<(Vec<usize>, Vec<P2>, Vec<usize>)> = outer.into_iter().filter(|(c, p)| material(c, p)).map(|(c, p)| (c, p, vec![])).collect();
+    PROF[11].fetch_add(t_d.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     // holes: clockwise cycles, owned by the smallest region containing a point just left of them
     for (hi, (_, hp)) in holes.iter().enumerate() {
         let n = hp.len();
@@ -616,11 +637,18 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool) -> (Body
         let f = faces[i];
         let fc = w.faces.get(f);
         let s = fc.surface.as_ref();
+        // an untouched face away from every other body is outside all of them: kept whole or dropped, by the rule
+        if !touched[i] && (0..nb).filter(|&j| j != body[i]).all(|j| !sols[j].near(&boxes[i])) {
+            let kept = match (op, body[i] > 0) { (Op::Union, _) | (Op::Difference, false) => vec![(Region { loops: loops0[i].clone(), probe: [0.0; 2] }, false)], _ => vec![] };
+            return (kept, 1, 0, 0);
+        }
         let own;
         let tr = if touched[i] { own = prof(3, || Trim::topo(&w, s, fc.sense, &loops0[i])); &own } else { &trims[i] };
         let bnd: Vec<Id<Edge>> = loops0[i].iter().flatten().map(|x| x.0).collect();
         let cs: Vec<Id<Edge>> = cuts[i].iter().copied().filter(|e| !bnd.contains(e)).collect();
+        let t_arr = std::time::Instant::now();
         let (regions, dangling) = prof(4, || arrange(&w, s, tr, &cs));
+        if crate::debug("slowface") && t_arr.elapsed().as_secs_f64() > 3e-4 { eprintln!("  slow arrange face {i}: {:.2} ms, {} cuts, {} loops", t_arr.elapsed().as_secs_f64() * 1e3, cs.len(), loops0[i].len()); }
         let (n, mut on) = (regions.len(), 0);
         if debug { eprintln!("face {i} (src {}) loops {} cuts {} regions {n} dangling {dangling} trim bb {:?}", fc.origin.src, loops0[i].len(), cs.len(), tr.bb); }
         let kept = regions.into_iter().filter_map(|r| {
@@ -668,7 +696,7 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool) -> (Body
     }
     r.shells.push(Shell { faces: shell, closed: true });
     lap("result");
-    if crate::debug("prof") { let v: Vec<f64> = (0..8).map(|k| PROF[k].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e6).collect(); eprintln!("  prof ms (summed over threads): ssi {:.1} events {:.1} inside {:.1} trim {:.1} arrange {:.1} side {:.1} newton {:.1} ms, {} calls", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7] * 1e6); }
+    if crate::debug("prof") { let v: Vec<f64> = (0..12).map(|k| PROF[k].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e6).collect(); eprintln!("  prof ms (summed over threads): ssi {:.1} events {:.1} inside {:.1} trim {:.1} arrange {:.1} side {:.1} newton {:.1} ms, {} calls; arrange: polylines {:.1} graph {:.1} cycles {:.1} outer-probes {:.1}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7] * 1e6, v[8], v[9], v[10], v[11]); }
     (r, st)
 }
 
