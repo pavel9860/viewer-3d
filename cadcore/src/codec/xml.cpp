@@ -16,15 +16,23 @@ std::string_view local_name(std::string_view q) {
 
 std::string_view Element::local() const { return local_name(name); }
 
+namespace {
+// `name` is `n` or a prefixed form of it ("p:n": local_name takes what follows the first colon).
+bool names_attribute(std::string_view name, std::string_view n) {
+    if (name.size() < n.size() || name.compare(name.size() - n.size(), n.size(), n) != 0) return false;
+    return name.size() == n.size() || name.find(':') == name.size() - n.size() - 1;
+}
+}  // namespace
+
 std::string_view Element::attr(std::string_view n) const {
     for (const auto& a : attributes)
-        if (a.name == n || local_name(a.name) == n) return a.value;
+        if (names_attribute(a.name, n)) return a.value;
     return {};
 }
 
 bool Element::has_attr(std::string_view n) const {
     for (const auto& a : attributes)
-        if (a.name == n || local_name(a.name) == n) return true;
+        if (names_attribute(a.name, n)) return true;
     return false;
 }
 
@@ -205,6 +213,7 @@ private:
     }
     // Decodes entities in [s, e) in place; returns the decoded view.
     std::string_view decode(std::size_t s, std::size_t e) {
+        if (!std::memchr(b_.data() + s, '&', e - s)) return b_.substr(s, e - s);  // nothing to decode: the bytes stay where they are
         char* out = w_ + s;
         char* const begin = out;
         for (std::size_t i = s; i < e;) {
