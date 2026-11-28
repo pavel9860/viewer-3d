@@ -15,6 +15,7 @@ pub mod cgm_mesh;
 pub mod check;
 pub mod classify;
 pub mod exact;
+pub mod face_cache;
 pub mod geom;
 pub mod make;
 pub mod mesh;

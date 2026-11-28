@@ -2,7 +2,8 @@
 //! Usage: bench_bool [CASE...] [--reps N] [--verify]    (no case = all; `--verify`: volume, checker, closed mesh)
 //! Timing = the operation only (inputs prebuilt), minimum of N runs after one warm-up, at 1 and at 4 workers.
 //! The result hash must be equal at 1 and 4 workers.
-use brep::boolean::{boolean, boolean_many, Op};
+use brep::boolean::{boolean_many, boolean_with, Op};
+use brep::face_cache::FaceCache;
 use brep::make::{block, cylinder, sphere, torus};
 use brep::topo::*;
 use std::f64::consts::PI;
@@ -52,7 +53,7 @@ fn cases() -> Vec<Case> {
 
 fn run(c: &Case, w: usize) -> Body {
     if c.batch { boolean_many(&c.a, &c.tools.iter().collect::<Vec<_>>(), c.op, w).0 }
-    else { c.tools.iter().fold(c.a.clone(), |a, t| boolean(&a, t, c.op, w).0) }
+    else { let cache = FaceCache::default(); c.tools.iter().fold(c.a.clone(), |a, t| boolean_with(&a, t, c.op, w, &cache).0) }
 }
 
 fn main() {

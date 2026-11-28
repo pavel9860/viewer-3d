@@ -13,6 +13,7 @@
 //! The topology steps (events, arrangement, classification) work on polylines sampled at `TOPO_REL` of each
 //! edge's extent: they decide sides, never distances, and every distance comes from the exact curves.
 use crate::classify::{Side, Solid};
+use crate::face_cache::FaceCache;
 use crate::geom::*;
 use crate::nurbs::{t_of, tess, Crv, PolyC};
 use crate::par;
@@ -469,6 +470,8 @@ fn box_pairs(boxes: &[[f64; 6]], body: &[usize]) -> Vec<(usize, usize)> {
 
 /// boolean of two closed bodies
 pub fn boolean(a: &Body, b: &Body, op: Op, workers: usize) -> (Body, Stats) { boolean_many(a, &[b], op, workers) }
+/// `boolean` reusing the face data of `cache` (pass the same cache along a sequence of operations)
+pub fn boolean_with(a: &Body, b: &Body, op: Op, workers: usize, cache: &FaceCache) -> (Body, Stats) { boolean_many_with(a, &[b], op, workers, cache) }
 
 /// `a` − (⋃ tools) for a difference, ⋃ of all bodies for a union, ⋂ of all for an intersection. Every face pair of
 /// different bodies is intersected once, every face gets one arrangement, every region is classified against every
@@ -479,15 +482,19 @@ pub fn boolean(a: &Body, b: &Body, op: Op, workers: usize) -> (Body, Stats) { bo
 /// Curves of three bodies meet in points that no pair of faces knows about, so in one pass no two of the bodies
 /// that are cut against each other may overlap: tools whose boxes overlap are united first (a difference), bodies
 /// whose boxes overlap likewise (a union), and an intersection of several bodies is the fold of the pairwise ones.
-pub fn boolean_many(a: &Body, tools: &[&Body], op: Op, workers: usize) -> (Body, Stats) {
-    if op == Op::Intersection && tools.len() > 1 {
-        return tools.iter().fold((a.clone(), Stats::default()), |(acc, _), t| many(&acc, &[t], op, workers, false));
-    }
-    many(a, tools, op, workers, true)
+pub fn boolean_many(a: &Body, tools: &[&Body], op: Op, workers: usize) -> (Body, Stats) { boolean_many_with(a, tools, op, workers, &FaceCache::none()) }
+/// `boolean_many` reusing the face data of `cache` (see `face_cache`); the result does not depend on the cache
+pub fn boolean_many_with(a: &Body, tools: &[&Body], op: Op, workers: usize, cache: &FaceCache) -> (Body, Stats) {
+    cache.begin();
+    let r = if op == Op::Intersection && tools.len() > 1 {
+        tools.iter().fold((a.clone(), Stats::default()), |(acc, _), t| many(&acc, &[t], op, workers, false, cache))
+    } else { many(a, tools, op, workers, true, cache) };
+    cache.sweep();
+    r
 }
 
 /// one pass; `unite`: first replace overlapping bodies by their unions (see `boolean_many`)
-fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool) -> (Body, Stats) {
+fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool, cache: &FaceCache) -> (Body, Stats) {
     let mut st = Stats::default();
     let clock = std::time::Instant::now();
     let lap = |what: &str| if crate::debug("time") { eprintln!("  {what}: {:.2} ms", clock.elapsed().as_secs_f64() * 1e3); };
@@ -500,9 +507,12 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool) -> (Body
     let body: Vec<usize> = faces.iter().map(|f| starts.partition_point(|&s| s <= f.0) - 1).collect();
     let mut loops0: Vec<Vec<Vec<(Id<Edge>, bool)>>> = faces.iter().map(|&f| loops_of(&w, f, &HashMap::new())).collect();
     lap("merge, loops");
-    let trims: Vec<Trim> = par::map(faces.len(), workers, |i| { let fc = w.faces.get(faces[i]); Trim::topo(&w, fc.surface.as_ref(), fc.sense, &loops0[i]) });
+    let (trims, boxes): (Vec<Trim>, Vec<[f64; 6]>) = par::map(faces.len(), workers, |i| cache.get(&w, faces[i], &loops0[i], || {
+        let t = cache.trim(&w, faces[i], &loops0[i]);
+        let bb = face_box(&w, faces[i], &t);
+        (t, bb)
+    })).into_iter().unzip();
     lap("trims");
-    let boxes: Vec<[f64; 6]> = par::map(faces.len(), workers, |i| face_box(&w, faces[i], &trims[i]));
     if unite && op != Op::Intersection && nb > 2 {
         // bodies cut against each other: the tools of a difference, all bodies of a union
         let first = (op == Op::Difference) as usize;
@@ -519,10 +529,10 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool) -> (Body
             let mut united: Vec<Body> = vec![];
             for i in (0..roots.len()).filter(|&i| roots[i] == i as u32) {
                 let members: Vec<usize> = (0..roots.len()).filter(|&m| roots[m] == i as u32).map(|m| m + first).collect();
-                united.push(members[1..].iter().fold(all[members[0]].clone(), |acc, &m| many(&acc, &[all[m]], Op::Union, workers, false).0));
+                united.push(members[1..].iter().fold(all[members[0]].clone(), |acc, &m| many(&acc, &[all[m]], Op::Union, workers, false, cache).0));
             }
             let head: Body = if first == 1 { a.clone() } else { united.remove(0) };
-            return many(&head, &united.iter().collect::<Vec<_>>(), op, workers, false);
+            return many(&head, &united.iter().collect::<Vec<_>>(), op, workers, false, cache);
         }
     }
     let pairs: Vec<(Id<Face>, Id<Face>)> = box_pairs(&boxes, &body).into_iter().map(|(i, j)| (faces[i], faces[j])).collect();
@@ -660,7 +670,7 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool) -> (Body
             return (kept, 1, 0, 0);
         }
         let own;
-        let tr = if resplit[i] { own = Trim::topo(&w, s, fc.sense, &loops0[i]); &own } else { &trims[i] };
+        let tr = if resplit[i] { own = cache.trim(&w, f, &loops0[i]); &own } else { &trims[i] };
         let bnd: Vec<Id<Edge>> = loops0[i].iter().flatten().map(|x| x.0).collect();
         let cs: Vec<Id<Edge>> = cuts[i].iter().copied().filter(|e| !bnd.contains(e)).collect();
         let (regions, dangling) = arrange(&w, s, tr, &cs, &cut_pts);

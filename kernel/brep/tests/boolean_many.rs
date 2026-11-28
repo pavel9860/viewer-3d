@@ -68,3 +68,21 @@ fn cyl(c: [f64; 3], r: f64, h: f64) -> Body { cylinder(c, r, h, X, Y, Z) }
     let want = 16.0 - (2.0 * PI * r * r - lens) * 1.0;
     check("overlapping tools", &|w| boolean_many(&plate, &tools.iter().collect::<Vec<_>>(), Op::Difference, w), want, 1e-5);
 }
+
+/// A sequence of booleans reusing face data through a `FaceCache` gives bit-identical bodies to one without, and the
+/// cache keeps only the faces of the latest operation.
+#[test]
+fn face_cache_reuse_is_exact_and_bounded() {
+    use brep::boolean::boolean_with;
+    use brep::face_cache::FaceCache;
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let tools: Vec<Body> = (0..9).map(|k| cylinder([-6.0 + 6.0 * (k % 3) as f64, -6.0 + 6.0 * (k / 3) as f64, 0.0], 1.0, 3.0, x, y, z)).collect();
+    let plate = block([0.0; 3], [10.0, 10.0, 1.0]);
+    let plain = tools.iter().fold(plate.clone(), |a, t| boolean(&a, t, Op::Difference, 1).0);
+    let cache = FaceCache::default();
+    let mut sizes = vec![];
+    let cached = tools.iter().fold(plate, |a, t| { let r = boolean_with(&a, t, Op::Difference, 2, &cache).0; sizes.push(cache.len()); r });
+    assert_eq!(fingerprint(&plain), fingerprint(&cached));
+    // the faces of one operation's inputs: the plate's faces and holes so far, plus one tool
+    for (k, n) in sizes.iter().enumerate() { assert!(*n <= 6 + 2 * k + 3, "step {k}: {n} entries"); }
+}
