@@ -219,12 +219,13 @@ fn pairwise(qa: Analytic, qb: Analytic) -> Option<Vec<Exact>> {
 // ---------------- clipping and sampling ----------------
 
 /// membership in a surface's parameter domain; periodic directions (and v between poles) are unbounded
-struct Dom<'a> { s: &'a dyn Surf, d: [f64; 4], free: [bool; 2] }
+struct Dom<'a> { s: &'a dyn Surf, d: [f64; 4], free: [bool; 3] }
 impl<'a> Dom<'a> {
-    fn new(s: &'a dyn Surf) -> Self { Dom { s, d: s.dom(), free: [s.per_u(), s.poles_v() || s.per_v()] } }
+    /// free: u periodic; v unbounded below (periodic or a pole there); v unbounded above
+    fn new(s: &'a dyn Surf) -> Self { let p = s.poles(); Dom { s, d: s.dom(), free: [s.per_u(), s.per_v() || p[0], s.per_v() || p[1]] } }
     fn inside(&self, p: V) -> bool {
         let q = self.s.uv_of(p);
-        (self.free[0] || (q[0] >= self.d[0] && q[0] <= self.d[1])) && (self.free[1] || (q[1] >= self.d[2] && q[1] <= self.d[3]))
+        (self.free[0] || (q[0] >= self.d[0] && q[0] <= self.d[1])) && (self.free[1] || q[1] >= self.d[2]) && (self.free[2] || q[1] <= self.d[3])
     }
 }
 /// parameter range of a line that covers both bounded surfaces (their sampled boxes, widened by one cell)

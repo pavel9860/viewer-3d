@@ -159,7 +159,8 @@ impl Trim {
             let mut uv: Vec<P2> = p.iter().map(|&q| { let w = t.unwrap(prev, t.uv_near(s, q, prev)); prev = Some(w); w }).collect();
             // a pole has no u of its own: it takes the u of its neighbour along this edge, and the loop runs along
             // the pole line from the previous edge's u to this one
-            let pole = |q: P2| s.poles_v() && ((q[1] - d[2]).abs() < 1e-9 || (q[1] - d[3]).abs() < 1e-9);
+            let pl = s.poles();
+            let pole = |q: P2| (pl[0] && (q[1] - d[2]).abs() < 1e-9) || (pl[1] && (q[1] - d[3]).abs() < 1e-9);
             let n = uv.len();
             if n > 1 {
                 if pole(uv[0]) { uv[0][0] = uv[1][0]; }

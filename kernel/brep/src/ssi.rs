@@ -85,7 +85,8 @@ impl Ctx<'_> {
     fn sin_n(&self, x: &[f64; 4]) -> f64 { let (a, b) = self.eval(x); let (na, nb) = (cross(a.u, a.v), cross(b.u, b.v)); norm(cross(na, nb)) / (norm(na) * norm(nb)) }
     fn wrap(&self, x: &mut [f64; 4]) {
         for (s, o) in [(self.a, 0), (self.b, 2)] {
-            if s.poles_v() { let d = s.dom(); if x[o + 1] > d[3] { x[o + 1] = 2.0 * d[3] - x[o + 1]; x[o] += PI; } else if x[o + 1] < d[2] { x[o + 1] = 2.0 * d[2] - x[o + 1]; x[o] += PI; } }
+            let (pl, d) = (s.poles(), s.dom());
+            if pl[1] && x[o + 1] > d[3] { x[o + 1] = 2.0 * d[3] - x[o + 1]; x[o] += PI; } else if pl[0] && x[o + 1] < d[2] { x[o + 1] = 2.0 * d[2] - x[o + 1]; x[o] += PI; }
             if s.per_u() { x[o] = x[o].rem_euclid(2.0 * PI); }
             if s.per_v() { x[o + 1] = x[o + 1].rem_euclid(2.0 * PI); }
         }
@@ -95,7 +96,8 @@ impl Ctx<'_> {
         for (s, o) in [(self.a, 0), (self.b, 2)] {
             let d = s.dom();
             if !s.per_u() { if x[o] < d[0] { return Some((o, d[0])); } if x[o] > d[1] { return Some((o, d[1])); } }
-            if !s.per_v() && !s.poles_v() { if x[o + 1] < d[2] { return Some((o + 1, d[2])); } if x[o + 1] > d[3] { return Some((o + 1, d[3])); } }
+            let pl = s.poles();
+            if !s.per_v() { if x[o + 1] < d[2] && !pl[0] { return Some((o + 1, d[2])); } if x[o + 1] > d[3] && !pl[1] { return Some((o + 1, d[3])); } }
         }
         None
     }

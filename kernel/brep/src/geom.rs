@@ -46,8 +46,9 @@ pub trait Surf: Send + Sync {
     fn per_v(&self) -> bool { false }
     /// parameter periods in u and v (0: not periodic); a point repeats at every multiple
     fn periods(&self) -> [f64; 2] { [0.0, 0.0] }
-    /// v-range ends are parametric poles (degenerate points), not edges: crossing one continues on the other side
-    fn poles_v(&self) -> bool { false }
+    /// which ends of the v range ([v0, v1]) are parametric poles (degenerate points: a sphere's poles, a cone's apex),
+    /// not edges: a curve reaching one continues on the opposite meridian (v mirrored about the end, u + half a period)
+    fn poles(&self) -> [bool; 2] { [false, false] }
     /// unsigned distance from the implicit equation (analytic surfaces only)
     fn implicit(&self, _p: V) -> Option<f64> { None }
     /// parameters of a point on (or near) the surface
@@ -95,7 +96,7 @@ impl Surf for Sphere {
     }
     fn dom(&self) -> [f64; 4] { [0.0, 2.0 * PI, -PI / 2.0, PI / 2.0] }
     fn per_u(&self) -> bool { true }
-    fn poles_v(&self) -> bool { true }
+    fn poles(&self) -> [bool; 2] { [true, true] }
     fn implicit(&self, p: V) -> Option<f64> { Some((norm(p) - self.r).abs()) }
     fn analytic(&self) -> Option<Analytic> { Some(Analytic::Sphere { c: [0.0; 3], r: self.r }) }
     fn uv_of(&self, p: V) -> [f64; 2] { [p[1].atan2(p[0]).rem_euclid(2.0 * PI), (p[2] / norm(p).max(1e-300)).clamp(-1.0, 1.0).asin()] }
@@ -130,6 +131,8 @@ impl Surf for Cone {
     /// apex at the origin; for v < 0 the surface lies on the -z nappe (v0 < 0 < v1 would span both nappes)
     fn analytic(&self) -> Option<Analytic> { (self.v0 >= 0.0 || self.v1 <= 0.0).then(|| Analytic::Cone { apex: [0.0; 3], axis: if self.v1 <= 0.0 { [0.0, 0.0, -1.0] } else { [0.0, 0.0, 1.0] }, half_angle: self.t.abs().atan() }) }
     fn uv_of(&self, p: V) -> [f64; 2] { [p[1].atan2(p[0]).rem_euclid(2.0 * PI), p[2]] }
+    /// the apex (v = 0) is a pole when it is an end of the range
+    fn poles(&self) -> [bool; 2] { [self.v0 == 0.0 && self.v1 > 0.0, self.v1 == 0.0 && self.v0 < 0.0] }
 }
 
 /// bicubic Bezier patch on [0,1]^2
@@ -171,7 +174,7 @@ impl Surf for std::sync::Arc<dyn Surf> {
     fn per_u(&self) -> bool { (**self).per_u() }
     fn per_v(&self) -> bool { (**self).per_v() }
     fn periods(&self) -> [f64; 2] { (**self).periods() }
-    fn poles_v(&self) -> bool { (**self).poles_v() }
+    fn poles(&self) -> [bool; 2] { (**self).poles() }
     fn implicit(&self, p: V) -> Option<f64> { (**self).implicit(p) }
     fn uv_of(&self, p: V) -> [f64; 2] { (**self).uv_of(p) }
     fn analytic(&self) -> Option<Analytic> { (**self).analytic() }
@@ -185,7 +188,7 @@ impl Surf for Moved {
     fn per_u(&self) -> bool { self.s.per_u() }
     fn per_v(&self) -> bool { self.s.per_v() }
     fn periods(&self) -> [f64; 2] { self.s.periods() }
-    fn poles_v(&self) -> bool { self.s.poles_v() }
+    fn poles(&self) -> [bool; 2] { self.s.poles() }
     fn implicit(&self, p: V) -> Option<f64> { self.s.implicit(self.inv(p)) }
     fn analytic(&self) -> Option<Analytic> { self.s.analytic().map(|a| a.moved(|d| self.rot(d), self.t)) }
     fn uv_of(&self, p: V) -> [f64; 2] { self.s.uv_of(self.inv(p)) }
@@ -212,7 +215,7 @@ impl Surf for Window<'_> {
     fn dom(&self) -> [f64; 4] { self.dom }
     fn per_u(&self) -> bool { self.s.per_u() && self.dom[0] <= self.s.dom()[0] && self.dom[1] >= self.s.dom()[1] }
     fn per_v(&self) -> bool { self.s.per_v() && self.dom[2] <= self.s.dom()[2] && self.dom[3] >= self.s.dom()[3] }
-    fn poles_v(&self) -> bool { self.s.poles_v() && self.dom[2] <= self.s.dom()[2] && self.dom[3] >= self.s.dom()[3] }
+    fn poles(&self) -> [bool; 2] { let (p, d) = (self.s.poles(), self.s.dom()); [p[0] && self.dom[2] <= d[2], p[1] && self.dom[3] >= d[3]] }
     fn periods(&self) -> [f64; 2] { let p = self.s.periods(); [if self.per_u() { p[0] } else { 0.0 }, if self.per_v() { p[1] } else { 0.0 }] }
     fn implicit(&self, p: V) -> Option<f64> { self.s.implicit(p) }
     fn analytic(&self) -> Option<Analytic> { self.s.analytic() }

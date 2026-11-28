@@ -9,7 +9,7 @@ impl Surf for Count<'_> {
     fn dom(&self) -> [f64; 4] { self.0.dom() }
     fn per_u(&self) -> bool { self.0.per_u() }
     fn per_v(&self) -> bool { self.0.per_v() }
-    fn poles_v(&self) -> bool { self.0.poles_v() }
+    fn poles(&self) -> [bool; 2] { self.0.poles() }
     fn implicit(&self, p: V) -> Option<f64> { self.0.implicit(p) }
     fn uv_of(&self, p: V) -> [f64; 2] { self.0.uv_of(p) }
 }

@@ -95,20 +95,9 @@ fn set_sense(b: &mut Body, f: Id<Face>, outward: V, at: V) {
 }
 /// loop traversed backwards
 fn rev(l: Vec<(Id<Edge>, bool)>) -> Vec<(Id<Edge>, bool)> { l.into_iter().rev().map(|(e, s)| (e, !s)).collect() }
-/// a cone's apex as a parametric pole (v = 0): the far end of the domain is placed beyond the face so that only
-/// the apex counts as a pole
-struct Apex(Cone);
-impl Surf for Apex {
-    fn ev(&self, u: f64, v: f64) -> D2 { self.0.ev(u, v) }
-    fn dom(&self) -> [f64; 4] { self.0.dom() }
-    fn per_u(&self) -> bool { true }
-    fn poles_v(&self) -> bool { true }
-    fn implicit(&self, p: V) -> Option<f64> { self.0.implicit(p) }
-    fn uv_of(&self, p: V) -> [f64; 2] { self.0.uv_of(p) }
-}
 /// cone about the z axis with its apex at the origin: radius t·v at height v (t > 0); pointed when `v0` is 0
 fn cone_face_surf(t: f64, v0: f64, v1: f64, x: V, y: V, z: V, apex: V) -> Arc<dyn Surf> {
-    if v0 <= 0.0 { placed(Apex(Cone { t, v0: 0.0, v1: 2.0 * v1 }), x, y, z, apex) } else { placed(Cone { t, v0, v1 }, x, y, z, apex) }
+    placed(Cone { t, v0: v0.max(0.0), v1 }, x, y, z, apex)
 }
 
 /// sphere, centre c, radius r; poles on the global ±z axis.
