@@ -19,7 +19,7 @@ use crate::par;
 use crate::ssi::{intersect, solve_n, End, Kind, SAG as SSI_SAG};
 use crate::ssi_analytic::Cut;
 use crate::topo::*;
-use crate::trim::{area, in_poly, seg_cross, seg_dist, topo_sag, Trim, P2};
+use crate::trim::{area, in_poly, seg_cross, seg_dist, topo_sag, Item, Trim, P2};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -111,20 +111,33 @@ fn on_edge(e: &Edge, c: &dyn Crv, t: f64) -> Option<f64> {
 /// exact points where the polyline `pts` (on the face's surface and on `other`) crosses or touches the face's edges
 /// event points within `weld` of a polyline point are that point
 fn boundary_events(w: &Body, tr: &Trim, s: &dyn Surf, other: &dyn Surf, weld: f64, sag: f64, pts: &mut Vec<V>, ev: &mut Vec<Vec<Ev>>) {
-    let mut k = 0;
-    while k + 1 < pts.len() {
+    // a chord is within the samplings' tolerances of its curve, so a touch may show as a gap of that size in UV
+    let touch = TOUCH + 2.0 * (tr.sag + sag) * tr.uv_scale;
+    let uvs: Vec<P2> = pts.iter().map(|&p| tr.uv(s, p)).collect();
+    let segs: Vec<(P2, P2)> = (0..pts.len() - 1).map(|j| (uvs[j], tr.unwrap(Some(uvs[j]), uvs[j + 1]))).collect();
+    // per sheet, the boundary segments near the whole polyline: the only ones any of its chords can meet
+    let shifts = tr.shifts();
+    let cands: Vec<Vec<(&Item, usize)>> = shifts.iter().map(|sh| {
+        let mut bb = [f64::MAX, f64::MIN, f64::MAX, f64::MIN];
+        for &(a, b) in &segs { for q in [a, b] { bb = [bb[0].min(q[0] + sh[0] - touch), bb[1].max(q[0] + sh[0] + touch), bb[2].min(q[1] + sh[1] - touch), bb[3].max(q[1] + sh[1] + touch)]; } }
+        let mut v = vec![];
+        if !(bb[1] < tr.bb[0] || bb[0] > tr.bb[1] || bb[3] < tr.bb[2] || bb[2] > tr.bb[3]) { tr.each_segment_near(bb, |it, j| v.push((it, j))); }
+        v.sort_unstable_by_key(|&(it, j)| (it as *const Item as usize, j));
+        v.dedup_by_key(|&mut (it, j)| (it as *const Item as usize, j));
+        v
+    }).collect();
+    if cands.iter().all(|c| c.is_empty()) { return; }
+    let (mut k, mut jj) = (0, 0);
+    while jj < segs.len() {
         let (p0, p1) = (pts[k], pts[k + 1]);
-        let a = tr.uv(s, p0);
-        let b = tr.unwrap(Some(a), tr.uv(s, p1));
+        let (a, b) = segs[jj];
+        jj += 1;
         let mut hits: Vec<(f64, Ev)> = vec![];
-        // a chord is within the samplings' tolerances of its curve, so a touch may show as a gap of that size in UV
-        let touch = TOUCH + 2.0 * (tr.sag + sag) * tr.uv_scale;
-        for sh in tr.shifts() {
+        for (sh, cand) in shifts.iter().zip(&cands) {
             let (a, b) = ([a[0] + sh[0], a[1] + sh[1]], [b[0] + sh[0], b[1] + sh[1]]);
             let bb = [a[0].min(b[0]) - touch, a[0].max(b[0]) + touch, a[1].min(b[1]) - touch, a[1].max(b[1]) + touch];
-            if bb[1] < tr.bb[0] || bb[0] > tr.bb[1] || bb[3] < tr.bb[2] || bb[2] > tr.bb[3] { continue; }
             {
-                for (it, j) in tr.item_segments_near(bb) {
+                for &(it, j) in cand {
                     let ed = w.edges.get(it.e);
                     let Some(c) = ed.curve.as_deref() else { continue };
                     let (c0, c1) = (it.uv[j], it.uv[j + 1]);
@@ -136,7 +149,7 @@ fn boundary_events(w: &Body, tr: &Trim, s: &dyn Surf, other: &dyn Surf, weld: f6
                     };
                     let g = addv(p0, mulv(sub(p1, p0), sa));
                     let tg = it.t[j] + (it.t[j + 1] - it.t[j]) * sb;
-                    let (t, res) = curve_surface(c, other, tg, g);
+                    let (t, res) = prof(6, || curve_surface(c, other, tg, g)); PROF[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if !(res <= ACC) { continue; }
                     let Some(t) = on_edge(ed, c, t) else { continue };
                     // an edge running on the other surface overlaps it: no isolated point (its ends come from other edges)
@@ -169,18 +182,23 @@ fn boundary_events(w: &Body, tr: &Trim, s: &dyn Surf, other: &dyn Surf, weld: f6
     }
 }
 
+pub static PROF: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+fn prof<T>(k: usize, f: impl FnOnce() -> T) -> T { let t = std::time::Instant::now(); let r = f(); PROF[k].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed); r }
 /// SSI of two faces restricted to both, with boundary events
 fn pair_pieces(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>) -> Vec<Piece> {
     let (sa, sb) = (w.faces.get(fa).surface.as_ref(), w.faces.get(fb).surface.as_ref());
     // only the parts under the faces matter: intersect the surfaces over the faces' parameter boxes
     let (wa, wb) = (window(sa, &trims[fa.ix()]), window(sb, &trims[fb.ix()]));
     let t0 = std::time::Instant::now();
-    let curves: Vec<Raw> = match crate::ssi_analytic::intersect(&wa, &wb) {
+    let curves: Vec<Raw> = match prof(0, || crate::ssi_analytic::intersect(&wa, &wb)) {
         Some(cs) => cs.into_iter().map(|Cut { crv, pts, closed, sag }| Raw { pts, closed, crv: Some(crv), sag }).collect(),
         None => intersect(&wa, &wb).0.into_iter().filter(|c| c.kind != Kind::Isolated).map(|c| Raw { closed: c.ends.0 == End::Closed && norm(sub(c.pts[0], c.pts[c.pts.len() - 1])) < 1e-12, pts: c.pts, crv: None, sag: SSI_SAG }).collect(),
     };
     if crate::debug("time") && t0.elapsed().as_secs_f64() > 0.5 { eprintln!("  ssi {:.1} s, {} curves", t0.elapsed().as_secs_f64(), curves.len()); }
-    restrict(w, trims, weld, fa, fb, curves)
+    let ncur = curves.len();
+    let out = restrict(w, trims, weld, fa, fb, curves);
+    if crate::debug("pairs") { eprintln!("pair {} x {}: {ncur} curves -> {} pieces", fa.0, fb.0, out.len()); }
+    out
 }
 
 /// intersection curves of two faces' surfaces restricted to both faces, with boundary events
@@ -191,9 +209,23 @@ fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>, cur
         if c.pts.len() < 2 { continue; }
         let mut pts = c.pts;
         let mut ev = vec![vec![]; pts.len()];
-        for (f, s, other) in [(fa, sa, sb), (fb, sb, sa)] { boundary_events(w, &trims[f.ix()], s, other, weld, c.sag, &mut pts, &mut ev); }
+        prof(1, || for (f, s, other) in [(fa, sa, sb), (fb, sb, sa)] { boundary_events(w, &trims[f.ix()], s, other, weld, c.sag, &mut pts, &mut ev); });
         let inside = |p: V| [(fa, sa), (fb, sb)].iter().all(|&(f, s)| { let t = &trims[f.ix()]; t.covers(t.uv(s, p), UV_ON) });
-        let mut seg_in: Vec<bool> = pts.windows(2).map(|w| inside(mulv(addv(w[0], w[1]), 0.5))).collect();
+        // an exact curve changes sides only at its events (every crossing of a boundary is one): one test per run between
+        // events. A traced polyline is tested per segment.
+        let at = |k: usize| inside(mulv(addv(pts[k], pts[k + 1]), 0.5));
+        let mut seg_in: Vec<bool> = prof(2, || if c.crv.is_some() {
+            let mut v = vec![false; pts.len() - 1];
+            let mut a = 0;
+            while a < v.len() {
+                let mut b = a + 1;
+                while b < v.len() && ev[b].is_empty() { b += 1; }
+                let side = at((a + b) / 2);
+                v[a..b].iter_mut().for_each(|x| *x = side);
+                a = b;
+            }
+            v
+        } else { (0..pts.len() - 1).map(at).collect() });
         let closed = c.closed;
         if closed {
             // cyclic: start at an outside segment, else at an event, else keep as a closed piece
@@ -412,7 +444,9 @@ pub fn boolean_many(a: &Body, tools: &[&Body], op: Op, workers: usize) -> (Body,
     let faces: Vec<Id<Face>> = w.faces.ids().collect();
     let body: Vec<usize> = faces.iter().map(|f| starts.partition_point(|&s| s <= f.0) - 1).collect();
     let mut loops0: Vec<Vec<Vec<(Id<Edge>, bool)>>> = faces.iter().map(|&f| loops_of(&w, f, &HashMap::new())).collect();
+    lap("merge, loops");
     let trims: Vec<Trim> = par::map(faces.len(), workers, |i| { let fc = w.faces.get(faces[i]); Trim::topo(&w, fc.surface.as_ref(), fc.sense, &loops0[i]) });
+    lap("trims");
     let boxes: Vec<[f64; 6]> = par::map(faces.len(), workers, |i| face_box(&w, faces[i], &trims[i]));
     let pairs: Vec<(Id<Face>, Id<Face>)> = box_pairs(&boxes, &body).into_iter().map(|(i, j)| (faces[i], faces[j])).collect();
     st.pairs = pairs.len();
@@ -539,17 +573,17 @@ pub fn boolean_many(a: &Body, tools: &[&Body], op: Op, workers: usize) -> (Body,
         let fc = w.faces.get(f);
         let s = fc.surface.as_ref();
         let own;
-        let tr = if touched[i] { own = Trim::topo(&w, s, fc.sense, &loops0[i]); &own } else { &trims[i] };
+        let tr = if touched[i] { own = prof(3, || Trim::topo(&w, s, fc.sense, &loops0[i])); &own } else { &trims[i] };
         let bnd: Vec<Id<Edge>> = loops0[i].iter().flatten().map(|x| x.0).collect();
         let cs: Vec<Id<Edge>> = cuts[i].iter().copied().filter(|e| !bnd.contains(e)).collect();
-        let (regions, dangling) = arrange(&w, s, tr, &cs);
+        let (regions, dangling) = prof(4, || arrange(&w, s, tr, &cs));
         let (n, mut on) = (regions.len(), 0);
         if debug { eprintln!("face {i} (src {}) loops {} cuts {} regions {n} dangling {dangling} trim bb {:?}", fc.origin.src, loops0[i].len(), cs.len(), tr.bb); }
         let kept = regions.into_iter().filter_map(|r| {
             let q = tr.raw(r.probe);
             let p = s.ev(q[0], q[1]).p;
             for j in (0..nb).filter(|&j| j != body[i]) {
-                let side = sols[j].side(p, 1e3 * ACC);
+                let side = prof(5, || sols[j].side(p, 1e3 * ACC));
                 if debug { eprintln!("   region loops {} probe {:?} p {:?} vs body {j} -> {side:?}", r.loops.len(), r.probe, p); }
                 if side == Side::On { on += 1; return None; }
                 // outside every other body, except: inside all for an intersection, inside the first for a tool's face of a difference
@@ -590,6 +624,7 @@ pub fn boolean_many(a: &Body, tools: &[&Body], op: Op, workers: usize) -> (Body,
     }
     r.shells.push(Shell { faces: shell, closed: true });
     lap("result");
+    if crate::debug("prof") { let v: Vec<f64> = (0..8).map(|k| PROF[k].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e6).collect(); eprintln!("  prof ms (summed over threads): ssi {:.1} events {:.1} inside {:.1} trim {:.1} arrange {:.1} side {:.1} newton {:.1} ms, {} calls", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7] * 1e6); }
     (r, st)
 }
 

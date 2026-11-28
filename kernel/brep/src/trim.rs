@@ -5,6 +5,7 @@ use crate::exact::orient2d;
 use crate::geom::*;
 use crate::nurbs::{tess, Crv};
 use crate::topo::*;
+use std::sync::OnceLock;
 
 /// chordal tolerance of edge tessellation (model units)
 pub const SAG: f64 = 1e-5;
@@ -36,8 +37,10 @@ pub struct Trim {
     pub sag: f64,
     pub uv_scale: f64,
     /// segments of `poly` (polygon, index) and of the loop items (flat item number, index), binned by box
-    poly_grid: Grid,
-    item_grid: Grid,
+    /// built on first use (most faces are never queried): the polygon segments, and the loop-item segments with the
+    /// (loop, item) of each flat item number
+    poly_grid: OnceLock<Grid>,
+    item_grid: OnceLock<(Grid, Vec<[u32; 2]>)>,
 }
 
 /// Uniform grid over a box; each segment is listed in every cell its bounding box overlaps (CSR layout).
@@ -61,7 +64,12 @@ impl Grid {
         g
     }
     fn at(&self, i: usize, j: usize) -> &[[u32; 2]] { let c = j * self.n[0] + i; &self.segs[self.start[c] as usize..self.start[c + 1] as usize] }
+    /// `f` on the segments of the cells overlapping box `bb` (a segment spanning several cells repeats)
+    fn each(&self, bb: [f64; 4], mut f: impl FnMut([u32; 2])) {
+        for j in self.cell(1, bb[2])..=self.cell(1, bb[3]) { for i in self.cell(0, bb[0])..=self.cell(0, bb[1]) { for &x in self.at(i, j) { f(x); } } }
+    }
     /// distinct segments in the cells overlapping box `bb`
+    #[allow(dead_code)]
     fn near(&self, bb: [f64; 4]) -> Vec<[u32; 2]> {
         let mut v = vec![];
         for j in self.cell(1, bb[2])..=self.cell(1, bb[3]) { for i in self.cell(0, bb[0])..=self.cell(0, bb[1]) { v.extend_from_slice(self.at(i, j)); } }
@@ -115,7 +123,7 @@ impl Trim {
     pub fn with_edge_sag(b: &Body, s: &dyn Surf, sense: bool, loops: &[Vec<(Id<Edge>, bool)>], sag: &dyn Fn(Id<Edge>) -> f64) -> Trim {
         let d = s.dom();
         let per = [if s.per_u() { d[1] - d[0] } else { 0.0 }, if s.per_v() { d[3] - d[2] } else { 0.0 }];
-        let mut t = Trim { sg: if sense { 1.0 } else { -1.0 }, per, loops: vec![], poly: vec![], bb: [f64::MAX, f64::MIN, f64::MAX, f64::MIN], sag: 0.0, uv_scale: 0.0, poly_grid: Grid::default(), item_grid: Grid::default() };
+        let mut t = Trim { sg: if sense { 1.0 } else { -1.0 }, per, loops: vec![], poly: vec![], bb: [f64::MAX, f64::MIN, f64::MAX, f64::MIN], sag: 0.0, uv_scale: 0.0, poly_grid: OnceLock::new(), item_grid: OnceLock::new() };
         for l in loops {
             let mut items: Vec<Item> = vec![];
             let mut prev: Option<P2> = None;
@@ -124,7 +132,7 @@ impl Trim {
                 t.sag = t.sag.max(sag(e));
                 let v = if sense { ed.v } else { [ed.v[1], ed.v[0]] };
                 let (mut ts, mut p) = match &ed.curve {
-                    Some(c) => { let ts = tess(c.as_ref(), ed.t[0], ed.t[1], sag(e)); let p = ts.iter().map(|&x| c.ev(x).0).collect(); (ts, p) }
+                    Some(c) => { let ts = tess(c.as_ref(), ed.t[0], ed.t[1], sag(e)); let p = ts.iter().map(|&x| c.point(x)).collect(); (ts, p) }
                     None => (vec![ed.t[0], ed.t[1]], vec![b.vertices.get(ed.v[0]).p, b.vertices.get(ed.v[1]).p]),
                 };
                 if !sense { ts.reverse(); p.reverse(); }
@@ -179,18 +187,24 @@ impl Trim {
         t.poly = t.loops.iter().map(|l| Self::ring(l)).collect();
         for it in t.loops.iter().flatten() { for (w, q) in it.uv.windows(2).zip(it.p.windows(2)) { let l = norm(sub(q[1], q[0])); if l > 0.0 { t.uv_scale = t.uv_scale.max((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / l); } } }
         for q in t.poly.iter().flatten() { t.bb = [t.bb[0].min(q[0]), t.bb[1].max(q[0]), t.bb[2].min(q[1]), t.bb[3].max(q[1])]; }
-        let poly = &t.poly;
-        t.poly_grid = Grid::new(t.bb, poly.iter().enumerate().flat_map(|(k, p)| (0..p.len()).map(move |i| (p[i], p[(i + 1) % p.len()], [k as u32, i as u32]))));
-        let items: Vec<&Item> = t.loops.iter().flatten().collect();
-        let mut ib = t.bb;
-        for q in items.iter().flat_map(|it| it.uv.iter()) { ib = [ib[0].min(q[0]), ib[1].max(q[0]), ib[2].min(q[1]), ib[3].max(q[1])]; }
-        t.item_grid = Grid::new(ib, items.iter().enumerate().flat_map(|(k, it)| it.uv.windows(2).enumerate().map(move |(j, w)| (w[0], w[1], [k as u32, j as u32]))));
         t
     }
-    /// loop-item segments `(item, j)` (item `uv[j]..uv[j + 1]`) whose boxes may overlap `bb`, in (item, j) order
-    pub fn item_segments_near(&self, bb: [f64; 4]) -> Vec<(&Item, usize)> {
-        let items: Vec<&Item> = self.loops.iter().flatten().collect();
-        self.item_grid.near(bb).into_iter().map(|[k, j]| (items[k as usize], j as usize)).collect()
+    fn poly_grid(&self) -> &Grid {
+        self.poly_grid.get_or_init(|| Grid::new(self.bb, self.poly.iter().enumerate().flat_map(|(k, p)| (0..p.len()).map(move |i| (p[i], p[(i + 1) % p.len()], [k as u32, i as u32])))))
+    }
+    fn item_grid(&self) -> &(Grid, Vec<[u32; 2]>) {
+        self.item_grid.get_or_init(|| {
+            let items: Vec<&Item> = self.loops.iter().flatten().collect();
+            let mut ib = self.bb;
+            for q in items.iter().flat_map(|it| it.uv.iter()) { ib = [ib[0].min(q[0]), ib[1].max(q[0]), ib[2].min(q[1]), ib[3].max(q[1])]; }
+            let flat = self.loops.iter().enumerate().flat_map(|(l, v)| (0..v.len()).map(move |i| [l as u32, i as u32])).collect();
+            (Grid::new(ib, items.iter().enumerate().flat_map(|(k, it)| it.uv.windows(2).enumerate().map(move |(j, w)| (w[0], w[1], [k as u32, j as u32])))), flat)
+        })
+    }
+    /// `f(item, j)` on the loop-item segments (item `uv[j]..uv[j + 1]`) whose boxes may overlap `bb`; a segment may repeat
+    pub fn each_segment_near<'a>(&'a self, bb: [f64; 4], mut f: impl FnMut(&'a Item, usize)) {
+        let (g, flat) = self.item_grid();
+        g.each(bb, |[k, j]| { let [l, i] = flat[k as usize]; f(&self.loops[l as usize][i as usize], j as usize) });
     }
     /// the loop polygon: each item's points without its last one, unless the next item starts elsewhere (a pole line)
     fn ring(l: &[Item]) -> Vec<P2> {
@@ -219,7 +233,7 @@ impl Trim {
     /// a segment spanning several cells counts in its first cell at or right of q's
     fn inside_here(&self, q: P2) -> bool {
         if !(q[0] >= self.bb[0] && q[0] <= self.bb[1] && q[1] >= self.bb[2] && q[1] <= self.bb[3]) { return false; }
-        let g = &self.poly_grid;
+        let g = self.poly_grid();
         let (c0, row) = (g.cell(0, q[0]), g.cell(1, q[1]));
         let mut odd = false;
         for i in c0..g.n[0] {
@@ -234,7 +248,7 @@ impl Trim {
     }
     /// distance from q (this sheet) to the boundary: cells searched in growing rings until no unvisited cell can be nearer
     fn dist_here(&self, q: P2, best: f64) -> f64 {
-        let g = &self.poly_grid;
+        let g = self.poly_grid();
         let gap = |k: usize, x: f64| x - self.bb[2 * k + 1].min(x).max(self.bb[2 * k]);
         let mut best = best;
         if gap(0, q[0]).hypot(gap(1, q[1])) >= best { return best; }

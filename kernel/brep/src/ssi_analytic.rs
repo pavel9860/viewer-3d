@@ -27,9 +27,10 @@ const EPS: f64 = 1e-12;
 /// sine of the crossing angle below which a crossing counts as tangential
 const TANGENT: f64 = 1e-6;
 
-/// p(t) = c + x cos t + y sin t (t over a full period), or p(t) = c + t x (a line; `y` unused)
-#[derive(Clone, Copy, Debug)]
-enum Exact { Conic { c: V, x: V, y: V }, Line { o: V, d: V } }
+/// p(t) = c + x cos t + y sin t (t over a full period; `brk`: parameters where the curve meets another curve of the
+/// same pair), or p(t) = c + t d (a line)
+#[derive(Clone, Debug)]
+enum Exact { Conic { c: V, x: V, y: V, brk: Vec<f64> }, Line { o: V, d: V } }
 
 /// intersection curves of two bounded surfaces, if both are elementary and the case has a closed form
 pub fn intersect(a: &dyn Surf, b: &dyn Surf) -> Option<Vec<Cut>> {
@@ -99,8 +100,9 @@ fn tangent(m: Mer, p: [f64; 2]) -> [f64; 2] {
 fn on(m: Mer, p: [f64; 2], tol: f64) -> bool {
     match m { Mer::Line { p: o, d, half } => !half || (p[0] - o[0]) * d[0] + (p[1] - o[1]) * d[1] >= -tol, Mer::Circle { .. } => true }
 }
-/// crossings of two meridians; None when they coincide or touch
-fn crossings(m: Mer, n: Mer, tol: f64) -> Option<Vec<[f64; 2]>> {
+/// crossings of two curves in a plane; None when they coincide or touch. `meridian`: the plane is the (ρ, z) half-plane
+/// of surfaces of revolution (ρ ≥ 0; a crossing on the axis is a point, not a circle), else a whole plane
+fn crossings(m: Mer, n: Mer, tol: f64, meridian: bool) -> Option<Vec<[f64; 2]>> {
     let line_circle = |p: [f64; 2], d: [f64; 2], c: [f64; 2], r: f64| -> Option<Vec<[f64; 2]>> {
         let w = [p[0] - c[0], p[1] - c[1]];
         let (b, cc) = (w[0] * d[0] + w[1] * d[1], w[0] * w[0] + w[1] * w[1] - r * r);
@@ -130,8 +132,8 @@ fn crossings(m: Mer, n: Mer, tol: f64) -> Option<Vec<[f64; 2]>> {
     };
     let mut out = vec![];
     for p in pts {
-        if !(on(m, p, tol) && on(n, p, tol)) || p[0] < -tol { continue; } // other nappe, or the mirrored half-plane
-        if p[0] <= tol { return None; } // crossing on the axis: a point (apex, pole), not a circle
+        if !(on(m, p, tol) && on(n, p, tol)) || (meridian && p[0] < -tol) { continue; } // other nappe, or the mirrored half-plane
+        if meridian && p[0] <= tol { return None; } // crossing on the axis: a point (apex, pole), not a circle
         if cross2(tangent(m, p), tangent(n, p)).abs() < TANGENT { return None; }
         out.push(p);
     }
@@ -141,8 +143,8 @@ fn coaxial(qa: Analytic, qb: Analytic) -> Option<Vec<Exact>> {
     let tol = EPS * (size(qa) + size(qb));
     let (o, a) = common_axis(qa, qb, tol)?;
     let (e1, e2) = perp_frame(a);
-    let pts = crossings(meridian(qa, o, a), meridian(qb, o, a), tol)?;
-    Some(pts.into_iter().map(|[r, z]| Exact::Conic { c: addv(o, mulv(a, z)), x: mulv(e1, r), y: mulv(e2, r) }).collect())
+    let pts = crossings(meridian(qa, o, a), meridian(qb, o, a), tol, true)?;
+    Some(pts.into_iter().map(|[r, z]| Exact::Conic { c: addv(o, mulv(a, z)), x: mulv(e1, r), y: mulv(e2, r), brk: vec![] }).collect())
 }
 
 // ---------------- plane/plane, plane/cylinder, parallel cylinders ----------------
@@ -173,7 +175,7 @@ fn pairwise(qa: Analytic, qb: Analytic) -> Option<Vec<Exact>> {
             let (e1, e2) = perp_frame(axis);
             let s0 = dot(n, sub(o, c)) / na;
             let lift = |e: V| sub(mulv(e, r), mulv(axis, r * dot(n, e) / na));
-            Some(vec![Exact::Conic { c: addv(c, mulv(axis, s0)), x: lift(e1), y: lift(e2) }])
+            Some(vec![Exact::Conic { c: addv(c, mulv(axis, s0)), x: lift(e1), y: lift(e2), brk: vec![] }])
         }
         (Analytic::Cylinder { o, axis, r }, Analytic::Cylinder { o: p, axis: b, r: s }) if parallel(axis, b) => {
             // circles in the plane through o perpendicular to the axis
@@ -181,8 +183,34 @@ fn pairwise(qa: Analytic, qb: Analytic) -> Option<Vec<Exact>> {
             let w = sub(p, o);
             let m = Mer::Circle { c: [0.0, 0.0], r };
             let n = Mer::Circle { c: [dot(w, e1), dot(w, e2)], r: s };
-            let pts = crossings(m, n, tol)?;
+            let pts = crossings(m, n, tol, false)?;
             Some(pts.into_iter().map(|q| Exact::Line { o: addv(o, addv(mulv(e1, q[0]), mulv(e2, q[1]))), d: axis }).collect())
+        }
+        // a plane through the axis of a torus: the two circles of the meridian sections
+        (Analytic::Plane { o, n }, Analytic::Torus { c, axis, big, r }) => {
+            if !(r < big) || dot(n, axis).abs() > EPS || dot(n, sub(c, o)).abs() > tol { return None; }
+            let e = unit(cross(n, axis));
+            Some([1.0, -1.0].iter().map(|s| Exact::Conic { c: addv(c, mulv(e, s * big)), x: mulv(e, r), y: mulv(axis, r), brk: vec![] }).collect())
+        }
+        // equal cylinders with intersecting axes: two ellipses in the bisecting planes, meeting at two branch points
+        (Analytic::Cylinder { o, axis: a, r }, Analytic::Cylinder { o: p, axis: b, r: s }) => {
+            let ab = cross(a, b);
+            let n2 = dot(ab, ab);
+            if n2.sqrt() < TANGENT || (r - s).abs() > tol { return None; }
+            let w = sub(p, o);
+            if dot(w, ab).abs() / n2.sqrt() > tol { return None; }
+            let centre = addv(o, mulv(a, dot(cross(w, b), ab) / n2));
+            let nn = unit(ab);
+            let mut out = vec![];
+            for d in [sub(a, b), addv(a, b)] {
+                for e in pairwise(Analytic::Plane { o: centre, n: unit(d) }, Analytic::Cylinder { o, axis: a, r })? {
+                    let Exact::Conic { c, x, y, .. } = e else { return None };
+                    let k = ConicC { c, x: unit(x), y: unit(y), a: norm(x), b: norm(y) };
+                    let brk = [1.0, -1.0].iter().filter_map(|sg| k.param_of(addv(centre, mulv(nn, sg * r)))).collect();
+                    out.push(Exact::Conic { c, x, y, brk });
+                }
+            }
+            Some(out)
         }
         _ => None,
     }
@@ -212,51 +240,66 @@ fn line_range(o: V, d: V, a: &dyn Surf, b: &dyn Surf) -> (f64, f64) {
     }
     (lo, hi)
 }
-/// the curve's pieces inside both surfaces' domains
+/// the curve's pieces inside both surfaces' domains. A conic with branch parameters is cut there (curves of one
+/// pair meet at those points: the pieces must share their ends).
 fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf) -> Vec<Cut> {
     let (crv, sag): (Arc<dyn Crv>, f64) = match e {
-        Exact::Conic { c, x, y } => (Arc::new(ConicC { c, x: unit(x), y: unit(y), a: norm(x), b: norm(y) }), TOPO_REL * norm(x).max(norm(y))),
+        Exact::Conic { c, x, y, .. } => (Arc::new(ConicC { c, x: unit(x), y: unit(y), a: norm(x), b: norm(y) }), TOPO_REL * norm(x).max(norm(y))),
         Exact::Line { o, d } => (Arc::new(LineC { o, d }), 0.0),
     };
-    let (at, t0, t1, n, closed): (Box<dyn Fn(f64) -> V>, f64, f64, usize, bool) = match e {
-        Exact::Conic { c, x, y } => {
-            let m = norm(x).max(norm(y));
-            let h = 2.0 * (1.0 - sag / m).max(-1.0).acos();
-            (Box::new(move |t: f64| addv(c, addv(mulv(x, t.cos()), mulv(y, t.sin())))), 0.0, 2.0 * PI, ((2.0 * PI / h).ceil() as usize).max(8), true)
-        }
-        Exact::Line { o, d } => {
-            let (l, h) = line_range(o, d, a, b);
-            (Box::new(move |t: f64| addv(o, mulv(d, t))), l, h, 64, false)
-        }
-    };
+    let at = |t: f64| crv.point(t);
     let ins = |t: f64| { let p = at(t); inside(a, p) && inside(b, p) };
-    let ts: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
-    let flags: Vec<bool> = ts.iter().map(|&t| ins(t)).collect();
-    let is_line = matches!(e, Exact::Line { .. });
-    if closed && flags.iter().all(|&f| f) {
-        let pts = ts.iter().map(|&t| at(t)).collect::<Vec<_>>();
-        return vec![Cut { crv, pts: { let mut p = pts; let f = p[0]; *p.last_mut().unwrap() = f; p }, closed: true, sag }];
-    }
     // boundary between an inside and an outside parameter, the inside side kept
     let edge = |mut tin: f64, mut tout: f64| { for _ in 0..60 { let m = 0.5 * (tin + tout); if ins(m) { tin = m } else { tout = m } } tin };
-    // walk the samples once (a closed curve starting from an outside sample, wrapping around)
-    let start = if closed { flags.iter().position(|f| !f).unwrap_or(0) } else { 0 };
-    let idx = |k: usize| if closed { (start + k) % n } else { k };
-    let par = |k: usize| if closed && start + k >= n { ts[(start + k) % n] + (t1 - t0) } else { ts[idx(k)] };
-    let mut out = vec![];
-    let mut cur: Option<Vec<f64>> = if !closed && flags[0] { Some(vec![ts[0]]) } else { None };
-    for k in 0..n {
-        let (fa, fb) = (flags[idx(k)], flags[idx(k + 1)]);
-        let (ta, tb) = (par(k), par(k + 1));
-        match (fa, fb) {
-            (false, true) => cur = Some(vec![edge(tb, ta)]),
-            (true, true) => if let Some(c) = cur.as_mut() { if !is_line { c.push(tb) } },
-            (true, false) => if let Some(mut c) = cur.take() { c.push(edge(ta, tb)); out.push(c); },
-            (false, false) => {}
+    let cut = |c: Vec<f64>| Cut { crv: crv.clone(), pts: c.into_iter().map(at).collect(), closed: false, sag };
+    // the parameter pieces of the curve over [t0, t1] sampled n times; `closed`: [t0, t1] is a whole period
+    let walk = |t0: f64, t1: f64, n: usize, closed: bool, is_line: bool| -> Vec<Vec<f64>> {
+        let ts: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+        let flags: Vec<bool> = ts.iter().map(|&t| ins(t)).collect();
+        // walk the samples once (a closed curve starting from an outside sample, wrapping around)
+        let start = if closed { flags.iter().position(|f| !f).unwrap_or(0) } else { 0 };
+        let idx = |k: usize| if closed { (start + k) % n } else { k };
+        let par = |k: usize| if closed && start + k >= n { ts[(start + k) % n] + (t1 - t0) } else { ts[idx(k)] };
+        let mut out = vec![];
+        let mut cur: Option<Vec<f64>> = if !closed && flags[0] { Some(vec![ts[0]]) } else { None };
+        for k in 0..n {
+            let (fa, fb) = (flags[idx(k)], flags[idx(k + 1)]);
+            let (ta, tb) = (par(k), par(k + 1));
+            match (fa, fb) {
+                (false, true) => cur = Some(vec![edge(tb, ta)]),
+                (true, true) => if let Some(c) = cur.as_mut() { if !is_line { c.push(tb) } },
+                (true, false) => if let Some(mut c) = cur.take() { c.push(edge(ta, tb)); out.push(c); },
+                (false, false) => {}
+            }
+        }
+        if let Some(mut c) = cur.take() { if is_line { c.push(*ts.last().unwrap()); } out.push(c); }
+        out.into_iter().filter(|c| c.len() >= 2).collect()
+    };
+    match e {
+        Exact::Line { o, d } => { let (l, h) = line_range(o, d, a, b); walk(l, h, 64, false, true).into_iter().map(cut).collect() }
+        Exact::Conic { x, y, ref brk, .. } => {
+            let m = norm(x).max(norm(y));
+            let h = 2.0 * (1.0 - sag / m).max(-1.0).acos();
+            let n = ((2.0 * PI / h).ceil() as usize).max(8);
+            if brk.is_empty() {
+                let pieces = walk(0.0, 2.0 * PI, n, true, false);
+                // a closed curve entirely inside: one closed piece
+                if pieces.is_empty() && ins(0.0) && (0..=n).all(|i| ins(2.0 * PI * i as f64 / n as f64)) {
+                    let mut pts: Vec<V> = (0..=n).map(|i| at(2.0 * PI * i as f64 / n as f64)).collect();
+                    pts[n] = pts[0];
+                    return vec![Cut { crv: crv.clone(), pts, closed: true, sag }];
+                }
+                pieces.into_iter().map(cut).collect()
+            } else {
+                // arcs between consecutive branch parameters
+                let mut bs = brk.clone();
+                bs.sort_by(f64::total_cmp);
+                let first = bs[0];
+                bs.push(first + 2.0 * PI);
+                bs.windows(2).flat_map(|w| walk(w[0], w[1], ((n as f64 * (w[1] - w[0]) / (2.0 * PI)).ceil() as usize).max(4), false, false)).map(cut).collect()
+            }
         }
     }
-    if let Some(mut c) = cur.take() { if is_line { c.push(*ts.last().unwrap()); } out.push(c); }
-    out.into_iter().filter(|c| c.len() >= 2).map(|c| Cut { crv: crv.clone(), pts: c.into_iter().map(|t| at(t)).collect(), closed: false, sag }).collect()
 }
 
 #[cfg(test)]
@@ -319,8 +362,26 @@ mod tests {
         let cone = Cone { t: 1.0, v0: 0.0, v1: 5.0 };
         let through_apex = Plane { o: [0.0; 3], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], ext: 3.0 };
         assert!(intersect(&through_apex, &cone).is_none());
-        // equal crossing cylinders (a branch point): not a closed-form case here
-        let c2 = moved(Box::new(Cyl { r: 2.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0; 3]);
+        // unequal crossing cylinders: not a closed-form case
+        let c2 = moved(Box::new(Cyl { r: 1.5, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0; 3]);
         assert!(intersect(&cyl, &c2).is_none());
+    }
+    #[test]
+    fn parallel_cylinders_meet_in_two_lines() {
+        let id = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let c1 = moved(Box::new(Cyl { r: 0.5, h: 1.0, x: id.0, y: id.1, z: id.2 }), id.0, id.1, id.2, [-0.3, 0.0, 0.0]);
+        let c2 = moved(Box::new(Cyl { r: 0.5, h: 1.0, x: id.0, y: id.1, z: id.2 }), id.0, id.1, id.2, [0.3, 0.0, 0.0]);
+        let cs = intersect(&c1, &c2).unwrap();
+        assert_eq!(cs.len(), 2);
+        exact_on(&c1, &c2, &cs);
+    }
+    #[test]
+    fn equal_crossing_cylinders_give_four_arcs_between_two_branch_points() {
+        let cyl = Cyl { r: 2.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+        let c2 = moved(Box::new(Cyl { r: 2.0, h: 5.0, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0; 3]);
+        let cs = intersect(&cyl, &c2).unwrap();
+        assert_eq!(cs.len(), 4);
+        exact_on(&cyl, &c2, &cs);
+        for c in &cs { for e in [c.pts[0], c.pts[c.pts.len() - 1]] { assert!(norm(sub(e, [0.0, 2.0, 0.0])) < 1e-9 || norm(sub(e, [0.0, -2.0, 0.0])) < 1e-9, "{e:?}"); } }
     }
 }
