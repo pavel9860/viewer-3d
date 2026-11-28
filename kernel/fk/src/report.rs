@@ -2,7 +2,7 @@
 //! The serializer is hand-written (no serde).
 use crate::diag::{Diag, Lines, Span};
 use crate::eval::Evaluation;
-use crate::graph::{Arg, Graph, Item};
+use crate::graph::{Arg, Graph, Item, NodeOp};
 use crate::ops;
 use crate::units::Dim;
 use crate::value::{Kind, Value};
@@ -155,14 +155,32 @@ pub fn report(src: &str, g: &Graph, ev: &Evaluation, diags: &[Diag], t: Timings,
         let mut f = vec![("span", Json::str(lines.range(*span))), ("pass", Json::Bool(pass))];
         if let Some([a, w, tol]) = approx {
             let (va, vw, vt) = (ev.arg(a), ev.arg(w), ev.arg(tol));
-            if let (Value::Num(a), Value::Num(w), Value::Num(tl)) = (&*va, &*vw, &*vt) {
+            if let (Value::List(_), Value::List(_), Value::Num(tl)) = (&*va, &*vw, &*vt) {
+                f.extend([("actual", plain(&va)), ("expected", plain(&vw)), ("tol", num(*tl))]);
+                if !pass { all.push(Diag::new("E_ASSERT", format!("assert failed: actual {} differs from {} by more than {tl} in some element", plain(&va).render(false), plain(&vw).render(false)), *span)); }
+            } else if let (Value::Num(a), Value::Num(w), Value::Num(tl)) = (&*va, &*vw, &*vt) {
                 f.extend([("actual", num(*a)), ("expected", num(*w)), ("tol", num(*tl)), ("delta", num(a - w))]);
                 if !pass { all.push(Diag::new("E_ASSERT", format!("assert failed: actual {a} differs from {w} by {} (tolerance {tl})", a - w), *span).hint("fix the model or the expected value")); }
             } else if let Value::Err(e) = &*va {
                 if !e.poisoned { f.push(("error", Json::str(&e.message))); }
                 if !pass { all.push(Diag::new("E_ASSERT", "assert could not be checked: its value failed to compute", *span)); }
             }
-        } else if !pass { all.push(Diag::new("E_ASSERT", "assert failed: the condition is false", *span).hint("print the compared values with `let` to see them")); }
+        } else if !pass {
+            let cv = ev.arg(cond);
+            let msg = match (&*cv, cond) {
+                // an input failed: its own diagnostic is the root cause
+                (Value::Err(_), _) => "assert could not be checked: its value failed to compute (see the error above)".to_string(),
+                // a comparison: show both sides
+                (_, Arg::Node(i)) if matches!(g.nodes[*i].op, NodeOp::Bin(_)) => {
+                    let n = &g.nodes[*i];
+                    let side = |k: usize| plain(&ev.arg(&n.args[k])).render(false);
+                    f.extend([("left", plain(&ev.arg(&n.args[0]))), ("right", plain(&ev.arg(&n.args[1])))]);
+                    format!("assert failed: {} {} {} is false", side(0), n.op.name(), side(1))
+                }
+                _ => "assert failed: the condition is false".to_string(),
+            };
+            all.push(Diag::new("E_ASSERT", msg, *span));
+        }
         asserts.push(Json::obj(f));
     }
     all.sort_by_key(|d| (d.span.lo, d.span.hi));

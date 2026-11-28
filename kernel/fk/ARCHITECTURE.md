@@ -65,7 +65,26 @@ assert count(rims) == 16
 assert valid(part)
 export part
 ```
-(`fk ops` lists every op with its signature.)
+(`fk ops` lists every op with its signature and result.)
+
+#### Conventions (read first)
+
+- Units mm and radians; write `90deg` for degrees. z is up.
+- **`at` is the centre** of `box`, `cylinder`, `cone`, `torus` and `sphere` (not a corner); `h` is the full height, centred
+  on `at` along `axis`. A box from the origin to (80, 50, 6) is `box(80, 50, 6, at: [40, 25, 3])`.
+- Sketch planes and their 2D axes: `on: "xy"` points are (x, y), normal +z; `"yz"`: (y, z), normal +x; `"zx"`: (z, x),
+  normal +y. `origin` moves the plane; `extrude` goes along the normal.
+- A full `revolve` is built from quarter turns: each profile segment gives 4 faces (count features with selections, not
+  with `faces(...)`). `faces(s)` and `edges(s)` are counts; `select_faces`/`select_edges` are selections, `count(sel)` their size.
+- `center(s)` is the centre of the bounding box, not the centroid.
+- `a ~ b ± t`: `t` is absolute, in `a`'s unit, and works on numbers and vectors elementwise (`size(p) ~ [80, 50, 6] ± 1e-6`,
+  `bbox(p) ~ [[0, 0, 0], [80, 50, 6]] ± 1e-6`). The exact `volume` of curved solids is accurate to about 1e-6 relative:
+  use a tolerance of about 1e-5 × the volume there.
+- A fillet removes material on a convex edge and adds it on a concave one.
+- `created_by: "boolean"` selects the edges a boolean created (intersection curves); a boolean creates no faces of its own (the
+  walls of a hole are faces of the tool solid, `created_by: "base"`).
+- Known limit: a `union` of solids that only touch along a face (for example coaxial cylinders stacked end to end) fails
+  (`E_BOOLEAN ... unclassified regions`); overlap them, or build the profile with `revolve`/`extrude`.
 
 Design rules taken from the research and from KCL / CadQuery practice:
 - One way to write each thing; keyword arguments for every parameter after the first (LLMs get positional

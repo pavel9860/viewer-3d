@@ -82,7 +82,11 @@ pub fn nearest(b: &Arc<Body>, p: V) -> R<EdgeSel> {
     d.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1 .0.cmp(&y.1 .0)));
     match d.as_slice() {
         [] => fail("E_SELECT", "the solid has no edges"),
-        [a, b2, ..] if b2.0 - a.0 <= 1e-9 * (1.0 + a.0) => fail("E_SELECT", format!("ambiguous: edges #{} and #{} are both {:.6} from the point", a.1 .0, b2.1 .0, a.0)),
+        [a, b2, ..] if b2.0 - a.0 <= 1e-9 * (1.0 + a.0) => {
+            let what = |id: Id<Edge>| { let e = b.edges.get(id); e.curve.as_deref().map_or("edge", |c| curve_kind(c, e.t)) };
+            fail("E_SELECT", format!("ambiguous: a {} (#{}) and a {} (#{}) are both {:.6} from the point (it is where they meet); \
+                give a point inside the edge you mean, away from its ends", what(a.1), a.1 .0, what(b2.1), b2.1 .0, a.0))
+        }
         [a, ..] => Ok(EdgeSel { body: b.clone(), edges: vec![a.1] }),
     }
 }

@@ -45,6 +45,15 @@ impl PK {
         }
     }
     pub fn accepts(self, k: &Kind) -> bool { self.fit(k) == Some(true) }
+    /// a typical argument kind (to state an op's result kind in its signature)
+    fn typical(self) -> Kind {
+        let d = |d: Dim| if d == Dim::ANY { Dim::NONE } else { d };
+        match self {
+            PK::Num(x) => Kind::Num(d(x)), PK::Vec(n, x) => Kind::List(Box::new(Kind::Num(d(x))), n), PK::Points => Kind::List(Box::new(Kind::List(Box::new(Kind::LEN), 2)), 3),
+            PK::Str => Kind::Str, PK::Solid | PK::Shape | PK::Tools => Kind::Solid, PK::Mesh => Kind::Mesh, PK::Edges | PK::Sel => Kind::Edges, PK::Faces => Kind::Faces,
+            PK::Sketch | PK::Sketches => Kind::Sketch,
+        }
+    }
     /// Why `k` is refused: a unit error (right kind, wrong dimension) or a type error.
     pub fn mismatch_code(self, k: &Kind) -> &'static str { if self.fit(k) == Some(false) { "E_UNIT" } else { "E_TYPE" } }
 }
@@ -71,7 +80,8 @@ impl OpDef {
             Def::Vec(v) => format!("{}: {} = [{}, {}, {}]", p.name, p.kind.name(), v[0], v[1], v[2]),
             Def::Vec2(v) => format!("{}: {} = [{}, {}]", p.name, p.kind.name(), v[0], v[1]),
         }).collect();
-        format!("{}({})", self.name, ps.join(", "))
+        let ret = (self.ret)(&self.params.iter().map(|p| p.kind.typical()).collect::<Vec<_>>()).map_or(String::new(), |k| format!(" -> {k}"));
+        format!("{}({}){ret}", self.name, ps.join(", "))
     }
 }
 impl Def {
@@ -427,7 +437,10 @@ pub fn not(a: &Value) -> R { match a { Value::Bool(b) => Ok(Value::Bool(!b)), _ 
 pub fn approx(a: &Value, want: &Value, tol: &Value) -> R {
     match (a, want, tol) {
         (Value::Num(a), Value::Num(w), Value::Num(t)) => Ok(Value::Bool((a - w).abs() <= *t)),
-        _ => fail("E_TYPE", "`~` compares numbers"),
+        (Value::List(a), Value::List(w), Value::Num(_)) if a.len() == w.len() => {
+            a.iter().zip(w).try_fold(Value::Bool(true), |acc, (x, y)| match (acc, approx(x, y, tol)?) { (Value::Bool(p), Value::Bool(q)) => Ok(Value::Bool(p && q)), _ => fail("E_TYPE", "`~` compares numbers") })
+        }
+        _ => fail("E_TYPE", "`~` compares numbers or vectors of numbers"),
     }
 }
 

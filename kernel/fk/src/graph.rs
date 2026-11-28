@@ -18,7 +18,7 @@ pub enum Arg { Const(Arc<Value>, Kind), Node(usize) }
 /// `If` has arguments `[condition, then, else]`; the branch it does not take is never evaluated (see `Node::guards`).
 pub enum NodeOp { Call(usize), Bin(BinOp), Neg, Not, List, Approx, If }
 impl NodeOp {
-    fn name(self) -> &'static str { match self { NodeOp::Call(i) => OPS[i].name, NodeOp::Bin(o) => o.symbol(), NodeOp::Neg => "neg", NodeOp::Not => "not", NodeOp::List => "list", NodeOp::Approx => "approx", NodeOp::If => "if" } }
+    pub fn name(self) -> &'static str { match self { NodeOp::Call(i) => OPS[i].name, NodeOp::Bin(o) => o.symbol(), NodeOp::Neg => "neg", NodeOp::Not => "not", NodeOp::List => "list", NodeOp::Approx => "approx", NodeOp::If => "if" } }
 }
 /// `guards`: the node is only evaluated when every `(condition node, wanted value)` holds. Nodes lowered inside a branch
 /// of a run-time `if` carry the branch's condition; the guards are part of the key, so a node used both inside and
@@ -113,9 +113,15 @@ impl<'a> Lowerer<'a> {
             ast::Item::Assert { cond, approx: Some((want, tol)), span } => {
                 let (a, w, t) = (self.expr(cond), self.expr(want), self.expr(tol));
                 let (a, w, t) = (a?, w?, t?);
-                let ks: Vec<Kind> = [&a, &w, &t].iter().map(|x| self.kind(x)).collect();
+                let mut ks: Vec<Kind> = [&a, &w, &t].iter().map(|x| self.kind(x)).collect();
+                // vectors (and lists of them) compare elementwise: `size(p) ~ [80, 50, 6] ± 1e-6`, `bbox(p) ~ [[0, 0, 0], [8, 5, 6]] ± 1e-6`
+                while let (Kind::List(ea, n), Kind::List(ew, m)) = (&ks[0], &ks[1]) {
+                    if n != m { return self.err("E_TYPE", format!("`~ ±` compares vectors of the same length, got {n} and {m}"), *span, None); }
+                    let (ea, ew) = ((**ea).clone(), (**ew).clone());
+                    ks[0] = ea; ks[1] = ew;
+                }
                 for (k, e) in ks.iter().zip([cond, want, tol]) {
-                    if !matches!(k, Kind::Num(_)) { return self.err("E_TYPE", format!("`~ ±` compares numbers, got {k}"), e.span, Some("expected number".into())); }
+                    if !matches!(k, Kind::Num(_)) { return self.err("E_TYPE", format!("`~ ±` compares numbers or vectors of numbers, got {k}"), e.span, Some("expected number".into())); }
                 }
                 if ks[0].unify(&ks[1]).and_then(|k| k.unify(&ks[2])).is_none() {
                     return self.err("E_UNIT", format!("`~ ±` compares quantities of different dimensions: {} ~ {} \u{b1} {}", ks[0], ks[1], ks[2]), *span, Some(UNIT_HINT.into()));
