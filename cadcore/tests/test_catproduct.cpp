@@ -13,7 +13,7 @@ namespace {
 
 // The only accepted losses are linked parts that store no tessellation (exact B-rep only),
 // a CATPart limitation tracked by the corpus run, not an assembly one.
-bool brep_only(const std::string& w) { return w.find("no stored tessellation found") != std::string::npos; }
+bool brep_only(const std::string& w) { return w.find("exact B-rep only") != std::string::npos || w.find("no stored tessellation") != std::string::npos; }
 
 }  // namespace
 

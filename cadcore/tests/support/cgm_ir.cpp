@@ -48,7 +48,7 @@ std::string validate_serialized_ir(const std::vector<std::uint8_t>& bytes, const
     if (std::memcmp(bytes.data(), magic, 8) != 0) return "magic is not CGMIR 0 0 2";
     Reader r(bytes);
     for (int i = 0; i < 2; ++i) { std::uint32_t skip; r.u32(skip); }  // the magic as two words
-    const std::size_t want[10] = {ir.surfaces.size(), ir.pcurves.size(), ir.vertices, ir.edges.size(), ir.coedges.size(),
+    const std::size_t want[10] = {ir.surfaces.size(), ir.pcurves.size(), ir.vertices.size(), ir.edges.size(), ir.coedges.size(),
                                   ir.loops.size(), ir.faces.size(), ir.shells.size(), ir.bodies.size(), ir.skipped.size()};
     static const char* names[10] = {"surfaces", "pcurves", "vertices", "edges", "coedges", "loops", "faces", "shells", "bodies", "skipped"};
     std::uint32_t n[10];
@@ -162,7 +162,7 @@ std::string validate_serialized_ir(const std::vector<std::uint8_t>& bytes, const
 
 Ir synthetic_cube_ir() {
     Ir ir;
-    ir.vertices = 8;  // vertex index = x + 2y + 4z of the unit cube
+    ir.vertices.resize(8);  // vertex index = x + 2y + 4z of the unit cube
     // Faces by outward normal; corners counter-clockwise seen from outside, as (x, y, z) bits.
     const std::array<std::array<std::array<int, 3>, 4>, 6> faces = {{
         {{{0, 0, 0}, {0, 1, 0}, {1, 1, 0}, {1, 0, 0}}},  // -z

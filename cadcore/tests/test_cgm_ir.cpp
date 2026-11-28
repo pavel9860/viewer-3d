@@ -21,7 +21,7 @@ TEST_CASE("CGM IR: the synthetic cube serializes to a valid, deterministic IR an
     CHECK(cgm::serialize(ir) == bytes);
     // the counts the kernel side can assert on
     CHECK(ir.surfaces.size() == 6);
-    CHECK(ir.vertices == 8);
+    CHECK(ir.vertices.size() == 8);
     CHECK(ir.edges.size() == 12);
     CHECK(ir.coedges.size() == 24);
     CHECK(ir.faces.size() == 6);
