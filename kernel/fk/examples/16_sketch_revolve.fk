@@ -1,0 +1,23 @@
+# Revolving a sketch about a line in its plane: `axis_dir` (world direction), `axis_origin`, `angle` (default a full turn).
+# The sketch lies on the xy plane; the axis is the y axis. Volumes by Pappus / closed form.
+let washer = rect(3, 4, at: [3.5, 2]) |> revolve(axis_dir: [0, 1, 0])
+assert volume(washer) ~ 84 * pi ± 1e-3
+
+# a quarter turn: closed by the profile at both ends
+let quarter = rect(3, 4, at: [3.5, 2]) |> revolve(axis_dir: [0, 1, 0], angle: 90deg)
+assert volume(quarter) ~ 21 * pi ± 1e-3
+
+# a right triangle touching the axis gives a cone; a half disc gives a sphere
+let cone = polygon([[0, 0], [3, 0], [0, 4]]) |> revolve(axis_dir: [0, 1, 0])
+assert volume(cone) ~ 12 * pi ± 1e-3
+let ball = path([0, -2]) |> arc_to([0, 2], center: [0, 0]) |> close() |> revolve(axis_dir: [0, 1, 0])
+assert volume(ball) ~ 4 / 3 * pi * 8 ± 1e-3
+
+# a circle off the axis gives a torus: 2 pi R * pi r^2
+let ring = circle(1, at: [3, 0]) |> revolve(axis_dir: [0, 1, 0])
+assert volume(ring) ~ 6 * pi * pi ± 1e-3
+
+# an axis not through the origin: the same washer, axis x = 10
+let moved = rect(3, 4, at: [13.5, 2]) |> revolve(axis_dir: [0, 1, 0], axis_origin: [10, 0, 0])
+assert volume(moved) ~ 84 * pi ± 1e-3
+export washer

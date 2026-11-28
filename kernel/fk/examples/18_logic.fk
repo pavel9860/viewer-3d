@@ -1,0 +1,26 @@
+# Logic: `and`, `or`, `not`, `if c then a else b`. Both branches are checked; only the chosen one is evaluated.
+let n = 3
+let thick = n > 2 and n <= 5
+assert thick
+assert not (n == 4)
+assert n == 3 or 1 / 0 > 1     # a constant condition folds: the right side is never evaluated
+
+# a constant condition picks a branch at lowering; the other branch may even be invalid
+let wall = if thick then 2.0 else 0 - 1
+let a = box(10, 10, wall)
+assert volume(a) ~ 200 ± 1e-9
+
+# a condition that depends on a solid is decided at run time: only the chosen branch is computed
+# (the cylinder with r: -1 would fail, but it is not the chosen branch)
+let big = box(10, 10, 10)
+let part = if volume(big) > 500 then box(1, 1, 1) else cylinder(r: -1, h: 1)
+assert volume(part) ~ 1 ± 1e-9
+let other = if volume(big) < 500 then cylinder(r: -1, h: 1) else box(2, 1, 1)
+assert volume(other) ~ 2 ± 1e-9
+
+# conditions in a function; a range check is two comparisons joined by `and` (`0 < x < 9` is an error)
+fn clamp(x, lo, hi) = if x < lo then lo else if x > hi then hi else x
+assert clamp(12, 0, 9) == 9
+assert clamp(-4, 0, 9) == 0
+assert clamp(5, 0, 9) == 5
+export part

@@ -1,5 +1,6 @@
 //! Syntax tree with spans. Pipes are desugared by the parser (`a |> f(k: v)` is `f(a, k: v)`).
 use crate::diag::Span;
+use crate::units::Dim;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp { Add, Sub, Mul, Div, Lt, Le, Gt, Ge, Eq, Ne }
@@ -22,7 +23,8 @@ pub struct Gen { pub var: String, pub span: Span, pub range: Expr }
 
 #[derive(Clone, Debug)]
 pub enum ExprKind {
-    Num(f64),
+    /// value in mm / radians and its dimension (`5` is plain, `5mm` a length)
+    Num(f64, Dim),
     Bool(bool),
     Str(String),
     Name(String),
@@ -30,6 +32,12 @@ pub enum ExprKind {
     /// `a..b`: the integers a, a+1, .., b-1
     Range(Box<Expr>, Box<Expr>),
     Neg(Box<Expr>),
+    Not(Box<Expr>),
+    /// short-circuit: the right side is only evaluated when the left side does not decide
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    /// `if c then a else b`: only the chosen branch is evaluated
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
     Bin(BinOp, Box<Expr>, Box<Expr>),
     Call { name: String, name_span: Span, args: Vec<Arg> },
     /// `for i in r1, j in r2 -> body`: one body per index tuple, first variable outermost

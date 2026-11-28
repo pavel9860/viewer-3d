@@ -5,12 +5,14 @@
 //! program = { item } ;
 //! item    = "let" NAME "=" expr | "fn" NAME "(" [ NAME { "," NAME } ] ")" "=" expr
 //!         | "assert" expr [ "~" add ( "±" | "+/-" ) add ] | "export" expr ;
-//! expr    = "for" NAME "in" range { "," NAME "in" range } "->" expr | pipe ;
-//! pipe    = cmp { "|>" NAME [ "(" args ")" ] } ;
-//! cmp     = range [ ( "<" | "<=" | ">" | ">=" | "==" | "!=" ) range ] ;
+//! expr    = "for" NAME "in" range { "," NAME "in" range } "->" expr
+//!         | "if" expr "then" expr "else" expr | pipe ;      (the `else` branch extends as far right as possible)
+//! pipe    = or { "|>" NAME [ "(" args ")" ] } ;
+//! or      = and { "or" and } ;   and = not { "and" not } ;   not = "not" not | cmp ;
+//! cmp     = range [ ( "<" | "<=" | ">" | ">=" | "==" | "!=" ) range ] ;   (no chains: `a < b < c` is an error)
 //! range   = add [ ".." add ] ;
 //! add     = mul { ( "+" | "-" ) mul } ;   mul = unary { ( "*" | "/" ) unary } ;   unary = "-" unary | primary ;
-//! primary = NUMBER | STRING | "true" | "false" | NAME [ "(" args ")" ] | "[" [ expr { "," expr } ] "]" | "(" expr ")" ;
+//! primary = NUMBER [UNIT] | STRING | "true" | "false" | NAME [ "(" args ")" ] | "[" [ expr { "," expr } ] "]" | "(" expr ")" ;
 //! args    = [ arg { "," arg } ] ;  arg = [ NAME ":" ] expr ;   (positional arguments precede keyword ones)
 //! ```
 //! Numbers take an optional unit suffix (`mm` default, `cm`, `m`, `in`, `deg`, `rad`); `#` and `//` start comments.
@@ -119,7 +121,7 @@ impl Parser {
     fn expr(&mut self) -> R<Expr> {
         self.depth += 1;
         if self.depth > MAX_DEPTH { self.depth -= 1; return self.err("expression nested too deeply".into(), Some("split it into several `let` bindings")); }
-        let r = if self.peek() == &Tok::For { self.comprehension() } else { self.pipe() };
+        let r = match self.peek() { Tok::For => self.comprehension(), Tok::If => self.conditional(), _ => self.pipe() };
         self.depth -= 1;
         r
     }
@@ -137,22 +139,72 @@ impl Parser {
         let span = lo.to(body.span);
         Ok(Expr { kind: ExprKind::For { gens, body: Box::new(body) }, span })
     }
+    fn conditional(&mut self) -> R<Expr> {
+        let lo = self.bump().span;
+        let c = self.expr()?;
+        self.expect(Tok::Then, "`then` after the condition")?;
+        let a = self.expr()?;
+        if self.peek() != &Tok::Else { return self.err(format!("expected `else`, found {}", self.peek().describe()), Some("every `if` needs both branches: if c then a else b")); }
+        self.bump();
+        let b = self.expr()?;
+        let span = lo.to(b.span);
+        Ok(Expr { kind: ExprKind::If(Box::new(c), Box::new(a), Box::new(b)), span })
+    }
+    /// One more link of a left-nested chain (`a + b + c`, `a and b`, `x |> f |> g`). The tree is as deep as the chain
+    /// is long and later passes recurse on it, so every link counts as nesting.
+    fn link(&mut self) -> R<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH { return self.err("expression has too many chained operators".into(), Some("split it into several `let` bindings")); }
+        Ok(())
+    }
+    /// Run a chain parser; the links it added do not outlive it (also when it fails).
+    fn chain(&mut self, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<Expr> { let d = self.depth; let r = f(self); self.depth = d; r }
+    fn or(&mut self) -> R<Expr> {
+        self.chain(|p| {
+            let mut lhs = p.and()?;
+            while p.eat(&Tok::Or) { p.link()?; let rhs = p.and()?; lhs = Expr { span: lhs.span.to(rhs.span), kind: ExprKind::Or(Box::new(lhs), Box::new(rhs)) }; }
+            Ok(lhs)
+        })
+    }
+    fn and(&mut self) -> R<Expr> {
+        self.chain(|p| {
+            let mut lhs = p.not()?;
+            while p.eat(&Tok::And) { p.link()?; let rhs = p.not()?; lhs = Expr { span: lhs.span.to(rhs.span), kind: ExprKind::And(Box::new(lhs), Box::new(rhs)) }; }
+            Ok(lhs)
+        })
+    }
+    fn not(&mut self) -> R<Expr> {
+        if self.peek() != &Tok::Not { return self.cmp(); }
+        let lo = self.bump().span;
+        self.depth += 1;
+        if self.depth > MAX_DEPTH { self.depth -= 1; return self.err("expression nested too deeply".into(), None); }
+        let e = self.not();
+        self.depth -= 1;
+        let e = e?;
+        Ok(Expr { span: lo.to(e.span), kind: ExprKind::Not(Box::new(e)) })
+    }
     fn pipe(&mut self) -> R<Expr> {
-        let mut lhs = self.cmp()?;
-        while self.eat(&Tok::Pipe) {
-            let (name, name_span) = self.name("a function name after `|>`")?;
-            let mut args = vec![Arg { name: None, value: lhs.clone() }];
-            let mut end = name_span;
-            if self.peek() == &Tok::LParen { let (rest, e) = self.args()?; args.extend(rest); end = e; }
-            lhs = Expr { span: lhs.span.to(end), kind: ExprKind::Call { name, name_span, args } };
-        }
-        Ok(lhs)
+        self.chain(|p| {
+            let mut lhs = p.or()?;
+            while p.eat(&Tok::Pipe) {
+                p.link()?;
+                let (name, name_span) = p.name("a function name after `|>`")?;
+                let (lo, mut end) = (lhs.span, name_span);
+                let mut args = vec![Arg { name: None, value: lhs }];
+                if p.peek() == &Tok::LParen { let (rest, e) = p.args()?; args.extend(rest); end = e; }
+                lhs = Expr { span: lo.to(end), kind: ExprKind::Call { name, name_span, args } };
+            }
+            Ok(lhs)
+        })
     }
     fn cmp(&mut self) -> R<Expr> {
         let lhs = self.range()?;
         let op = match self.peek() { Tok::Lt => BinOp::Lt, Tok::Le => BinOp::Le, Tok::Gt => BinOp::Gt, Tok::Ge => BinOp::Ge, Tok::EqEq => BinOp::Eq, Tok::Ne => BinOp::Ne, _ => return Ok(lhs) };
         self.bump();
         let rhs = self.range()?;
+        if matches!(self.peek(), Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge | Tok::EqEq | Tok::Ne) {
+            return self.err("comparisons do not chain".into(), Some("write `a < b and b < c` instead of `a < b < c`"));
+        }
         Ok(Expr { span: lhs.span.to(rhs.span), kind: ExprKind::Bin(op, Box::new(lhs), Box::new(rhs)) })
     }
     fn range(&mut self) -> R<Expr> {
@@ -162,22 +214,28 @@ impl Parser {
         Ok(Expr { span: lhs.span.to(rhs.span), kind: ExprKind::Range(Box::new(lhs), Box::new(rhs)) })
     }
     fn add(&mut self) -> R<Expr> {
-        let mut lhs = self.mul()?;
-        loop {
-            let op = match self.peek() { Tok::Plus => BinOp::Add, Tok::Minus => BinOp::Sub, _ => return Ok(lhs) };
-            self.bump();
-            let rhs = self.mul()?;
-            lhs = Expr { span: lhs.span.to(rhs.span), kind: ExprKind::Bin(op, Box::new(lhs), Box::new(rhs)) };
-        }
+        self.chain(|p| {
+            let mut lhs = p.mul()?;
+            loop {
+                let op = match p.peek() { Tok::Plus => BinOp::Add, Tok::Minus => BinOp::Sub, _ => return Ok(lhs) };
+                p.bump();
+                p.link()?;
+                let rhs = p.mul()?;
+                lhs = Expr { span: lhs.span.to(rhs.span), kind: ExprKind::Bin(op, Box::new(lhs), Box::new(rhs)) };
+            }
+        })
     }
     fn mul(&mut self) -> R<Expr> {
-        let mut lhs = self.unary()?;
-        loop {
-            let op = match self.peek() { Tok::Star => BinOp::Mul, Tok::Slash => BinOp::Div, _ => return Ok(lhs) };
-            self.bump();
-            let rhs = self.unary()?;
-            lhs = Expr { span: lhs.span.to(rhs.span), kind: ExprKind::Bin(op, Box::new(lhs), Box::new(rhs)) };
-        }
+        self.chain(|p| {
+            let mut lhs = p.unary()?;
+            loop {
+                let op = match p.peek() { Tok::Star => BinOp::Mul, Tok::Slash => BinOp::Div, _ => return Ok(lhs) };
+                p.bump();
+                p.link()?;
+                let rhs = p.unary()?;
+                lhs = Expr { span: lhs.span.to(rhs.span), kind: ExprKind::Bin(op, Box::new(lhs), Box::new(rhs)) };
+            }
+        })
     }
     fn unary(&mut self) -> R<Expr> {
         if self.peek() != &Tok::Minus { return self.primary(); }
@@ -192,7 +250,7 @@ impl Parser {
     fn primary(&mut self) -> R<Expr> {
         let t = self.span();
         let kind = match self.peek().clone() {
-            Tok::Num(v) => { self.bump(); ExprKind::Num(v) }
+            Tok::Num(v, d) => { self.bump(); ExprKind::Num(v, d) }
             Tok::Str(s) => { self.bump(); ExprKind::Str(s) }
             Tok::True => { self.bump(); ExprKind::Bool(true) }
             Tok::False => { self.bump(); ExprKind::Bool(false) }
@@ -271,6 +329,16 @@ mod tests {
         assert_eq!(d.len(), 1);
         assert_eq!(p.items.len(), 2);
         assert!(matches!(&p.items[0], Item::Let { value: Expr { kind: ExprKind::Error, .. }, .. }));
+    }
+    #[test] fn logic_precedence_and_chains() {
+        let (p, d) = parse("let a = not x and y or (if p then 1 else 2)");
+        assert!(d.is_empty(), "{d:?}");
+        match &p.items[0] { Item::Let { value: Expr { kind: ExprKind::Or(l, r), .. }, .. } => {
+            assert!(matches!(&l.kind, ExprKind::And(n, _) if matches!(n.kind, ExprKind::Not(_))));
+            assert!(matches!(r.kind, ExprKind::If(..)));
+        } o => panic!("{o:?}") }
+        assert!(errs("export 1 < 2 < 3")[0].0.contains("do not chain"));
+        assert!(errs("export if a then b")[0].0.contains("expected `else`"));
     }
     #[test] fn keyword_order_and_depth() {
         assert!(errs("export f(a: 1, 2)")[0].0.contains("positional"));

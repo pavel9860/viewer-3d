@@ -82,7 +82,7 @@ fn diagnostics_carry_hints() {
     let hint = |code: &str| d.iter().find(|x| x.code == code).and_then(|x| x.hint.clone()).unwrap_or_else(|| panic!("no {code}: {d:?}"));
     assert!(hint("E_NAME").contains("plate"), "{}", hint("E_NAME"));
     assert!(hint("E_KEYWORD").contains("did you mean `r`") && hint("E_KEYWORD").contains("valid keywords: r, h, at, axis"));
-    assert!(d.iter().any(|x| x.code == "E_MISSING" && x.hint.as_deref().is_some_and(|h| h.contains("box(x: number"))));
+    assert!(d.iter().any(|x| x.code == "E_MISSING" && x.hint.as_deref().is_some_and(|h| h.contains("box(x: length (mm)"))));
     assert!(d.iter().any(|x| x.code == "E_TYPE" && x.message.contains("expected solid, got number")));
     assert!(d.iter().any(|x| x.code == "E_NAME" && x.hint.as_deref().is_some_and(|h| h.contains("box"))));
     assert!(d.iter().any(|x| x.code == "E_ARGS" && x.message.contains("by keyword")));

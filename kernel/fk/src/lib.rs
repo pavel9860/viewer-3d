@@ -7,6 +7,8 @@ pub mod lang;
 pub mod ops;
 pub mod report;
 pub mod select;
+pub mod sketch;
+pub mod units;
 pub mod value;
 
 use diag::Diag;
