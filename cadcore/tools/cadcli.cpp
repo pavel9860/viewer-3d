@@ -547,6 +547,35 @@ static int cmd_dxfcheck(int argc, char** argv) {
     return outside ? 1 : 0;
 }
 
+// 64-bit content hash (8 bytes per step, multiply-xorshift mixing) of a file: baseline lines are keyed
+// by it and the size, so a baseline file names no file and survives renames. Not cryptographic.
+static std::uint64_t content_hash(const std::vector<std::uint8_t>& b) {
+    std::uint64_t h = 0x9E3779B97F4A7C15ull ^ b.size();
+    std::size_t i = 0;
+    for (; i + 8 <= b.size(); i += 8) {
+        std::uint64_t w;
+        std::memcpy(&w, b.data() + i, 8);
+        h = (h ^ w) * 0xFF51AFD7ED558CCDull;
+        h ^= h >> 32;
+    }
+    std::uint64_t tail = 0;
+    std::memcpy(&tail, b.data() + i, b.size() - i);
+    h = (h ^ tail) * 0xC4CEB9FE1A85EC53ull;
+    return h ^ (h >> 29);
+}
+
+static std::string baseline_key(const std::vector<std::uint8_t>& bytes) {
+    char buf[40];
+    std::snprintf(buf, sizeof buf, "%016llx\t%zu", static_cast<unsigned long long>(content_hash(bytes)), bytes.size());
+    return buf;
+}
+
+// cadcli hash FILE...: the baseline key (content hash and size) of each file.
+static int cmd_hash(int argc, char** argv) {
+    for (int i = 2; i < argc; ++i) std::printf("%s\t%s\n", baseline_key(read_file(argv[i])).c_str(), argv[i]);
+    return 0;
+}
+
 // Fixed work for machine calibration: a memory-bound part (copies of a buffer larger than the caches)
 // and a latency-bound part (a dependent integer chain). The baseline stores its time; a check divides
 // the current/baseline ratio out of every timing, so a loaded or slower machine does not read as a
@@ -576,12 +605,16 @@ static double process_cpu_ms() {
     return double(ts.tv_sec) * 1e3 + double(ts.tv_nsec) * 1e-6;
 }
 
-// cadcli benchsuite DIR... [--write BASE.tsv] [--check BASE.tsv] [--speedup K] [--threads A,B,...]
-// Min of 5 decodes per file and thread count: wall time and process CPU time. A baseline holds the
-// wall time of the default thread count plus the calibration time of the machine that recorded it;
+// cadcli benchsuite DIR... [--write [BASE.tsv]] [--check [BASE.tsv]] [--speedup K] [--threads A,B,...]
+// Min of 5 decodes per file and thread count: wall time and process CPU time. A baseline line is
+// "content hash, bytes, min ms" (no paths or names; the default file is samples/local/bench_baseline.tsv,
+// untracked) with the wall time of the run with the most threads, plus the calibration time of the
+// machine that recorded it;
 // --check scales every baseline time by calibration_now / calibration_then, compares the run with
 // the most threads against it, and fails a file that is > 1.5x (+2 ms) slower or, with --speedup,
 // a format whose total is not K times faster.
+static constexpr const char* kDefaultBaseline = "samples/local/bench_baseline.tsv";
+
 static int cmd_benchsuite(int argc, char** argv) {
     std::vector<std::string> dirs;
     std::string write_to, check_against;
@@ -589,8 +622,10 @@ static int cmd_benchsuite(int argc, char** argv) {
     double speedup = 0;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--write" && i + 1 < argc) write_to = argv[++i];
-        else if (a == "--check" && i + 1 < argc) check_against = argv[++i];
+        // --write / --check take an optional file name (ending in .tsv)
+        auto optional_file = [&](std::string& dst) { dst = i + 1 < argc && std::string(argv[i + 1]).ends_with(".tsv") ? argv[++i] : kDefaultBaseline; };
+        if (a == "--write") optional_file(write_to);
+        else if (a == "--check") optional_file(check_against);
         else if (a == "--speedup" && i + 1 < argc) speedup = std::atof(argv[++i]);
         else if (a == "--threads" && i + 1 < argc) {
             thread_counts.clear();
@@ -627,7 +662,7 @@ static int cmd_benchsuite(int argc, char** argv) {
             if (line.rfind("# calibration_ms\t", 0) == 0) base_calibration = std::stod(line.substr(17));
             if (line.empty() || line[0] == '#') continue;
             const auto t1 = line.find('\t'), t2 = line.find('\t', t1 + 1);
-            base[line.substr(0, t1)] = std::stod(line.substr(t2 + 1));
+            base[line.substr(0, t2)] = std::stod(line.substr(t2 + 1));  // key: "hash<TAB>bytes"
         }
     }
     const double calibration = calibration_ms();
@@ -641,7 +676,7 @@ static int cmd_benchsuite(int argc, char** argv) {
     std::ofstream out;
     if (!write_to.empty()) {
         out.open(write_to);
-        out << "# path\tbytes\tmin_ms (cadcli benchsuite, min of 5 decodes)\n# calibration_ms\t" << calibration << "\n";
+        out << "# content hash\tbytes\tmin_ms (cadcli benchsuite, min of 5 decodes, run with the most threads)\n# calibration_ms\t" << calibration << "\n";
     }
     int regressions = 0, compared = 0;
     for (const auto& p : files) {
@@ -667,7 +702,8 @@ static int cmd_benchsuite(int argc, char** argv) {
         if (!ok) continue;
         auto& aggs = by_ext[e];
         aggs.resize(thread_counts.size());
-        const auto it = base.find(p.string());
+        const std::string key = baseline_key(bytes);
+        const auto it = base.find(key);
         for (std::size_t k = 0; k < thread_counts.size(); ++k) {
             Agg& a = aggs[k];
             a.bytes += double(bytes.size());
@@ -679,7 +715,7 @@ static int cmd_benchsuite(int argc, char** argv) {
                 a.now_ms += wall[k];
             }
         }
-        if (out) out << p.string() << '\t' << bytes.size() << '\t' << wall.back() << '\n';
+        if (out) out << key << '\t' << wall.back() << '\n';
         if (it != base.end()) {
             ++compared;
             if (wall.back() > 1.5 * it->second * scale + 2.0) {
@@ -929,6 +965,7 @@ int main(int argc, char** argv) {
     if (cmd == "svg") return cmd_svg(argc, argv);
     if (cmd == "dxfcheck") return cmd_dxfcheck(argc, argv);
     if (cmd == "benchsuite") return cmd_benchsuite(argc, argv);
+    if (cmd == "hash") return cmd_hash(argc, argv);
     if (cmd == "tree") return cmd_tree(argc, argv);
     if (cmd == "objects") return cmd_objects(argc, argv);
     if (cmd == "streams") return cmd_streams(argc, argv);
