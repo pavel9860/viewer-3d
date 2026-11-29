@@ -142,6 +142,9 @@ fn integral(b: &Body, faces: &[Id<Face>], g: Integrand, unsigned: bool) -> (f64,
                         // (edges off their surface by the tolerance tilt it by far less than 1e-2); else from the path
                         // itself (near a singular point, or on a face smaller than the tolerance, where the edge's
                         // off-surface components blow up through the Jacobian)
+                        // the Jacobian route needs a tangent continuous along the curve: a polyline's chord directions
+                        // are not the derivative of its projected path
+                        let smooth = crv.smooth();
                         let dvdt = |x: f64| {
                             let (p, d, _) = crv.ev(x);
                             let n0 = near(x);
@@ -153,10 +156,13 @@ fn integral(b: &Body, faces: &[Id<Face>], g: Integrand, unsigned: bool) -> (f64,
                             let det = a11 * a22 - a12 * a12;
                             let (du, dv) = if det > 0.0 { ((a22 * b1 - a12 * b2) / det, (a11 * b2 - a12 * b1) / det) } else { (0.0, 0.0) };
                             let off = norm(sub(d, addv(mulv(e.u, du), mulv(e.v, dv))));
-                            let dv = if det > 1e-8 * a11 * a22 && off <= 1e-2 * norm(d) { dv } else { (path(x + h)[1] - path(x - h)[1]) / (2.0 * h) };
+                            let dv = if smooth && det > 1e-8 * a11 * a22 && off <= 1e-2 * norm(d) { dv } else { (path(x + h)[1] - path(x - h)[1]) / (2.0 * h) };
                             big(q) * dv
                         };
-                        quad(&dvdt, t0, t1, rel, floor, &left)
+                        // a curve whose tangent jumps (a polyline) is integrated piece by piece between its breakpoints:
+                        // across a kink the adaptive rule would subdivide down to its floor and run out of budget
+                        let pieces = if smooth { vec![t0, t1] } else { crv.breaks(t0, t1).unwrap_or_else(|| vec![t0, t1]) };
+                        pieces.windows(2).map(|w| quad(&dvdt, w[0], w[1], rel, floor, &left)).sum::<f64>()
                     }
                     // no curve (a degenerate edge): its samples as straight UV segments
                     _ => it.uv.windows(2).map(|w| line(w[0], w[1])).sum(),

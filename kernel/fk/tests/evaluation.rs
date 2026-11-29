@@ -257,3 +257,28 @@ fn revolved_cone_sector_meshes_without_runaway() {
     assert_eq!(num(&r, "k"), 1.0, "mesh closed");
     assert!(num(&r, "n") < 5000.0, "{} triangles", num(&r, "n"));
 }
+
+/// Cross holes, from a real part (a lathe head: 6 pockets around the axis, 3 radial holes crossing at the centre):
+/// one multi-tool cut equals the cuts one after another, the solid is valid and meshes closed, a hole crossing the
+/// seam and one away from it give the same volume, and three holes meeting at one point work away from the origin.
+#[test]
+fn cross_holes_crossing_pockets_and_each_other() {
+    let src = "let pockets = for k in 0..6 -> cylinder(r: 3, h: 20, at: [11 * cos(k * 60deg), 11 * sin(k * 60deg), 10])
+let r0 = cylinder(r: 2, h: 34, at: [0, 0, 20], axis: \"x\")
+let r60 = r0 |> rotate(axis: [0, 0, 1], angle: 60deg)
+let r120 = r0 |> rotate(axis: [0, 0, 1], angle: 120deg)
+let base = cylinder(r: 15, h: 44, at: [0, 0, 22]) |> cut(pockets)
+let once = base |> cut([r0, r60, r120])
+let steps = base |> cut(r0) |> cut(r60) |> cut(r120)
+let ok = valid(once) and valid(steps) and closed(mesh(once))
+let k = if ok then 1 else 0
+let d = abs(volume(once) - volume(steps))
+let hx = volume(cylinder(r: 15, h: 10) |> cut(cylinder(r: 2, h: 34, axis: \"x\")))
+let hy = volume(cylinder(r: 15, h: 10) |> cut(cylinder(r: 2, h: 34, axis: \"y\")))
+let tri = cylinder(r: 15, h: 10, at: [0, 0, 20]) |> cut([r0, r60, r120])
+let kt = if valid(tri) then 1 else 0";
+    let r = run(src, &mut Memo::new(), 4);
+    assert_eq!((num(&r, "k"), num(&r, "kt")), (1.0, 1.0), "{}", r.report().render(false));
+    assert!(num(&r, "d") < 1e-6 * 16000.0, "one cut vs steps differ by {}", num(&r, "d"));
+    assert!((num(&r, "hx") - num(&r, "hy")).abs() < 1e-8 * num(&r, "hx"), "x {} y {}", num(&r, "hx"), num(&r, "hy"));
+}

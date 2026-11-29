@@ -104,6 +104,8 @@ pub trait Crv: Send + Sync {
     fn breaks(&self, _t0: f64, _t1: f64) -> Option<Vec<f64>> { None }
     /// the curve in closed form, for exact constructions (a line, or a conic c + a cos t x + b sin t y)
     fn form(&self) -> Option<Form> { None }
+    /// the tangent is continuous along the whole curve (false for a polyline: its tangent jumps at every vertex)
+    fn smooth(&self) -> bool { true }
 }
 /// closed form of a curve: `Line` p = o + t d, `Conic` p = c + a cos t x + b sin t y (x, y unit, as in `ConicC`)
 #[derive(Clone, Copy, Debug)]
@@ -119,6 +121,7 @@ impl<C: Crv> Crv for MovedC<C> {
     fn periodic(&self) -> bool { self.c.periodic() }
     fn param_of(&self, p: V) -> Option<f64> { self.c.param_of(rot_inv(&self.r, self.t, p)) }
     fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { self.c.breaks(t0, t1) }
+    fn smooth(&self) -> bool { self.c.smooth() }
     fn form(&self) -> Option<Form> {
         let (p, v) = (|q: V| addv(rot(&self.r, q), self.t), |q: V| rot(&self.r, q));
         Some(match self.c.form()? { Form::Line { o, d } => Form::Line { o: p(o), d: v(d) }, Form::Conic { c, x, y, a, b } => Form::Conic { c: p(c), x: v(x), y: v(y), a, b } })
@@ -134,6 +137,7 @@ impl Crv for std::sync::Arc<dyn Crv> {
     fn param_of(&self, p: V) -> Option<f64> { (**self).param_of(p) }
     fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { (**self).breaks(t0, t1) }
     fn form(&self) -> Option<Form> { (**self).form() }
+    fn smooth(&self) -> bool { (**self).smooth() }
 }
 
 /// tessellation parameters of [t0, t1] (either direction): the curve's own breakpoints, else bisection of
@@ -182,6 +186,7 @@ impl Crv for PolyC {
             (norm(sub(q, addv(self.p[i], mulv(ab, u)))), self.s[i] + u * (self.s[i + 1] - self.s[i]))
         }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
     }
+    fn smooth(&self) -> bool { false }
     fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> {
         let (lo, hi) = (t0.min(t1), t0.max(t1));
         let mut b: Vec<f64> = std::iter::once(lo).chain(self.s.iter().copied().filter(|&x| x > lo && x < hi)).chain(std::iter::once(hi)).collect();
@@ -217,6 +222,12 @@ impl Crv for ConicC {
 }
 pub struct BspC { pub p: usize, pub k: Vec<f64>, pub cp: Vec<[f64; 4]> }
 impl Crv for BspC {
+    /// C1 when the degree is at least 2 and no interior knot is repeated degree times or more
+    fn smooth(&self) -> bool {
+        if self.p < 2 { return false; }
+        let inner = &self.k[self.p + 1..self.k.len() - self.p - 1];
+        inner.chunk_by(|a, b| a == b).all(|run| run.len() < self.p)
+    }
     fn ev(&self, t: f64) -> (V, V, V) {
         let (r0, r1) = self.range();
         let t = t.clamp(r0, r1);

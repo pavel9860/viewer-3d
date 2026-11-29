@@ -160,6 +160,30 @@ fn circle_plane(c: &dyn Crv, s: &dyn Surf, t0: f64) -> Option<(f64, f64)> {
 /// point where curve c meets surface s, from a guess (damped Gauss-Newton on c(t) - s(u, v)): (t, residual)
 fn curve_surface(c: &dyn Crv, s: &dyn Surf, t0: f64, p0: V) -> (f64, f64) {
     if let Some(r) = line_surface(c, s, t0).or_else(|| circle_plane(c, s, t0)) { return r; }
+    let (t, res) = curve_surface_solve(c, s, t0, p0);
+    (touch_refine(c, s, t, res).unwrap_or(t), res)
+}
+
+/// where a curve touches a surface (its tangent in the surface's tangent plane) the distance has a double root and the
+/// solve above finds the point only to the square root of its residual; the touching point is the simple root of the
+/// tangency condition c'(t) . n(c(t)) = 0 (secant steps), kept when it still lies on the surface
+fn touch_refine(c: &dyn Crv, s: &dyn Surf, t: f64, res: f64) -> Option<f64> {
+    let g = |x: f64| { let (p, d, _) = c.ev(x); let [u, v] = s.uv_of(p); let e = s.ev(u, v); dot(unit(d), unit(cross(e.u, e.v))) };
+    if g(t).abs() > 1e-3 { return None; } // a crossing: well conditioned already
+    let h = 1e-5 * (1.0 + t.abs());
+    let (mut a, mut b) = (t - h, t + h);
+    let (mut ga, mut gb) = (g(a), g(b));
+    for _ in 0..40 {
+        if gb == ga { break; }
+        let x = b - gb * (b - a) / (gb - ga);
+        a = b; ga = gb; b = x; gb = g(b);
+        if (b - a).abs() <= 4.0 * f64::EPSILON * (1.0 + b.abs()) { break; }
+    }
+    // a touching point a little away from the solve's answer, still on the surface within the solve's accuracy
+    ((b - t).abs() <= 1e3 * h && dist(s, c.point(b)) <= res.max(ACC)).then_some(b)
+}
+
+fn curve_surface_solve(c: &dyn Crv, s: &dyn Surf, t0: f64, p0: V) -> (f64, f64) {
     let uv = s.uv_of(p0);
     let mut x = [t0, uv[0], uv[1]];
     let res = |x: &[f64; 3]| sub(c.ev(x[0]).0, s.ev(x[1], x[2]).p);
@@ -256,6 +280,18 @@ fn touch_point(a: &dyn Crv, b: &dyn Crv, p: V) -> Option<V> {
     ((norm(sub(q, c)) - r).abs() <= 1e-9 * r && norm(sub(q, p)) <= 1e-4 * r.max(1.0)).then_some(q)
 }
 
+/// the point at half the length of a polyline
+fn half_way(p: &[V]) -> V {
+    let len: f64 = p.windows(2).map(|q| norm(sub(q[1], q[0]))).sum();
+    let mut left = 0.5 * len;
+    for q in p.windows(2) {
+        let l = norm(sub(q[1], q[0]));
+        if l >= left && l > 0.0 { return addv(q[0], mulv(sub(q[1], q[0]), left / l)); }
+        left -= l;
+    }
+    p[p.len() / 2]
+}
+
 /// t moved by whole periods into the edge's range (within a relative slack), if possible
 fn on_edge(e: &Edge, c: &dyn Crv, t: f64) -> Option<f64> {
     let span = e.t[1] - e.t[0];
@@ -340,7 +376,8 @@ fn boundary_events(w: &Body, tr: &Trim, s: &dyn Surf, other: &dyn Surf, weld: f6
                     // a point beyond this segment's ends belongs to the neighbouring segment (which finds it too)
                     let raw = dot(sub(q, p0), ab) / dot(ab, ab);
                     let slack = weld / norm(ab).max(1e-300);
-                    if raw < -slack || raw > 1.0 + slack { continue; }
+                    // (NaN-safe: a zero-length segment, a repeated polyline point, has no point of its own)
+                    if !(raw >= -slack && raw <= 1.0 + slack) { continue; }
                     let along = raw.clamp(0.0, 1.0);
                     if norm(sub(q, addv(p0, mulv(ab, along)))) > 10.0 * sag.max(SSI_SAG) { continue; }
                     if !hits.iter().any(|h| h.1.e == it.e && norm(sub(h.1.p, q)) < weld) {
@@ -944,14 +981,15 @@ fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool, cache: &
             // a piece shorter than the weld tolerance that closes on one vertex is below model resolution
             if va == vb && p.windows(2).map(|q| norm(sub(q[1], q[0]))).sum::<f64>() <= weld_tol { continue; }
             // an exact piece runs along its curve over [ta, tb] (a period further on for a closed piece); the midpoint
-            // is the curve's, a traced piece's is its middle point
+            // is the curve's, a traced piece's the point at half its length along the polyline (its middle sample is an
+            // end point when it has only its two ends)
             let range = pc.crv.as_ref().map(|c| {
                 let ta = t_of(c.as_ref(), pa);
                 let mut tb = t_of(c.as_ref(), pb);
                 if c.periodic() { while tb <= ta + 1e-12 { tb += 2.0 * PI; } }
                 [ta, tb]
             });
-            let mid = match (&pc.crv, range) { (Some(c), Some(r)) => c.point(0.5 * (r[0] + r[1])), _ => p[p.len() / 2] };
+            let mid = match (&pc.crv, range) { (Some(c), Some(r)) => c.point(0.5 * (r[0] + r[1])), _ => half_way(&p) };
             let same = by_ends.get(&key(va, vb)).into_iter().flatten().copied().find(|&e| {
                 let ed = w.edges.get(e);
                 ed.curve.as_deref().map_or(false, |c| { let t = t_of(c, mid); on_edge(ed, c, t).is_some() && norm(sub(c.ev(t).0, mid)) < weld_tol.max(4.0 * SSI_SAG) })
