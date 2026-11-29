@@ -332,7 +332,7 @@ TEST_CASE("encode obj: point clouds, normals text, losses") {
     const std::string text = text_of(r.encoded.files[0]);
     CHECK(text.find("vn 0 0 1") != std::string::npos);
     CHECK(text.find("f 1//1 2//2 3//3") != std::string::npos);
-    check_exact(flat_scene({strip(1, 1, "n")}), r.scene, [] { SceneDiffOptions o; o.normals = false; return o; }());
+    check_exact(flat_scene({n}), r.scene);
 
     Mesh a = strip(1, 1, "a");
     a.colors.assign(a.vertex_count() * 4, 255);
@@ -343,7 +343,16 @@ TEST_CASE("encode obj: point clouds, normals text, losses") {
     pl.color = {5, 5, 5, 255};
     const EncodeResult e = encode(flat_scene({a, b}, {pl}), "obj");
     CHECK(has_loss(e, "alpha"));
-    CHECK(has_loss(e, "vertex-colors"));
+    CHECK(!has_loss(e, "vertex-colors"));
+    // meshes with and without vertex colours, and points next to triangles, read back as written
+    Mesh pts2;
+    pts2.name = "cloud";
+    pts2.topology = Topology::Points;
+    pts2.positions = {1, 2, 3, 4, 5, 6};
+    Mesh colored = strip(1, 3, "colored");
+    for (std::size_t i = 0; i < colored.vertex_count(); ++i) colored.colors.insert(colored.colors.end(), {std::uint8_t(i), 9, 9, 255});
+    const Scene mixed = flat_scene({colored, strip(1, 4, "plain"), pts2});
+    check_exact(mixed, trip(mixed, "obj").scene);
     CHECK(has_loss(e, "line-color"));
 }
 
@@ -356,14 +365,13 @@ TEST_CASE("encode ply: every variant round-trips a coloured mesh with polylines 
     m.groups = {{0, 4, {9, 8, 7, 255}}, {4, 6, {1, 2, 3, 200}}};
     Polyline a, b;
     a.points = {m.positions[0], m.positions[1], m.positions[2], m.positions[6], m.positions[7], m.positions[8]};  // two mesh vertices
+    a.color = {9, 8, 7, 255};
     b.points = {m.positions[3], m.positions[4], m.positions[5], m.positions[9], m.positions[10], m.positions[11]};
     const Scene s = flat_scene({m}, {a, b});
-    SceneDiffOptions o;
-    o.normals = false;  // the PLY decoder does not read normals (a gap, see the audit)
     for (const char* v : {"ascii", "binary-le", "binary-be"}) {
         CAPTURE(v);
         const Round r = trip(s, "ply", v);
-        check_exact(s, r.scene, o);
+        check_exact(s, r.scene);
         CHECK(r.encoded.losses.empty());
     }
     const auto le = encode(s, "ply", {"binary-le", "m"}).files[0].bytes, be = encode(s, "ply", {"binary-be", "m"}).files[0].bytes;

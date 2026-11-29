@@ -10,9 +10,7 @@
 // Point clouds: "v" lines and "p" statements.
 // Floats are the shortest decimal text that reads back as the same float; colour channels are
 // c / 255 as float, which reads back as c.
-// Not storable, returned as losses: tree and transforms (applied), polyline colours, vertex-colour alpha,
-// and (OBJ's colour extension colours every vertex of a file): meshes without vertex colours in a file
-// where others have them.
+// Not storable, returned as losses: tree and transforms (applied), polyline colours, vertex-colour alpha.
 #include <map>
 
 #include "encode/common.hpp"
@@ -57,22 +55,15 @@ public:
         Losses losses;
         const Parts parts = collect(scene, losses);
 
-        bool use_mtl = false, any_vertex_colors = false, any_plain = false, alpha = false;
+        bool use_mtl = false, alpha = false;
         for (const Part& p : parts.meshes) {
             const Mesh& m = *p.mesh;
             if (m.topology == Topology::Triangles && m.triangle_count() > 0) {
                 use_mtl |= !m.groups.empty() || !(m.color == kDefaultColor);
-                any_vertex_colors |= has_vertex_colors(m);
-                any_plain |= !has_vertex_colors(m);
-            } else if (m.vertex_count() > 0) {
-                any_vertex_colors |= has_vertex_colors(m);
-                any_plain |= !has_vertex_colors(m);
             }
             for (std::size_t i = 3; i < m.colors.size(); i += 4) alpha |= m.colors[i] != 255;
         }
         if (alpha) losses.add("alpha", "vertex colour alpha is not stored (OBJ vertex colours are r g b)");
-        if (any_vertex_colors && any_plain)
-            losses.add("vertex-colors", "meshes without vertex colours are written without them; a reader of this extension gives all vertices of the file a colour");
         for (const Line& l : parts.lines)
             if (!(l.color == kDefaultLineColor)) { losses.add("line-color", "polyline colours are not stored"); break; }
 
