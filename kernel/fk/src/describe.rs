@@ -129,6 +129,71 @@ fn hole_end(b: &Body, g: &Group, a: V, at: f64, ef: &std::collections::HashMap<u
     format!("{} {}", if closed { "closed by a floor:" } else { "opens into" }, kinds.join(" and "))
 }
 
+/// one feature line: its text, what makes it the same feature elsewhere (`sig`), and where it is (`c`: the middle of
+/// the axis for round features, the centre of the boundary for planes)
+struct Feat { text: String, sig: String, c: V }
+
+/// Features with the same signature placed in a pattern become one line: a circular pattern (centres at one radius
+/// and height about an axis, in equal angular steps, possibly several features per step), a grid or a row (equal
+/// steps along x, y, z). Anything else stays one line per feature. Returns (features covered, line), sorted.
+fn compact(feats: Vec<Feat>, axes: &[(V, V)], tol: f64) -> Vec<(usize, String)> {
+    let mut groups: Vec<Vec<Feat>> = vec![];
+    for x in feats { match groups.iter_mut().find(|g| g[0].sig == x.sig) { Some(g) => g.push(x), None => groups.push(vec![x]) } }
+    let mut out = vec![];
+    for mut g in groups {
+        g.sort_by(|a, b| a.text.cmp(&b.text));
+        let n = g.len();
+        // an evenly spaced circle first, then a grid, then a circle with several features per step
+        let pattern = if n >= 3 { let c = circular(&g, axes, tol); match c { Some((1, t)) => Some(t), _ => grid(&g, tol).or(c.map(|x| x.1)) } } else { None };
+        match pattern {
+            Some(p) => out.push((n, format!("{n} x [{}] ({p}; the line shows one of them)", g[0].text))),
+            None => out.extend(g.into_iter().map(|x| (1, x.text))),
+        }
+    }
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
+/// a circular pattern of the centres about one of `axes` (or a coordinate axis through their mean): (features per
+/// step, text)
+fn circular(g: &[Feat], axes: &[(V, V)], tol: f64) -> Option<(usize, String)> {
+    let n = g.len();
+    let mean = mulv(g.iter().fold([0.0; 3], |a, x| addv(a, x.c)), 1.0 / n as f64);
+    let coord: Vec<(V, V)> = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].iter().map(|&a| (mean, a)).collect();
+    for &(o, a) in axes.iter().chain(&coord) {
+        let (u, w) = { let u = unit(cross(a, if a[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] })); (u, cross(a, u)) };
+        let rad: Vec<(f64, f64, f64)> = g.iter().map(|x| { let d = sub(x.c, o); let h = dot(d, a); let r = sub(d, mulv(a, h)); (norm(r), h, dot(r, w).atan2(dot(r, u)).rem_euclid(std::f64::consts::TAU)) }).collect();
+        let (r0, h0) = (rad[0].0, rad[0].1);
+        if r0 <= 100.0 * tol || rad.iter().any(|x| (x.0 - r0).abs() > 100.0 * tol || (x.1 - h0).abs() > 100.0 * tol) { continue; }
+        let mut ang: Vec<f64> = rad.iter().map(|x| x.2).collect();
+        ang.sort_by(f64::total_cmp);
+        let d: Vec<f64> = (0..n).map(|i| if i + 1 < n { ang[i + 1] - ang[i] } else { ang[0] + std::f64::consts::TAU - ang[n - 1] }).collect();
+        // the smallest period of the steps: k features per step, n / k steps around the full circle
+        let eq = |x: f64, y: f64| (x - y).abs() <= 1e-6;
+        let Some(k) = (1..=n / 2).chain(std::iter::once(n)).find(|&k| n % k == 0 && (0..n).all(|i| eq(d[i], d[(i + k) % n]))) else { continue };
+        if k == n { continue; }
+        let at = match dir(a).as_str() { "+x" => format!("(y, z) = ({}, {})", f(o[1]), f(o[2])), "+y" => format!("(x, z) = ({}, {})", f(o[0]), f(o[2])), "+z" => format!("(x, y) = ({}, {})", f(o[0]), f(o[1])), _ => format!("through {}", fv(o)) };
+        return Some((k, format!("circular pattern about axis {} at {at}: {} steps of {}°, {} per step, centres at radius {}", dir(a), n / k, f(360.0 / (n / k) as f64), k, f(r0))));
+    }
+    None
+}
+
+/// a grid (or row) of the centres: equal steps along each coordinate that varies, every combination present
+fn grid(g: &[Feat], tol: f64) -> Option<String> {
+    let mut dims = vec![];
+    for k in 0..3 {
+        let mut v: Vec<f64> = g.iter().map(|x| x.c[k]).collect();
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() <= 100.0 * tol);
+        if v.len() < 2 { continue; }
+        let step = v[1] - v[0];
+        if v.windows(2).any(|w| (w[1] - w[0] - step).abs() > 100.0 * tol) { return None; }
+        dims.push(format!("{}: {} at spacing {} from {}", ["x", "y", "z"][k], v.len(), f(step), f(v[0])));
+    }
+    let cells: usize = dims.iter().map(|d| d.split(' ').nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(1)).product();
+    (cells == g.len() && !dims.is_empty()).then(|| format!("grid: {}", dims.join("; ")))
+}
+
 /// Text description of a solid by feature (see the module comment).
 pub fn describe(b: &Body) -> R<String> {
     let bb = bbox_of(b)?;
@@ -137,12 +202,13 @@ pub fn describe(b: &Body) -> R<String> {
     let mut out = format!("solid: volume {}, bbox {} .. {}, size {}\n", f(volume_of(b)?), fv(bb[0]), fv(bb[1]), fv(sub(bb[1], bb[0])));
     let (gs, other) = groups(b);
     let ef = edge_faces(b);
-    let mut planes = vec![];
-    let mut round = vec![];
+    let mut planes: Vec<Feat> = vec![];
+    let mut round: Vec<Feat> = vec![];
     for g in &gs {
         let edges: Vec<Vec<V>> = g.faces.iter().flat_map(|&f| boundary(b, f)).collect();
         let pts: Vec<V> = edges.iter().flatten().copied().collect();
         let area = brep::mesh::area_of(b, &g.faces).0;
+        let c = mulv(pts.iter().fold([0.0; 3], |a, p| addv(a, *p)), 1.0 / pts.len().max(1) as f64);
         match g.surf {
             Analytic::Plane { .. } => {
                 let n = [g.key[0], g.key[1], g.key[2]];
@@ -150,9 +216,8 @@ pub fn describe(b: &Body) -> R<String> {
                 let at = match dir(n).as_str() { d if d.len() == 2 => format!("{} = {}", &d[1..], f(g.key[3] * if d.starts_with('-') { -1.0 } else { 1.0 })), _ => format!("offset {}", f(g.key[3])) };
                 let (lo, hi) = pts.iter().fold(([f64::MAX; 3], [f64::MIN; 3]), |(l, h), p| ([0, 1, 2].map(|k| l[k].min(p[k])), [0, 1, 2].map(|k| h[k].max(p[k]))));
                 let ext: Vec<String> = (0..3).filter(|&k| hi[k] - lo[k] > tol).map(|k| format!("{} {} .. {}", ["x", "y", "z"][k], f(lo[k]), f(hi[k]))).collect();
-                planes.push((g.key[3], format!("plane, outward {}, at {}, spans {}: area {}{}{}", dir(n), at, ext.join(", "), f(area),
-                    if g.faces.len() > 1 { format!(", {} pieces", g.faces.len()) } else { String::new() },
-                    if holes > 0 { format!(", {holes} openings") } else { String::new() })));
+                let tail = format!("area {}{}{}", f(area), if g.faces.len() > 1 { format!(", {} pieces", g.faces.len()) } else { String::new() }, if holes > 0 { format!(", {holes} openings") } else { String::new() });
+                planes.push(Feat { text: format!("plane, outward {}, at {}, spans {}: {tail}", dir(n), at, ext.join(", ")), sig: format!("plane|{}|{tail}", f(g.key[3].abs())), c });
             }
             Analytic::Cylinder { axis, r, .. } | Analytic::Torus { axis, r, .. } | Analytic::Cone { axis, half_angle: r, .. } => {
                 let a = canon(axis);
@@ -179,20 +244,23 @@ pub fn describe(b: &Body) -> R<String> {
                     Analytic::Torus { big, .. } => format!("{} torus (fillet around an axis): tube radius {}, ring radius {}, axis {}, at {}, {}{}", if cav { "concave" } else { "convex" }, f(r), f(big), dir(a), at, span, if sweep < 360.0 { format!(", sweeps {}°", sweep) } else { String::new() }),
                     _ => format!("{} cone: half angle {}°, axis {}, apex {}, {}{}", if cav { "concave" } else { "convex" }, f(r.to_degrees()), dir(a), fv(base), span, if sweep < 360.0 { format!(", sweeps {}°", sweep) } else { String::new() }),
                 };
-                round.push(format!("{text}; area {}", f(area)));
+                // the same feature elsewhere: kind, size, extent along the axis, sweep, area (not where it is)
+                let sig = format!("{:?}|{cav}|{}|{}|{}|{}", std::mem::discriminant(&g.surf), f(r), f(t1 - t0), sweep, f(area));
+                round.push(Feat { text: format!("{text}; area {}", f(area)), sig, c: mid });
             }
             Analytic::Sphere { c, r } => {
                 let p0 = pts.first().copied().unwrap_or(c);
-                round.push(format!("{} sphere: radius {}, centre {}; area {}", if concave(b.faces.get(g.faces[0]), p0, c) { "concave" } else { "convex" }, f(r), fv(c), f(area)));
+                let cav = concave(b.faces.get(g.faces[0]), p0, c);
+                round.push(Feat { text: format!("{} sphere: radius {}, centre {}; area {}", if cav { "concave" } else { "convex" }, f(r), fv(c), f(area)), sig: format!("sphere|{cav}|{}|{}", f(r), f(area)), c });
             }
         }
     }
-    planes.sort_by(|x, y| x.1.cmp(&y.1));
-    round.sort();
-    out += &format!("{} plane groups:\n", planes.len());
+    let axes: Vec<(V, V)> = gs.iter().filter_map(|g| match g.surf { Analytic::Cylinder { o, axis, .. } => Some((o, canon(axis))), _ => None }).collect();
+    let (planes, round) = (compact(planes, &axes, tol), compact(round, &axes, tol));
+    out += &format!("{} plane groups:\n", planes.iter().map(|x| x.0).sum::<usize>());
     for (_, p) in &planes { out += &format!("  {p}\n"); }
-    out += &format!("{} curved features:\n", round.len());
-    for r in &round { out += &format!("  {r}\n"); }
+    out += &format!("{} curved features:\n", round.iter().map(|x| x.0).sum::<usize>());
+    for (_, r) in &round { out += &format!("  {r}\n"); }
     if !other.is_empty() { out += &format!("{} faces on free-form surfaces (B-spline, extrusion, revolution, blend): area {}\n", other.len(), f(brep::mesh::area_of(b, &other).0)); }
     Ok(out)
 }

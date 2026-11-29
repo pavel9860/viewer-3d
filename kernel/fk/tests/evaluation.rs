@@ -231,7 +231,8 @@ fn describe_and_section_state_features_exactly() {
     let d = fk::describe::describe(&p).unwrap_or_else(|e| panic!("{}", e.message));
     assert!(d.contains("hole: diameter 6, axis +z, at (x, y) = (32, 17), z -3 .. 3, length 6; end -3: opens into plane; end 3: opens into plane"), "{d}");
     assert!(d.contains("hole: diameter 4, axis +z, at (x, y) = (-32, 17), z 1 .. 3, length 2; end 1: closed by a floor: plane; end 3: opens into plane"), "{d}");
-    assert_eq!(d.matches("convex cylinder (outside fillet or rounded edge): diameter 10").count(), 4, "{d}");
+    // the 4 corner fillets are one pattern line: a 2 x 2 grid of the same feature
+    assert!(d.contains("4 x [convex cylinder (outside fillet or rounded edge): diameter 10") && d.contains("grid: x: 2 at spacing 70 from -35; y: 2 at spacing 40 from -20"), "{d}");
     assert!(d.contains("sweeps 90°"), "{d}");
     assert!(d.contains("plane, outward -y, at y = -25, spans x -35 .. 35, z -3 .. 3: area 420"), "{d}");
     let s = fk::describe::section(&p, 2, 0.0, 1).unwrap_or_else(|e| panic!("{}", e.message));
