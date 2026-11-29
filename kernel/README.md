@@ -24,7 +24,8 @@ web/          mesh.html (viewer: WebGL, else the CPU renderer: raster.js driving
               casting over 14 directions x 7 distances x 2 pans per model and per detail level: cracks, spills, occlusion,
               outline, determinism incl. 1 vs 4 threads; 800x600 budget 3.3 ms for the picked level), bench.html (frame times),
               index.html (WASM tests), serve.py (COOP/COEP, POST /result)
-tools/        export_parts.py (CATIA -> PLY via cadcli)
+tools/        export_parts.py (CATIA -> PLY via cadcli); cgm_corpus.py (CGM corpus run/sum/diff vs CATIA's stored
+              tessellation); mesh_area_compare.py (kernel STL vs stored PLY: area per normal direction and curved patch)
 ```
 
 ```bash
