@@ -179,29 +179,9 @@ fn mesh_defects(b: &Body, faces: &[Id<Face>], m: &brep::tess::Mesh) {
     if !open.is_empty() { eprintln!("  open edges by face (STEP id: count): {open:?}"); }
 }
 
-/// little-endian block: u32 vertex count, u32 triangle count, f32 xyz per vertex, u32 x3 per triangle, u32 face id
-/// per triangle; then "LODS", f32 chord (deviation of the mesh from the exact model), u32 level count, and per level
-/// f32 error (measured deviation from the mesh) and a block. Lengths in mm. DIR/index.json lists the files.
+/// DIR/NAME.mesh for the viewer (`brep::mesh_file`), with the detail levels
 fn write_mesh(dir: &str, name: &str, m: &brep::tess::Mesh, err: f64, lv: &[brep::simplify::Level], scale: f64) {
-    std::fs::create_dir_all(dir).unwrap();
-    let mut b: Vec<u8> = vec![];
-    let block = |b: &mut Vec<u8>, pos: &[[f64; 3]], tri: &[[u32; 3]], face: &[u32]| {
-        b.extend((pos.len() as u32).to_le_bytes());
-        b.extend((tri.len() as u32).to_le_bytes());
-        for p in pos { for k in 0..3 { b.extend(((p[k] * scale) as f32).to_le_bytes()); } }
-        for t in tri { for k in 0..3 { b.extend(t[k].to_le_bytes()); } }
-        for f in face { b.extend(f.to_le_bytes()); }
-    };
-    block(&mut b, &m.pos, &m.tri, &m.face);
-    b.extend(b"LODS");
-    b.extend(((err * scale) as f32).to_le_bytes());
-    b.extend((lv.len() as u32).to_le_bytes());
-    for l in lv { b.extend(((l.err * scale) as f32).to_le_bytes()); block(&mut b, &l.pos, &l.tri, &l.tag); }
+    let levels: Vec<brep::mesh_file::Level> = lv.iter().map(|l| brep::mesh_file::Level { err: l.err, pos: &l.pos, tri: &l.tri, face: &l.tag }).collect();
     let file = format!("{}.mesh", name.trim_end_matches(".stp"));
-    std::fs::write(format!("{dir}/{file}"), b).unwrap();
-    let idx = format!("{dir}/index.json");
-    let mut list: Vec<String> = std::fs::read_to_string(&idx).ok().map(|s| s.trim().trim_start_matches('[').trim_end_matches(']').split(',').map(|x| x.trim().trim_matches('"').to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
-    if !list.contains(&file) { list.push(file); }
-    list.sort();
-    std::fs::write(idx, format!("[{}]", list.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(","))).unwrap();
+    brep::mesh_file::write(dir, &file, m, Some((err, &levels)), scale).unwrap();
 }
