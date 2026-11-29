@@ -262,7 +262,9 @@ pub fn uv_refine(s: &dyn Surf, p: V, g: [f64; 2]) -> [f64; 2] {
         // periodic parameters wrap, bounded ones clamp to the domain
         let lim = |x: f64, lo: f64, hi: f64, per: bool| if per { lo + (x - lo).rem_euclid(hi - lo) } else { x.clamp(lo, hi) };
         let (nu, nv) = (lim(u - du, d[0], d[1], s.per_u()), lim(v - dv, d[2], d[3], s.per_v()));
-        let done = (nu - u).abs() + (nv - v).abs() < 1e-16;
+        // converged when the step is at rounding level relative to the parameters (an absolute 1e-16 is below one
+        // ulp of parameters ~ 10 and never held: every call ran all 60 iterations)
+        let done = (nu - u).abs() + (nv - v).abs() <= 4.0 * f64::EPSILON * (1.0 + u.abs() + v.abs());
         u = nu; v = nv;
         if done { break; }
     }

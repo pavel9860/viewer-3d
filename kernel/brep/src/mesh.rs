@@ -44,6 +44,21 @@ fn quad(f: &dyn Fn(f64) -> f64, a: f64, b: f64, rel: f64, floor: f64, left: &std
 /// tolerances of a face's edges
 fn l_edges(b: &Body, f: Id<Face>) -> impl Iterator<Item = f64> + '_ { b.face_loops(f).into_iter().flatten().map(move |(e, _)| b.edges.get(e).tol) }
 
+/// a face's trim for the boundary integrals: its samples are only seeds (the UV path is the exact curve mapped next
+/// to them), so they are spaced to 1e-4 of the face's size; the trim's default absolute sag (1e-5 model units) gave
+/// thousands of samples per edge on a part in millimetres
+fn integral_trim(b: &Body, f: Id<Face>) -> Trim {
+    let loops = b.face_loops(f);
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for &(e, _) in loops.iter().flatten() {
+        for v in b.edges.get(e).v { let p = b.vertices.get(v).p; for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); } }
+    }
+    let size = (0..3).map(|k| (hi[k] - lo[k]).max(0.0)).fold(0.0f64, |a, x| a.hypot(x));
+    let fc = b.faces.get(f);
+    let sag = if size > 0.0 { 1e-4 * size } else { crate::trim::SAG };
+    Trim::with_edge_sag(b, fc.surface.as_ref(), fc.sense, &loops, &|_| sag)
+}
+
 pub fn face_trim(b: &Body, f: Id<Face>) -> Trim {
     let fc = b.faces.get(f);
     Trim::new(b, fc.surface.as_ref(), fc.sense, &b.face_loops(f))
@@ -56,7 +71,7 @@ pub fn face_trim(b: &Body, f: Id<Face>) -> Trim {
 pub fn volume(b: &Body, faces: &[Id<Face>]) -> (f64, usize) {
     let (mut c, mut n) = ([0.0; 3], 0.0);
     for &f in faces {
-        let t = face_trim(b, f);
+        let t = integral_trim(b, f);
         for it in t.loops.iter().flatten() { for p in &it.p { c = addv(c, *p); n += 1.0; } }
     }
     let c = if n > 0.0 { mulv(c, 1.0 / n) } else { c };
@@ -75,7 +90,7 @@ pub fn area_of(b: &Body, faces: &[Id<Face>]) -> (f64, usize) { integral(b, faces
 fn integral(b: &Body, faces: &[Id<Face>], g: Integrand, unsigned: bool) -> (f64, usize) {
     let mut bad = 0;
     let v = faces.iter().map(|&f| {
-        let t = face_trim(b, f);
+        let t = integral_trim(b, f);
         let s = b.faces.get(f).surface.as_ref();
         if t.loops.is_empty() { bad += 1; return 0.0; }
         let left = std::cell::Cell::new(BUDGET);
@@ -95,10 +110,10 @@ fn integral(b: &Body, faces: &[Id<Face>], g: Integrand, unsigned: bool) -> (f64,
         let gtol = l_edges(b, f).fold(b.faces.get(f).tol, f64::max);
         let rel = REL.max(gtol / ext.max(1e-300));
         // G(q) = ∫_{u*}^{q0} g(s, q1) ds
-        // a fixed composite rule (2 panels of 10-point Gauss between u* and q0, scaling with q0): G must be a smooth
+        // a fixed rule (10-point Gauss between u* and q0, scaling with q0, exact to degree 19): G must be a smooth
         // function of q for the outer adaptive integral to converge; an adaptive inner rule changes its subdivision as
         // q moves, and its result jumps by its tolerance
-        let big = |q: P2| { let m = 0.5 * (uref + q[0]); gauss(&|x: f64| gq([x, q[1]]), uref, m) + gauss(&|x: f64| gq([x, q[1]]), m, q[0]) };
+        let big = |q: P2| gauss(&|x: f64| gq([x, q[1]]), uref, q[0]);
         // ∮ G dv along a straight UV segment
         let line = |a: P2, c: P2| if a[1] == c[1] { 0.0 } else { (c[1] - a[1]) * quad(&|l: f64| big([a[0] + l * (c[0] - a[0]), a[1] + l * (c[1] - a[1])]), 0.0, 1.0, rel, floor / (c[1] - a[1]).abs(), &left) };
         let mut sum = 0.0;
@@ -110,15 +125,23 @@ fn integral(b: &Body, faces: &[Id<Face>], g: Integrand, unsigned: bool) -> (f64,
                 sum += match &ed.curve {
                     Some(crv) if it.t.len() >= 2 => {
                         // UV of the curve at parameter x: next to the trim's sample nearest in parameter
-                        let near = |x: f64| { let k = it.t.iter().enumerate().min_by(|p, q| (p.1 - x).abs().total_cmp(&(q.1 - x).abs())).unwrap().0; it.uv[k] };
+                        // the sample nearest in parameter (the parameters run monotonically along the edge use)
+                        let up = it.t[it.t.len() - 1] >= it.t[0];
+                        let near = |x: f64| {
+                            let k = it.t.partition_point(|&s| if up { s < x } else { s > x });
+                            let k = if k == 0 { 0 } else if k >= it.t.len() { it.t.len() - 1 } else if (it.t[k] - x).abs() < (it.t[k - 1] - x).abs() { k } else { k - 1 };
+                            it.uv[k]
+                        };
                         // the UV path integrated: the curve's points mapped next to the trim's samples
                         let path = |x: f64| { let n0 = near(x); t.unwrap(Some(n0), t.uv_near(s, crv.point(x), Some(n0))) };
                         let (t0, t1) = (it.t[0], it.t[it.t.len() - 1]);
                         let h = 1e-6 * (t1 - t0).abs().max(1e-300);
                         // dv/dt: from the curve's tangent through the surface's Jacobian ([Su Sv] (du, dv) = C' in least
-                        // squares) where the tangent lies in the tangent plane; else from the path itself. An edge curve
-                        // lies on its surface only within the tolerance: on a face smaller than that, or near a singular
-                        // point, the tangent has components off the surface that a near-singular Jacobian blows up
+                        // squares: the tangent's part in the tangent plane, the derivative of the projected path to first
+                        // order) where the Jacobian is well conditioned and the tangent lies nearly in the tangent plane
+                        // (edges off their surface by the tolerance tilt it by far less than 1e-2); else from the path
+                        // itself (near a singular point, or on a face smaller than the tolerance, where the edge's
+                        // off-surface components blow up through the Jacobian)
                         let dvdt = |x: f64| {
                             let (p, d, _) = crv.ev(x);
                             let n0 = near(x);
@@ -130,7 +153,7 @@ fn integral(b: &Body, faces: &[Id<Face>], g: Integrand, unsigned: bool) -> (f64,
                             let det = a11 * a22 - a12 * a12;
                             let (du, dv) = if det > 0.0 { ((a22 * b1 - a12 * b2) / det, (a11 * b2 - a12 * b1) / det) } else { (0.0, 0.0) };
                             let off = norm(sub(d, addv(mulv(e.u, du), mulv(e.v, dv))));
-                            let dv = if det > 0.0 && off <= 1e-6 * norm(d) { dv } else { (path(x + h)[1] - path(x - h)[1]) / (2.0 * h) };
+                            let dv = if det > 1e-8 * a11 * a22 && off <= 1e-2 * norm(d) { dv } else { (path(x + h)[1] - path(x - h)[1]) / (2.0 * h) };
                             big(q) * dv
                         };
                         quad(&dvdt, t0, t1, rel, floor, &left)
