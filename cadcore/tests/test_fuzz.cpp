@@ -18,18 +18,21 @@
 #include <fstream>
 #include <functional>
 #include <string>
+#include <tuple>
 #include <unistd.h>
 #include <vector>
 
 #include "cadcore/decode.hpp"
 #include "codec/inflate.hpp"
 #include "codec/json.hpp"
+#include "codec/meshopt.hpp"
 #include "codec/xml.hpp"
 #include "formats/catia/cgm.hpp"
 #include "formats/catia/cgm_model.hpp"
 #include "formats/zip.hpp"
 #include "harness.hpp"
 #include "support/fixtures.hpp"
+#include "support/meshopt_cases.hpp"
 #include "testgen/testgen.hpp"
 #include "testgen/zipwriter.hpp"
 
@@ -359,6 +362,22 @@ std::vector<Target> targets() {
                    [](const Bytes& b) { decode_named(b, "t.3mf"); }, mutate_3mf});
     out.push_back({"gltf", [=] { return std::vector<Seed>{seed_of(variant("gltf").write(cube), "cube", true), seed_of(variant("glb").write(cyl), "glb")}; },
                    [](const Bytes& b) { decode_named(b, b.size() > 3 && b[0] == 'g' ? "t.glb" : "t.gltf"); }});
+    out.push_back({"meshopt", [] {
+                       std::vector<Seed> seeds;
+                       for (const auto& c : testsupport::meshopt_cases())
+                           if (!c.expected.empty()) seeds.push_back({c.name, c.stream, false});
+                       return seeds;
+                   },
+                   [](const Bytes& b) {
+                       using namespace codec::meshopt;
+                       // the stream's own header picks the mode the decoder is meant for; the others must reject it
+                       for (const auto& [mode, count, stride] : {std::tuple{Mode::Attributes, 17, 4}, {Mode::Attributes, 2, 8}, {Mode::Triangles, 6, 2}, {Mode::Indices, 4, 4}}) {
+                           try {
+                               (void)decode(ByteView(b.data(), b.size()), std::size_t(count), std::size_t(stride), mode, Filter::None);
+                           } catch (const DecodeError&) {
+                           }
+                       }
+                   }});
     return out;
 }
 
@@ -376,6 +395,7 @@ FUZZ_CASE("JSON parser", 4)
 FUZZ_CASE("XML parser (raw elements, entities, CDATA, DOCTYPE)", 5)
 FUZZ_CASE("3MF (mutated model XML in a valid archive)", 6)
 FUZZ_CASE("glTF / GLB", 7)
+FUZZ_CASE("meshopt streams (attributes, triangles, indices)", 8)
 
 // --- corpus seeds: the CATIA grammars ---------------------------------------------------------------
 namespace {
