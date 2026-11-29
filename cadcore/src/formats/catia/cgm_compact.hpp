@@ -28,6 +28,7 @@ struct CompactLayout {
     bool edge_curve_ref = true;
     bool derived = false;   // 2012+
     bool fall2009 = false;  // the varint grammar with absolute references (cgm_compact2009.cpp)
+    bool packed_weights = false;  // 2015+ (feature byte 4 bit 3): NURBS weights stored row by row (231)
 };
 
 // From the header: 2011Spring b5|bf 75|77; 2011Fall 06 b5 75; 2012+ 08 b5 75; 2009Fall levels 83..85.
@@ -37,6 +38,7 @@ struct Canonical {
     std::uint16_t type = 0;
     std::vector<std::uint32_t> refs;
     std::vector<std::uint8_t> payload;  // the varint dialect's payload, little-endian
+    std::string warning;                // decoded, but part of the record is not (reported once per surface)
 };
 
 // One record (layouts without derived values); throws DecodeError when the body does not fit exactly.

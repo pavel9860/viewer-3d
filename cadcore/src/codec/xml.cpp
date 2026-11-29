@@ -16,15 +16,23 @@ std::string_view local_name(std::string_view q) {
 
 std::string_view Element::local() const { return local_name(name); }
 
+namespace {
+// `name` is `n` or a prefixed form of it ("p:n": local_name takes what follows the first colon).
+bool names_attribute(std::string_view name, std::string_view n) {
+    if (name.size() < n.size() || name.compare(name.size() - n.size(), n.size(), n) != 0) return false;
+    return name.size() == n.size() || name.find(':') == name.size() - n.size() - 1;
+}
+}  // namespace
+
 std::string_view Element::attr(std::string_view n) const {
     for (const auto& a : attributes)
-        if (a.name == n || local_name(a.name) == n) return a.value;
+        if (names_attribute(a.name, n)) return a.value;
     return {};
 }
 
 bool Element::has_attr(std::string_view n) const {
     for (const auto& a : attributes)
-        if (a.name == n || local_name(a.name) == n) return true;
+        if (names_attribute(a.name, n)) return true;
     return false;
 }
 
@@ -205,6 +213,7 @@ private:
     }
     // Decodes entities in [s, e) in place; returns the decoded view.
     std::string_view decode(std::size_t s, std::size_t e) {
+        if (!std::memchr(b_.data() + s, '&', e - s)) return b_.substr(s, e - s);  // nothing to decode: the bytes stay where they are
         char* out = w_ + s;
         char* const begin = out;
         for (std::size_t i = s; i < e;) {
@@ -328,8 +337,8 @@ Document::Document(Buffer&& bytes, std::vector<std::string_view> raw_elements) :
 void Document::for_each_element(const Element& parent, unsigned threads, std::size_t& pieces, const std::function<void(std::size_t, const Element&)>& fn) {
     const std::string_view c = parent.raw;
     char* const w = reinterpret_cast<char*>(buf_.data()) + (c.data() - reinterpret_cast<const char*>(buf_.data()));
-    constexpr std::size_t kMinPiece = 1 << 20;
-    const std::size_t n = parent.raw_flat ? std::max<std::size_t>(1, std::min<std::size_t>(thread_count(threads), c.size() / kMinPiece)) : 1;
+    constexpr double kNsPerByte = 3;  // elements parsed and handed to fn (measured on 3MF vertex lists)
+    const std::size_t n = parent.raw_flat ? pieces_for(c.size(), kNsPerByte, threads) : 1;  // callers size their slots by thread_count
     std::vector<std::size_t> cut{0};
     for (std::size_t k = 1; k < n; ++k) {
         const std::size_t at = c.find('<', std::max(cut.back(), c.size() * k / n));

@@ -1,0 +1,10 @@
+# key (first window hash, file A, file B) of the near-duplicate blocks accepted so far; tests/tools/dup_detect.py
+2be7577dd1329141 formats/catia/osm.cpp formats/catia/spec.cpp
+2d31f3fdd4133f79 codec/draco/attributes.cpp codec/draco/attributes.cpp
+34bf6ba36e49eab9 codec/draco/corner_table.hpp codec/draco/corner_table.hpp
+3df14127083ff9db codec/inflate.cpp codec/inflate.cpp
+705124d95915b6ba codec/json.cpp core/text.cpp
+81b240c6e8304525 codec/inflate.cpp codec/inflate.cpp
+81b240c6e8304525 codec/inflate.cpp codec/inflate.cpp
+a1a83aacdc216d86 codec/inflate.cpp codec/inflate.cpp
+f975f4fc83e56c00 formats/dxf/clip.cpp formats/dxf/geometry.cpp

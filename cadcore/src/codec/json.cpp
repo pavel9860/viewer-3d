@@ -1,6 +1,7 @@
 #include "codec/json.hpp"
 
 #include <charconv>
+#include <cstring>
 #include <cmath>
 
 #include "cadcore/error.hpp"
@@ -49,7 +50,9 @@ private:
             while (true) {
                 ws();
                 if (p_ >= s_.size() || s_[p_] != '"') error("expected a member name");
-                std::string key = string();
+                std::string own;
+                std::string_view view;
+                std::string key = string(own, view) ? std::move(own) : std::string(view);
                 ws();
                 if (p_ >= s_.size() || s_[p_] != ':') error("expected ':'");
                 ++p_;
@@ -75,7 +78,14 @@ private:
                 error("expected ',' or ']'");
             }
         }
-        if (c == '"') { v.type = Type::String; v.string = string(); return v; }
+        if (c == '"') {
+            v.type = Type::String;
+            std::string own;
+            std::string_view view;
+            if (string(own, view)) v.set_string(std::move(own));
+            else v.set_string(view);
+            return v;
+        }
         if (literal("true")) { v.type = Type::Bool; v.boolean = true; return v; }
         if (literal("false")) { v.type = Type::Bool; return v; }
         if (literal("null")) return v;
@@ -131,15 +141,37 @@ private:
         return v;
     }
 
-    std::string string() {
+    // First index >= i holding '"', '\\' or a control character (< 0x20), or the end: eight bytes per step.
+    std::size_t plain_run(std::size_t i) const {
+        constexpr std::uint64_t ones = 0x0101010101010101ull, high = ones << 7;
+        while (i + 8 <= s_.size()) {
+            std::uint64_t w;
+            std::memcpy(&w, s_.data() + i, 8);
+            const std::uint64_t q = w ^ (ones * '"'), b = w ^ (ones * '\\');
+            if ((((q - ones) & ~q) | ((b - ones) & ~b) | ((w - ones * 0x20) & ~w)) & high) break;
+            i += 8;
+        }
+        while (i < s_.size() && s_[i] != '"' && s_[i] != '\\' && static_cast<unsigned char>(s_[i]) >= 0x20) ++i;
+        return i;
+    }
+
+    // A string value at the opening quote. Without escapes it is a view of the text (returns false,
+    // `view` set); with escapes the unescaped bytes are built in `out` (returns true).
+    bool string(std::string& out, std::string_view& view) {
         ++p_;  // opening quote
-        std::string out;
+        const std::size_t start = p_;
+        p_ = plain_run(p_);
+        if (p_ >= s_.size()) error("unterminated string");
+        if (s_[p_] == '"') { view = s_.substr(start, p_ - start); ++p_; return false; }
+        out.assign(s_.data() + start, p_ - start);
         while (true) {
+            const std::size_t run = p_;
+            p_ = plain_run(p_);
+            out.append(s_.data() + run, p_ - run);
             if (p_ >= s_.size()) error("unterminated string");
             const char c = s_[p_++];
-            if (c == '"') return out;
+            if (c == '"') return true;
             if (static_cast<unsigned char>(c) < 0x20) error("control character in string");
-            if (c != '\\') { out += c; continue; }
             if (p_ >= s_.size()) error("unterminated escape");
             const char e = s_[p_++];
             switch (e) {

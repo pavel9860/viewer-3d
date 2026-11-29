@@ -64,7 +64,6 @@ p = degree nk | knots[nk] | np rational | poles[np][2] | weights[np if rational]
 - Revolution (kind 9) profiles of form 1 may now point at a kind-4 p-curve.
 - Evidence: on 34 parts, edges whose other coedge decodes meet within 3.3e-15 of the part size (one
   edge excepted, an open line-parameter case in cadcore; FINDINGS.md).
-- Emitted only with `--pending`, like kinds 9 and 10.
 
 ## 11: ruled two-curve surface (CGM class 243, and 251 through its 243)
 
@@ -79,7 +78,6 @@ p(u, v) = A(u) + v (B(u) - A(u))
 - Evidence: stored-mesh vertices lie on these surfaces (6 parts, ground truth = CATIA's stored
   tessellation); p-curve line ends land on stored vertices within 2e-8; coedges meet their
   neighbours within 1.1e-7 (4 parts, all three stored forms).
-- Emitted only with `--pending`.
 
 ## 12: extrusion of a 3D curve (CGM class 210 whose profile is a 3D curve)
 
@@ -91,7 +89,7 @@ p = d[3] | profile          p(u, v) = C(u) + v d
   parameter (the knot parameter for form 3).
 - Evidence: on assembly A part-9e0a, 398 of 401 coedges meet their neighbours within 1e-4. The other 3 have
   vertex parameters that come through an edge-curve table map (map 5) and are off; that is open in
-  cadcore, not in the surface. Emitted only with `--pending`.
+  cadcore, not in the surface.
 
 ## P-curve kind 5: expression (CGM class 155)
 
@@ -113,7 +111,65 @@ node = code nvals vals[nvals] nkids node[nkids]
 - t0 t1 is the curve's range (coedge ranges lie in it). a b are kept as stored (not used).
 - Evidence: on all 35 parts that have them, the 816 checkable coedges on these curves meet their
   neighbours within 9.5e-6 of the part size; sphere curves match the projected neighbour edges;
-  stored-mesh vertices lie on them (cadcore FINDINGS.md). Emitted only with `--pending`.
+  stored-mesh vertices lie on them (cadcore FINDINGS.md).
 
 ## Still open (not emitted)
 
+
+# IR v3 (proposal): 3D vertices, 3D edge curves, optional p-curves
+
+Why: STEP, IGES, SAT, Parasolid and OCCT BREP give edges as 3D curves between 3D vertices; p-curves
+are optional (STEP: `PCURVE` in 246 of 555 corpus files; Parasolid: none; 3DM and OCCT BREP: both).
+The v2 IR has only p-curves and a vertex count. Backward compatible: a model without 3D geometry is
+written as v2, byte for byte as now; a v3 reader reads v2; a v2 reader rejects v3 by its magic.
+
+## File layout
+
+Magic `"CGMIR\0\0\3"`, then the v2 body unchanged (counts, surfaces, pcurves, edges, coedges, loops,
+faces, shells, bodies, skipped), then the extension, so the v2 prefix parses the same:
+
+```
+u32 ncurves, u32 nvertices
+curves   { u32 kind id n, f64 p[n] }
+vertices { f64 x y z }[nvertices]                      one per vertex index of the edges
+edgegeo  { u32 curve, f64 t0 t1, i32 sense }[nedges]   in edge order; curve = 0xffffffff: none
+```
+
+- `coedges.pcurve = 0xffffffff`: the coedge has no p-curve. The kernel takes its parameter range from the
+  edge (t0, t1 in the edge curve's parameter; sense as in v2) and projects the 3D curve onto the face's
+  surface (closest point on the surface kind, tracked along the curve; seam and pole handling as for
+  p-curves). A coedge with a p-curve keeps v2 semantics; the 3D curve then only serves as the shared
+  geometry of the edge (the kernel compares the two).
+- An edge with `curve = none` and v0 == v1 is a degenerate (point) edge (poles of spheres and cones).
+- `sense` of an edge: +1 the curve runs from v0 to v1 (t0 at v0), -1 it is reversed (t0 at v1).
+- Coedge `sense` and loop order are as in v2.
+
+## 3D curve kinds
+
+```
+1 line      o[3] d[3]                       p = o + t d
+2 circle    c[3] X[3] Y[3] r                p = c + r (cos(t) X + sin(t) Y)        t in radians
+3 ellipse   c[3] X[3] Y[3] a b              p = c + a cos(t) X + b sin(t) Y
+4 nurbs     degree nk knots[nk] np rational poles[np][3] [weights[np]]            knots expanded
+5 polyline  n points[n][3]                  t = index (linear in between)
+```
+
+Parabolas and hyperbolas are written as rational quadratics (kind 4), exactly. Offset curves and curves
+the format defines by a procedure are sampled to kind 5 or 4 and reported in `warnings`.
+
+## Surfaces from STEP / IGES (no new kind needed)
+
+- STEP cylinder, cone, sphere and torus use angle parameters: kind 2 with su = 1, kind 3 with k = 1, kind 4
+  as is; the STEP cone's v (along the axis) becomes the generatrix parameter, v' = v / cos(a) (the
+  decoder converts any given p-curves).
+- `SURFACE_OF_REVOLUTION` and `SURFACE_OF_LINEAR_EXTRUSION` map to kinds 9 and 12; their 3D profile curves
+  (circle, ellipse, B-spline) become profile form 3 (NURBS, exact for conics). `OFFSET_SURFACE` to kind 8.
+- IGES 128 / 120 / 122 / 190 to 198 and the OCCT, SAT, Parasolid analytic surfaces map the same way. Surfaces
+  with no kind (bounded composite surfaces, swept surfaces by guide) are skipped with the reason.
+
+## What cadcore does without the kernel
+
+The decoder side of STEP and the others is complete and testable on its own: the cadcore tests check the
+model for closure (every edge used by two coedges, loops close at the vertex positions within the model's
+tolerance) and, where the file also carries a tessellation or a second export of the same part, area and
+volume. Meshing needs the kernel's projection for p-curve-less coedges.

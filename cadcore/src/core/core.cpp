@@ -130,6 +130,11 @@ Matrix4 multiply(const Matrix4& a, const Matrix4& b) {
     return r;
 }
 
+bool mirrors(const Matrix4& t) {
+    const double det = t[0] * (t[5] * t[10] - t[9] * t[6]) - t[4] * (t[1] * t[10] - t[9] * t[2]) + t[8] * (t[1] * t[6] - t[5] * t[2]);
+    return det < 0;
+}
+
 std::array<double, 3> apply(const Matrix4& t, const float* p) {
     std::array<double, 3> r{};
     for (std::size_t k = 0; k < 3; ++k) r[k] = t[k] * p[0] + t[4 + k] * p[1] + t[8 + k] * p[2] + t[12 + k];

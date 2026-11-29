@@ -12,30 +12,22 @@
 #include "formats/catia/cgm_compact.hpp"
 #include "formats/catia/cgm_model.hpp"
 #include "harness.hpp"
+#include "support/cgm_ir.hpp"
+#include "support/fixtures.hpp"
 
 using namespace cadcore;
 namespace cgm = cadcore::formats::catia::cgm;
 namespace fs = std::filesystem;
 
 namespace {
-std::vector<std::uint8_t> load(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    return {std::istreambuf_iterator<char>(f), {}};
-}
-// A corpus part's framed stream, or nullopt when the samples are absent.
-std::optional<cgm::Stream> stream(const char* rel, std::vector<std::uint8_t>& keep) {
-    const fs::path p = fs::path(CADCORE_SAMPLES_DIR) / rel;
-    if (!fs::exists(p)) return std::nullopt;
-    const auto file = load(p);
+// A corpus part's framed stream (the part named by a manifest key; the case skips when it is absent).
+cgm::Stream stream(const char* key, std::vector<std::uint8_t>& keep) {
+    const fs::path p = testsupport::local(key);  // SKIPs the case when the manifest entry or file is absent
+    const auto file = testsupport::read_file(p);
     const auto st = cgm::find_stream(ByteView(file.data(), file.size()));
     REQUIRE(st.has_value());
     keep.assign(st->begin(), st->end());
     return cgm::frame(ByteView(keep.data(), keep.size()));
-}
-cgm::Ir decode(const cgm::Stream& s, bool pending) {
-    cgm::DecodeOptions opt;
-    opt.pending_kinds = pending;
-    return cgm::decode(s, {}, opt);
 }
 std::uint32_t var(std::vector<std::uint8_t> b) {
     std::size_t k = 0;
@@ -55,9 +47,8 @@ TEST_CASE("CGM varint: small values and byte-presence tags") {
 
 TEST_CASE("CGM corpus parts: framing and B-rep decode") {
     std::vector<std::uint8_t> keep;
-    const auto st = stream("caa/caadoc/CAAElecDeviceItf.edu/CNext/resources/graphic/CAAElecConnect/Part4.CATPart", keep);
-    if (!st) return;
-    const cgm::Stream& fr = *st;
+    const auto st = stream("cgm.part.1", keep);
+    const cgm::Stream& fr = st;
     CHECK(fr.dialect == cgm::Dialect::Varint);
     CHECK(fr.records.size() == 221);
     const cgm::Ir ir = cgm::decode(fr);
@@ -67,8 +58,9 @@ TEST_CASE("CGM corpus parts: framing and B-rep decode") {
     for (const auto& sh : ir.shells) solids += sh.solid;
     CHECK(solids == 1);
     const auto bin = cgm::serialize(ir);
-    CHECK(bin.size() > 8);
-    CHECK(std::string(reinterpret_cast<const char*>(bin.data()), 5) == "CGMIR");
+    const std::string problem = testsupport::validate_serialized_ir(bin, ir);
+    CAPTURE(problem);
+    CHECK(problem.empty());
 }
 
 TEST_CASE("CGM compact records: canonical form") {
@@ -96,24 +88,23 @@ TEST_CASE("CGM compact records: canonical form") {
 }
 
 TEST_CASE("CGM compact layouts") {
-    const struct { const char* path; std::uint8_t f0; bool ints, ref, derived, fall2009; } parts[] = {
-        {"caa/caadoc/CAACommonLayoutItf.edu/CNext/resources/graphic/CAACloPspEduIn/GASKET-RF-150-4in.CATPart", 0, false, true, false, false},
-        {"caa/caadoc/CAAAssemblyUI.edu/CNext/resources/graphic/Nut.CATPart", 0x06, true, true, false, false},
-        {"caa/caadoc/CAAElecHarnessItf.edu/CNext/resources/graphic/CAA_EHIMultiBranchableSample/PN-06122000-0836.CATPart", 0x0b, true, true, false, true},
-        {"caa/caadoc/CAAStructureInterfaces.edu/CNext/resources/graphic/WT15x54.CATPart", 0x01, false, true, false, true},
+    const struct { const char* part; std::uint8_t f0; bool ints, ref, derived, fall2009; } parts[] = {
+        {"cgm.part.2", 0, false, true, false, false},
+        {"cgm.part.3", 0x06, true, true, false, false},
+        {"cgm.part.4", 0x0b, true, true, false, true},
+        {"cgm.part.5", 0x01, false, true, false, true},
     };
     for (const auto& pt : parts) {
         std::vector<std::uint8_t> keep;
-        const auto st = stream(pt.path, keep);
-        if (!st) continue;
-        CHECK(st->dialect == cgm::Dialect::Compact);
-        const auto layout = cgm::compact_layout(*st);
+        const auto st = stream(pt.part, keep);
+        CHECK(st.dialect == cgm::Dialect::Compact);
+        const auto layout = cgm::compact_layout(st);
         REQUIRE(layout.has_value());
-        if (pt.f0) CHECK(st->features.at(0) == pt.f0);
+        if (pt.f0) CHECK(st.features.at(0) == pt.f0);
         CHECK(layout->fall2009 == pt.fall2009);
         if (pt.fall2009) {
             CHECK(layout->compact_ints == pt.ints);
-            for (const auto& c : cgm::canonical_records(*st, *layout)) CHECK(c.error.empty());
+            for (const auto& c : cgm::canonical_records(st, *layout)) CHECK(c.error.empty());
         } else if (pt.f0) {
             CHECK(layout->compact_ints == pt.ints);
             CHECK(layout->edge_curve_ref == pt.ref);
@@ -122,23 +113,22 @@ TEST_CASE("CGM compact layouts") {
     }
 }
 
-// Corpus parts: faces decoded (all of them when `faces` equals `decoded`), with and without pending kinds.
+// Corpus parts: faces decoded (all of them when `faces` equals `decoded`), one per stored form.
 TEST_CASE("CGM corpus parts: faces per stored form") {
-    const struct { const char* path; bool pending; std::size_t faces, decoded; } parts[] = {
+    const struct { const char* part; std::size_t faces, decoded; } parts[] = {
         // 2011Spring, 2011Fall, 2009Fall compact integers
-        {"caa/caadoc/CAACommonLayoutItf.edu/CNext/resources/graphic/CAACloPspEduIn/GASKET-RF-150-4in.CATPart", false, 8, 8},
-        {"caa/caadoc/CAAAssemblyUI.edu/CNext/resources/graphic/Nut.CATPart", false, 40, 40},
-        {"caa/caadoc/CAAElecHarnessItf.edu/CNext/resources/graphic/CAA_EHIMultiBranchableSample/PN-06122000-0836.CATPart", false, 22, 22},
+        {"cgm.part.2", 8, 8},
+        {"cgm.part.3", 40, 40},
+        {"cgm.part.4", 22, 22},
         // 2017Fall+ loop blocks without ints; 2018Fall+ Hermite closing byte; carriers over fillets
-        {"github/catia-v5/HOLYNOTBAD__holydrone/Hardware/modules/misc/telemetry-cuav-air-link-4g-1.snapshot.3/Telemetry CUAV Air Link 4G.CATPart", false, 396, 396},
-        {"nist/nist-ftc-ctc-pmi-cad-models/NIST-FTC-CTC-PMI-CAD-models/CATIA V5-6R2019/nist_ftc_07_asme1_rd_ct5290_ra.CATPart", false, 331, 331},
-        {"local/d9dcb20f", true, 2286, 2286},
+        {"cgm.part.6", 396, 396},
+        {"cgm.part.7", 331, 331},
+        {"cgm.part.8", 2286, 2286},
     };
     for (const auto& pt : parts) {
         std::vector<std::uint8_t> keep;
-        const auto st = stream(pt.path, keep);
-        if (!st) continue;
-        const cgm::Ir ir = decode(*st, pt.pending);
+        const auto st = stream(pt.part, keep);
+        const cgm::Ir ir = cgm::decode(st);
         CHECK(ir.faces.size() == pt.decoded);
         CHECK(ir.faces.size() + ir.skipped.size() >= pt.faces);
         if (pt.faces == pt.decoded) CHECK(ir.skipped.empty());
@@ -146,12 +136,11 @@ TEST_CASE("CGM corpus parts: faces per stored form") {
 }
 
 // Newer kinds: `decoded` faces; `check` tests their parameters.
-struct KindPart { const char* path; std::size_t faces, decoded, count = 0; };  // count: kind instances (0: some)
+struct KindPart { const char* part; std::size_t faces, decoded, count = 0; };  // count: kind instances (0: some)
 void kind_part(const KindPart& pt, bool surface, std::uint32_t kind, const std::function<void(const cgm::Ir&, std::size_t)>& check) {
     std::vector<std::uint8_t> keep;
-    const auto st = stream(pt.path, keep);
-    if (!st) return;
-    const cgm::Ir ir = decode(*st, false);
+    const auto st = stream(pt.part, keep);
+    const cgm::Ir ir = cgm::decode(st);
     CHECK(ir.faces.size() == pt.decoded);
     CHECK(ir.faces.size() + ir.skipped.size() >= pt.faces);
     std::size_t n = 0;
@@ -162,10 +151,7 @@ void kind_part(const KindPart& pt, bool surface, std::uint32_t kind, const std::
 }
 
 TEST_CASE("CGM surfaces: fillets (216), revolutions (211), ruled (243, 251), extrusions of 3D curves (210)") {
-    const char* g = "caa/caadoc/CAAElecHarnessItf.edu/CNext/resources/graphic/";
-    const std::string plug = std::string(g) + "CAA_EhiFLEXComputeBundleSegment_Sample/plug.CATPart";
-    const std::string dryer = std::string(g) + "CAA_EHIMultiSegmentSample/hair-dryer.CATPart";
-    kind_part({plug.c_str(), 571, 571, 28}, true, cgm::SurfFillet, [](const cgm::Ir& ir, std::size_t i) {
+    kind_part({"cgm.part.20", 571, 571, 28}, true, cgm::SurfFillet, [](const cgm::Ir& ir, std::size_t i) {
         const auto& p = ir.surfaces[i].p;
         const std::size_t k = std::size_t(p.at(0));
         REQUIRE(p.size() == 1 + 31 * k + 4);
@@ -173,7 +159,7 @@ TEST_CASE("CGM surfaces: fillets (216), revolutions (211), ruled (243, 251), ext
         auto d = [&](int a) { double t = 0; for (int j = 0; j < 3; ++j) { const double x = p[1 + k + a + j] - p[1 + k + 6 + j]; t += x * x; } return t; };
         CHECK(std::abs(d(0) - d(3)) < 1e-9 * (1 + d(0)));
     });
-    kind_part({dryer.c_str(), 65, 65, 6}, true, cgm::SurfRevolution, [](const cgm::Ir& ir, std::size_t i) {
+    kind_part({"cgm.part.21", 65, 65, 6}, true, cgm::SurfRevolution, [](const cgm::Ir& ir, std::size_t i) {
         const auto& p = ir.surfaces[i].p;
         REQUIRE(p.size() >= 15);
         CHECK((p[13] >= 1 && p[13] <= 3));
@@ -185,12 +171,12 @@ TEST_CASE("CGM surfaces: fillets (216), revolutions (211), ruled (243, 251), ext
         CHECK(p[1] == p[1 + 19 * k]);          // u0 is the first knot
         CHECK(p[2 + 19 * k] > p[1 + 19 * k]);
     };
-    for (const KindPart& pt : {KindPart{"local/5f11d4d4", 39, 39},
-                                  KindPart{"local/04190b04", 717, 716},
-                                  KindPart{"caa/caadoc/Doc/online/CAAScdStrUseCases/samples/EditCutout/Plate_0053.CATPart", 20, 20}})
+    for (const KindPart& pt : {KindPart{"cgm.part.9", 39, 39},
+                                  KindPart{"cgm.part.10", 717, 716},
+                                  KindPart{"cgm.part.11", 20, 20}})
         kind_part(pt, true, cgm::SurfRuled, ruled);
     // extrusion of a 3D curve: d, then a profile of form 2 (line) or 3 (B-spline: degree nk knots np rational poles)
-    kind_part({"local/5fdf6e0d", 18, 15, 4}, true, cgm::SurfExtrusionCurve, [](const cgm::Ir& ir, std::size_t i) {
+    kind_part({"cgm.part.12", 18, 15, 4}, true, cgm::SurfExtrusionCurve, [](const cgm::Ir& ir, std::size_t i) {
         const auto& p = ir.surfaces[i].p;
         REQUIRE(p.size() > 4);
         CHECK(p[0] * p[0] + p[1] * p[1] + p[2] * p[2] > 0);
@@ -218,9 +204,9 @@ TEST_CASE("CGM p-curves: B-splines (170), expressions (155)") {
                 CHECK(std::max(ce.t0, ce.t1) <= hi + tol);
             }
     };
-    for (const KindPart& pt : {KindPart{"local/d04dc2b9", 299, 299},
-                                  KindPart{"local/5838914f", 507, 507},
-                                  KindPart{"github/catia-v5/Guilherme115__Motor-V6/05_Admissao_Escape/Duto.CATPart", 379, 379}})
+    for (const KindPart& pt : {KindPart{"cgm.part.13", 299, 299},
+                                  KindPart{"cgm.part.14", 507, 507},
+                                  KindPart{"cgm.part.15", 379, 379}})
         kind_part(pt, false, cgm::PcBSpline, bspline);
     // expression trees: two well-formed trees after the 4 head values
     auto expr = [](const cgm::Ir& ir, std::size_t i) {
@@ -239,18 +225,17 @@ TEST_CASE("CGM p-curves: B-splines (170), expressions (155)") {
         node();
         CHECK(k == p.size());
     };
-    for (const KindPart& pt : {KindPart{"caa/caadoc/CAAAssemblyUI.edu/CNext/resources/graphic/Jack_Frame.CATPart", 216, 216},
-                                  KindPart{"local/703cd616", 3872, 3872},
-                                  KindPart{"local/b33cd8bf", 328, 328}})
+    for (const KindPart& pt : {KindPart{"cgm.part.16", 216, 216},
+                                  KindPart{"cgm.part.17", 3872, 3872},
+                                  KindPart{"cgm.part.18", 328, 328}})
         kind_part(pt, false, cgm::PcExpr, expr);
 }
 
 TEST_CASE("CGM points: parameters are offsets within a Hermite segment") {
     // segment numbers are shifted by the knot vector's offset field (-7 on trimmed curves of this part)
     std::vector<std::uint8_t> keep;
-    const auto st = stream("nist/nist-ctc-pmi-cad-models/NIST-CTC-PMI/CATIA V5R21/nist_ctc_02_asme1_ct5210_rc.CATPart", keep);
-    if (!st) return;
-    const cgm::Ir ir = cgm::decode(*st);
+    const auto st = stream("cgm.part.19", keep);
+    const cgm::Ir ir = cgm::decode(st);
     std::size_t hermite = 0, outside = 0;
     for (const auto& c : ir.coedges) {
         const auto& pc = ir.pcurves[c.pcurve];

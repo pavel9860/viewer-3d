@@ -1,6 +1,8 @@
 #include "formats/dxf/groups.hpp"
 
+#include <array>
 #include <charconv>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <cmath>
@@ -13,15 +15,30 @@
 namespace cadcore::formats::autocad {
 namespace {
 
+// First line terminator ('\n' or '\r') in [p, e), or e: eight bytes per step (lines are short).
+const char* find_eol(const char* p, const char* e) {
+    constexpr std::uint64_t ones = 0x0101010101010101ull, high = ones << 7;
+    while (e - p >= 8) {
+        std::uint64_t w;
+        std::memcpy(&w, p, 8);
+        const std::uint64_t n = w ^ (ones * '\n'), r = w ^ (ones * '\r');
+        if ((((n - ones) & ~n) | ((r - ones) & ~r)) & high) break;
+        p += 8;
+    }
+    while (p < e && *p != '\n' && *p != '\r') ++p;
+    return p;
+}
+
 // Lines of a text, each without its terminator (\n, \r\n or a lone \r).
 struct Lines {
     std::string_view t;
     std::size_t p = 0;
     bool next(std::string_view& out) {
         if (p >= t.size()) return false;
-        const std::size_t start = p;
-        while (p < t.size() && t[p] != '\n' && t[p] != '\r') ++p;
-        out = t.substr(start, p - start);
+        const char* const b = t.data() + p;
+        const char* const e = find_eol(b, t.data() + t.size());
+        out = std::string_view(b, std::size_t(e - b));
+        p = std::size_t(e - t.data());
         if (p < t.size() && t[p] == '\r') ++p;
         if (p < t.size() && t[p] == '\n') ++p;
         return true;
@@ -46,6 +63,19 @@ bool parse_double(std::string_view s, double& out) {
 }
 
 bool parse_int(std::string_view s, long long& out) {
+    {  // plain "  -123 " forms without the general path
+        const char* p = s.data();
+        const char* const e = p + s.size();
+        while (p < e && (*p == ' ' || *p == '\t')) ++p;
+        const bool neg = p < e && *p == '-';
+        p += neg;
+        const char* const d0 = p;
+        unsigned long long v = 0;
+        while (p < e && unsigned(*p - '0') < 10 && p - d0 < 18) v = v * 10 + unsigned(*p++ - '0');
+        const char* const d1 = p;
+        while (p < e && (*p == ' ' || *p == '\t')) ++p;
+        if (p == e && d1 != d0) { out = neg ? -static_cast<long long>(v) : static_cast<long long>(v); return true; }
+    }
     s = trim(s);
     if (!s.empty() && s.front() == '+') s.remove_prefix(1);
     auto r = std::from_chars(s.data(), s.data() + s.size(), out);
@@ -111,9 +141,10 @@ GroupStream read_ascii(ByteView data, unsigned threads) {
     GroupStream gs;
     const std::string_view t = without_bom(data.text());
     const std::size_t base = data.size - t.size();
-    constexpr std::size_t kMinPiece = 2 << 20;
-    const std::size_t parts = std::max<std::size_t>(1, std::min<std::size_t>(thread_count(threads), t.size() / kMinPiece));
+    constexpr double kNsPerByte = 4;  // groups read and typed (measured: 10 MB in about 40 ms on one thread)
+    const std::size_t parts = pieces_for(t.size(), kNsPerByte, threads, 4);
     if (parts == 1) {
+        gs.groups.reserve(t.size() / 16 + 16);
         gs.saw_eof = read_ascii_range(t, base, 0, t.size(), true, gs.groups);
         return gs;
     }
@@ -231,9 +262,7 @@ GroupStream read_binary(ByteView data) {
     return gs;
 }
 
-}  // namespace
-
-ValueType value_type(int c) {
+ValueType classify(int c) {
     if (in(c, 0, 9) || c == 100 || c == 102 || c == 105 || in(c, 300, 309) || in(c, 320, 369) || in(c, 390, 399) ||
         in(c, 410, 419) || in(c, 430, 439) || in(c, 470, 481) || c == 999 || in(c, 1000, 1003) || in(c, 1005, 1009))
         return ValueType::String;
@@ -243,6 +272,17 @@ ValueType value_type(int c) {
     if (in(c, 60, 99) || in(c, 160, 179) || in(c, 270, 289) || in(c, 370, 389) || in(c, 400, 409) || in(c, 420, 459) || in(c, 1060, 1071))
         return ValueType::Int;
     return ValueType::String;  // unassigned codes: keep the text
+}
+
+}  // namespace
+
+ValueType value_type(int c) {
+    static const std::array<ValueType, 1072> table = [] {
+        std::array<ValueType, 1072> t{};
+        for (int k = 0; k < 1072; ++k) t[std::size_t(k)] = classify(k);
+        return t;
+    }();
+    return c >= 0 && c < 1072 ? table[std::size_t(c)] : classify(c);
 }
 
 bool is_binary_dxf(ByteView data) { return data.starts_with(kSentinel); }

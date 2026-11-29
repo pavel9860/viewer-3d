@@ -22,6 +22,7 @@ struct Obj {
     ByteView p;  // payload after the reference list
     std::size_t at = 0;
     std::string error;  // compact record whose body did not decode (raised when the object is used)
+    std::string warning;  // decoded with a part left undecoded (reported once per surface in Ir::warnings)
 };
 
 // Sequential reader over a payload in the stream's byte order.
@@ -113,6 +114,7 @@ public:
                 o.at = rec.offset;
                 if (canon[i].error.empty()) {
                     o.refs = std::move(canon[i].c.refs);
+                    o.warning = std::move(canon[i].c.warning);
                     payloads_.push_back(std::move(canon[i].c.payload));
                     o.p = ByteView(payloads_.back().data(), payloads_.back().size());
                 } else {
@@ -160,7 +162,7 @@ public:
                 if (std::find(visible_[j].begin(), visible_[j].end(), rec.id) != visible_[j].end()) bd.flags |= 2u << j;
             out_.bodies.push_back(std::move(bd));
         }
-        out_.vertices = std::uint32_t(vertex_.size());
+        out_.vertices.resize(vertex_.size());
         return std::move(out_);
     }
 
@@ -242,6 +244,12 @@ private:
             }
             default: throw DecodeError(ErrorCode::Unsupported, "revolution profile of class " + std::to_string(o.type), o.at);
         }
+    }
+
+    void warn(const std::string& why, std::uint32_t id) {
+        for (auto& w : out_.warnings)
+            if (w.why == why) { ++w.count; return; }
+        out_.warnings.push_back({why, 1, id});
     }
 
     std::uint32_t surface(std::uint32_t id) {
@@ -345,6 +353,7 @@ private:
                 for (const KnotVector* kv : {&u, &v}) for (double k : kv->expanded()) sf.p.push_back(k);
                 vec(int(3 * nu * nv));
                 if (rat) vec(int(nu * nv));
+                if (!o.warning.empty()) warn(o.warning, id);
                 break;
             }
             default: throw DecodeError(ErrorCode::Unsupported, "surface type " + std::to_string(o.type), o.at);
@@ -566,6 +575,10 @@ private:
             if (e.refs.size() < 4) bad("edge without its points", e.at);
             c.t0 = point_param(e.refs[e.refs.size() - 2], pcid);
             c.t1 = point_param(e.refs[e.refs.size() - 1], pcid);
+            // equal parameters at two distinct vertices: a degenerate edge (zero length in 3D in every case
+            // checked), or a point that resolves to the same end twice (FINDINGS, open item 3)
+            if (const auto& ed = out_.edges[c.edge]; ed.v0 != ed.v1 && std::abs(c.t1 - c.t0) <= 1e-9 * std::max({1.0, std::abs(c.t0), std::abs(c.t1)}))
+                warn("coedge with equal start and end parameters between distinct vertices (degenerate edge, or a point resolved to the same end twice)", eid);
             ces.push_back(c);
         }
         out_.loops.push_back({std::uint32_t(out_.coedges.size()), std::uint32_t(n)});
@@ -647,7 +660,7 @@ std::vector<std::uint8_t> serialize(const Ir& ir) {
     Out o;
     const char magic[8] = {'C', 'G', 'M', 'I', 'R', 0, 0, 2};
     o.b.assign(magic, magic + 8);
-    for (std::size_t n : {ir.surfaces.size(), ir.pcurves.size(), std::size_t(ir.vertices), ir.edges.size(), ir.coedges.size(), ir.loops.size(), ir.faces.size(), ir.shells.size(), ir.bodies.size(), ir.skipped.size()}) o.u32(std::uint32_t(n));
+    for (std::size_t n : {ir.surfaces.size(), ir.pcurves.size(), ir.vertices.size(), ir.edges.size(), ir.coedges.size(), ir.loops.size(), ir.faces.size(), ir.shells.size(), ir.bodies.size(), ir.skipped.size()}) o.u32(std::uint32_t(n));
     for (const auto& s : ir.surfaces) { o.u32(s.kind); o.u32(s.id); o.u32(std::uint32_t(s.p.size())); for (double d : s.p) o.f64(d); }
     for (const auto& c : ir.pcurves) { o.u32(c.kind); o.u32(c.surface); o.u32(c.id); o.u32(std::uint32_t(c.p.size())); for (double d : c.p) o.f64(d); }
     for (const auto& e : ir.edges) { o.u32(e.v0); o.u32(e.v1); o.u32(e.id); }

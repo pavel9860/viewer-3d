@@ -11,19 +11,20 @@
 #include "formats/catia/store.hpp"
 #include "formats/catia/tessellation.hpp"
 #include "harness.hpp"
+#include "support/fixtures.hpp"
 
 using namespace cadcore;
 namespace fs = std::filesystem;
 
 namespace {
 
-const fs::path kTowplane = fs::path(CADCORE_SAMPLES_DIR) / "local/c00d1110";
 
 }  // namespace
 
-TEST_CASE("every project G CGR decodes node for node, without warnings") {
+TEST_CASE("every CGR of the recorded folder decodes node for node, without warnings") {
+    const fs::path dir = testsupport::local("cgr.dir");
     std::size_t files = 0, triangles = 0;
-    for (const auto& e : fs::directory_iterator(kTowplane)) {
+    for (const auto& e : fs::directory_iterator(dir)) {
         if (e.path().extension() != ".cgr") continue;
         const auto bytes = gt::read_file(e.path());
         const std::string name = e.path().filename().string();
@@ -41,7 +42,7 @@ TEST_CASE("every project G CGR decodes node for node, without warnings") {
 }
 
 TEST_CASE("CFV2 tessellation decoder: truncated and corrupted streams raise errors, never crash") {
-    const auto file = gt::read_file(kTowplane / "NonAscii_1.cgr");
+    const auto file = gt::read_file(testsupport::local("cgr.file1"));
     const ByteView v(file.data(), file.size());
     const auto store = formats::catia::read_store(v);
     const formats::catia::StreamInfo* graph = nullptr;

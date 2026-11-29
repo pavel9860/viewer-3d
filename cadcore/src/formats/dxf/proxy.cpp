@@ -4,12 +4,11 @@
 #include <cmath>
 #include <cstring>
 
+#include "core/abort.hpp"
 #include "formats/dxf/colors.hpp"
 
 namespace cadcore::formats::autocad {
 namespace {
-
-struct Bad {};  // a command whose data does not match its size
 
 class Data {
 public:
@@ -20,12 +19,12 @@ public:
     Vec3 pt() { const double x = f64(), y = f64(), z = f64(); return {x, y, z}; }
     std::size_t count() {  // an element count that fits the remaining data
         const std::int32_t v = i32();
-        if (v < 0 || std::size_t(v) > left()) throw Bad{};
+        if (v < 0 || std::size_t(v) > left()) throw ParseAbort{};
         return std::size_t(v);
     }
 
 private:
-    void need(std::size_t k) const { if (k > left()) throw Bad{}; }
+    void need(std::size_t k) const { if (k > left()) throw ParseAbort{}; }
     const std::uint8_t* p_;
     std::size_t n_, at_ = 0;
 };
@@ -184,9 +183,9 @@ bool draw_proxy(const std::vector<std::uint8_t>& bytes, Color entity_color, Sink
                     for (std::size_t i = 0; i < list.size();) {
                         const std::int32_t k = list[i++];
                         if (k < 0) { lost.push_back("proxy graphics: shell face with a hole"); i += std::size_t(-k); continue; }
-                        if (i + std::size_t(k) > list.size()) throw Bad{};
+                        if (i + std::size_t(k) > list.size()) throw ParseAbort{};
                         for (std::int32_t j = 0; j < k; ++j)
-                            if (list[i + std::size_t(j)] < 0 || std::size_t(list[i + std::size_t(j)]) >= v.size()) throw Bad{};
+                            if (list[i + std::size_t(j)] < 0 || std::size_t(list[i + std::size_t(j)]) >= v.size()) throw ParseAbort{};
                         for (std::int32_t j = 1; j + 1 < k; ++j)
                             drawn.tri(v[std::size_t(list[i])], v[std::size_t(list[i + std::size_t(j)])], v[std::size_t(list[i + std::size_t(j) + 1])], col);
                         i += std::size_t(k);
@@ -248,7 +247,7 @@ bool draw_proxy(const std::vector<std::uint8_t>& bytes, Color entity_color, Sink
             if (exact && d.left() != 0) return false;
             at += std::size_t(size);
         }
-    } catch (const Bad&) {
+    } catch (const ParseAbort&) {
         return false;
     }
     for (auto& l : drawn.lines) out.line(std::move(l.pts), l.color);

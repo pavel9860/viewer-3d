@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "core/parallel.hpp"
+#include "formats/catia/cgm.hpp"
 #include "formats/catia/data.hpp"
 #include "formats/registry.hpp"
 
@@ -351,6 +352,24 @@ std::optional<FaceList> find_face_list(Span s, std::size_t start, std::size_t li
     return std::nullopt;
 }
 
+// The warning for a part with no stored tessellation: what its CGMGeom stream holds (faces: records of class
+// 512; bodies: class 500), which only decode_brep (cadcore/brep.hpp) turns into geometry.
+std::string exact_brep_only(ByteView file) {
+    namespace cgm = formats::catia::cgm;
+    const auto st = cgm::find_stream(file);
+    if (!st) return "no stored tessellation and no exact B-rep stream found";
+    std::size_t faces = 0, bodies = 0;
+    try {
+        for (const auto& r : cgm::frame(ByteView(st->data(), st->size())).records) {
+            faces += r.type == 512;
+            bodies += r.type == 500;
+        }
+    } catch (const DecodeError& e) {
+        return std::string("exact B-rep only: its stream is not framed (") + e.what() + "); decode with decode_brep";
+    }
+    return "exact B-rep only: " + std::to_string(faces) + " faces in " + std::to_string(bodies) + " bodies; decode with decode_brep";
+}
+
 Scene decode(ByteView d, const DecodeOptions& options) {
     if (d.size < 8 || std::memcmp(d.data, kMagic, 8) != 0) fail(ErrorCode::Malformed, "missing V5_CFV2 magic");
     const Span s{d.data, d.size};
@@ -419,7 +438,7 @@ Scene decode(ByteView d, const DecodeOptions& options) {
         else ++without_faces;
     }
     if (without_faces) scene.warnings.push_back(std::to_string(without_faces) + " point lists without a face list");
-    if (scene.meshes.empty()) scene.warnings.push_back("no stored tessellation found (geometry only as exact B-rep)");
+    if (scene.meshes.empty()) scene.warnings.push_back(exact_brep_only(d));
     return scene;
 }
 

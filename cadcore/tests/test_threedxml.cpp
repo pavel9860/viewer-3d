@@ -6,6 +6,8 @@
 //    below so that any change in it is noticed.
 // Plus hostile-input checks on the bit-stream decoder.
 #include <filesystem>
+#include <functional>
+#include <sstream>
 #include <random>
 #include <set>
 #include <string>
@@ -16,15 +18,18 @@
 #include "formats/catia/store.hpp"
 #include "formats/zip.hpp"
 #include "harness.hpp"
+#include "support/fixtures.hpp"
 
 using namespace cadcore;
 namespace fs = std::filesystem;
 
 namespace {
 
-const fs::path kAsmA = fs::path(CADCORE_SAMPLES_DIR) / "local/3fc767bf";
-
-bool empty_product_rep(const std::string& w) { return w == "representation '1_4_0.3DRep' holds no tessellation"; }
+// The recorded product (manifest key 3dxml.1): its linked CATParts sit next to it.
+std::function<bool(const std::string&)> empty_product_rep() {
+    const std::string name = testsupport::local_text("3dxml.1.empty_rep");
+    return [name](const std::string& w) { return w == "representation '" + name + "' holds no tessellation"; };
+}
 
 Scene decode_file(const fs::path& p) {
     const auto bytes = gt::read_file(p);
@@ -46,19 +51,24 @@ Scene node_scene(const Scene& s, const Node& n) {
 }  // namespace
 
 TEST_CASE("3DXML with binary representations matches the STEP export of the same product") {
-    gt::check_assembly(kAsmA / "1.0.3dxml", "AsmA.occurrences.tsv", "3dxml", empty_product_rep);
+    gt::check_assembly(testsupport::local("3dxml.1"), testsupport::local("3dxml.1.occurrences"), "3dxml", empty_product_rep());
 }
 
 TEST_CASE("3DXML binary representations equal the tessellation of their source CATParts") {
-    const Scene s = decode_file(kAsmA / "1.0.3dxml");
-    const std::set<std::string> retessellated{"1.1.1", "1.1.4", "1.1.5", "part-8568", "1.2.2", "part-9e0a"};
+    const fs::path product = testsupport::local("3dxml.1");
+    const Scene s = decode_file(product);
+    std::set<std::string> retessellated;  // the parts the export re-tessellated, recorded
+    {
+        std::istringstream names(testsupport::local_text("3dxml.1.retessellated"));
+        for (std::string n; std::getline(names, n);) retessellated.insert(n);
+    }
     std::set<std::string> differing;
     std::size_t compared = 0;
     for (const Node& n : s.nodes) {
         constexpr std::string_view suffix = "_ReferenceRep";
         if (n.name.size() <= suffix.size() || n.name.compare(n.name.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
         const std::string part = n.name.substr(0, n.name.size() - suffix.size());
-        const fs::path cat = kAsmA / (part + ".CATPart");
+        const fs::path cat = product.parent_path() / (part + ".CATPart");
         if (!fs::exists(cat)) continue;  // product-level representation
         CAPTURE(part);
         const auto ours = world_triangles(node_scene(s, n));
@@ -73,9 +83,9 @@ TEST_CASE("3DXML binary representations equal the tessellation of their source C
 }
 
 TEST_CASE("CFV3 skeleton decoder: truncated and corrupted streams raise errors, never crash") {
-    const auto file = gt::read_file(kAsmA / "1.0.3dxml");
+    const auto file = gt::read_file(testsupport::local("3dxml.1"));
     formats::ZipArchive zip(ByteView(file.data(), file.size()));
-    const auto rep = zip.read("1_1_3.3DRep");
+    const auto rep = zip.read(testsupport::local_text("3dxml.1.rep"));
     REQUIRE(rep.has_value());
     const ByteView v(rep->data(), rep->size());
     const auto store = formats::catia::read_store(v);

@@ -20,6 +20,7 @@
 // views inside buffers; accessors inside buffer views; index values below the
 // vertex count; "extensions" members are objects of objects; "name" members are
 // strings. Components are read with memcpy, so alignment never causes UB.
+#include <array>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -120,7 +121,7 @@ std::size_t component_size(std::int64_t ct) {
         default: return 0;
     }
 }
-int component_count(const std::string& t) {
+int component_count(std::string_view t) {
     if (t == "SCALAR") return 1;
     if (t == "VEC2") return 2;
     if (t == "VEC3") return 3;
@@ -155,7 +156,7 @@ void validate_references(const Value& root) {
         ref(a, "bufferView", "bufferViews", w);
         const Value& ct = need(a, "componentType", Type::Number, w);
         if (!ct.is_integer || !component_size(ct.integer)) bad(w + ".componentType " + std::to_string(std::int64_t(ct.number)) + " is not allowed in glTF 2.0");
-        if (!component_count(need(a, "type", Type::String, w).string)) bad(w + ".type is not a glTF accessor type");
+        if (!component_count(need(a, "type", Type::String, w).str())) bad(w + ".type is not a glTF accessor type");
         uint_member(a, "count", w, true);
         if (const Value* sp = opt(a, "sparse", Type::Object, w)) {
             ref(need(*sp, "indices", Type::Object, w + ".sparse"), "bufferView", "bufferViews", w + ".sparse.indices");
@@ -220,28 +221,35 @@ void validate_references(const Value& root) {
 
 // ---- data URIs ----------------------------------------------------------------------------------
 
+// Standard and URL-safe alphabets; line breaks and spaces are skipped, '=' ends the data.
 std::vector<std::uint8_t> base64(std::string_view s) {
-    auto val = [](char c) -> int {
-        if (c >= 'A' && c <= 'Z') return c - 'A';
-        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-        if (c >= '0' && c <= '9') return c - '0' + 52;
-        if (c == '+' || c == '-') return 62;
-        if (c == '/' || c == '_') return 63;
-        return -1;
-    };
-    std::vector<std::uint8_t> out;
-    out.reserve(s.size() * 3 / 4);
+    static const std::array<std::int8_t, 256> table = [] {
+        std::array<std::int8_t, 256> t;
+        t.fill(-1);
+        for (int k = 0; k < 26; ++k) { t[std::size_t('A' + k)] = std::int8_t(k); t[std::size_t('a' + k)] = std::int8_t(26 + k); }
+        for (int k = 0; k < 10; ++k) t[std::size_t('0' + k)] = std::int8_t(52 + k);
+        t['+'] = t['-'] = 62;
+        t['/'] = t['_'] = 63;
+        t['\r'] = t['\n'] = t[' '] = -2;
+        t['='] = -3;
+        return t;
+    }();
+    std::vector<std::uint8_t> out(s.size() / 4 * 3 + 3);
+    std::uint8_t* o = out.data();
     std::uint32_t acc = 0;
     int bits = 0;
-    for (char c : s) {
-        if (c == '=') break;
-        if (c == '\r' || c == '\n' || c == ' ') continue;
-        const int v = val(c);
-        if (v < 0) bad("invalid base64 in data URI");
+    for (const char c : s) {
+        const int v = table[std::uint8_t(c)];
+        if (v < 0) {
+            if (v == -2) continue;
+            if (v == -3) break;
+            bad("invalid base64 in data URI");
+        }
         acc = acc << 6 | std::uint32_t(v);
         bits += 6;
-        if (bits >= 8) { bits -= 8; out.push_back(std::uint8_t(acc >> bits)); }
+        if (bits >= 8) { bits -= 8; *o++ = std::uint8_t(acc >> bits); }
     }
+    out.resize(std::size_t(o - out.data()));
     return out;
 }
 
@@ -316,7 +324,7 @@ public:
         const std::int64_t ct = need(a, "componentType", Type::Number, w).integer;
         const std::size_t cs = component_size(ct);
         if (!cs) bad(w + ".componentType " + std::to_string(ct) + " is not allowed in glTF 2.0");
-        const int nc = component_count(need(a, "type", Type::String, w).string);
+        const int nc = component_count(need(a, "type", Type::String, w).str());
         if (!nc) bad(w + ".type is not a glTF accessor type");
         const std::size_t count = uint_member(a, "count", w, true);
         if (count > (std::size_t(1) << 31)) bad(w + ".count is implausible");
@@ -427,11 +435,11 @@ void classify_extensions(const Value& root, Scene& scene) {
     std::set<std::string> required;
     for (const Value& v : array_of(root, "extensionsRequired")) {
         if (!v.is(Type::String)) bad("extensionsRequired entries must be strings");
-        required.insert(v.string);
+        required.emplace(v.str());
     }
     for (const Value& v : array_of(root, "extensionsUsed")) {
         if (!v.is(Type::String)) bad("extensionsUsed entries must be strings");
-        const std::string& e = v.string;
+        const std::string e(v.str());
         if (geometry_supported(e)) continue;
         if (appearance_only(e)) scene.notes.push_back("appearance extension " + e + " not rendered (geometry unaffected)");
         else if (required.count(e)) scene.warnings.push_back("required extension " + e + " is not supported; geometry may be incomplete");
@@ -455,14 +463,14 @@ void decode_meshopt_views(Document& doc) {
         if (off > src.size() || len > src.size() - off) bad(w + " source range outside buffer");
         using codec::meshopt::Filter;
         using codec::meshopt::Mode;
-        const std::string& ms = need(*mo, "mode", Type::String, w).string;
+        const std::string ms(need(*mo, "mode", Type::String, w).str());
         Mode mode = Mode::Attributes;
         if (ms == "TRIANGLES") mode = Mode::Triangles;
         else if (ms == "INDICES") mode = Mode::Indices;
         else if (ms != "ATTRIBUTES") bad(w + ".mode '" + ms + "' is unknown");
         Filter filter = Filter::None;
         if (const Value* fv = opt(*mo, "filter", Type::String, w)) {
-            const std::string& fs = fv->string;
+            const std::string fs(fv->str());
             if (fs == "OCTAHEDRAL") filter = Filter::Octahedral;
             else if (fs == "QUATERNION") filter = Filter::Quaternion;
             else if (fs == "EXPONENTIAL") filter = Filter::Exponential;
@@ -707,15 +715,15 @@ std::vector<std::vector<std::uint8_t>> load_buffers(const Value& root, std::vect
         const std::size_t len = uint_member(bufs[i], "byteLength", w, true);
         std::vector<std::uint8_t> data;
         if (const Value* uri = opt(bufs[i], "uri", Type::String, w)) {
-            const std::string& u = uri->string;
+            const std::string_view u = uri->str();
             if (u.rfind("data:", 0) == 0) {
                 const auto comma = u.find(',');
                 if (comma == std::string::npos || u.substr(0, comma).find(";base64") == std::string::npos) bad(w + " data URI is not base64");
-                data = base64(std::string_view(u).substr(comma + 1));
+                data = base64(u.substr(comma + 1));
             } else {
-                if (!o.load_resource) fail(ErrorCode::MissingResource, "external buffer '" + u + "' (no resource loader)");
+                if (!o.load_resource) fail(ErrorCode::MissingResource, "external buffer '" + std::string(u) + "' (no resource loader)");
                 auto bytes = o.load_resource(percent_decode(u));
-                if (!bytes) fail(ErrorCode::MissingResource, "external buffer '" + u + "' not found");
+                if (!bytes) fail(ErrorCode::MissingResource, "external buffer '" + std::string(u) + "' not found");
                 data = std::move(*bytes);
             }
         } else if (i == 0 && have_bin) {
@@ -767,7 +775,7 @@ Scene decode(ByteView d, const DecodeOptions& o) {
     check_schema(root, "root", 0, false);
     validate_references(root);
     const Value& asset = need(root, "asset", Type::Object, "root");
-    const std::string& ver = need(asset, "version", Type::String, "asset").string;
+    const std::string ver(need(asset, "version", Type::String, "asset").str());
     if (ver.rfind("2.", 0) != 0) fail(ErrorCode::Unsupported, "glTF version " + ver + " (only 2.x)");
     classify_extensions(root, scene);
     Document doc(root, load_buffers(root, bin, have_bin, o));
@@ -806,7 +814,7 @@ Scene decode(ByteView d, const DecodeOptions& o) {
         const Value& m = meshes[mi];
         if (!m.is(Type::Object)) bad(w + " is not an object");
         const Value* nm = m.get("name");
-        const std::string name = nm ? nm->string : "mesh";
+        const std::string name = nm ? std::string(nm->str()) : std::string("mesh");
         const Value& prims = need(m, "primitives", Type::Array, w);
         Batch batch;
         for (std::size_t p = 0; p < prims.array.size(); ++p) {
@@ -842,7 +850,7 @@ Scene decode(ByteView d, const DecodeOptions& o) {
         const Value& n = nodes[ni];
         const std::string w = "nodes[" + std::to_string(ni) + "]";
         Node out;
-        if (const Value* nm = n.get("name")) out.name = nm->string;
+        if (const Value* nm = n.get("name")) out.name = std::string(nm->str());
         out.transform = node_transform(n, w);
         const Value* ex = n.get("extensions");
         const Value* inst = ex ? ex->get("EXT_mesh_gpu_instancing") : nullptr;

@@ -216,3 +216,73 @@ TEST_CASE("CGM compact 2012+: values derived from other records") {
     CHECK(payload(111) == raw().f64s({0, 0, 0, 1, 0, 8}).b);
     CHECK(payload(113) == raw().count(2).f64(2).i32(1).f64(8).i32(1).b);
 }
+
+TEST_CASE("CGM compact 2012+: NURBS surface trailing block gives the parameter box") {
+    // surface: u degree 1 knots 5 6, v degree 1 knots 7 9, 4 poles, then the block: ints 1 1 1 1,
+    // box u 0..3 v 0..2, f64 1 0 1 0, u8 1 1 1, 8 f64, ints 0 0 0 0 -2 -2
+    auto nurbs = [](bool compressed_weights) {
+        W b = compact();
+        b.sint(1).sint(2).u8(0x0c).f64s({5, 6});
+        b.sint(1).sint(2).u8(0x0c).f64s({7, 9});
+        b.sint(compressed_weights ? 1 : 0).zeros(12);
+        // a block that is not where the weights end (here: weights of the 2015+ form read as plain values)
+        // is not found and the box stays the knot range
+        if (compressed_weights) b.sint(0).sint(0).u8(0).f64(1).sint(0).sint(0).u8(0).f64(1);
+        b.sint(1).sint(1).sint(1).sint(1).f64s({0, 3, 0, 2, 1, 0, 1, 0}).u8(1).u8(1).u8(1).zeros(8);
+        b.sint(0).sint(0).sint(0).sint(0).sint(-2).sint(-2);
+        return b;
+    };
+    Recs t;
+    t.add(231, 100, nurbs(false));
+    t.add(150, 101, compact().sint(1).u8(0x02 | 0x10 | 0x08).f64(2));  // +u line: t0 stored, t1 = box u end
+    t.add(231, 102, nurbs(true));
+    t.add(150, 103, compact().sint(1).u8(0x02 | 0x10 | 0x08).f64(2));
+    const auto out = cgm::canonical_records(t.s, cgm::CompactLayout{true, true, true});
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        CAPTURE(t.s.records[i].id);
+        CAPTURE(out[i].error);
+        CHECK(out[i].error.empty());
+    }
+    auto payload = [&](std::uint32_t id) { for (std::size_t i = 0; i < out.size(); ++i) if (t.s.records[i].id == id) return out[i].c.payload; return std::vector<std::uint8_t>{}; };
+    CHECK(payload(101) == raw().f64s({0, 0, 1, 0, 2, 3}).b);
+    CHECK(payload(103) == raw().f64s({0, 7, 1, 0, 2, 6}).b);
+    // a block that is not found is reported, never silent
+    CHECK(out[0].c.warning.empty());
+    CHECK(out[2].c.warning.find("NURBS trailing block not recognized") == 0);
+}
+
+TEST_CASE("CGM compact 2015+: NURBS weights stored row by row") {
+    // 3 x 3 poles (degree 2, two knots each), rational, the block after the weights
+    auto surface = [](const W& rows) {
+        W b = compact();
+        b.sint(2).sint(2).u8(0x0c).f64s({0, 1});
+        b.sint(2).sint(2).u8(0x0c).f64s({0, 1});
+        b.sint(1).zeros(27);
+        b.b.insert(b.b.end(), rows.b.begin(), rows.b.end());
+        b.sint(1).sint(1).sint(1).sint(1).f64s({0, 1, 0, 1, 1, 0, 1, 0}).u8(1).u8(1).u8(1).zeros(8);
+        b.sint(0).sint(0).sint(0).sint(0).sint(-2).sint(-2);
+        return b;
+    };
+    // row 0 mirrored (tag 1, mask 1: w2 = w0, two stored), row 1 the previous row (tag 2), row 2 plain (tag 0)
+    W rows = compact();
+    rows.u8(1).u8(1).u8(0).f64s({1, 0.5}).u8(2).u8(0).f64s({0.25, 0.5, 0.75});
+    // tag 5: mask 1 and one more weight not stored: one weight is listed and the row is set to it, reported
+    W rows5 = compact();
+    rows5.u8(1).u8(1).u8(0).f64s({1, 0.5}).u8(5).u8(1).u8(0).u8(1).u8(0).f64(0.9).u8(0).f64s({0.25, 0.5, 0.75});
+    struct Case { W body; std::vector<double> want; bool warns; };
+    const Case cases[] = {{surface(rows), {1, 0.5, 1, 1, 0.5, 1, 0.25, 0.5, 0.75}, false},
+                          {surface(rows5), {1, 0.5, 1, 0.9, 0.9, 0.9, 0.25, 0.5, 0.75}, true}};
+    for (const Case& k : cases) {
+        Recs t;
+        t.add(231, 100, k.body);
+        const auto out = cgm::canonical_records(t.s, cgm::CompactLayout{true, true, true, false, true});
+        CAPTURE(out[0].error);
+        REQUIRE(out[0].error.empty());
+        // payload: 2 canonical knot vectors (44 bytes each), i16 rational, 27 poles, then the weights
+        const std::size_t at = 2 * 44 + 2 + 27 * 8;
+        std::vector<double> got(9);
+        std::memcpy(got.data(), out[0].c.payload.data() + at, 72);
+        CHECK(got == k.want);
+        CHECK(out[0].c.warning.empty() == !k.warns);
+    }
+}

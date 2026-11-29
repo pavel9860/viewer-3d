@@ -15,75 +15,53 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iomanip>
 #include <iterator>
+#include <sstream>
 #include <map>
 #include <string>
 #include <vector>
 
 #include "cadcore/decode.hpp"
+#include "cadcore/encode.hpp"
 #include "cadcore/stats.hpp"
 #include "formats/catia/cgm.hpp"
 #include "formats/catia/cgm_model.hpp"
 #include "harness.hpp"
+#include "support/fixtures.hpp"
+#include "support/timing.hpp"
+#ifdef CADCORE_HAS_ENCODE
+#include "support/encode_adapter.hpp"
+#endif
 #include "testgen/testgen.hpp"
 
 using namespace cadcore;
 using namespace cadcore::testgen;
 
-#if defined(__SANITIZE_ADDRESS__)
-constexpr bool kSanitized = true;
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-constexpr bool kSanitized = true;
-#else
-constexpr bool kSanitized = false;
-#endif
-#else
-constexpr bool kSanitized = false;
-#endif
+using testsupport::Timing;
+using testsupport::kMaxExponent;
+using testsupport::kSanitized;
+using testsupport::exponent;
 
 namespace {
 
-constexpr double kMaxExponent = 1.3;  // linear ~1.0, n log n ~1.05-1.1, quadratic ~2
-
-struct Timing {
-    double seconds = 0;
-    std::size_t bytes = 0, triangles = 0;
-};
-
 Timing time_decode(const Files& files) {
+    const auto& main = files.front();
+    Timing t;
+    for (const auto& f : files) t.bytes += f.second.size();
+    const ByteView v(main.second.data(), main.second.size());
     DecodeOptions opt;
     opt.load_resource = [&](std::string_view path) -> std::optional<std::vector<std::uint8_t>> {
         for (const auto& [name, bytes] : files)
             if (name == path) return bytes;
         return std::nullopt;
     };
-    const auto& main = files.front();
-    Timing t;
-    for (const auto& f : files) t.bytes += f.second.size();
-    const ByteView v(main.second.data(), main.second.size());
     t.triangles = measure(decode(v, main.first, opt)).triangles;  // warm-up + result check
-    double best = 1e30, total = 0;
-    for (int rep = 0; rep < 25 && (rep < 5 || total < 0.15); ++rep) {
-        const auto t0 = std::chrono::steady_clock::now();
-        const Scene s = decode(v, main.first, opt);
-        const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        if (s.meshes.empty()) throw std::runtime_error("empty decode");
-        best = std::min(best, dt);
-        total += dt;
-    }
-    t.seconds = best;
+    t.seconds = testsupport::min_seconds([&] {
+        if (decode(v, main.first, opt).meshes.empty()) throw std::runtime_error("empty decode");
+    });
     return t;
-}
-
-double exponent(const std::vector<Timing>& ts) {
-    double sx = 0, sy = 0, sxx = 0, sxy = 0;
-    const double n = double(ts.size());
-    for (const auto& t : ts) {
-        const double x = std::log(double(t.bytes)), y = std::log(t.seconds);
-        sx += x; sy += y; sxx += x * x; sxy += x * y;
-    }
-    return (n * sxy - sx * sy) / (n * sxx - sx * sx);
 }
 
 // Minimum input MB/s at the largest size: a quarter of the slowest family measured on
@@ -116,22 +94,17 @@ void run_family(const Family& fam) {
         CAPTURE(v.id);
         std::vector<Files> files;
         for (const Model& m : models) files.push_back(v.write(m));
-        // A load spike on the machine can distort one series: measure twice at most and keep
-        // the better series (both checks still apply to it).
-        std::vector<Timing> ts;
-        double e = 0, mbps = 0;
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            std::vector<Timing> run;
-            for (std::size_t i = 0; i < models.size(); ++i) {
+        const testsupport::Series series = testsupport::best_series(
+            models.size(),
+            [&](std::size_t i) {
                 Timing t;
                 REQUIRE_NOTHROW(t = time_decode(files[i]));
                 CHECK(t.triangles == models[i].expected.triangles);
-                run.push_back(t);
-            }
-            const double re = exponent(run), rm = double(run.back().bytes) / 1e6 / run.back().seconds;
-            if (attempt == 0 || re < e) { ts = run; e = re; mbps = rm; }
-            if (e <= kMaxExponent && (kSanitized || mbps >= floor_mbps(v.id))) break;
-        }
+                return t;
+            },
+            floor_mbps(v.id));
+        const std::vector<Timing>& ts = series.runs;
+        const double e = series.exponent, mbps = series.mbps;
         const Timing& big = ts.back();
         CAPTURE(e);
         CAPTURE(mbps);
@@ -144,6 +117,46 @@ void run_family(const Family& fam) {
     }
 }
 
+#ifdef CADCORE_HAS_ENCODE
+// Encoder floors (output MB/s at the largest size) from fixtures/encode_floors.tsv ("pair<TAB>MB/s");
+// a quarter of the throughput measured on a quiet machine, like the decode floors (see floor_mbps), set
+// when an encoder lands. A pair without an entry is checked for its exponent only and flagged in the log.
+double encode_floor(const std::string& pair) {
+    std::ifstream f(std::string(CADCORE_FIXTURES_DIR) + "/encode_floors.tsv");
+    for (std::string line; std::getline(f, line);) {
+        const auto tab = line.find('\t');
+        if (line.empty() || line[0] == '#' || tab == std::string::npos) continue;
+        if (line.substr(0, tab) == pair) return std::stod(line.substr(tab + 1));
+    }
+    return 0;
+}
+
+void run_encode_family(const Family& fam) {
+    const auto models = fam.models();
+    std::vector<Scene> scenes;
+    for (const Model& m : models) scenes.push_back(testsupport::rt::scene_from_model(m));
+    for (const testsupport::rt::Pair& pair : testsupport::rt::encoder_pairs()) {
+        CAPTURE(fam.name);
+        CAPTURE(pair.name);
+        const double floor = encode_floor(pair.name);
+        const testsupport::Series series = testsupport::best_series(
+            scenes.size(),
+            [&](std::size_t i) {
+                Timing t;
+                for (const auto& f : pair.encode(scenes[i], 0).files) t.bytes += f.second.size();  // also the warm-up
+                t.triangles = models[i].expected.triangles;
+                t.seconds = testsupport::min_seconds([&] { (void)pair.encode(scenes[i], 0); });
+                return t;
+            },
+            floor);
+        std::printf("  %-8s %-20s exponent %.2f   %8.2f ms  %8.1f MB/s%s\n", fam.name, pair.name.c_str(), series.exponent, series.runs.back().seconds * 1e3,
+                    series.mbps, floor > 0 ? "" : "  (no floor recorded)");
+        CHECK(series.exponent <= kMaxExponent);
+        if (!kSanitized) CHECK(series.mbps >= floor);
+    }
+}
+#endif
+
 }  // namespace
 
 TEST_CASE("decode time grows linearly: long strips") { run_family({"strips", strips, false}); }
@@ -155,21 +168,17 @@ TEST_CASE("decode time grows linearly: many instances") { run_family({"nodes", n
 // samples. Floor: a quarter of the records/s measured on 2026-11-27 (release).
 TEST_CASE("CGM decode time grows linearly with records") {
     namespace cgm = cadcore::formats::catia::cgm;
-    namespace fs = std::filesystem;
-    const char* parts[] = {
-        "local/35f43d31",          // ~1.3k records
-        "local/fef20ee6",         // ~5.3k
-        "local/20305860",          // ~17k
-        "local/d9dcb20f",   // ~53k
-        "local/c9c67ea4",                // ~134k
-        "local/437f4318",                 // ~225k
+    const char* parts[] = {  // manifest keys
+        "perf.cgm.1",  // ~1.3k records
+        "perf.cgm.2",  // ~5.3k
+        "perf.cgm.3",  // ~17k
+        "perf.cgm.4",  // ~53k
+        "perf.cgm.5",  // ~134k
+        "perf.cgm.6",  // ~225k
     };
     std::vector<Timing> ts;
-    for (const char* rel : parts) {
-        const fs::path p = fs::path(CADCORE_SAMPLES_DIR) / rel;
-        if (!fs::exists(p)) return;
-        std::ifstream f(p, std::ios::binary);
-        const std::vector<std::uint8_t> file{std::istreambuf_iterator<char>(f), {}};
+    for (const char* key : parts) {
+        const std::vector<std::uint8_t> file = testsupport::read_file(testsupport::local(key));
         Timing t;
         double total = 0;
         t.seconds = 1e30;
@@ -194,4 +203,137 @@ TEST_CASE("CGM decode time grows linearly with records") {
     std::printf("  cgm      2014-15 corpus        exponent %.2f   %8.2f ms  %8.0f records/s  %9zu faces\n", e, ts.back().seconds * 1e3, rate, ts.back().triangles);
     CHECK(e <= kMaxExponent);
     if (!kSanitized) CHECK(rate >= 250e3);
+}
+
+#ifdef CADCORE_HAS_ENCODE
+TEST_CASE("encode time grows linearly: long strips") { run_encode_family({"strips", strips, false}); }
+TEST_CASE("encode time grows linearly: one face per quad") { run_encode_family({"quads", quads, false}); }
+TEST_CASE("encode time grows linearly: many instances") { run_encode_family({"nodes", nodes, true}); }
+#endif
+// --- encoders ---------------------------------------------------------------------------------------
+//
+// Throughput (output MB/s) and growth of every STL / OBJ / PLY / OFF encoder variant on the strip models,
+// with one and with two threads, against the straightforward test writers of testgen (the baseline the
+// encoders replace). Scenes are decoded from the test writers' own files, so both write the same triangles.
+namespace {
+
+struct EncodeCase {
+    const char* testgen_id;
+    const char* encoder;
+    const char* variant;
+};
+
+// The classic way to write ASCII STL: one ostringstream, one formatted insertion per value (shortest
+// round-trip text needs setprecision(9) on floats; that is also what makes it slow).
+std::string naive_stl_ascii(const Scene& scene) {
+    std::ostringstream o;
+    o << std::setprecision(9);
+    for (const Mesh& m : scene.meshes) {
+        o << "solid " << m.name << "\n";
+        for (std::size_t t = 0; t < m.triangle_count(); ++t) {
+            o << "  facet normal 0 0 0\n    outer loop\n";
+            for (int k = 0; k < 3; ++k) {
+                const float* p = &m.positions[std::size_t(m.indices[t * 3 + std::size_t(k)]) * 3];
+                o << "      vertex " << p[0] << " " << p[1] << " " << p[2] << "\n";
+            }
+            o << "    endloop\n  endfacet\n";
+        }
+        o << "endsolid " << m.name << "\n";
+    }
+    return o.str();
+}
+
+double best_seconds(const std::function<void()>& fn) {
+    double best = 1e30, total = 0;
+    for (int rep = 0; rep < 15 && (rep < 3 || total < 0.2); ++rep) {
+        const auto t0 = std::chrono::steady_clock::now();
+        fn();
+        const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        best = std::min(best, dt);
+        total += dt;
+    }
+    return best;
+}
+
+}  // namespace
+
+// Minimum output MB/s of one thread at the largest size: a quarter of the speed measured on 2026-11-27 (release).
+double encode_floor_mbps(const std::string& id) {
+    static const std::map<std::string, double> floors = {
+        {"stl-binary", 600}, {"stl-ascii", 55}, {"obj", 70}, {"ply-ascii", 45}, {"ply-le", 700}, {"ply-be", 700}, {"off-ascii", 38}, {"off-binary", 650},
+    };
+    return floors.at(id);
+}
+
+TEST_CASE("encode ASCII STL against the ostringstream way") {
+    const Model model = strips().back();
+    DecodeOptions dopt;
+    const Files files = write_stl_ascii(model);
+    const Scene scene = decode(ByteView(files.front().second.data(), files.front().second.size()), files.front().first, dopt);
+    std::size_t naive_bytes = 0;
+    const double naive = best_seconds([&] { naive_bytes = naive_stl_ascii(scene).size(); });
+    EncodeOptions opt;
+    opt.variant = "ascii";
+    opt.threads = 1;
+    const double one = best_seconds([&] { (void)encode(scene, "stl", opt); });
+    opt.threads = 2;
+    const double two = best_seconds([&] { (void)encode(scene, "stl", opt); });
+    std::printf("  encode   ascii STL vs ostringstream (%zu triangles): %.0f ms, ours %.0f ms (%.1fx) with 1 thread, %.0f ms (%.1fx) with 2\n", scene.triangle_count(),
+                naive * 1e3, one * 1e3, naive / one, two * 1e3, naive / two);
+    CHECK(naive_bytes > 0);
+    if (!kSanitized) CHECK(naive / one >= 3);  // measured 3.8x to 5x with one thread, 5x to 7x with two (loaded machine)
+}
+
+TEST_CASE("encode time grows linearly and beats the straightforward writers") {
+    const EncodeCase cases[] = {
+        {"stl-binary", "stl", "binary"}, {"stl-ascii", "stl", "ascii"}, {"obj", "obj", ""},          {"ply-ascii", "ply", "ascii"},
+        {"ply-le", "ply", "binary-le"},  {"ply-be", "ply", "binary-be"}, {"off-ascii", "off", "ascii"}, {"off-binary", "off", "binary"},
+    };
+    const auto models = strips();
+    std::printf("  encode   %-12s %9s %12s %12s %10s\n", "variant", "exponent", "1 thread", "2 threads", "vs testgen");
+    for (const EncodeCase& c : cases) {
+        const Variant* variant = nullptr;
+        for (const Variant& v : variants())
+            if (v.id == c.testgen_id) variant = &v;
+        REQUIRE(variant != nullptr);
+        CAPTURE(c.testgen_id);
+        std::vector<Timing> ts;
+        double mbps1 = 0, mbps2 = 0, speedup = 0;
+        for (std::size_t i = 0; i < models.size(); ++i) {
+            const Files files = variant->write(models[i]);
+            DecodeOptions dopt;
+            dopt.load_resource = [&](std::string_view path) -> std::optional<std::vector<std::uint8_t>> {
+                for (const auto& [name, bytes] : files)
+                    if (name == path) return bytes;
+                return std::nullopt;
+            };
+            const Scene scene = decode(ByteView(files.front().second.data(), files.front().second.size()), files.front().first, dopt);
+            EncodeOptions opt;
+            opt.variant = c.variant;
+            opt.threads = 1;
+            std::size_t bytes = 0;
+            const double t1 = best_seconds([&] {
+                const EncodeResult r = encode(scene, c.encoder, opt);
+                bytes = 0;
+                for (const OutputFile& f : r.files) bytes += f.bytes.size();
+            });
+            opt.threads = 2;
+            const double t2 = best_seconds([&] { (void)encode(scene, c.encoder, opt); });
+            Timing t;
+            t.bytes = bytes;
+            t.seconds = t1;
+            ts.push_back(t);
+            if (i + 1 == models.size()) {
+                const double base = best_seconds([&] { (void)variant->write(models[i]); });
+                mbps1 = double(bytes) / 1e6 / t1;
+                mbps2 = double(bytes) / 1e6 / t2;
+                speedup = base / t1;
+            }
+        }
+        const double e = exponent(ts);
+        std::printf("  encode   %-12s %9.2f %9.0f MB/s %9.0f MB/s %9.1fx\n", c.testgen_id, e, mbps1, mbps2, speedup);
+        if (!kSanitized) CHECK(mbps1 >= encode_floor_mbps(c.testgen_id));
+        std::fflush(stdout);
+        CHECK(e <= kMaxExponent);
+    }
 }

@@ -16,6 +16,9 @@ using namespace compact_io;
 
 using Box = std::array<double, 4>;    // u0 u1 v0 v1
 using Range = std::array<double, 2>;  // t0 t1
+// The model space box (+-1e6, research/cgm/NOTES.md): a stored parameter at or past it is the infinite
+// default (+-1e7), not a position.
+constexpr double kModelBox = 1e6;
 
 int pm(int bit) { return bit ? 1 : -1; }
 bool is_edge_curve(std::uint16_t t) { return t >= 191 && t <= 193; }
@@ -103,7 +106,9 @@ Knots knot_vector(In& in, Out& o) {
     const std::uint8_t z = in.u8();
     if (z & ~0x0cu) bad("knot-vector form byte", in.at);
     const int x = z & 4 ? 0 : in.i32();
-    if (n < 2 || n > 100000 || deg < 1 || deg > 30) bad("knot vector size", in.at);
+    // limits from the record itself: n f64 knots follow, and a spline of degree d has at least d + 1 poles
+    // of at least two f64 each
+    if (n < 2 || std::size_t(n) > in.left() / 8 || deg < 1 || std::size_t(deg) + 1 > in.left() / 16) bad("knot vector size", in.at);
     o.i32(deg); o.i32(0); o.i32(x); o.i32(n); o.i32(0);
     Knots kv;
     kv.n = n;
@@ -184,6 +189,94 @@ void expr_item(In& in, Out& o, int depth) {
     for (int i = 0; i < kids; ++i) expr_item(in, o, depth + 1);
 }
 
+// 2015+ NURBS weights (231, feature byte 4 bit 3): one row per u pole, each of the v poles' weights:
+//   u8 0                 plain: npv f64
+//   u8 2                 the previous row again
+//   u8 1 | 5, u8 m0, u8 m1   mask m: bit j < npv / 2 = weight npv-1-j equals weight j and is not stored;
+//                        tag 5 adds u8 b, u8 0: b more weights are not stored. The f64 that follow are the
+//                        stored weights in index order: npv - popcount(m) - b of them.
+// Evidence (354 rational 2015+ records): rows are 0, 2, 1 (full masks: 316 records) or 5 (36 records;
+// the count formula holds in all of them). Which positions the b weights of a tag 5 row stand for is not
+// established: such a row is set to its first listed weight (exact for the uniform rows, 1 within 1e-15
+// for the others) and counted in `undecoded_rows`. Returns the weights, row-major.
+void packed_weights(In& in, Out& o, std::size_t npu, std::size_t npv, std::size_t& undecoded_rows) {
+    const std::size_t base = o.p.size();
+    o.p.resize(base + 8 * npu * npv);
+    std::uint8_t* w = o.p.data() + base;
+    auto put = [&](std::size_t i, std::size_t j, double d) { std::memcpy(w + 8 * (i * npv + j), &d, 8); };
+    for (std::size_t i = 0; i < npu; ++i) {
+        std::uint8_t* row = w + 8 * i * npv;
+        const std::uint8_t tag = in.u8();
+        if (tag == 0) {
+            for (std::size_t j = 0; j < npv; ++j) put(i, j, in.f64());
+        } else if (tag == 2) {
+            if (i == 0) bad("weight row copy without a previous row", in.at + in.k);
+            std::memcpy(row, row - 8 * npv, 8 * npv);
+        } else if (tag == 1 || tag == 5) {
+            const std::uint32_t mask = in.u8() | std::uint32_t(in.u8()) << 8;
+            const std::size_t half = npv / 2;
+            if (half < 32 && mask >> half != 0) throw DecodeError(ErrorCode::Unsupported, "weight mirror mask wider than the row", in.at + in.k);
+            std::size_t extra = 0;
+            if (tag == 5) {
+                extra = in.u8();
+                if (in.u8() != 0) bad("weight row header", in.at + in.k);
+            }
+            const std::size_t mirrored = std::size_t(__builtin_popcount(mask));
+            if (mirrored + extra > npv) bad("weight row counts", in.at + in.k);
+            const std::size_t listed = npv - mirrored - extra;
+            if (extra != 0) {
+                if (listed == 0) bad("weight row without weights", in.at + in.k);
+                const double first = in.f64();
+                for (std::size_t j = 0; j < npv; ++j) put(i, j, first);
+                in.raw(8 * (listed - 1));
+                ++undecoded_rows;
+                continue;
+            }
+            for (std::size_t j = 0; j < npv; ++j)
+                if (!(j >= npv - half && (mask >> (npv - 1 - j) & 1))) put(i, j, in.f64());
+            for (std::size_t j = 0; j < half; ++j)
+                if (mask >> j & 1) std::memcpy(row + 8 * (npv - 1 - j), row + 8 * j, 8);
+        } else {
+            throw DecodeError(ErrorCode::Unsupported, "weight row form " + std::to_string(tag) + " not decoded", in.at + in.k);
+        }
+    }
+}
+
+// 2012+ NURBS surface (231) trailing block, after the poles and weights:
+//   ints a b c d     (1, u intervals, 1, v intervals in 6,529 of 7,066 records; other counts in the
+//                     rest: read, not interpreted)
+//   f64 u0 u1 v0 v1  the parameter box that derived lines and points refer to
+//   f64 1 0 1 0      (every record)
+//   u8 x3            (01 01 01; 05 05 01 in 2 records)
+//   f64 x8, ints, -2, -2   (the last two ints close the record)
+// Consumes the block and returns its box, or leaves `in` untouched and returns nothing when the bytes
+// are not this grammar (rational weights stored in a compressed form shift the block's start).
+std::optional<Box> nurbs_block(In& in) {
+    In t = in;
+    auto skip_int = [&] {
+        if (!t.left() || t.left() < t.sint_len()) return false;
+        t.sint();
+        return true;
+    };
+    for (int i = 0; i < 4; ++i)
+        if (!skip_int()) return std::nullopt;
+    if (t.left() < 8 * 8 + 3 + 8 * 8 + 2) return std::nullopt;
+    Box box;
+    for (double& x : box) x = t.f64();
+    if (t.f64() != 1 || t.f64() != 0 || t.f64() != 1 || t.f64() != 0) return std::nullopt;
+    t.raw(3);
+    t.raw(64);
+    std::int64_t last = 0, prev = 0;
+    while (t.left()) {
+        if (t.left() < t.sint_len()) return std::nullopt;
+        prev = last;
+        last = t.sint();
+    }
+    if (prev != -2 || last != -2) return std::nullopt;
+    in = t;
+    return box;
+}
+
 // One map of an edge curve after its code and range: identity (1), affine (2), scale (3), table (5).
 // Returns whether the map needs the closing range.
 template <class F64>
@@ -193,7 +286,7 @@ bool edge_map(In& in, Out& o, int m, F64 f64) {
     if (m == 3) { o.f64(in.f64()); o.f64(in.f64()); }
     else if (m == 5) {
         const std::uint32_t N = in.count();
-        if (N > 100000) bad("edge-curve table size", in.at);
+        if (N > in.left() / 16) bad("edge-curve table size", in.at);  // 2 f64 per entry
         o.count(N);
         f64s(in, o, 2 * std::size_t(N));
     } else if (m != 2) bad("edge-curve map " + std::to_string(m), in.at);
@@ -280,9 +373,9 @@ void edge_curve_derived(In& in, Out& o, const std::vector<std::uint32_t>& refs, 
     if (tail) { o.f64(x & 1 ? f0 : in.f64()); o.f64(x & 2 ? f1 : in.f64()); o.f64(h & 1 ? 0.0 : in.f64()); }
     for (int i = 0; i < 4; ++i) o.u8(0);
     // points take start / end from this range, or from the first curve's when this one is the infinite
-    // default (|t| >= 1e6) or, for an edge curve of one edge, wider than it (a full period around a half)
+    // default (|t| >= the model box) or, for an edge curve of one edge, wider than it (a full period around a half)
     auto it = cx.range.find(refs.at(0));
-    const bool infinite = std::abs(f0) >= 1e6 || std::abs(f1) >= 1e6;
+    const bool infinite = std::abs(f0) >= kModelBox || std::abs(f1) >= kModelBox;
     bool wider = false;
     if (it != cx.range.end()) {
         auto u = cx.edge_uses.find(self);
@@ -313,7 +406,7 @@ void point_derived(In& in, Out& o, Canonical& c, Ctx& cx, std::size_t at) {
     const bool shared = (cd & 0x80) && refs.size() > 1;
     const EdgeCurve* ec = nullptr;
     std::size_t on = 0;
-    auto finite = [&](std::uint32_t ref) { auto r = cx.range.find(ref); return r != cx.range.end() && std::abs(r->second[0]) < 1e6 && std::abs(r->second[1]) < 1e6; };
+    auto finite = [&](std::uint32_t ref) { auto r = cx.range.find(ref); return r != cx.range.end() && std::abs(r->second[0]) < kModelBox && std::abs(r->second[1]) < kModelBox; };
     if (shared && c0 != 0 && finite(refs[1]) && cx.range.count(refs[0]))
         if (auto e = cx.edge_curve.find(refs[0]); e != cx.edge_curve.end() && e->second.refs.size() == e->second.maps.size())
             for (std::size_t i = 0; i < e->second.refs.size(); ++i)
@@ -557,11 +650,23 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             const Knots u = knot_vector(in, o), v = knot_vector(in, o);
             const int rat = in.i16();
             o.i16(rat);
-            poles(in, o, u.poles * v.poles, 3, rat != 0, r.offset, "NURBS");
-            const ByteView blk = in.raw(in.left());
-            if (L.derived && (blk.size < 2 || blk[blk.size - 1] != 0x07 || blk[blk.size - 2] != 0x07)) bad("NURBS closing block", r.offset);
-            o.raw(blk);
-            if (cx) cx->box[r.id] = {u.range[0], u.range[1], v.range[0], v.range[1]};
+            std::size_t undecoded_rows = 0;
+            if (rat != 0 && L.packed_weights) {
+                poles(in, o, u.poles * v.poles, 3, false, r.offset, "NURBS");
+                packed_weights(in, o, u.poles, v.poles, undecoded_rows);
+            } else {
+                poles(in, o, u.poles * v.poles, 3, rat != 0, r.offset, "NURBS");
+            }
+            if (undecoded_rows) c.warning = "weight rows with derived repeats not decoded (each such row is set to its first listed weight)";
+            const std::size_t blk0 = in.k;
+            const std::optional<Box> block = L.derived ? nurbs_block(in) : std::nullopt;
+            if (!block) {
+                const ByteView blk = in.raw(in.left());
+                if (L.derived && c.warning.empty()) c.warning = "NURBS trailing block not recognized (the parameter box is the knot range)";
+                if (L.derived && (blk.size < 2 || blk[blk.size - 1] != 0x07 || blk[blk.size - 2] != 0x07)) bad("NURBS closing block", r.offset);
+            }
+            o.raw(ByteView(in.b.data + blk0, in.k - blk0));
+            if (cx) cx->box[r.id] = block ? *block : Box{u.range[0], u.range[1], v.range[0], v.range[1]};
             break;
         }
         case 200: {
@@ -664,7 +769,7 @@ std::optional<CompactLayout> compact_layout(const Stream& s) {
     const std::uint8_t f0 = s.features[0], f1 = s.features[1];
     if ((f0 == 0xb5 || f0 == 0xbf) && (f1 == 0x75 || f1 == 0x77)) return CompactLayout{(f0 & 8) != 0, (f1 & 2) == 0, false};
     if ((f0 == 0x06 || f0 == 0x08) && s.features.size() >= 3 && f1 == 0xb5 && s.features[2] == 0x75)
-        return CompactLayout{true, true, f0 == 0x08};
+        return CompactLayout{true, true, f0 == 0x08, false, f0 == 0x08 && s.features.size() > 4 && (s.features[4] & 8) != 0};
     return std::nullopt;
 }
 
@@ -707,7 +812,7 @@ std::vector<CanonicalRecord> canonical_records(const Stream& s, const CompactLay
             }
         }
         // extrusions (210): u along the profile (its range), v from the payload (d[3] v0 v1); p-curves on
-        // them are tried again once known. Unbounded ones (|v| >= 1e6) get no box: their v start is not established.
+        // them are tried again once known. Unbounded ones (|v| >= the model box) get no box: their v start is not established.
         if (p == 1 && L.derived) {
             bool added = false;
             for (std::size_t i = 0; i < recs.size(); ++i) {
@@ -719,7 +824,7 @@ std::vector<CanonicalRecord> canonical_records(const Stream& s, const CompactLay
                 if (rg == cx.range.end()) continue;
                 const std::uint8_t* q = out[i].c.payload.data();
                 const double v0 = load_f64_le(q + 24), v1 = load_f64_le(q + 32);
-                if (std::abs(v0) >= 1e6 || std::abs(v1) >= 1e6) continue;
+                if (std::abs(v0) >= kModelBox || std::abs(v1) >= kModelBox) continue;
                 cx.box[r.id] = {rg->second[0], rg->second[1], v0, v1};
                 added = true;
             }

@@ -3,6 +3,7 @@
 // and HATCH are in the object coordinate system of their extrusion direction (210).
 #include "formats/dxf/draw.hpp"
 
+#include "core/abort.hpp"
 #include "formats/dxf/colors.hpp"
 
 #include <algorithm>
@@ -352,7 +353,7 @@ bool parse_hatch(const Entity& e, HatchData& h, std::vector<std::string>& losses
     };
     auto need = [&](int code) -> double {
         const Group* q = next(code);
-        if (!q) throw 0;
+        if (!q) throw ParseAbort{};
         return q->num;
     };
     try {
@@ -364,7 +365,7 @@ bool parse_hatch(const Entity& e, HatchData& h, std::vector<std::string>& losses
         const long long paths = g++->ival;
         for (long long pi = 0; pi < paths; ++pi) {
             while (g != end && g->code != 92) ++g;
-            if (g == end) throw 0;
+            if (g == end) throw ParseAbort{};
             const long long type = g++->ival;
             Polyline3 loop;
             if (type & 2) {  // polyline path
@@ -447,7 +448,7 @@ bool parse_hatch(const Entity& e, HatchData& h, std::vector<std::string>& losses
                         }
                         if (!ok) losses.push_back("HATCH: spline edge with inconsistent knots");
                     } else {
-                        throw 0;
+                        throw ParseAbort{};
                     }
                     edges.push_back(std::move(opts));
                 }
@@ -473,7 +474,7 @@ bool parse_hatch(const Entity& e, HatchData& h, std::vector<std::string>& losses
                 h.families.push_back(std::move(f));
             }
         }
-    } catch (int) {
+    } catch (const ParseAbort&) {
         losses.push_back("HATCH: boundary data does not follow the group order");
         return false;
     }

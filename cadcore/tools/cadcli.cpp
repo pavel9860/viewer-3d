@@ -10,12 +10,20 @@
 //   cadcli ply FILE OUT.ply        write the assembled world-space triangles with face colours
 //   cadcli dxfcheck FILE...        decoded bounding box against AutoCAD's stored extents
 //   cadcli svg FILE OUT.svg [PX]   top view (x right, y up) of triangles, polylines and points, for review
-//   cadcli benchsuite DIR... [--write BASE.tsv] [--check BASE.tsv]
+//   cadcli convert IN OUT [--format ID] [--variant V] [--threads N] [--strict]
+//                                  decode IN, encode to OUT (format from --format or OUT's extension); side files
+//                                  go next to OUT; the losses are printed, --strict fails when there are any
+//   cadcli roundtrip PATH... [--max-mb N] [--threads N]
+//                                  for every file an encoder exists for: decode, encode (every variant), decode again,
+//                                  compare with the first decode; prints the mismatches and a summary per variant
+//   cadcli benchsuite DIR... [--write BASE.tsv] [--check BASE.tsv] [--speedup K] [--threads A,B]
 //                                  min-of-5 decode time of every file; --write records a baseline,
 //                                  --check fails when a file got > 1.5x (+2 ms) slower than its baseline
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -27,6 +35,8 @@
 #include "cadcore/catia.hpp"
 #include "cadcore/compare.hpp"
 #include "cadcore/decode.hpp"
+#include "cadcore/encode.hpp"
+#include "encode/round_trip.hpp"
 #include "cadcore/stats.hpp"
 #include "formats/catia/cgm_model.hpp"
 #include "formats/catia/cgm_compact.hpp"
@@ -91,7 +101,6 @@ static const std::map<std::string, fs::path>& document_index() {
 
 static DecodeOptions options_for(const fs::path& file) {
     DecodeOptions o;
-    if (const char* t = std::getenv("CADCORE_THREADS")) o.threads = unsigned(std::atoi(t));  // 0 or unset: all cores (max 6)
     const fs::path dir = file.parent_path();
     o.load_resource = [dir](std::string_view rel) -> std::optional<std::vector<std::uint8_t>> {
         std::string r(rel);
@@ -546,17 +555,93 @@ static int cmd_dxfcheck(int argc, char** argv) {
     return outside ? 1 : 0;
 }
 
+// 64-bit content hash (8 bytes per step, multiply-xorshift mixing) of a file: baseline lines are keyed
+// by it and the size, so a baseline file names no file and survives renames. Not cryptographic.
+static std::uint64_t content_hash(const std::vector<std::uint8_t>& b) {
+    std::uint64_t h = 0x9E3779B97F4A7C15ull ^ b.size();
+    std::size_t i = 0;
+    for (; i + 8 <= b.size(); i += 8) {
+        std::uint64_t w;
+        std::memcpy(&w, b.data() + i, 8);
+        h = (h ^ w) * 0xFF51AFD7ED558CCDull;
+        h ^= h >> 32;
+    }
+    std::uint64_t tail = 0;
+    std::memcpy(&tail, b.data() + i, b.size() - i);
+    h = (h ^ tail) * 0xC4CEB9FE1A85EC53ull;
+    return h ^ (h >> 29);
+}
+
+static std::string baseline_key(const std::vector<std::uint8_t>& bytes) {
+    char buf[40];
+    std::snprintf(buf, sizeof buf, "%016llx\t%zu", static_cast<unsigned long long>(content_hash(bytes)), bytes.size());
+    return buf;
+}
+
+// cadcli hash FILE...: the baseline key (content hash and size) of each file.
+static int cmd_hash(int argc, char** argv) {
+    for (int i = 2; i < argc; ++i) std::printf("%s\t%s\n", baseline_key(read_file(argv[i])).c_str(), argv[i]);
+    return 0;
+}
+
+// Fixed work for machine calibration: a memory-bound part (copies of a buffer larger than the caches)
+// and a latency-bound part (a dependent integer chain). The baseline stores its time; a check divides
+// the current/baseline ratio out of every timing, so a loaded or slower machine does not read as a
+// regression (or a speed-up).
+static double calibration_ms() {
+    static std::vector<std::uint8_t> a(32u << 20, 1), b(32u << 20);
+    double best = 1e30;
+    for (int rep = 0; rep < 5; ++rep) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int k = 0; k < 4; ++k) {
+            std::memcpy(b.data(), a.data(), a.size());
+            a[std::size_t(k)] = b[std::size_t(k) * 4099];  // keeps the copies observable
+        }
+        volatile std::uint64_t sink;
+        std::uint64_t x = 88172645463325252ull;
+        for (int i = 0; i < 40'000'000; ++i) x = x * 6364136223846793005ull + (x >> 29);
+        sink = x;
+        (void)sink;
+        best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    return best;
+}
+
+static double process_cpu_ms() {
+    timespec ts;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return double(ts.tv_sec) * 1e3 + double(ts.tv_nsec) * 1e-6;
+}
+
+// cadcli benchsuite DIR... [--write [BASE.tsv]] [--check [BASE.tsv]] [--speedup K] [--threads A,B,...]
+// Min of 5 decodes per file and thread count: wall time and process CPU time. A baseline line is
+// "content hash, bytes, min ms" (no paths or names; the default file is samples/local/bench_baseline.tsv,
+// untracked) with the wall time of the run with the most threads, plus the calibration time of the
+// machine that recorded it;
+// --check scales every baseline time by calibration_now / calibration_then, compares the run with
+// the most threads against it, and fails a file that is > 1.5x (+2 ms) slower or, with --speedup,
+// a format whose total is not K times faster.
+static constexpr const char* kDefaultBaseline = "samples/local/bench_baseline.tsv";
+
 static int cmd_benchsuite(int argc, char** argv) {
     std::vector<std::string> dirs;
     std::string write_to, check_against;
-    double speedup = 0;  // --speedup K: every format must decode its baseline files K times faster in total
+    std::vector<unsigned> thread_counts{1, 4};
+    double speedup = 0;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--write" && i + 1 < argc) write_to = argv[++i];
-        else if (a == "--check" && i + 1 < argc) check_against = argv[++i];
+        // --write / --check take an optional file name (ending in .tsv)
+        auto optional_file = [&](std::string& dst) { dst = i + 1 < argc && std::string(argv[i + 1]).ends_with(".tsv") ? argv[++i] : kDefaultBaseline; };
+        if (a == "--write") optional_file(write_to);
+        else if (a == "--check") optional_file(check_against);
         else if (a == "--speedup" && i + 1 < argc) speedup = std::atof(argv[++i]);
-        else dirs.push_back(a);
+        else if (a == "--threads" && i + 1 < argc) {
+            thread_counts.clear();
+            std::stringstream ss(argv[++i]);
+            for (std::string t; std::getline(ss, t, ',');) thread_counts.push_back(unsigned(std::atoi(t.c_str())));
+        } else dirs.push_back(a);
     }
+    if (thread_counts.empty()) return 2;
     std::set<std::string> exts;
     for (const Decoder* d : decoders())
         for (auto e : d->info().extensions) exts.insert(std::string(e));
@@ -576,66 +661,94 @@ static int cmd_benchsuite(int argc, char** argv) {
     }
     std::sort(files.begin(), files.end());
     std::map<std::string, double> base;
+    double base_calibration = 0;
     if (!check_against.empty()) {
         std::ifstream f(check_against);
         if (!f) { std::fprintf(stderr, "cannot read %s\n", check_against.c_str()); return 2; }
         std::string line;
         while (std::getline(f, line)) {
+            if (line.rfind("# calibration_ms\t", 0) == 0) base_calibration = std::stod(line.substr(17));
             if (line.empty() || line[0] == '#') continue;
             const auto t1 = line.find('\t'), t2 = line.find('\t', t1 + 1);
-            base[line.substr(0, t1)] = std::stod(line.substr(t2 + 1));
+            base[line.substr(0, t2)] = std::stod(line.substr(t2 + 1));  // key: "hash<TAB>bytes"
         }
     }
-    struct Agg { double bytes = 0, seconds = 0, base_ms = 0, now_ms = 0; int n = 0; };
-    std::map<std::string, Agg> by_ext;
+    const double calibration = calibration_ms();
+    const double scale = base_calibration > 0 ? calibration / base_calibration : 1.0;  // > 1: this machine is slower now
+    if (!check_against.empty()) {
+        if (base_calibration > 0) std::printf("calibration %.1f ms (baseline %.1f ms): baseline times scaled by %.2f\n", calibration, base_calibration, scale);
+        else std::printf("calibration %.1f ms; the baseline holds none: times are not scaled\n", calibration);
+    }
+    struct Agg { double bytes = 0, wall_s = 0, cpu_s = 0, base_ms = 0, now_ms = 0; int n = 0; };
+    std::map<std::string, std::vector<Agg>> by_ext;  // per thread count
     std::ofstream out;
     if (!write_to.empty()) {
         out.open(write_to);
-        out << "# path\tbytes\tmin_ms (cadcli benchsuite, min of 5 decodes)\n";
+        out << "# content hash\tbytes\tmin_ms (cadcli benchsuite, min of 5 decodes, run with the most threads)\n# calibration_ms\t" << calibration << "\n";
     }
     int regressions = 0, compared = 0;
     for (const auto& p : files) {
         const auto bytes = read_file(p);
-        const auto opts = options_for(p);
-        double best = 1e30;
-        bool ok = true;
-        for (int rep = 0; rep < 5 && ok; ++rep) {
-            const auto t0 = std::chrono::steady_clock::now();
-            try {
-                (void)decode(ByteView(bytes.data(), bytes.size()), p.filename().string(), opts);
-            } catch (const std::exception&) {
-                ok = false;  // failures are the corpus command's business
-            }
-            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-        }
-        if (!ok) continue;
         std::string e = p.extension().string().substr(1);
         std::transform(e.begin(), e.end(), e.begin(), ::tolower);
-        Agg& a = by_ext[e];
-        a.bytes += double(bytes.size());
-        a.seconds += best;
-        ++a.n;
-        const double ms = best * 1e3;
-        if (out) out << p.string() << '\t' << bytes.size() << '\t' << ms << '\n';
-        if (auto it = base.find(p.string()); it != base.end()) {
+        std::vector<double> wall(thread_counts.size(), 1e30), cpu(thread_counts.size(), 1e30);
+        bool ok = true;
+        for (int rep = 0; rep < 5 && ok; ++rep)  // interleaved over thread counts: slow phases of the machine hit all of them
+            for (std::size_t k = 0; k < thread_counts.size() && ok; ++k) {
+                auto opts = options_for(p);
+                opts.threads = thread_counts[k];
+                const double c0 = process_cpu_ms();
+                const auto t0 = std::chrono::steady_clock::now();
+                try {
+                    (void)decode(ByteView(bytes.data(), bytes.size()), p.filename().string(), opts);
+                } catch (const std::exception&) {
+                    ok = false;  // failures are the corpus command's business
+                }
+                wall[k] = std::min(wall[k], std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                cpu[k] = std::min(cpu[k], process_cpu_ms() - c0);
+            }
+        if (!ok) continue;
+        auto& aggs = by_ext[e];
+        aggs.resize(thread_counts.size());
+        const std::string key = baseline_key(bytes);
+        const auto it = base.find(key);
+        for (std::size_t k = 0; k < thread_counts.size(); ++k) {
+            Agg& a = aggs[k];
+            a.bytes += double(bytes.size());
+            a.wall_s += wall[k] * 1e-3;
+            a.cpu_s += cpu[k] * 1e-3;
+            ++a.n;
+            if (it != base.end()) {
+                a.base_ms += it->second * scale;
+                a.now_ms += wall[k];
+            }
+        }
+        if (out) out << key << '\t' << wall.back() << '\n';
+        if (it != base.end()) {
             ++compared;
-            a.base_ms += it->second;
-            a.now_ms += ms;
-            if (ms > 1.5 * it->second + 2.0) {
+            if (wall.back() > 1.5 * it->second * scale + 2.0) {
                 ++regressions;
-                std::printf("SLOWER %s: %.2f ms (baseline %.2f ms)\n", p.string().c_str(), ms, it->second);
+                std::printf("SLOWER %s: %.2f ms (baseline %.2f ms scaled)\n", p.string().c_str(), wall.back(), it->second * scale);
             }
         }
     }
     int slow_formats = 0;
-    std::printf("\n%-10s %6s %10s %12s %10s\n", "ext", "files", "MB", "MB/s", "speedup");
-    for (const auto& [e, a] : by_ext) {
-        const double f = a.now_ms > 0 && a.base_ms > 0 ? a.base_ms / a.now_ms : 0;
-        const bool short_ = speedup > 0 && f < speedup;
+    std::printf("\n%-10s %6s %9s", "ext", "files", "MB");
+    for (unsigned t : thread_counts) std::printf(" | %2uT MB/s  cpu MB/s  speedup", t);
+    std::printf("\n");
+    for (const auto& [e, aggs] : by_ext) {
+        std::printf("%-10s %6d %9.1f", e.c_str(), aggs[0].n, aggs[0].bytes / 1e6);
+        bool short_ = false;
+        for (std::size_t k = 0; k < aggs.size(); ++k) {
+            const Agg& a = aggs[k];
+            const double f = a.now_ms > 0 && a.base_ms > 0 ? a.base_ms / a.now_ms : 0;
+            std::printf(" | %9.1f %9.1f %7.2fx", a.bytes / 1e6 / a.wall_s, a.bytes / 1e6 / a.cpu_s, f);
+            if (k + 1 == aggs.size()) short_ = speedup > 0 && f < speedup;
+        }
         slow_formats += short_;
-        std::printf("%-10s %6d %10.1f %12.1f %9.2fx%s\n", e.c_str(), a.n, a.bytes / 1e6, a.bytes / 1e6 / a.seconds, f, short_ ? "  BELOW TARGET" : "");
+        std::printf("%s\n", short_ ? "  BELOW TARGET" : "");
     }
-    if (speedup > 0) std::printf("speedup target %.1fx: %d formats below\n", speedup, slow_formats);
+    if (speedup > 0) std::printf("speedup target %.1fx (vs the run with %u threads): %d formats below\n", speedup, thread_counts.back(), slow_formats);
     if (!check_against.empty()) std::printf("compared %d files with the baseline: %d slower\n", compared, regressions);
     return regressions || slow_formats ? 1 : 0;
 }
@@ -710,17 +823,14 @@ static void print_hex(ByteView b) {
     for (std::size_t j = 0; j < b.size; ++j) std::printf("%c%c", hex[b[j] >> 4], hex[b[j] & 15]);
 }
 
-// cgm CATPART [OUT.cgmir] [--pending]: decode summary as one JSON line; the IR to OUT.
+// cgm CATPART [OUT.cgmir]: decode summary as one JSON line; the IR to OUT.
 static int cmd_cgm(int argc, char** argv) {
     if (argc < 3) return 2;
     auto bytes = read_file(argv[2]);
     namespace cgm = formats::catia::cgm;
     cgm::DecodeOptions opt;
     const char* out = nullptr;
-    for (int a = 3; a < argc; ++a) {
-        if (std::string(argv[a]) == "--pending") opt.pending_kinds = true;
-        else out = argv[a];
-    }
+    if (argc > 3) out = argv[3];
     try {
         const auto st = cgm::find_stream(ByteView(bytes.data(), bytes.size()));
         if (!st) { std::printf("{\"file\":\"%s\",\"cgm\":false}\n", argv[2]); return 0; }
@@ -731,10 +841,15 @@ static int cmd_cgm(int argc, char** argv) {
         const cgm::Ir ir = cgm::decode(s, shown, opt);
         std::size_t want = 0;
         for (const auto& r : s.records) want += r.type == 512;
-        std::printf("{\"file\":\"%s\",\"dialect\":\"%s\",\"version\":\"%s\",\"records\":%zu,\"faces\":%zu,\"faces_decoded\":%zu,\"shells\":%zu,\"surfaces\":%zu,\"pcurves\":%zu,\"edges\":%zu,\"see_body\":\"%s\",\"skipped\":[",
-                    argv[2], cgm::dialect_name(s.dialect), s.version.c_str(), s.records.size(), want, ir.faces.size(), ir.shells.size(), ir.surfaces.size(), ir.pcurves.size(), ir.edges.size(), shown_error.empty() ? (shown.empty() ? "none" : "ok") : "malformed");
+        std::string feat;
+        for (std::uint8_t b : s.features) { char h[4]; std::snprintf(h, sizeof h, "%02x", b); feat += h; }
+        std::printf("{\"file\":\"%s\",\"dialect\":\"%s\",\"version\":\"%s\",\"level\":%u,\"features\":\"%s\",\"records\":%zu,\"faces\":%zu,\"faces_decoded\":%zu,\"shells\":%zu,\"surfaces\":%zu,\"pcurves\":%zu,\"edges\":%zu,\"see_body\":\"%s\",\"skipped\":[",
+                    argv[2], cgm::dialect_name(s.dialect), s.version.c_str(), s.level, feat.c_str(), s.records.size(), want, ir.faces.size(), ir.shells.size(), ir.surfaces.size(), ir.pcurves.size(), ir.edges.size(), shown_error.empty() ? (shown.empty() ? "none" : "ok") : "malformed");
         for (std::size_t i = 0; i < ir.skipped.size(); ++i)
             std::printf("%s{\"id\":%u,\"type\":%u,\"why\":\"%s\"}", i ? "," : "", ir.skipped[i].id, ir.skipped[i].type, json_text(ir.skipped[i].why).c_str());
+        std::printf("],\"warnings\":[");
+        for (std::size_t i = 0; i < ir.warnings.size(); ++i)
+            std::printf("%s{\"count\":%u,\"first_id\":%u,\"why\":\"%s\"}", i ? "," : "", ir.warnings[i].count, ir.warnings[i].first_id, json_text(ir.warnings[i].why).c_str());
         std::printf("]}\n");
         if (out) {
             const auto b = cgm::serialize(ir);
@@ -846,9 +961,108 @@ static int cmd_objects(int argc, char** argv) {
     return 0;
 }
 
+
+static int cmd_convert(int argc, char** argv) {
+    if (argc < 4) return 2;
+    const fs::path in = argv[2], out = argv[3];
+    std::string format;
+    EncodeOptions opt;
+    bool strict = false;
+    for (int i = 4; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--format" && i + 1 < argc) format = argv[++i];
+        else if (a == "--variant" && i + 1 < argc) opt.variant = argv[++i];
+        else if (a == "--threads" && i + 1 < argc) opt.threads = unsigned(std::atoi(argv[++i]));
+        else if (a == "--strict") strict = true;
+        else { std::fprintf(stderr, "convert: unknown argument %s\n", a.c_str()); return 2; }
+    }
+    try {
+        auto bytes = read_file(in);
+        DecodeOptions dopt = options_for(in);
+        const Scene scene = decode(ByteView(bytes.data(), bytes.size()), in.filename().string(), dopt);
+        opt.base_name = out.stem().string();
+        const EncodeResult r = encode(scene, format.empty() ? out.filename().string() : format, opt);
+        const fs::path dir = out.parent_path();
+        for (std::size_t k = 0; k < r.files.size(); ++k) {
+            const fs::path target = k == 0 ? out : dir / r.files[k].path;
+            std::ofstream(target, std::ios::binary).write(reinterpret_cast<const char*>(r.files[k].bytes.data()), std::streamsize(r.files[k].bytes.size()));
+            std::printf("wrote %s (%zu bytes)\n", target.string().c_str(), r.files[k].bytes.size());
+        }
+        for (const Loss& l : r.losses) std::printf("loss: %s: %s\n", l.feature.c_str(), l.detail.c_str());
+        return strict && !r.losses.empty() ? 1 : 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "convert: %s\n", e.what());
+        return 1;
+    }
+}
+
+static int cmd_roundtrip(int argc, char** argv) {
+    double max_mb = 1e9;
+    unsigned threads = 0;
+    std::vector<fs::path> files;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--max-mb" && i + 1 < argc) { max_mb = std::atof(argv[++i]); continue; }
+        if (a == "--threads" && i + 1 < argc) { threads = unsigned(std::atoi(argv[++i])); continue; }
+        std::error_code ec;
+        if (fs::is_directory(argv[i], ec)) {
+            for (fs::recursive_directory_iterator it(argv[i], fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec))
+                if (!ec && it->is_regular_file(ec)) files.push_back(it->path());
+        } else {
+            files.push_back(argv[i]);
+        }
+    }
+    std::sort(files.begin(), files.end());
+    struct Tally { int files = 0, exact = 0, diff = 0, error = 0, lossy = 0; };
+    std::map<std::string, Tally> tally;
+    int skipped = 0;
+    for (const fs::path& p : files) {
+        std::string ext = p.extension().string();
+        if (!ext.empty()) ext.erase(0, 1);
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        const Encoder* e = find_encoder_for_extension(ext);
+        if (!e) continue;
+        std::error_code ec;
+        if (double(fs::file_size(p, ec)) > max_mb * 1e6) { ++skipped; continue; }
+        Scene scene;
+        auto bytes = read_file(p);
+        try {
+            scene = decode(ByteView(bytes.data(), bytes.size()), p.filename().string(), options_for(p));
+        } catch (const std::exception&) {
+            continue;  // not decodable: the corpus command reports those
+        }
+        std::vector<std::string_view> variants = e->info().variants;
+        if (variants.empty()) variants.push_back("");
+        for (std::string_view v : variants) {
+            Tally& t = tally[std::string(e->info().id) + (v.empty() ? "" : "/" + std::string(v))];
+            ++t.files;
+            EncodeOptions opt;
+            opt.variant = std::string(v);
+            opt.threads = threads;
+            try {
+                const RoundTrip r = round_trip(scene, e->info().id, opt);
+                t.lossy += !r.encoded.losses.empty();
+                if (r.diff.empty()) { ++t.exact; continue; }
+                ++t.diff;
+                std::printf("DIFF %s [%s]: %s\n", p.string().c_str(), std::string(v).c_str(), r.diff.front().c_str());
+                for (const Loss& l : r.encoded.losses) std::printf("     loss %s: %s\n", l.feature.c_str(), l.detail.c_str());
+            } catch (const std::exception& ex) {
+                ++t.error;
+                std::printf("ERROR %s [%s]: %s\n", p.string().c_str(), std::string(v).c_str(), ex.what());
+            }
+        }
+    }
+    for (const auto& [name, t] : tally)
+        std::printf("%-14s files %4d  exact %4d  differ %3d  error %3d  with losses %3d\n", name.c_str(), t.files, t.exact, t.diff, t.error, t.lossy);
+    if (skipped) std::printf("skipped %d files above %g MB\n", skipped, max_mb);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const std::string cmd = argc > 1 ? argv[1] : "";
     if (cmd == "info") return cmd_info(argc, argv);
+    if (cmd == "convert") return cmd_convert(argc, argv);
+    if (cmd == "roundtrip") return cmd_roundtrip(argc, argv);
     if (cmd == "gen") return cmd_gen(argc, argv);
     if (cmd == "corpus") return cmd_corpus(argc, argv);
     if (cmd == "bench") return cmd_bench(argc, argv);
@@ -858,11 +1072,12 @@ int main(int argc, char** argv) {
     if (cmd == "svg") return cmd_svg(argc, argv);
     if (cmd == "dxfcheck") return cmd_dxfcheck(argc, argv);
     if (cmd == "benchsuite") return cmd_benchsuite(argc, argv);
+    if (cmd == "hash") return cmd_hash(argc, argv);
     if (cmd == "tree") return cmd_tree(argc, argv);
     if (cmd == "objects") return cmd_objects(argc, argv);
     if (cmd == "streams") return cmd_streams(argc, argv);
     if (cmd == "cgm") return cmd_cgm(argc, argv);
     if (cmd == "cgmrec") return cmd_cgmrec(argc, argv);
-    std::fprintf(stderr, "usage: cadcli info FILE... | gen OUT_DIR | corpus DIR... | bench FILE [N] | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite DIR... [--write F] [--check F] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] [--pending] | cgmrec CATPART [--raw]\n");
+    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | bench FILE [N] | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite DIR... [--write F] [--check F] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw]\n");
     return 2;
 }

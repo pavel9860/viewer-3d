@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include "harness.hpp"
+#include "support/fixtures.hpp"
 
 using namespace cadcore;
 namespace fs = std::filesystem;
@@ -44,9 +45,7 @@ struct Occurrence {
 }  // namespace
 
 std::vector<std::uint8_t> read_file(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f) throw std::runtime_error("missing ground-truth file " + p.string());
-    return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return testsupport::read_file(p);
 }
 
 DecodeOptions folder_options(const fs::path& dir) {
@@ -66,7 +65,7 @@ DecodeOptions folder_options(const fs::path& dir) {
     return o;
 }
 
-void check_assembly(const fs::path& p, const std::string& fixture, const std::string& format,
+void check_assembly(const fs::path& p, const fs::path& fixture, const std::string& format,
                     const std::function<bool(const std::string&)>& allowed) {
     const std::string product = p.string();
     CAPTURE(product);
@@ -96,7 +95,7 @@ void check_assembly(const fs::path& p, const std::string& fixture, const std::st
             stack.push_back(child);
         }
     }
-    const auto rows = read_rows(std::string(CADCORE_FIXTURES_DIR) + "/" + fixture);
+    const auto rows = read_rows(fixture.string());
     CHECK(occ.size() == rows.size());
 
     std::multimap<std::string, std::size_t> by_name;
