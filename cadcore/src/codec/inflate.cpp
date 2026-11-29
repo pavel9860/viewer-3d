@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <utility>
 
 #include "cadcore/error.hpp"
 
@@ -273,6 +274,20 @@ void copy_match(std::uint8_t* dst, std::size_t d, std::size_t len) {
     }
 }
 
+// Length and distance of the match that length symbol `sym` (257..285) starts, checked against the
+// `produced` bytes so far (RFC 1951 3.2.5). Fast: the codes and extra bits are already buffered.
+template <bool Fast>
+std::pair<std::size_t, std::size_t> match(int sym, BitReader& br, const Huffman& dist, std::size_t produced) {
+    const int li = sym - 257;
+    if (li >= 29) fail(ErrorCode::Malformed, "invalid length symbol", br.offset());
+    const std::size_t len = kLenBase[li] + (Fast ? br.take_fast(kLenExtra[li]) : br.bits(kLenExtra[li]));
+    const int di = Fast ? dist.decode_fast(br) : dist.decode(br);
+    if (di >= 30) fail(ErrorCode::Malformed, "invalid distance symbol", br.offset());
+    const std::size_t d = kDistBase[di] + (Fast ? br.take_fast(kDistExtra[di]) : br.bits(kDistExtra[di]));
+    if (d > produced) fail(ErrorCode::Malformed, "distance reaches before the start of the output", br.offset());
+    return {len, d};
+}
+
 void inflate_block(BitReader& br, const Huffman& lit, const Huffman& dist, Output& out) {
     while (true) {
         // Fast loop: one refill covers a literal/length code (15), its extra bits (5), a distance
@@ -298,13 +313,7 @@ void inflate_block(BitReader& br, const Huffman& lit, const Huffman& dist, Outpu
                 br.refill_fast();
             }
             if (sym == 256) return;
-            const int li = sym - 257;
-            if (li >= 29) fail(ErrorCode::Malformed, "invalid length symbol", br.offset());
-            const std::size_t len = kLenBase[li] + br.take_fast(kLenExtra[li]);
-            const int di = dist.decode_fast(br);
-            if (di >= 30) fail(ErrorCode::Malformed, "invalid distance symbol", br.offset());
-            const std::size_t d = kDistBase[di] + br.take_fast(kDistExtra[di]);
-            if (d > out.n) fail(ErrorCode::Malformed, "distance reaches before the start of the output", br.offset());
+            const auto [len, d] = match<true>(sym, br, dist, out.n);
             copy_match(out.buf.data() + out.n, d, len);
             out.n += len;
         }
@@ -315,13 +324,7 @@ void inflate_block(BitReader& br, const Huffman& lit, const Huffman& dist, Outpu
             continue;
         }
         if (sym == 256) return;
-        const int li = sym - 257;
-        if (li >= 29) fail(ErrorCode::Malformed, "invalid length symbol", br.offset());
-        const std::size_t len = kLenBase[li] + br.bits(kLenExtra[li]);
-        const int di = dist.decode(br);
-        if (di >= 30) fail(ErrorCode::Malformed, "invalid distance symbol", br.offset());
-        const std::size_t d = kDistBase[di] + br.bits(kDistExtra[di]);
-        if (d > out.n) fail(ErrorCode::Malformed, "distance reaches before the start of the output", br.offset());
+        const auto [len, d] = match<false>(sym, br, dist, out.n);
         if (out.n + len <= out.capacity() && out.n + len <= out.max) {
             copy_match(out.buf.data() + out.n, d, len);
             out.n += len;

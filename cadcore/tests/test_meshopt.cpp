@@ -59,7 +59,7 @@ TEST_CASE("json: \\u escapes decode to UTF-8, surrogate pairs combine, bad escap
         json::Value v;
         REQUIRE_NOTHROW(v = json::parse(r.text));
         CHECK(v.is(json::Type::String));
-        CHECK(v.string == r.utf8);
+        CHECK(v.str() == r.utf8);
     }
     for (const char* bad : {R"("\u12G4")", R"("\u12")", R"("\u")", R"("\uzzzz")", R"("\x41")"}) {
         CAPTURE(bad);

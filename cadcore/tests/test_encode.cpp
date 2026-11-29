@@ -1,6 +1,6 @@
 // Encoders: API, loss reporting, and round trips decode(encode(S)) == S on generated scenes.
 //
-// "Exact" means diff_scenes with zero tolerance: every float bit-identical, colours, names, groups
+// "Exact" means compare::differences with zero tolerance: every float bit-identical, colours, names, groups
 // and the node tree equal. The scenes are in the canonical form of the decoder of each format
 // (STL: three own vertices per triangle; OBJ: vertices in order of first use), so that equality is
 // the right statement; other scenes are compared with expand_vertices (corner values).
@@ -11,7 +11,6 @@
 #include "cadcore/decode.hpp"
 #include "cadcore/encode.hpp"
 #include "encode/round_trip.hpp"
-#include "encode/scene_diff.hpp"
 #include "harness.hpp"
 
 using namespace cadcore;
@@ -83,8 +82,9 @@ bool has_loss(const EncodeResult& r, const std::string& feature) {
     return false;
 }
 
-void check_exact(const Scene& a, const Scene& b, SceneDiffOptions o = {}) {
-    const auto d = diff_scenes(a, b, o);
+void check_exact(const Scene& a, const Scene& b, compare::CompareOptions o = exact_round_trip()) {
+    std::vector<std::string> d;
+    for (const compare::Difference& x : compare::differences(a, b, o)) d.push_back(compare::to_string(x));
     const std::string message = join(d);
     CAPTURE(message);
     CHECK(d.empty());
@@ -332,7 +332,7 @@ TEST_CASE("encode obj: point clouds, normals text, losses") {
     const std::string text = text_of(r.encoded.files[0]);
     CHECK(text.find("vn 0 0 1") != std::string::npos);
     CHECK(text.find("f 1//1 2//2 3//3") != std::string::npos);
-    check_exact(flat_scene({strip(1, 1, "n")}), r.scene, [] { SceneDiffOptions o; o.normals = false; return o; }());
+    check_exact(flat_scene({strip(1, 1, "n")}), r.scene, [] { compare::CompareOptions o = exact_round_trip(); o.normals = false; return o; }());
 
     Mesh a = strip(1, 1, "a");
     a.colors.assign(a.vertex_count() * 4, 255);
@@ -358,7 +358,7 @@ TEST_CASE("encode ply: every variant round-trips a coloured mesh with polylines 
     a.points = {m.positions[0], m.positions[1], m.positions[2], m.positions[6], m.positions[7], m.positions[8]};  // two mesh vertices
     b.points = {m.positions[3], m.positions[4], m.positions[5], m.positions[9], m.positions[10], m.positions[11]};
     const Scene s = flat_scene({m}, {a, b});
-    SceneDiffOptions o;
+    compare::CompareOptions o = exact_round_trip();
     o.normals = false;  // the PLY decoder does not read normals (a gap, see the audit)
     for (const char* v : {"ascii", "binary-le", "binary-be"}) {
         CAPTURE(v);

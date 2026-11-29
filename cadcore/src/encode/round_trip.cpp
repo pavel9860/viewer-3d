@@ -7,7 +7,7 @@
 
 namespace cadcore {
 
-RoundTrip round_trip(const Scene& scene, std::string_view encoder_id, const EncodeOptions& options, const SceneDiffOptions& compare) {
+RoundTrip round_trip(const Scene& scene, std::string_view encoder_id, const EncodeOptions& options, const compare::CompareOptions& compare) {
     const Encoder* e = find_encoder(encoder_id);
     if (!e) enc::fail(EncodeErrorCode::UnknownFormat, "no encoder '" + std::string(encoder_id) + "'");
     RoundTrip r;
@@ -21,7 +21,7 @@ RoundTrip round_trip(const Scene& scene, std::string_view encoder_id, const Enco
     };
     const OutputFile& main = r.encoded.files.front();
     r.decoded = decode(ByteView(main.bytes.data(), main.bytes.size()), main.path, d);
-    r.diff = diff_scenes(scene, r.decoded, compare);
+    for (const compare::Difference& d : compare::differences(scene, r.decoded, compare)) r.diff.push_back(compare::to_string(d));
     return r;
 }
 
