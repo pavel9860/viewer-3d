@@ -133,6 +133,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
         if fm.tri.is_empty() { st.empty += 1; }
         st.coarse += fm.coarse as usize;
         if fm.coarse && crate::debug("tess") { let f = b.faces.get(faces[fi]); eprintln!("coarse face STEP #{} dom {:?} per {} {} tris {} dev {:.2e}", f.origin.src, f.surface.dom(), f.surface.per_u(), f.surface.per_v(), fm.tri.len(), fm.dev); }
+        if fm.dev > 1.5 * o.chord && crate::debug("tess") { let f = b.faces.get(faces[fi]); eprintln!("deviant face STEP #{} dom {:?} per {} {} tris {} dev {:.2e} (chord {:.2e})", f.origin.src, f.surface.dom(), f.surface.per_u(), f.surface.per_v(), fm.tri.len(), fm.dev, o.chord); }
         st.max_dev = st.max_dev.max(fm.dev);
         let ids: Vec<u32> = fm.keys.iter().zip(&fm.pos).map(|(k, p)| *index.entry(*k).or_insert_with(|| { m.pos.push(*p); (m.pos.len() - 1) as u32 })).collect();
         for t in fm.tri {

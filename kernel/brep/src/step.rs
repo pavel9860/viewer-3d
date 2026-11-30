@@ -98,7 +98,8 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
             if t.abs() < 1e-12 { return Ok(None); }
             let apex = sub(o, mulv(z, r / t));
             let (lo, hi) = range(apex, z);
-            let (v0, v1) = if t > 0.0 { ((lo - margin).max(1e-6 * scale), hi + margin) } else { (lo - margin, (hi + margin).min(-1e-6 * scale)) };
+            // a range reaching the apex ends there exactly: the apex is a pole of the parametrization (`Cone::poles`)
+            let (v0, v1) = if t > 0.0 { ((lo - margin).max(0.0), hi + margin) } else { (lo - margin, (hi + margin).min(0.0)) };
             (placed(Box::new(Cone { t, v0, v1 }), x, y, z, apex), "cone")
         }
         "SPHERICAL_SURFACE" => { let (o, x, y, z) = m.ax2(a.rf(1)?)?; (placed(Box::new(Sphere { r: a.num(2)? * m.sc }), x, y, z, o), "sphere") }
@@ -250,7 +251,7 @@ fn first_string(raw: &[u8], at: usize) -> Option<String> {
     Some(String::from_utf8_lossy(&raw[i..j]).into_owned())
 }
 
-/// The ADVANCED_FACE ids of one product of an assembly, by its PRODUCT id (the first string, e.g. "3D1.4.7"): the
+/// The ADVANCED_FACE ids of one product of an assembly, by its PRODUCT id (the first string, e.g. "P-100"): the
 /// product's definitions up to its SHAPE_DEFINITION_REPRESENTATION, that shape representation, the representations
 /// related to it that are no product's own shape (its B-rep), and every face these reach. Faces are in the part's
 /// own coordinates. An unknown id is an error listing the products in the file.

@@ -283,19 +283,57 @@ impl Surf for ExtrS {
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
 }
 /// surface of revolution of profile c about the axis (a, z), v = angle
+/// surface of revolution of the profile curve `c` about the axis (`a`, `z`); u is the angle about the axis (periodic),
+/// v the profile parameter: the same parametrization as the sphere and the cone, whose poles are the ends of v
 pub struct RevS { pub c: Box<dyn Crv>, pub a: V, pub z: V }
 impl Surf for RevS {
     fn ev(&self, u: f64, v: f64) -> D2 {
-        let (p, d1, d2) = self.c.ev(u);
-        let (s, c) = v.sin_cos();
+        let (p, d1, d2) = self.c.ev(v);
+        let (s, c) = u.sin_cos();
         let z = self.z;
         let rot = |q: V| addv(addv(mulv(q, c), mulv(cross(z, q), s)), mulv(z, dot(z, q) * (1.0 - c)));
         let drot = |q: V| addv(mulv(q, -s), addv(mulv(cross(z, q), c), mulv(z, dot(z, q) * s)));
         let ddrot = |q: V| addv(mulv(q, -c), addv(mulv(cross(z, q), -s), mulv(z, dot(z, q) * c)));
         let q = sub(p, self.a);
-        D2 { p: addv(self.a, rot(q)), u: rot(d1), v: drot(q), uu: rot(d2), uv: drot(d1), vv: ddrot(q) }
+        D2 { p: addv(self.a, rot(q)), u: drot(q), v: rot(d1), uu: ddrot(q), uv: drot(d1), vv: rot(d2) }
     }
-    fn dom(&self) -> [f64; 4] { let (a, b) = self.c.range(); [a, b, 0.0, 2.0 * PI] }
-    fn per_v(&self) -> bool { true }
+    fn dom(&self) -> [f64; 4] { let (a, b) = self.c.range(); [0.0, 2.0 * PI, a, b] }
+    fn per_u(&self) -> bool { true }
+    fn periods(&self) -> [f64; 2] { [2.0 * PI, 0.0] }
+    /// an end of the profile on the axis is a pole (the profile's ends are at distance 0 from the axis there)
+    fn poles(&self) -> [bool; 2] {
+        let (t0, t1) = self.c.range();
+        let (p0, p1) = (self.c.ev(t0).0, self.c.ev(t1).0);
+        let tol = 1e-7 * norm(sub(p1, p0));
+        let on_axis = |p: V| norm(cross(sub(p, self.a), unit(self.z))) <= tol;
+        [on_axis(p0), on_axis(p1)]
+    }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// a finite line segment as a profile
+    struct Seg { o: V, d: V }
+    impl Crv for Seg {
+        fn ev(&self, t: f64) -> (V, V, V) { (addv(self.o, mulv(self.d, t)), self.d, [0.0; 3]) }
+        fn range(&self) -> (f64, f64) { (0.0, 1.0) }
+        fn param_of(&self, p: V) -> Option<f64> { Some(dot(sub(p, self.o), self.d) / dot(self.d, self.d)) }
+        fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { Some(vec![t0, t1]) }
+        fn form(&self) -> Option<Form> { None }
+    }
+    /// a profile ending on the axis gives a pole there (u is the angle, v the profile parameter: the sphere's and
+    /// cone's convention); one ending off the axis gives none
+    #[test]
+    fn revolution_poles_are_the_profile_ends_on_the_axis() {
+        let z = [0.0, 0.0, 1.0];
+        let cone = RevS { c: Box::new(Seg { o: [0.0, 0.0, 0.0], d: [1.0, 0.0, 2.0] }), a: [0.0; 3], z };
+        assert_eq!(cone.poles(), [true, false]);
+        assert!(cone.per_u() && !cone.per_v());
+        let d = cone.ev(std::f64::consts::FRAC_PI_2, 0.5);
+        assert!(norm(sub(d.p, [0.0, 0.5, 1.0])) < 1e-12, "{:?}", d.p);
+        let band = RevS { c: Box::new(Seg { o: [1.0, 0.0, 0.0], d: [0.0, 0.0, 1.0] }), a: [0.0; 3], z };
+        assert_eq!(band.poles(), [false, false]);
+    }
 }
