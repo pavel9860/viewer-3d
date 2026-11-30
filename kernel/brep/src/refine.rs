@@ -49,6 +49,8 @@ fn apply(m: [f64; 2], uv: P2) -> P2 { [m[0] * uv[0], m[1] * uv[1]] }
 /// edge or an edge of more than two triangles (fixed: never flipped or split)
 struct Mesh<'a> {
     ev: &'a dyn Fn(P2) -> D2,
+    /// the surface to first order (point and tangent plane: enough for deviations; cheaper than `ev` on NURBS)
+    ev1: &'a dyn Fn(P2) -> D2,
     /// two of the given points on one B-rep edge (see `refine`): an edge between them is never created by a flip
     same_edge: &'a dyn Fn(usize, usize) -> bool,
     /// the given points are 0..n0
@@ -72,15 +74,14 @@ struct Mesh<'a> {
 }
 
 impl Mesh<'_> {
+    /// chord error at the edge's midpoint (the second value is unused: kept 0)
     fn edge_info(&mut self, a: usize, c: usize) -> (f64, f64) {
         if let Some(&x) = self.edge.get(&ekey(a, c)) { return x; }
         let m = [(self.uv[a][0] + self.uv[c][0]) / 2.0, (self.uv[a][1] + self.uv[c][1]) / 2.0];
-        let d = (self.ev)(m);
-        let err = off(&d, mulv(addv(self.on[a], self.on[c]), 0.5));
-        let sc = metric_of(&d);
-        let l = ((self.uv[a][0] - self.uv[c][0]) * sc[0]).hypot((self.uv[a][1] - self.uv[c][1]) * sc[1]);
-        self.edge.insert(ekey(a, c), (err, l));
-        (err, l)
+        let d = (self.ev1)(m);
+        let x = (off(&d, mulv(addv(self.on[a], self.on[c]), 0.5)), 0.0);
+        self.edge.insert(ekey(a, c), x);
+        x
     }
     /// triangle t has no area in UV to rounding (its vertices on one line)
     fn sliver(&self, t: usize) -> bool {
@@ -93,7 +94,7 @@ impl Mesh<'_> {
         if self.cent.len() < self.tri.len() { self.cent.resize(self.tri.len(), f64::NAN); }
         if self.cent[t].is_nan() {
             let x = self.tri[t];
-            self.cent[t] = off(&(self.ev)(self.centroid(t)), mulv(addv(addv(self.on[x[0]], self.on[x[1]]), self.on[x[2]]), 1.0 / 3.0));
+            self.cent[t] = off(&(self.ev1)(self.centroid(t)), mulv(addv(addv(self.on[x[0]], self.on[x[1]]), self.on[x[2]]), 1.0 / 3.0));
         }
         self.cent[t]
     }
@@ -215,7 +216,10 @@ fn metric_of(d: &D2) -> [f64; 2] {
 /// `same_edge(a, c)`: the two points lie on one B-rep edge, so an interior edge between them would duplicate a
 /// boundary edge of the neighbouring face (non-manifold connectivity); such edges are always split. New points are
 /// appended to `uv` and `pos` in order; `tri` is replaced.
-pub fn refine(ev: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &mut Vec<[usize; 3]>, same_edge: &dyn Fn(usize, usize) -> bool, o: &Opts) -> Outcome {
+pub fn refine(ev: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &mut Vec<[usize; 3]>, same_edge: &dyn Fn(usize, usize) -> bool, o: &Opts) -> Outcome { refine_with(ev, ev, uv, pos, tri, same_edge, o) }
+
+/// as `refine`, with `ev1`: the surface to first order only, used for the deviation checks
+pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &mut Vec<[usize; 3]>, same_edge: &dyn Fn(usize, usize) -> bool, o: &Opts) -> Outcome {
     let (on, vm): (Vec<V>, Vec<[f64; 2]>) = uv.iter().map(|&q| { let d = ev(q); (d.p, metric_of(&d)) }).unzip();
     // neighbours: an edge of exactly two triangles in opposite directions is interior; any other is fixed
     let mut by: FxMap<(usize, usize), Vec<(usize, usize)>> = FxMap::with_capacity_and_hasher(tri.len() * 2, Default::default());
@@ -227,7 +231,7 @@ pub fn refine(ev: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &m
     let n0 = uv.len();
     let edges: FxSet<(usize, usize)> = by.keys().copied().collect();
     let flips = 64 * (tri.len() + o.max_tris) + 1024;
-    let mut m = Mesh { ev, same_edge, n0, uv, pos, on, tri: std::mem::take(tri), nb, edge: FxMap::default(), cent: vec![], edges, flips };
+    let mut m = Mesh { ev, ev1, same_edge, n0, uv, pos, on, tri: std::mem::take(tri), nb, edge: FxMap::default(), cent: vec![], edges, flips };
     // the given triangulation made Delaunay first
     let mut touched = vec![];
     let all: Vec<(usize, usize)> = (0..m.tri.len()).flat_map(|t| (0..3).map(move |k| (t, k))).collect();

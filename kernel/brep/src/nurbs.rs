@@ -13,11 +13,12 @@ pub fn span(n: usize, p: usize, u: f64, k: &[f64]) -> usize {
 /// largest supported degree
 pub const MAXP: usize = 15;
 /// triangular table of the basis functions of degrees 0..=p at `u` (The NURBS Book, A2.2 / A2.3 `ndu`); the
-/// order-0 basis is its last column
-fn basis_table(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; MAXP + 1] {
-    assert!(p <= MAXP, "B-spline degree {p} > {MAXP}");
-    let mut ndu = [[0.0; MAXP + 1]; MAXP + 1];
-    let (mut left, mut right) = ([0.0; MAXP + 1], [0.0; MAXP + 1]);
+/// order-0 basis is its last column. `N` > p: the table is sized to the degree class (most surfaces are cubic: a
+/// 16 x 16 table cleared per call cost more than the evaluation)
+fn basis_table<const N: usize>(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; N]; N] {
+    assert!(p < N, "B-spline degree {p} > {MAXP}");
+    let mut ndu = [[0.0; N]; N];
+    let (mut left, mut right) = ([0.0; N], [0.0; N]);
     ndu[0][0] = 1.0;
     for j in 1..=p {
         left[j] = u - k[i + 1 - j]; right[j] = k[i + j] - u;
@@ -29,40 +30,68 @@ fn basis_table(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; MAXP 
 }
 /// order-0 basis functions only; entries 0..=p equal `ders(..)[0]`
 pub fn basis(i: usize, u: f64, p: usize, k: &[f64]) -> [f64; MAXP + 1] {
-    let ndu = basis_table(i, u, p, k);
-    std::array::from_fn(|j| if j <= p { ndu[j][p] } else { 0.0 })
-}
-/// basis functions and their derivatives up to order 2 (The NURBS Book, A2.3), allocation-free; entries 0..=p
-pub fn ders(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; 3] {
-    let ndu = basis_table(i, u, p, k);
-    let nd = 2.min(p);
-    let mut out = [[0.0; MAXP + 1]; 3];
-    for j in 0..=p { out[0][j] = ndu[j][p]; }
-    let mut a = [[0.0; MAXP + 1]; 2];
-    for r in 0..=p {
-        let (mut s1, mut s2) = (0, 1);
-        a[0][0] = 1.0;
-        for kk in 1..=nd {
-            let mut d = 0.0;
-            let rk = r as isize - kk as isize;
-            let pk = p - kk;
-            if r >= kk { a[s2][0] = a[s1][0] / ndu[pk + 1][rk as usize]; d = a[s2][0] * ndu[rk as usize][pk]; }
-            let j1 = if rk >= -1 { 1 } else { (-rk) as usize };
-            let j2 = if (r as isize - 1) <= pk as isize { kk - 1 } else { p - r };
-            for j in j1..=j2 { let idx = (rk + j as isize) as usize; a[s2][j] = (a[s1][j] - a[s1][j - 1]) / ndu[pk + 1][idx]; d += a[s2][j] * ndu[idx][pk]; }
-            if r <= pk { a[s2][kk] = -a[s1][kk - 1] / ndu[pk + 1][r]; d += a[s2][kk] * ndu[r][pk]; }
-            out[kk][r] = d;
-            std::mem::swap(&mut s1, &mut s2);
-        }
+    fn go<const N: usize>(i: usize, u: f64, p: usize, k: &[f64]) -> [f64; MAXP + 1] {
+        let ndu = basis_table::<N>(i, u, p, k);
+        std::array::from_fn(|j| if j <= p { ndu[j][p] } else { 0.0 })
     }
-    let mut f = p as f64;
-    for kk in 1..=nd { for j in 0..=p { out[kk][j] *= f; } f *= (p - kk) as f64; }
-    out
+    if p < 4 { go::<4>(i, u, p, k) } else if p < 8 { go::<8>(i, u, p, k) } else { go::<{ MAXP + 1 }>(i, u, p, k) }
 }
+/// basis functions and their derivatives up to order `nd` (<= 2, and <= p), The NURBS Book A2.3, allocation-free;
+/// entries 0..=p of each row
+pub fn ders_to(i: usize, u: f64, p: usize, k: &[f64], nd: usize) -> [[f64; MAXP + 1]; 3] {
+    fn go<const N: usize>(i: usize, u: f64, p: usize, k: &[f64], nd: usize) -> [[f64; MAXP + 1]; 3] {
+        let ndu = basis_table::<N>(i, u, p, k);
+        let nd = nd.min(p);
+        let mut out = [[0.0; MAXP + 1]; 3];
+        for j in 0..=p { out[0][j] = ndu[j][p]; }
+        let mut a = [[0.0; N]; 2];
+        for r in 0..=p {
+            let (mut s1, mut s2) = (0, 1);
+            a[0][0] = 1.0;
+            for kk in 1..=nd {
+                let mut d = 0.0;
+                let rk = r as isize - kk as isize;
+                let pk = p - kk;
+                if r >= kk { a[s2][0] = a[s1][0] / ndu[pk + 1][rk as usize]; d = a[s2][0] * ndu[rk as usize][pk]; }
+                let j1 = if rk >= -1 { 1 } else { (-rk) as usize };
+                let j2 = if (r as isize - 1) <= pk as isize { kk - 1 } else { p - r };
+                for j in j1..=j2 { let idx = (rk + j as isize) as usize; a[s2][j] = (a[s1][j] - a[s1][j - 1]) / ndu[pk + 1][idx]; d += a[s2][j] * ndu[idx][pk]; }
+                if r <= pk { a[s2][kk] = -a[s1][kk - 1] / ndu[pk + 1][r]; d += a[s2][kk] * ndu[r][pk]; }
+                out[kk][r] = d;
+                std::mem::swap(&mut s1, &mut s2);
+            }
+        }
+        let mut f = p as f64;
+        for kk in 1..=nd { for j in 0..=p { out[kk][j] *= f; } f *= (p - kk) as f64; }
+        out
+    }
+    if p < 4 { go::<4>(i, u, p, k, nd) } else if p < 8 { go::<8>(i, u, p, k, nd) } else { go::<{ MAXP + 1 }>(i, u, p, k, nd) }
+}
+/// basis functions and their derivatives up to order 2
+pub fn ders(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; 3] { ders_to(i, u, p, k, 2) }
 
 /// rational B-spline surface, control points homogeneous (wx, wy, wz, w)
 pub struct BspS { pub pu: usize, pub pv: usize, pub ku: Vec<f64>, pub kv: Vec<f64>, pub cp: Vec<Vec<[f64; 4]>> }
 impl Surf for BspS {
+    fn ev1(&self, u: f64, v: f64) -> D2 {
+        let d = self.dom();
+        let (u, v) = (u.clamp(d[0], d[1]), v.clamp(d[2], d[3]));
+        let (nu, nv) = (self.cp.len() - 1, self.cp[0].len() - 1);
+        let (su, sv) = (span(nu, self.pu, u, &self.ku), span(nv, self.pv, v, &self.kv));
+        let (bu, bv) = (ders_to(su, u, self.pu, &self.ku, 1), ders_to(sv, v, self.pv, &self.kv, 1));
+        let mut a = [[0.0; 4]; 3];
+        for i in 0..=self.pu { for j in 0..=self.pv {
+            let c = self.cp[su - self.pu + i][sv - self.pv + j];
+            let w = [bu[0][i] * bv[0][j], bu[1][i] * bv[0][j], bu[0][i] * bv[1][j]];
+            for q in 0..3 { for k in 0..4 { a[q][k] += w[q] * c[k]; } }
+        } }
+        let g = |x: [f64; 4]| [x[0], x[1], x[2]];
+        let w = a[0][3];
+        let p = mulv(g(a[0]), 1.0 / w);
+        let su_ = mulv(sub(g(a[1]), mulv(p, a[1][3])), 1.0 / w);
+        let sv_ = mulv(sub(g(a[2]), mulv(p, a[2][3])), 1.0 / w);
+        D2 { p, u: su_, v: sv_, uu: [0.0; 3], uv: [0.0; 3], vv: [0.0; 3] }
+    }
     fn point(&self, u: f64, v: f64) -> V {
         let d = self.dom();
         let (u, v) = (u.clamp(d[0], d[1]), v.clamp(d[2], d[3]));

@@ -40,6 +40,9 @@ impl Analytic {
 
 pub trait Surf: Send + Sync {
     fn ev(&self, u: f64, v: f64) -> D2;
+    /// `ev` to first order: the point and the first derivatives (the second ones left zero), where that is cheaper;
+    /// for checks that need the tangent plane only
+    fn ev1(&self, u: f64, v: f64) -> D2 { self.ev(u, v) }
     /// the point of `ev(u, v)`, without derivatives (searches evaluate many points)
     fn point(&self, u: f64, v: f64) -> V { self.ev(u, v).p }
     /// [u0, u1, v0, v1]
@@ -171,6 +174,7 @@ impl Moved {
 }
 /// a shared surface used where an owned one is expected (e.g. `Moved` of a body's face surface)
 impl Surf for std::sync::Arc<dyn Surf> {
+    fn ev1(&self, u: f64, v: f64) -> D2 { (**self).ev1(u, v) }
     fn point(&self, u: f64, v: f64) -> V { (**self).point(u, v) }
     fn ev(&self, u: f64, v: f64) -> D2 { (**self).ev(u, v) }
     fn dom(&self) -> [f64; 4] { (**self).dom() }
@@ -183,6 +187,7 @@ impl Surf for std::sync::Arc<dyn Surf> {
     fn analytic(&self) -> Option<Analytic> { (**self).analytic() }
 }
 impl Surf for Moved {
+    fn ev1(&self, u: f64, v: f64) -> D2 { let d = self.s.ev1(u, v); D2 { p: addv(self.rot(d.p), self.t), u: self.rot(d.u), v: self.rot(d.v), uu: [0.0; 3], uv: [0.0; 3], vv: [0.0; 3] } }
     fn point(&self, u: f64, v: f64) -> V { addv(self.rot(self.s.point(u, v)), self.t) }
     fn ev(&self, u: f64, v: f64) -> D2 {
         let d = self.s.ev(u, v);
@@ -217,6 +222,7 @@ impl<'a> Window<'a> {
 impl Surf for Window<'_> {
     fn ev(&self, u: f64, v: f64) -> D2 { self.s.ev(u, v) }
     fn point(&self, u: f64, v: f64) -> V { self.s.point(u, v) }
+    fn ev1(&self, u: f64, v: f64) -> D2 { self.s.ev1(u, v) }
     fn dom(&self) -> [f64; 4] { self.dom }
     fn per_u(&self) -> bool { self.s.per_u() && self.dom[0] <= self.s.dom()[0] && self.dom[1] >= self.s.dom()[1] }
     fn per_v(&self) -> bool { self.s.per_v() && self.dom[2] <= self.s.dom()[2] && self.dom[3] >= self.s.dom()[3] }

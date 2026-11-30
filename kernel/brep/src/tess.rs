@@ -85,7 +85,8 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
     let ev = |q: P2| { let r = tr.raw(q); let d = s.ev(r[0], r[1]); D2 { u: mulv(d.u, tr.sg), uv: mulv(d.uv, tr.sg), ..d } };
     let n0 = uv.len();
     let ro = crate::refine::Opts { chord: o.chord, max_tris: o.max_tris };
-    let r = crate::refine::refine(&ev, &mut uv, &mut pos, &mut tri, &same_edge, &ro);
+    let ev1 = |q: P2| { let r = tr.raw(q); let d = s.ev1(r[0], r[1]); D2 { u: mulv(d.u, tr.sg), uv: mulv(d.uv, tr.sg), ..d } };
+    let r = crate::refine::refine_with(&ev, &ev1, &mut uv, &mut pos, &mut tri, &same_edge, &ro);
     keys.extend((n0..uv.len()).map(|i| Key::F(fi, i as u32)));
     let (coarse, dev) = (r.coarse, r.dev);
     if cw { for t in tri.iter_mut() { t.swap(1, 2); } }
