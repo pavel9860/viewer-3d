@@ -1,0 +1,172 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Mesh preview</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #8090a8; color: #eee; font: 12px system-ui, sans-serif; user-select: none }
+  canvas { display: block; width: 100%; height: 100% }
+  #bar { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; pointer-events: none }
+  #bar > * { pointer-events: auto; background: #20242cd8; border-radius: 4px; padding: 4px 8px; border: 0; color: #eee; font: inherit }
+  #bar button { cursor: pointer } #bar button:hover { background: #38404e } #bar button.on { background: #3d6fb0 }
+  #bar select { padding: 3px 4px }
+  #info { position: absolute; left: 8px; bottom: 8px; background: #20242cd8; padding: 4px 8px; border-radius: 4px; max-width: 95vw }
+  #drop { position: absolute; inset: 0; display: grid; place-items: center; font-size: 18px; color: #fff; text-shadow: 0 1px 3px #000; pointer-events: none }
+</style>
+<canvas id="c"></canvas>
+<div id="bar">
+  <input type="file" id="file" accept=".mesh">
+  <select id="sample" title="sample meshes"></select>
+  <button id="fit" title="Fit All (F)">Fit All</button>
+  <button data-view="iso" title="Isometric (7)">Iso</button><button data-view="front" title="Front (1)">Front</button><button data-view="back" title="Back (2)">Back</button>
+  <button data-view="top" title="Top (3)">Top</button><button data-view="bottom" title="Bottom (4)">Bottom</button>
+  <button data-view="left" title="Left (5)">Left</button><button data-view="right" title="Right (6)">Right</button>
+  <button id="normal" title="Normal to: click a face (N)">Normal to</button>
+  <select id="mode" title="shading mode (S)">
+    <option value="shading">Shading</option>
+    <option value="edges">Shading with edges</option>
+    <option value="nosmooth">Shading with edges, without smooth edges</option>
+    <option value="half" selected>Shading with edges, half-visible smooth edges</option>
+    <option value="edgesonly">Edges only</option>
+  </select>
+  <label title="the wheel zooms (CATIA V5 has no wheel zoom by default)"><input type="checkbox" id="wheel" checked> wheel zoom</label>
+  <label title="plain left drag rotates (CATIA: middle + left)"><input type="checkbox" id="leftrot" checked> left drag rotates</label>
+</div>
+<div id="drop">Drop a .mesh file here</div>
+<div id="info">middle drag: pan · middle + left/right held, drag: rotate · middle held, click left/right, then drag (or ctrl + middle drag): zoom · middle click: recentre</div>
+<script type="module">
+import { prepare, pickLevel } from './raster.js';
+import { createGlRenderer } from './gl.js';
+import * as N from './nav.js';
+
+// A fast mesh preview with CATIA V5 mouse navigation (nav.js) on the WebGL 2 renderer (gl.js).
+// ?url=meshes/x.mesh opens a file at once; ?bench=1 measures time to first frame and frame time and POSTs them to /result.
+const T0 = performance.now(); // ms since the navigation started (module load included)
+const Q = new URLSearchParams(location.search);
+const $ = id => document.getElementById(id);
+const cv = $('c'), info = $('info');
+const R = createGlRenderer(cv, { desynchronized: Q.has('desync') });
+const MODES = { shading: { edges: false }, edges: { edges: true, smooth: 'full' }, nosmooth: { edges: true, smooth: 'hidden' }, half: { edges: true, smooth: 'half' }, edgesonly: { edges: true, smooth: 'full', fill: false } };
+let model = null, view = N.newView(), dirty = false, busy = 0, idle = null, normalMode = false;
+const mouse = new N.Mouse();
+const size = () => ({ w: cv.clientWidth, h: cv.clientHeight });
+const aspect = () => { const { w, h } = size(); return w / h; };
+
+function frame() {
+  dirty = false;
+  if (!model) return;
+  const w = Math.round(cv.clientWidth * devicePixelRatio), h = Math.round(cv.clientHeight * devicePixelRatio);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const g = N.toGl(view), o = MODES[$('mode').value];
+  // while the view moves, the coarsest level that stays within a pixel; at rest the full mesh
+  const level = busy ? Math.min(pickLevel(model, g, h, 1), R.levelCount() - 1) : 0;
+  R.drawView(g, { ...o, level });
+}
+function redraw() { if (!dirty) { dirty = true; requestAnimationFrame(frame); } }
+/** the view changed by interaction: draw coarse now, the full mesh once it stops */
+function moving() { busy++; redraw(); clearTimeout(idle); idle = setTimeout(() => { busy = 0; redraw(); }, 150); }
+
+async function open(buffer, name) {
+  const t = [performance.now()];
+  model = prepare(buffer, { lazy: true });
+  t.push(performance.now());
+  const s = R.load(model);
+  t.push(performance.now());
+  view = N.fitAll(view, aspect());
+  if (N.VIEWS[Q.get('view')]) view = N.standardView(view, Q.get('view'), aspect());
+  $('drop').style.display = 'none';
+  frame();
+  // the first frame is on screen when the GPU has finished it
+  const px = new Uint8Array(4); R.gl.readPixels(0, 0, 1, 1, R.gl.RGBA, R.gl.UNSIGNED_BYTE, px);
+  t.push(performance.now());
+  const k = s.edges, e = k ? `${k.sharp + k.boundary} edges + ${k.smooth} tangent` : 'no edges';
+  info.textContent = `${name}: ${model.nt} triangles, ${new Set(model.F).size} faces, ${e}, ${s.normals ? 'surface normals' : 'flat shading'} · parse ${(t[1] - t[0]).toFixed(0)} ms, upload ${(t[2] - t[1]).toFixed(0)} ms, first frame ${(t[3] - t[2]).toFixed(0)} ms; ${(t[3] - T0).toFixed(0)} ms since page start`;
+  window.__first = { name, parse: t[1] - t[0], upload: t[2] - t[1], draw: t[3] - t[2], sincePageStart: t[3] - T0, triangles: model.nt };
+  // the coarser levels after the first frame
+  setTimeout(() => { model.buildLevels(); R.loadLevels(); window.__levels = R.levelCount(); if (Q.has('bench')) bench(); }, 0);
+}
+async function openUrl(url) { const t = performance.now(); const b = await (await fetch(url)).arrayBuffer(); window.__fetch = performance.now() - t; await open(b, url.split('/').pop()); }
+
+// ---- controls ----------------------------------------------------------------------------------------------------
+const setView = name => { view = N.standardView(view, name, aspect()); redraw(); };
+for (const b of document.querySelectorAll('[data-view]')) b.onclick = () => setView(b.dataset.view);
+$('fit').onclick = () => { view = N.fitAll(view, aspect()); redraw(); };
+$('normal').onclick = () => { normalMode = !normalMode; $('normal').classList.toggle('on', normalMode); cv.style.cursor = normalMode ? 'crosshair' : ''; };
+$('mode').onchange = redraw;
+$('leftrot').onchange = () => { mouse.leftRotates = $('leftrot').checked; };
+const cycle = () => { const m = $('mode'); m.selectedIndex = (m.selectedIndex + 1) % m.options.length; redraw(); };
+onkeydown = e => {
+  if (e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase(), v = { 1: 'front', 2: 'back', 3: 'top', 4: 'bottom', 5: 'left', 6: 'right', 7: 'iso' }[k];
+  if (v) setView(v); else if (k === 'f') $('fit').click(); else if (k === 'n') $('normal').click(); else if (k === 's') cycle();
+};
+onresize = redraw;
+window.__view = () => view; // for tests
+
+const ndc = e => { const r = cv.getBoundingClientRect(); return [2 * (e.clientX - r.left) / r.width - 1, 1 - 2 * (e.clientY - r.top) / r.height]; };
+const pos = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+function pick(e) {
+  if (!model) return null;
+  const [x, y] = ndc(e), r = N.ray(view, x, y, aspect()), hit = N.raycast(model, r.o, r.d);
+  return hit && { ...hit, p: N.hitPoint(r.o, r.d, hit.t) };
+}
+function gesture(g, e) {
+  if (!g || !model) return;
+  const { w, h } = size();
+  if (g.type === 'pan') view = N.pan(view, g.dx, g.dy, w, h);
+  else if (g.type === 'rotate') { const k = 1 / (0.5 * Math.min(w, h)); view = N.rotate(view, g.dy * k, g.dx * k); }
+  else if (g.type === 'zoom') { const [x, y] = ndc(e); view = N.zoomAt(view, Math.exp(g.dy * 0.005), x, y, aspect()); }
+  moving();
+}
+cv.oncontextmenu = e => e.preventDefault();
+cv.onmousedown = e => {
+  e.preventDefault();
+  if (normalMode && e.button === 0) {
+    const hit = pick(e);
+    if (hit) { view = N.normalTo(view, hit, aspect()); redraw(); }
+    $('normal').click();
+    return;
+  }
+  const [x, y] = pos(e);
+  mouse.down(e.button, x, y, e.ctrlKey);
+  busy = mouse.mode() ? 1 : busy;
+};
+onmousemove = e => { const [x, y] = pos(e); gesture(mouse.move(x, y), e); };
+onmouseup = e => {
+  const [x, y] = pos(e), g = mouse.up(e.button, x, y);
+  if (g && g.type === 'recentre') { const hit = pick(e); if (hit) { view = N.recentre(view, hit.p); redraw(); } }
+  if (!mouse.mid && !mouse.held.size) { busy = 0; redraw(); }
+};
+cv.onwheel = e => {
+  if (!$('wheel').checked) return;
+  e.preventDefault();
+  const [x, y] = ndc(e);
+  view = N.zoomAt(view, Math.exp(e.deltaY * 0.0015), x, y, aspect());
+  moving();
+};
+
+// ---- opening files -----------------------------------------------------------------------------------------------
+$('file').onchange = async e => { const f = e.target.files[0]; if (f) open(await f.arrayBuffer(), f.name); };
+ondragover = e => e.preventDefault();
+ondrop = async e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) open(await f.arrayBuffer(), f.name); };
+fetch('meshes/index.json').then(r => r.json()).then(l => {
+  const s = $('sample'); s.add(new Option('samples', ''));
+  for (const n of l) s.add(new Option(n, n));
+  s.onchange = () => s.value && openUrl('meshes/' + s.value);
+}).catch(() => { $('sample').style.display = 'none'; });
+if (Q.get('url')) openUrl(Q.get('url'));
+// reproducible first views: ?view=front|iso|..., ?mode=shading|edges|nosmooth|half|edgesonly
+if (MODES[Q.get('mode')]) $('mode').value = Q.get('mode');
+
+// ---- measurement: ?bench=1 -> 120 frames of a turning view, synchronised by a pixel read ----------------------------
+async function bench() {
+  const px = new Uint8Array(4), gl = R.gl, raf = () => new Promise(r => requestAnimationFrame(r));
+  const turn = (n, lod) => { const w = [], t0 = performance.now(); return (async () => { for (let i = 0; i < n; i++) {
+    const a = performance.now(); view = N.rotate(view, 0, 0.02); busy = lod ? 1 : 0; frame(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); w.push(performance.now() - a); await raf(); }
+    busy = 0; return w; })(); };
+  const pct = (a, p) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(p * a.length))];
+  await turn(10, false);
+  const full = await turn(120, false), lod = await turn(120, true);
+  const out = { first: window.__first, fetchMs: window.__fetch, levels: window.__levels, fullMeshFrameMs: { median: pct(full, 0.5), p95: pct(full, 0.95), max: Math.max(...full) }, levelFrameMs: { median: pct(lod, 0.5), p95: pct(lod, 0.95), max: Math.max(...lod) }, renderer: (e => e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : '?')(gl.getExtension('WEBGL_debug_renderer_info')), canvas: `${cv.width}x${cv.height}` };
+  info.textContent = JSON.stringify(out);
+  fetch('/result', { method: 'POST', body: JSON.stringify(out) }).catch(() => {});
+}
+</script>

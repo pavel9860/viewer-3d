@@ -81,8 +81,9 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     return { vao, nSharp: 2 * cnt[0], nSmooth: 2 * cnt[1], type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, kinds, points: ed.np };
   }
 
-  function load(m) {
-    if (mesh) for (const b of mesh.bufs) gl.deleteBuffer(b);
+
+  /** one triangle set as a vertex array: split by face, with colours and the file's normals */
+  function buildMesh(m) {
     const { nt, V, T, F, C, NC, closed } = m;
     // split vertices by face: key (vertex, face) -> new index; the first corner's normal stands for the vertex
     const map = new Map(), P = [], col = [], nrm = [], tri = new Uint32Array(nt * 3);
@@ -105,18 +106,38 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     if (NC) { bufs.push(buf(gl.ARRAY_BUFFER, new Int16Array(nrm))); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.SHORT, true, 8, 0); }
     bufs.push(buf(gl.ELEMENT_ARRAY_BUFFER, new IX(tri)));
     gl.bindVertexArray(null);
-    const edges = m.edges ? loadEdges(m.edges, bufs) : null;
-    mesh = { vao, nt, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, closed, bufs, edges, smooth: !!NC };
-    return { vertices: n, edges: edges ? edges.kinds : null, edgePoints: edges ? edges.points : 0, normals: !!NC };
+    return { vao, nt, vertices: n, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, closed, bufs, smooth: !!NC };
   }
 
-  /** `edges`: draw the B-rep edges; `smooth`: tangent edges, one of SMOOTH_EDGES' keys */
-  function draw(rot, pan, dist, { edges = true, smooth = 'half', faces = false } = {}) {
+  /** the full mesh and the edges (the first frame needs nothing else) */
+  function load(m) {
+    if (mesh) for (const b of [...mesh.levels.flatMap(l => l.bufs), ...(mesh.edges ? mesh.edges.bufs : [])]) gl.deleteBuffer(b);
+    const full = buildMesh(m), bufs = [];
+    const edges = m.edges ? loadEdges(m.edges, bufs) : null;
+    if (edges) edges.bufs = bufs;
+    mesh = { levels: [full], edges, source: m };
+    return { vertices: full.vertices, edges: edges ? edges.kinds : null, edgePoints: edges ? edges.points : 0, normals: full.smooth };
+  }
+
+  /** the coarser levels (m.levels[1..]), built on demand: call after the first frame */
+  function loadLevels() {
     if (!mesh) return;
-    // `rot`: [about x, about y] (the viewer's drag angles), or the 9 rows of a world -> camera rotation
-    const w = cv.width, h = cv.height, cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist), r = rot.length === 9 ? rot : cam.r, t = cam.t;
+    for (let i = mesh.levels.length; i < mesh.source.levels.length; i++) mesh.levels.push(buildMesh(mesh.source.levels[i]));
+  }
+  const levelCount = () => (mesh ? mesh.levels.length : 0);
+
+  /**
+   * One frame. `view`: { r: the 9 rows of the world -> camera rotation, t: camera-space position of the model's
+   * centre (the origin) } and the model fits in a sphere of radius 1 about the origin.
+   * opts: `fill` draw the triangles (false: only their depth, so edges are hidden-line); `edges` the B-rep edges;
+   * `smooth` tangent edges, one of SMOOTH_EDGES' keys; `faces` per-face colours; `level` the detail level.
+   */
+  function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0 } = {}) {
+    if (!mesh) return;
+    const me = mesh.levels[Math.min(level, mesh.levels.length - 1)];
+    const w = cv.width, h = cv.height, r = view.r, t = view.t, tanHalf = view.tanHalf || Math.tan(0.4);
     const mv = new Float32Array([r[0], r[3], r[6], 0, r[1], r[4], r[7], 0, r[2], r[5], r[8], 0, t[0], t[1], t[2], 1]);
-    const f = 1 / cam.tanHalf, a = w / h, fr = dist + 2, nr = Math.max(dist - 2, fr * 1e-4); // the model fits in a sphere of radius 1
+    const d0 = -t[2], f = 1 / tanHalf, a = w / h, fr = d0 + 1.1, nr = Math.max(d0 - 1.1, fr * 1e-4);
     const proj = new Float32Array([f / a, 0, 0, 0, 0, f, 0, 0, 0, 0, (fr + nr) / (nr - fr), -1, 0, 0, 2 * fr * nr / (nr - fr), 0]);
     gl.viewport(0, 0, w, h);
     gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -127,11 +148,13 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     gl.useProgram(prog);
     gl.uniformMatrix4fv(U.mv, false, mv); gl.uniformMatrix4fv(U.proj, false, proj);
     gl.uniform3fv(U.plain, rgb(LOOK.part)); gl.uniform3fv(U.edgeCol, rgb(LOOK.edge)); gl.uniform3fv(U.lightDir, LOOK.light);
-    gl.uniform1f(U.ambient, LOOK.ambient); gl.uniform1f(U.spec, LOOK.specular); gl.uniform1f(U.shine, LOOK.shininess); gl.uniform1i(U.faces, faces ? 1 : 0); gl.uniform1i(U.smooth_, mesh.smooth ? 1 : 0);
-    if (mesh.closed) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
+    gl.uniform1f(U.ambient, LOOK.ambient); gl.uniform1f(U.spec, LOOK.specular); gl.uniform1f(U.shine, LOOK.shininess); gl.uniform1i(U.faces, faces ? 1 : 0); gl.uniform1i(U.smooth_, me.smooth ? 1 : 0);
+    if (me.closed) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
     gl.uniform1f(U.wire, 0);
-    gl.bindVertexArray(mesh.vao); gl.drawElements(gl.TRIANGLES, mesh.nt * 3, mesh.type, 0);
+    if (!fill) gl.colorMask(false, false, false, false);
+    gl.bindVertexArray(me.vao); gl.drawElements(gl.TRIANGLES, me.nt * 3, me.type, 0);
+    if (!fill) gl.colorMask(true, true, true, true);
     const ed = mesh.edges;
     if (edges && ed) {
       gl.bindVertexArray(ed.vao);
@@ -141,5 +164,11 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     }
     gl.bindVertexArray(null);
   }
-  return { gl, load, draw };
+
+  /** the viewer's drag angles (`rot`: about x, about y) or the 9 rotation rows, with a pan and a distance */
+  function draw(rot, pan, dist, opts) {
+    const cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist);
+    drawView({ r: rot.length === 9 ? rot : cam.r, t: cam.t, tanHalf: cam.tanHalf }, opts);
+  }
+  return { gl, load, loadLevels, levelCount, draw, drawView };
 }

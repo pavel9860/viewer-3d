@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>preview.html mouse test</title>
+<style>html, body { margin: 0 } iframe { border: 0; width: 1200px; height: 800px }</style>
+<iframe id="f" src="preview.html?url=meshes/part.mesh"></iframe>
+<pre id="out">running</pre>
+<script type="module">
+// End-to-end test of the CATIA mouse gestures on the real page: synthetic mouse events on the canvas, the view read back.
+// google-chrome --headless=new --dump-dom http://localhost:PORT/preview_test.html  -> "ALL PASS" or the failures
+const f = document.getElementById('f'), fails = [];
+await new Promise(r => f.onload = r);
+const w = f.contentWindow, d = f.contentDocument, cv = d.getElementById('c');
+for (let i = 0; i < 100 && !w.__first; i++) await new Promise(r => setTimeout(r, 50));
+const rc = cv.getBoundingClientRect(), cx = rc.left + rc.width / 2, cy = rc.top + rc.height / 2;
+const ev = (t, o, tgt = cv) => tgt.dispatchEvent(new w.MouseEvent(t, { bubbles: true, clientX: o.x, clientY: o.y, button: o.b || 0, buttons: o.bs || 0, ctrlKey: !!o.ctrl }));
+const V = () => structuredClone(w.__view());
+const check = (c, m) => { if (!c) fails.push(m); };
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+let v0 = V();
+// middle drag: pan only
+ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mousemove', { x: cx + 40, y: cy + 10, bs: 4 }, w); ev('mouseup', { x: cx + 40, y: cy + 10, b: 1 }, w);
+let v1 = V();
+check(v1.pan[0] > v0.pan[0] && v1.pan[1] < v0.pan[1] && same(v1.r, v0.r) && v1.dist === v0.dist, 'middle drag pans');
+// middle + left held: rotate only
+ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mousedown', { x: cx, y: cy, b: 0, bs: 5 }); ev('mousemove', { x: cx + 50, y: cy, bs: 5 }, w);
+ev('mouseup', { x: cx + 50, y: cy, b: 0 }, w); ev('mouseup', { x: cx + 50, y: cy, b: 1 }, w);
+let v2 = V();
+check(!same(v2.r, v1.r) && same(v2.pan, v1.pan) && v2.dist === v1.dist, 'middle + left held rotates');
+// middle held, click-release right, drag: zoom
+ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mousedown', { x: cx, y: cy, b: 2, bs: 6 }); ev('mouseup', { x: cx, y: cy, b: 2 }, w);
+ev('mousemove', { x: cx, y: cy + 40, bs: 4 }, w); ev('mouseup', { x: cx, y: cy + 40, b: 1 }, w);
+let v3 = V();
+check(v3.dist > v2.dist && same(v3.r, v2.r), 'middle held + click-release right, drag zooms');
+// ctrl + middle drag: zoom
+ev('mousedown', { x: cx, y: cy, b: 1, bs: 4, ctrl: true }); ev('mousemove', { x: cx, y: cy - 40, bs: 4, ctrl: true }, w); ev('mouseup', { x: cx, y: cy - 40, b: 1 }, w);
+let v4 = V();
+check(v4.dist < v3.dist && same(v4.r, v3.r), 'ctrl + middle drag zooms');
+// middle click: recentre on the point under the cursor (the model is under the centre of the window)
+ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mouseup', { x: cx, y: cy, b: 1 }, w);
+let v5 = V();
+check(!same(v5.c, v4.c) && v5.pan[0] === 0 && v5.pan[1] === 0, 'middle click recentres on the point under the cursor');
+// wheel zooms; the toggle turns it off
+const wheel = dy => cv.dispatchEvent(new w.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: cx, clientY: cy, deltaY: dy }));
+wheel(-200);
+let v6 = V();
+check(v6.dist < v5.dist, 'wheel zooms');
+d.getElementById('wheel').checked = false; wheel(-200);
+check(V().dist === v6.dist, 'wheel zoom can be turned off');
+// toolbar: standard views and Fit All
+d.querySelector('[data-view=top]').click();
+let v7 = V();
+check(same(v7.r.map(x => +x.toFixed(9)), [1, 0, 0, 0, 1, 0, 0, 0, 1]) && v7.pan[0] === 0 && same(v7.c, [0, 0, 0]), 'Top view');
+w.dispatchEvent(new w.KeyboardEvent('keydown', { key: '1' }));
+check(same(V().r.map(x => +x.toFixed(9)), [1, 0, 0, 0, 0, 1, 0, -1, 0]), 'key 1: front view');
+d.getElementById('fit').click();
+check(same(V().c, [0, 0, 0]), 'Fit All');
+// the page is not in error and drew at least once
+check(w.__first && w.__first.triangles > 0, 'mesh shown');
+document.getElementById('out').textContent = fails.length ? 'FAILED\n' + fails.join('\n') : 'ALL PASS';
+</script>

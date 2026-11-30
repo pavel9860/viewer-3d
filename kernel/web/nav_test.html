@@ -1,0 +1,117 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>nav.js tests</title>
+<pre id="out">running</pre>
+<script type="module">
+// Unit tests of nav.js. Open in a browser (or: google-chrome --headless=new --dump-dom http://localhost:PORT/nav_test.html);
+// the page's text ends with "ALL PASS" or lists the failures.
+import * as N from './nav.js';
+const fails = [];
+let count = 0;
+const ok = (c, msg) => { count++; if (!c) fails.push(msg); };
+const near = (a, b, tol, msg) => ok(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
+const nearV = (a, b, tol, msg) => a.forEach((x, i) => near(x, b[i], tol, `${msg}[${i}]`));
+const det = r => r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6]) + r[2] * (r[3] * r[7] - r[4] * r[6]);
+// camera point of world point p, and its ndc
+const cam = (v, p) => { const g = N.toGl(v), q = N.apply(g.r, p); return [q[0] + g.t[0], q[1] + g.t[1], q[2] + g.t[2]]; };
+const ndc = (v, p, aspect) => { const q = cam(v, p); return [q[0] / (-q[2] * N.TAN_HALF * aspect), q[1] / (-q[2] * N.TAN_HALF)]; };
+
+// rotations are proper and the standard views look the right way
+for (const [name, e] of Object.entries(N.VIEWS)) {
+  const r = N.lookFrom(e);
+  nearV(N.mul(r, N.transpose(r)), N.IDENTITY, 1e-12, `${name} orthonormal`);
+  near(det(r), 1, 1e-12, `${name} proper`);
+  // the camera sits at e: the centre is in front, the eye direction maps to +z
+  const u = Math.hypot(...e); nearV(N.apply(r, e.map(x => x / u)), [0, 0, 1], 1e-12, `${name} looks at the centre`);
+}
+nearV(N.apply(N.lookFrom(N.VIEWS.front), [1, 0, 0]), [1, 0, 0], 1e-12, 'front: x to the right');
+nearV(N.apply(N.lookFrom(N.VIEWS.front), [0, 0, 1]), [0, 1, 0], 1e-12, 'front: z up');
+nearV(N.apply(N.lookFrom(N.VIEWS.top), [0, 1, 0]), [0, 1, 0], 1e-12, 'top: y up');
+nearV(N.apply(N.lookFrom(N.VIEWS.right), [0, 1, 0]), [1, 0, 0], 1e-12, 'right: y to the right');
+
+// fit: the unit sphere touches the narrower half field of view
+for (const a of [0.5, 1, 1.6]) near(1 / N.fitDist(a), Math.sin(Math.atan(N.TAN_HALF * Math.min(1, a))), 1e-12, `fit aspect ${a}`);
+const fit = N.fitAll(N.newView(), 1.6);
+nearV(ndc(fit, [0, 0, 0], 1.6), [0, 0], 1e-12, 'fit: centred');
+
+// rotation keeps the centre where it is on the screen, whatever the pan and centre
+let v = { r: N.lookFrom([1, -2, 1]), c: [0.2, -0.1, 0.3], pan: [0.05, -0.02], dist: 2.5 };
+const before = ndc(v, v.c, 1.5);
+const turned = N.rotate(N.rotate(v, 0.3, -0.7), -1.1, 2.0);
+nearV(ndc(turned, v.c, 1.5), before, 1e-12, 'rotate about c');
+nearV(N.mul(turned.r, N.transpose(turned.r)), N.IDENTITY, 1e-12, 'rotate stays orthonormal');
+// a horizontal drag turns about the screen's vertical axis: the camera-space x of the model's x axis follows
+const h = N.rotate({ ...v, r: N.IDENTITY }, 0, 0.1);
+near(N.apply(h.r, [1, 0, 0])[2], -Math.sin(0.1), 1e-12, 'horizontal drag turns about y');
+
+// pan: the point under the cursor follows it
+const w = 800, hh = 500, asp = w / hh;
+const pv = N.pan(v, 40, -25, w, hh);
+// p0 is not on c's plane: compare a point of the plane through c
+const pc = ndc(v, v.c, asp), pc1 = ndc(pv, v.c, asp);
+nearV([pc1[0] - pc[0], pc1[1] - pc[1]], [2 * 40 / w, 2 * 25 / hh], 1e-12, 'pan moves the plane 1:1 with the cursor');
+
+// zoom about a cursor point keeps the point of c's plane under it fixed
+for (const x of [[0, 0], [0.6, -0.4], [-0.9, 0.8]]) {
+  const f = 0.8;
+  // the world point on the plane through c, under ndc x
+  const g = N.toGl(v), zc = N.apply(v.r, v.c)[2] + g.t[2]; // camera depth of c (negative)
+  const q = [x[0] * N.TAN_HALF * asp * -zc, x[1] * N.TAN_HALF * -zc, zc];
+  const world = N.apply(N.transpose(v.r), [q[0] - g.t[0], q[1] - g.t[1], q[2] - g.t[2]]);
+  nearV(ndc(v, world, asp), x, 1e-12, 'plane point under the cursor');
+  const z = N.zoomAt(v, f, x[0], x[1], asp);
+  nearV(ndc(z, world, asp), x, 1e-12, `zoom keeps the point under ${x}`);
+  near(z.dist, v.dist * f, 1e-12, 'zoom distance');
+}
+
+// rays and picking: a triangle in the plane z = 0.1 around the origin, seen from above
+const tri = { nt: 1, V: new Float64Array([-1, -1, 0.1, 1, -1, 0.1, 0, 1, 0.1]), T: new Uint32Array([0, 1, 2]) };
+const top = N.fitAll({ ...N.newView(), r: N.lookFrom(N.VIEWS.top) }, 1);
+const rc = N.ray(top, 0, 0, 1);
+nearV(rc.d, [0, 0, -1], 1e-12, 'centre ray looks down');
+const hit = N.raycast(tri, rc.o, rc.d);
+ok(hit && Math.abs(hit.t - (top.dist - 0.1)) < 1e-9, 'centre ray hits the triangle');
+nearV(hit.n, [0, 0, 1], 1e-12, 'hit normal outward');
+ok(N.raycast(tri, ...Object.values(N.ray(top, 0.9, 0.9, 1))) === null, 'a ray beside the triangle misses');
+// recentre on the hit point: it is on the screen's centre at the same depth
+const hp = N.hitPoint(rc.o, rc.d, hit.t);
+const shifted = N.pan(top, 100, 50, 800, 800);
+const r2 = N.ray(shifted, 0.2, -0.3, 1), h2 = N.raycast(tri, r2.o, r2.d), p2 = N.hitPoint(r2.o, r2.d, h2.t);
+const rec = N.recentre(shifted, p2);
+nearV(ndc(rec, p2, 1), [0, 0], 1e-12, 'recentred point at the screen centre');
+near(-cam(rec, p2)[2], -cam(shifted, p2)[2], 1e-9, 'recentre keeps the depth');
+// normal-to: a face with normal n is seen head on
+const nt = N.normalTo(top, { n: [1, 0, 0] }, 1);
+nearV(N.apply(nt.r, [1, 0, 0]), [0, 0, 1], 1e-12, 'normal to: the face looks at the camera');
+
+// mouse gestures
+const run = (m, steps) => steps.map(s => m[s[0]](...s.slice(1)));
+let m = new N.Mouse();
+let g = run(m, [['down', 1, 10, 10], ['move', 20, 15], ['up', 1]]);
+ok(g[1].type === 'pan' && g[1].dx === 10 && g[1].dy === 5 && g[2] === null, 'middle drag pans, and is no click');
+m = new N.Mouse();
+g = run(m, [['down', 1, 10, 10], ['up', 1, 10, 10]]);
+ok(g[1] && g[1].type === 'recentre' && g[1].x === 10, 'middle click recentres');
+m = new N.Mouse();
+g = run(m, [['down', 1, 0, 0], ['down', 0, 0, 0], ['move', 5, 0], ['up', 0], ['move', 9, 0], ['up', 1]]);
+ok(g[2].type === 'rotate', 'middle + left held: rotate');
+ok(g[4].type === 'pan' && g[5] === null, 'left released after a drag: back to pan, no click');
+m = new N.Mouse();
+g = run(m, [['down', 1, 0, 0], ['down', 2, 0, 0], ['move', 5, 0], ['up', 2], ['up', 1]]);
+ok(g[2].type === 'rotate', 'middle + right held: rotate');
+m = new N.Mouse();
+g = run(m, [['down', 1, 0, 0], ['down', 0, 0, 0], ['up', 0], ['move', 0, 8], ['move', 0, 16], ['up', 1]]);
+ok(g[3].type === 'zoom' && g[3].dy === 8 && g[4].type === 'zoom', 'middle held, click-release left, drag: zoom');
+ok(g[5] === null, 'a zoom drag does not end in a recentre');
+m = new N.Mouse();
+g = run(m, [['down', 1, 0, 0, true], ['move', 0, 8], ['up', 1]]);
+ok(g[1].type === 'zoom', 'ctrl + middle drag: zoom');
+m = new N.Mouse();
+g = run(m, [['down', 0, 0, 0], ['move', 3, 4], ['up', 0], ['move', 9, 9]]);
+ok(g[1].type === 'rotate' && g[3] === null, 'left drag rotates (convenience), nothing after release');
+m = new N.Mouse({ leftRotates: false });
+g = run(m, [['down', 0, 0, 0], ['move', 3, 4]]);
+ok(g[1] === null, 'left drag does nothing when the convenience is off');
+
+document.getElementById('out').textContent = fails.length ? `${fails.length} FAILED of ${count}\n${fails.join('\n')}` : `ALL PASS (${count} checks)`;
+</script>
