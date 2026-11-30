@@ -258,17 +258,22 @@ pub fn uv_newton(s: &dyn Surf, p: V) -> [f64; 2] {
     } }
     uv_refine(s, p, [best.0, best.1])
 }
-/// Newton on the closest-point conditions from a starting guess, clamped to the domain
+/// Closest-point iteration from a starting guess, clamped to the domain. Gauss-Newton first (first derivatives only:
+/// the second-order terms are scaled by the residual, which is ~0 for a point on the surface, and the NURBS first-order
+/// evaluation is far cheaper); the full Newton step when that does not settle.
 pub fn uv_refine(s: &dyn Surf, p: V, g: [f64; 2]) -> [f64; 2] {
+    match refine_steps(s, p, g, false, 30) { (uv, true) => uv, _ => refine_steps(s, p, g, true, 60).0 }
+}
+fn refine_steps(s: &dyn Surf, p: V, g: [f64; 2], second: bool, max: usize) -> ([f64; 2], bool) {
     let d = s.dom();
     let (mut u, mut v) = (g[0], g[1]);
-    for _ in 0..60 {
-        let e = s.ev(u, v);
+    for _ in 0..max {
+        let e = if second { s.ev(u, v) } else { s.ev1(u, v) };
         let r = sub(e.p, p);
         let (f1, f2) = (dot(r, e.u), dot(r, e.v));
-        let (a11, a12, a22) = (dot(e.u, e.u) + dot(r, e.uu), dot(e.u, e.v) + dot(r, e.uv), dot(e.v, e.v) + dot(r, e.vv));
+        let (a11, a12, a22) = if second { (dot(e.u, e.u) + dot(r, e.uu), dot(e.u, e.v) + dot(r, e.uv), dot(e.v, e.v) + dot(r, e.vv)) } else { (dot(e.u, e.u), dot(e.u, e.v), dot(e.v, e.v)) };
         let det = a11 * a22 - a12 * a12;
-        if !(det.abs() > 1e-300) { break; }
+        if !(det.abs() > 1e-300) { return ([u, v], true); }
         let (du, dv) = ((a22 * f1 - a12 * f2) / det, (a11 * f2 - a12 * f1) / det);
         // periodic parameters wrap, bounded ones clamp to the domain
         let lim = |x: f64, lo: f64, hi: f64, per: bool| if per { lo + (x - lo).rem_euclid(hi - lo) } else { x.clamp(lo, hi) };
@@ -277,16 +282,16 @@ pub fn uv_refine(s: &dyn Surf, p: V, g: [f64; 2]) -> [f64; 2] {
         // ulp of parameters ~ 10 and never held: every call ran all 60 iterations)
         let done = (nu - u).abs() + (nv - v).abs() <= 4.0 * f64::EPSILON * (1.0 + u.abs() + v.abs());
         u = nu; v = nv;
-        if done { break; }
+        if done { return ([u, v], true); }
     }
-    [u, v]
+    ([u, v], false)
 }
 /// parameters of p continuing from a nearby point's parameters (walking along a curve on the surface): Newton from
 /// the guess for surfaces without a closed-form inverse, the global inverse when that fails or for analytic surfaces
 pub fn uv_from(s: &dyn Surf, p: V, guess: Option<[f64; 2]>, tol: f64) -> [f64; 2] {
     if let (Some(g), None) = (guess, s.implicit(p)) {
         let uv = uv_refine(s, p, g);
-        if norm(sub(s.ev(uv[0], uv[1]).p, p)) <= tol { return uv; }
+        if norm(sub(s.point(uv[0], uv[1]), p)) <= tol { return uv; }
     }
     s.uv_of(p)
 }
