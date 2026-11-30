@@ -43,6 +43,7 @@ export function prepare(buffer, { lazy = false } = {}) {
   while (off + 8 <= buffer.byteLength) {
     const tag = String.fromCharCode(...new Uint8Array(buffer, off, 4)), len = dv.getUint32(off + 4, true), p = off + 8;
     if (tag === 'NRML') nrm = p;
+    else if (tag === 'TREE') m.tree = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, p, len)));
     else if (tag === 'EDGE') {
       const np = dv.getUint32(p, true), ne = dv.getUint32(p + 4, true), q = p + 8 + np * 12;
       const P = new Float32Array(buffer.slice(p + 8, q));

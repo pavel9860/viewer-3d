@@ -1,60 +1,130 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>preview.html mouse test</title>
+<title>preview.html end-to-end test</title>
 <style>html, body { margin: 0 } iframe { border: 0; width: 1200px; height: 800px }</style>
-<iframe id="f" src="preview.html?url=meshes/part.mesh"></iframe>
+<iframe id="f"></iframe>
 <pre id="out">running</pre>
 <script type="module">
-// End-to-end test of the CATIA mouse gestures on the real page: synthetic mouse events on the canvas, the view read back.
+// End-to-end test of the preview page: CATIA mouse gestures (synthetic mouse events on the canvas), menus, toolbar,
+// specification tree (select, hide, swap), error messages, and opening a file through the page's own entry point.
 // google-chrome --headless=new --dump-dom http://localhost:PORT/preview_test.html  -> "ALL PASS" or the failures
+// (meshes/part.mesh and meshes/assembly.mesh from `brep mesh --out web/meshes` are needed)
 const f = document.getElementById('f'), fails = [];
-await new Promise(r => f.onload = r);
-const w = f.contentWindow, d = f.contentDocument, cv = d.getElementById('c');
-for (let i = 0; i < 100 && !w.__first; i++) await new Promise(r => setTimeout(r, 50));
-const rc = cv.getBoundingClientRect(), cx = rc.left + rc.width / 2, cy = rc.top + rc.height / 2;
-const ev = (t, o, tgt = cv) => tgt.dispatchEvent(new w.MouseEvent(t, { bubbles: true, clientX: o.x, clientY: o.y, button: o.b || 0, buttons: o.bs || 0, ctrlKey: !!o.ctrl }));
-const V = () => structuredClone(w.__view());
 const check = (c, m) => { if (!c) fails.push(m); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-let v0 = V();
-// middle drag: pan only
-ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mousemove', { x: cx + 40, y: cy + 10, bs: 4 }, w); ev('mouseup', { x: cx + 40, y: cy + 10, b: 1 }, w);
-let v1 = V();
-check(v1.pan[0] > v0.pan[0] && v1.pan[1] < v0.pan[1] && same(v1.r, v0.r) && v1.dist === v0.dist, 'middle drag pans');
-// middle + left held: rotate only
-ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mousedown', { x: cx, y: cy, b: 0, bs: 5 }); ev('mousemove', { x: cx + 50, y: cy, bs: 5 }, w);
-ev('mouseup', { x: cx + 50, y: cy, b: 0 }, w); ev('mouseup', { x: cx + 50, y: cy, b: 1 }, w);
-let v2 = V();
-check(!same(v2.r, v1.r) && same(v2.pan, v1.pan) && v2.dist === v1.dist, 'middle + left held rotates');
-// middle held, click-release right, drag: zoom
-ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mousedown', { x: cx, y: cy, b: 2, bs: 6 }); ev('mouseup', { x: cx, y: cy, b: 2 }, w);
-ev('mousemove', { x: cx, y: cy + 40, bs: 4 }, w); ev('mouseup', { x: cx, y: cy + 40, b: 1 }, w);
-let v3 = V();
-check(v3.dist > v2.dist && same(v3.r, v2.r), 'middle held + click-release right, drag zooms');
-// ctrl + middle drag: zoom
-ev('mousedown', { x: cx, y: cy, b: 1, bs: 4, ctrl: true }); ev('mousemove', { x: cx, y: cy - 40, bs: 4, ctrl: true }, w); ev('mouseup', { x: cx, y: cy - 40, b: 1 }, w);
-let v4 = V();
-check(v4.dist < v3.dist && same(v4.r, v3.r), 'ctrl + middle drag zooms');
-// middle click: recentre on the point under the cursor (the model is under the centre of the window)
-ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mouseup', { x: cx, y: cy, b: 1 }, w);
-let v5 = V();
-check(!same(v5.c, v4.c) && v5.pan[0] === 0 && v5.pan[1] === 0, 'middle click recentres on the point under the cursor');
-// wheel zooms; the toggle turns it off
-const wheel = dy => cv.dispatchEvent(new w.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: cx, clientY: cy, deltaY: dy }));
-wheel(-200);
-let v6 = V();
-check(v6.dist < v5.dist, 'wheel zooms');
-d.getElementById('wheel').checked = false; wheel(-200);
-check(V().dist === v6.dist, 'wheel zoom can be turned off');
-// toolbar: standard views and Fit All
-d.querySelector('[data-view=top]').click();
-let v7 = V();
-check(same(v7.r.map(x => +x.toFixed(9)), [1, 0, 0, 0, 1, 0, 0, 0, 1]) && v7.pan[0] === 0 && same(v7.c, [0, 0, 0]), 'Top view');
-w.dispatchEvent(new w.KeyboardEvent('keydown', { key: '1' }));
-check(same(V().r.map(x => +x.toFixed(9)), [1, 0, 0, 0, 0, 1, 0, -1, 0]), 'key 1: front view');
-d.getElementById('fit').click();
-check(same(V().c, [0, 0, 0]), 'Fit All');
-// the page is not in error and drew at least once
-check(w.__first && w.__first.triangles > 0, 'mesh shown');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function load(url) {
+  f.src = url;
+  await new Promise(r => f.onload = r);
+  for (let i = 0; i < 200 && !(f.contentWindow.__first && f.contentWindow.__first.name); i++) await sleep(50);
+  return f.contentWindow;
+}
+const evs = w => ({
+  ev: (t, o, tgt) => (tgt || w.document.getElementById('c')).dispatchEvent(new w.MouseEvent(t, { bubbles: true, clientX: o.x, clientY: o.y, button: o.b || 0, buttons: o.bs || 0, ctrlKey: !!o.ctrl })),
+});
+
+// ---- gestures on a single part (one instance)
+{
+  const w = await load('preview.html?url=meshes/part.mesh'), d = w.document, cv = d.getElementById('c'), { ev } = evs(w);
+  const rc = cv.getBoundingClientRect(), cx = rc.left + rc.width / 2, cy = rc.top + rc.height / 2;
+  const V = () => structuredClone(w.__view());
+  let v0 = V();
+  ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mousemove', { x: cx + 40, y: cy + 10, bs: 4 }, w); ev('mouseup', { x: cx + 40, y: cy + 10, b: 1 }, w);
+  let v1 = V();
+  check(v1.pan[0] > v0.pan[0] && v1.pan[1] < v0.pan[1] && same(v1.r, v0.r) && v1.dist === v0.dist, 'middle drag pans');
+  ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mousedown', { x: cx, y: cy, b: 0, bs: 5 }); ev('mousemove', { x: cx + 50, y: cy, bs: 5 }, w);
+  ev('mouseup', { x: cx + 50, y: cy, b: 0 }, w); ev('mouseup', { x: cx + 50, y: cy, b: 1 }, w);
+  let v2 = V();
+  check(!same(v2.r, v1.r) && same(v2.pan, v1.pan) && v2.dist === v1.dist, 'middle + left held rotates');
+  ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mousedown', { x: cx, y: cy, b: 2, bs: 6 }); ev('mouseup', { x: cx, y: cy, b: 2 }, w);
+  ev('mousemove', { x: cx, y: cy + 40, bs: 4 }, w); ev('mouseup', { x: cx, y: cy + 40, b: 1 }, w);
+  let v3 = V();
+  check(v3.dist > v2.dist && same(v3.r, v2.r), 'middle held + click-release right, drag zooms');
+  ev('mousedown', { x: cx, y: cy, b: 1, bs: 4, ctrl: true }); ev('mousemove', { x: cx, y: cy - 40, bs: 4, ctrl: true }, w); ev('mouseup', { x: cx, y: cy - 40, b: 1 }, w);
+  let v4 = V();
+  check(v4.dist < v3.dist && same(v4.r, v3.r), 'ctrl + middle drag zooms');
+  ev('mousedown', { x: cx, y: cy, b: 1, bs: 4 }); ev('mouseup', { x: cx, y: cy, b: 1 }, w);
+  let v5 = V();
+  check(!same(v5.c, v4.c) && v5.pan[0] === 0 && v5.pan[1] === 0, 'middle click recentres on the point under the cursor');
+  const wheel = dy => cv.dispatchEvent(new w.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: cx, clientY: cy, deltaY: dy }));
+  wheel(-200);
+  let v6 = V();
+  check(v6.dist < v5.dist, 'wheel zooms');
+  d.getElementById('wheel').checked = false; wheel(-200);
+  check(V().dist === v6.dist, 'wheel zoom can be turned off (Tools > Options)');
+  // toolbar and keys
+  w.__app.setView('top');
+  check(same(V().r.map(x => +x.toFixed(9)), [1, 0, 0, 0, 1, 0, 0, 0, 1]) && same(V().c, [0, 0, 0]), 'Top view');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: '1' }));
+  check(same(V().r.map(x => +x.toFixed(9)), [1, 0, 0, 0, 0, 1, 0, -1, 0]), 'key 1: front view');
+  d.getElementById('zin').click();
+  const z1 = V().dist; d.getElementById('zout').click();
+  check(V().dist > z1, 'Zoom In and Zoom Out buttons');
+  d.getElementById('fit').click();
+  check(same(V().c, [0, 0, 0]), 'Fit All');
+  // menu bar: File opens a popup with Open...; hovering another title switches; Escape closes
+  const titles = [...d.querySelectorAll('#menubar > div')];
+  check(same(titles.map(t => t.textContent), ['Start', 'File', 'Edit', 'View', 'Insert', 'Tools', 'Window', 'Help']), 'menu bar titles');
+  titles[1].dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+  const items = () => [...d.querySelectorAll('.popup .it')].map(i => i.textContent);
+  check(items().some(t => t.startsWith('Open...')), 'File > Open...');
+  titles[3].dispatchEvent(new w.MouseEvent('mouseenter'));
+  check(items().some(t => t.includes('Fit All In')) && items().some(t => t.startsWith('Shading with Edges without')), 'View menu: Fit All, Render Style');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  check(!d.querySelector('.popup'), 'Escape closes the menu');
+  // view mode drop-down and Render Style
+  d.getElementById('mode').click();
+  const mode = [...d.querySelectorAll('.popup .it')].find(i => i.textContent.startsWith('Wireframe'));
+  mode.click();
+  check(w.__app.S.style === 'wire', 'View mode drop-down selects Wireframe');
+  // Tools > Options holds the debug options
+  titles[5].dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+  [...d.querySelectorAll('.popup .it')].find(i => i.textContent.startsWith('Options')).click();
+  check(d.querySelector('#modal.on #wheel') && d.querySelector('#modal.on #leftrot') && d.querySelector('#modal.on #faces'), 'Tools > Options shows wheel zoom, left drag and face colours');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  check(!d.querySelector('#modal.on') && d.getElementById('wheel'), 'the options stay in the page when the dialog closes');
+  // errors are shown, never silent
+  w.__app.openBuffer(new ArrayBuffer(10), 'garbage.mesh');
+  check(d.querySelector('#modal.on .dlg.err') && d.getElementById('status').classList.contains('err'), 'a file that is not a mesh gives an error dialog and a status message');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  w.__app.openItems([{ file: new w.File(['x'], 'notes.txt'), rel: 'notes.txt' }]);
+  check(d.querySelector('#modal.on .dlg.err'), 'an unsupported file type gives an error dialog');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  // opening a .mesh through the page's entry point
+  const buf = await (await fetch('meshes/part.mesh')).arrayBuffer();
+  try { await w.__app.openItems([{ file: new w.File([buf], 'again.mesh'), rel: 'again.mesh' }]); } catch (e) { fails.push('openItems threw ' + e.message); }
+  for (let i = 0; i < 100 && w.__first.name !== 'again.mesh'; i++) await sleep(50);
+  check(w.__first.name === 'again.mesh', 'opening a .mesh file through openItems: ' + w.document.getElementById('msg').textContent);
+}
+
+// ---- the specification tree on an assembly
+{
+  const w = await load('preview.html?url=meshes/assembly.mesh'), d = w.document, A = w.__app;
+  const rows = () => [...d.querySelectorAll('#tree .row')];
+  check(rows().length > 10, 'the tree lists the product and its instances');
+  const n = A.S.inst.length;
+  check(n > 30 && A.S.selected.length === n, 'instances known');
+  // click a leaf row: selects that instance; the status bar names it
+  const leaf = rows().find(r => r.querySelector('.caret.none') && r.textContent.includes('('));
+  leaf.click();
+  check(A.S.selected.reduce((a, b) => a + b, 0) === 1 && leaf.classList.contains('sel'), 'a tree click selects the instance');
+  check(d.getElementById('msg').textContent === A.S.inst[A.S.selected.indexOf(1)].name, 'the status bar names the selection');
+  // Hide / Show button hides it; the row is greyed; Swap visible space shows only it; Show all restores
+  d.getElementById('hide').click();
+  const hid = A.S.hidden && A.S.hidden.reduce((a, b) => a + b, 0);
+  check(hid === 1 && leaf.classList.contains('hid'), 'Hide / Show hides the selection');
+  A.swapVisible();
+  check(A.S.hidden && A.S.hidden.reduce((a, b) => a + b, 0) === n - 1, 'Swap visible space inverts the hidden set');
+  A.showAll();
+  check(A.S.hidden === null && !leaf.classList.contains('hid'), 'Show all');
+  // the root row selects everything; Escape clears
+  rows()[0].click();
+  check(A.S.selected.every(x => x), 'the root row selects every instance');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  check(A.S.selected.every(x => !x), 'Escape clears the selection');
+  // context menu on a row
+  leaf.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }));
+  check([...d.querySelectorAll('.popup .it')].map(i => i.textContent).includes('Hide'), 'right-click on a tree row offers Hide');
+}
 document.getElementById('out').textContent = fails.length ? 'FAILED\n' + fails.join('\n') : 'ALL PASS';
 </script>

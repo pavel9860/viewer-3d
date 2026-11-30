@@ -1,0 +1,529 @@
+// Mesh preview with a CAD-application layout (menu bar, specification tree, view toolbar, compass, axis triad, status bar)
+// and CATIA V5 style mouse navigation (nav.js) on the WebGL 2 renderer (gl.js). Files that are not a .mesh go to the
+// local converter (serve.py): STEP through the kernel, everything else cadcore decodes through cadcli.
+import { prepare, pickLevel } from './raster.js';
+import { createGlRenderer } from './gl.js';
+import * as N from './nav.js';
+import { icon } from './icons.js';
+
+const T0 = performance.now(); // ms since the navigation started
+const Q = new URLSearchParams(location.search);
+const $ = id => document.getElementById(id);
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
+const cv = $('c');
+const R = createGlRenderer(cv, { desynchronized: Q.has('desync') });
+
+// render styles (CATIA's View > Render Style)
+const STYLES = {
+  shading: { label: 'Shading', o: { edges: false } },
+  edges: { label: 'Shading with Edges', o: { edges: true, smooth: 'full' } },
+  nosmooth: { label: 'Shading with Edges without Smooth Edges', o: { edges: true, smooth: 'hidden' } },
+  half: { label: 'Shading with Edges and Hidden Edges Half Visible (smooth edges)', short: 'Shading with Edges, half-visible smooth edges', o: { edges: true, smooth: 'half' } },
+  wire: { label: 'Wireframe (edges only)', o: { edges: true, smooth: 'full', fill: false } },
+  custom: { label: 'Customize View...', o: null },
+};
+const VIEW_NAMES = { iso: 'Isometric View', front: 'Front View', back: 'Back View', left: 'Left View', right: 'Right View', top: 'Top View', bottom: 'Bottom View' };
+
+const S = {
+  model: null, name: '', inst: [], view: N.newView(), style: 'half', custom: { edges: true, smooth: 'half', fill: true },
+  hidden: null, selected: null, tool: null, normalMode: false, dirty: false, busy: 0, idle: null, treeShown: true, compass: true, triad: true,
+};
+const mouse = new N.Mouse();
+const size = () => ({ w: cv.clientWidth, h: cv.clientHeight });
+const aspect = () => { const { w, h } = size(); return w / h; };
+
+// ---- status, dialogs, popups ------------------------------------------------------------------------------------
+const msg = (t, err = false) => { $('msg').textContent = t; $('status').classList.toggle('err', err); };
+let modalClose = null;
+function dialog(title, body, buttons = [['OK']], cls = '', onclose = null) {
+  const m = $('modal'), d = el('div', 'dlg ' + cls), b = el('div', 'body'), bt = el('div', 'btns');
+  d.append(el('h3', '', title), b, bt);
+  if (typeof body === 'string') b.innerHTML = body; else b.append(body);
+  const close = () => { m.classList.remove('on'); m.innerHTML = ''; modalClose = null; if (onclose) onclose(); };
+  modalClose = close;
+  for (const [label, fn] of buttons) { const x = el('button', '', label); x.onclick = () => { close(); if (fn) fn(); }; bt.append(x); }
+  m.innerHTML = ''; m.append(d); m.classList.add('on');
+  return { close, body: b };
+}
+function failure(title, text, detail) {
+  msg(`${title}: ${text}`, true);
+  const b = el('div'); b.append(el('div', '', text.replace(/</g, '&lt;')));
+  if (detail) b.append(el('pre', '', detail.replace(/</g, '&lt;')));
+  dialog(title, b, [['OK']], 'err');
+}
+let popup = null;
+function dropPopup() { if (popup) { popup.remove(); popup = null; } }
+function closePopup() { dropPopup(); for (const x of document.querySelectorAll('#menubar .open')) x.classList.remove('open'); }
+/** a menu at (x, y); items: { label, act, key, checked, disabled, sep, head } (a function for a dynamic state) */
+function showMenu(items, x, y, up = false) {
+  dropPopup();
+  const p = el('div', 'popup');
+  for (const it of items) {
+    if (it.sep) { p.append(el('div', 'sep')); continue; }
+    if (it.head) { p.append(el('div', 'head', it.head)); continue; }
+    const dis = typeof it.disabled === 'function' ? it.disabled() : it.disabled, chk = typeof it.checked === 'function' ? it.checked() : it.checked;
+    const r = el('div', 'it' + (dis ? ' dis' : '') + (chk ? ' chk' : ''));
+    r.append(el('span', '', it.label)); if (it.key) r.append(el('span', 'k', it.key));
+    r.onclick = e => { e.stopPropagation(); if (dis) return; closePopup(); it.act && it.act(); };
+    p.append(r);
+  }
+  document.body.append(p);
+  const w = p.offsetWidth, h = p.offsetHeight;
+  p.style.left = Math.max(2, Math.min(x, innerWidth - w - 2)) + 'px';
+  p.style.top = Math.max(2, up ? y - h : Math.min(y, innerHeight - h - 2)) + 'px';
+  popup = p;
+  return p;
+}
+onmousedown = e => { if (popup && !popup.contains(e.target) && !e.target.closest('#menubar')) closePopup(); };
+
+// ---- drawing ------------------------------------------------------------------------------------------------------
+function frame() {
+  S.dirty = false;
+  if (!S.model) return;
+  const w = Math.round(cv.clientWidth * devicePixelRatio), h = Math.round(cv.clientHeight * devicePixelRatio);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const g = N.toGl(S.view);
+  const st = STYLES[S.style], o = st.o || { edges: S.custom.edges, smooth: S.custom.smooth, fill: S.custom.fill };
+  // hidden or highlighted instances are ranges of the full mesh; while the view moves otherwise the coarsest level within a pixel
+  const ranged = S.hidden || (S.selected && S.selected.some(x => x));
+  const level = S.busy && !ranged ? Math.min(pickLevel(S.model, g, h, 1), R.levelCount() - 1) : 0;
+  R.drawView(g, { ...o, faces: $('faces').checked, level, hidden: S.hidden, selected: S.selected });
+  if (S.compass) drawCompass($('compass'), true);
+  if (S.triad) drawCompass($('triad'), false);
+}
+const redraw = () => { if (!S.dirty) { S.dirty = true; requestAnimationFrame(frame); } };
+/** the view changed by interaction: draw coarse now, the full mesh once it stops */
+function moving() { S.busy++; redraw(); clearTimeout(S.idle); S.idle = setTimeout(() => { S.busy = 0; redraw(); }, 150); }
+
+const AXES = [['X', '#d02020', [1, 0, 0]], ['Y', '#1f9a1f', [0, 1, 0]], ['Z', '#2050d0', [0, 0, 1]]];
+let compassTips = [];
+/** the world axes seen in the current view; `ring`: the compass (a ground circle and click targets), else the plain triad */
+function drawCompass(c, ring) {
+  const g = c.getContext('2d'), W = c.width, cx = W / 2, cy = W / 2, L = W * (ring ? 0.34 : 0.36), r = S.view.r;
+  g.clearRect(0, 0, W, W);
+  const axes = AXES.map(([n, col, v], k) => ({ n, col, k, x: r[k], y: r[3 + k], z: r[6 + k] })).sort((a, b) => a.z - b.z);
+  if (ring) {
+    // the compass base: a circle in the world's xy plane
+    g.strokeStyle = '#3a3a3acc'; g.lineWidth = 2; g.beginPath();
+    for (let i = 0; i <= 48; i++) { const t = i / 48 * 2 * Math.PI, px = Math.cos(t) * 0.95, py = Math.sin(t) * 0.95; const X = cx + L * (r[0] * px + r[1] * py), Y = cy - L * (r[3] * px + r[4] * py); i ? g.lineTo(X, Y) : g.moveTo(X, Y); }
+    g.stroke();
+    g.fillStyle = '#3a3a3a'; g.beginPath(); g.arc(cx, cy, 5, 0, 7); g.fill();
+  }
+  const tips = [];
+  for (const a of axes) {
+    const X = cx + L * a.x, Y = cy - L * a.y;
+    g.strokeStyle = a.col; g.fillStyle = a.col; g.lineWidth = ring ? 3.5 : 3;
+    g.beginPath(); g.moveTo(cx, cy); g.lineTo(X, Y); g.stroke();
+    const ang = Math.atan2(-(Y - cy), X - cx), hd = ring ? 13 : 11;
+    g.beginPath(); g.moveTo(X, Y);
+    g.lineTo(X - hd * Math.cos(-ang - 0.4), Y - hd * Math.sin(-ang - 0.4)); g.lineTo(X - hd * Math.cos(-ang + 0.4), Y - hd * Math.sin(-ang + 0.4)); g.closePath(); g.fill();
+    g.font = `bold ${ring ? 22 : 20}px system-ui, sans-serif`; g.fillStyle = a.col; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(a.n, X + (X - cx) * 0.22, Y + (Y - cy) * 0.22);
+    tips.push({ k: a.k, x: X / 2, y: Y / 2 });
+  }
+  if (ring) compassTips = tips;
+}
+$('compass').onclick = e => {
+  const r = e.target.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const t = compassTips.map(t => ({ ...t, d: Math.hypot(t.x - x, t.y - y) })).sort((a, b) => a.d - b.d)[0];
+  if (t && t.d < 18) setView(['right', 'back', 'top'][t.k]);
+};
+
+// ---- the model ----------------------------------------------------------------------------------------------------
+const base = n => n.split('/').pop();
+function openBuffer(buf, name, info = '') {
+  const t = [performance.now()];
+  let m;
+  try { m = prepare(buf, { lazy: true }); } catch (e) { return failure('Cannot open ' + name, 'not a mesh file the viewer understands (' + e.message + ')'); }
+  t.push(performance.now());
+  if (!m.nt) return failure('Cannot open ' + name, 'the file holds no triangles: nothing to show', m.tree && m.tree.warnings && m.tree.warnings.length ? m.tree.warnings.join('\n') : '');
+  S.model = m; S.name = name;
+  const s = R.load(m);
+  // the instance tree: the file's, or the whole mesh as one body
+  const tree = m.tree || { warnings: [], nodes: { name: base(name), inst: 0, kids: [] }, instances: [{ name: base(name), tri: [0, m.nt], edge: [0, m.edges ? m.edges.ne : 0], face: [0, 0] }] };
+  S.inst = tree.instances;
+  R.setScene(S.inst);
+  S.hidden = null; S.selected = new Uint8Array(S.inst.length);
+  buildTree(tree.nodes);
+  t.push(performance.now());
+  S.view = N.fitAll(S.view, aspect());
+  if (N.VIEWS[Q.get('view')]) S.view = N.standardView(S.view, Q.get('view'), aspect());
+  $('drop').classList.add('hidden');
+  document.title = base(name) + ' - Mesh preview';
+  frame();
+  const px = new Uint8Array(4); R.gl.readPixels(0, 0, 1, 1, R.gl.RGBA, R.gl.UNSIGNED_BYTE, px); // the GPU has finished the first frame
+  t.push(performance.now());
+  const k = s.edges;
+  $('stat').textContent = `${m.nt} triangles, ${S.inst.length} instance${S.inst.length === 1 ? '' : 's'}${k ? `, ${k.sharp + k.boundary + k.smooth} edges` : ', no edges in the file'}${s.normals ? '' : ', flat shading'} | ${(t[3] - t[0]).toFixed(0)} ms to first frame`;
+  msg(info ? `${base(name)}: ${info}` : `${base(name)} opened`);
+  window.__first = { name, parse: t[1] - t[0], tree: t[2] - t[1], draw: t[3] - t[2], sincePageStart: t[3] - T0, triangles: m.nt };
+  const warn = (tree.warnings || []).filter(Boolean);
+  if (warn.length) {
+    msg(`${base(name)}: ${warn.length} note${warn.length > 1 ? 's' : ''} while reading (File > Notes)`, true);
+    S.warnings = warn; notes();
+  } else S.warnings = [];
+  // ?menu=View opens a menu, ?sel=3 selects an instance, ?hide=5 hides one: reproducible screenshots
+  if (Q.has('hide')) setHiddenOf([+Q.get('hide')], true);
+  if (Q.has('sel')) select(Q.get('sel').split(',').map(Number), false);
+  if (Q.has('menu')) { const b = [...document.querySelectorAll('#menubar > div')].find(x => x.textContent === Q.get('menu')); if (b) b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }
+  setTimeout(() => { m.buildLevels(); R.loadLevels(); window.__levels = R.levelCount(); if (Q.has('bench')) bench(); }, 0);
+}
+function notes() {
+  if (!S.warnings || !S.warnings.length) return dialog('Notes', 'The file was read without notes.');
+  const b = el('div'); b.append(el('div', '', 'Parts or content that could not be shown:'));
+  const pre = el('pre', '', S.warnings.join('\n').replace(/</g, '&lt;')); b.append(pre);
+  dialog('Notes while reading ' + base(S.name), b, [['OK']], 'err');
+}
+
+// ---- opening files ------------------------------------------------------------------------------------------------
+const OPENABLE = /\.(catproduct|catpart|cgr|stp|step|p21|stl|obj|ply|off|3mf|3dxml|glb|gltf|dxf|igs|iges|mesh|catdrawing|model|session)$/i;
+const PRODUCTISH = /\.(catproduct|3dxml|stp|step|p21|mesh)$/i;
+let busyOpening = false;
+/** `items`: [{ file: File, rel: path inside the dropped folder or the name }] */
+async function openItems(items) {
+  if (busyOpening) return msg('Another file is still opening', true);
+  if (!items.length) return;
+  const cands = items.filter(i => OPENABLE.test(i.file.name));
+  if (!cands.length) return failure('Cannot open', 'none of the ' + items.length + ' files is a CAD or mesh format the viewer reads (' + items.slice(0, 5).map(i => i.file.name).join(', ') + (items.length > 5 ? ', ...' : '') + ')');
+  let main = cands[0];
+  if (items.length > 1 || items[0].rel.includes('/')) {
+    // top-level product files first; the user picks when several are possible
+    const top = cands.filter(i => PRODUCTISH.test(i.file.name)).sort((a, b) => a.rel.split('/').length - b.rel.split('/').length || a.rel.localeCompare(b.rel));
+    const pool = top.length ? top : cands;
+    if (pool.length > 1) {
+      const b = el('div'); b.append(el('div', '', `${items.length} files, ${pool.length} can be opened. Open which one?`));
+      let chosen = false;
+      for (const c of pool.slice(0, 60)) { const x = el('button', 'pick', c.rel.replace(/</g, '&lt;')); x.onclick = () => { chosen = true; $('modal').classList.remove('on'); $('modal').innerHTML = ''; openOne(c, items); }; b.append(x); }
+      dialog('Open', b, [['Cancel']]);
+      return;
+    }
+    main = pool[0];
+  }
+  return openOne(main, items);
+}
+async function openOne(main, items) {
+  busyOpening = true;
+  try {
+    if (/\.mesh$/i.test(main.file.name)) return openBuffer(await main.file.arrayBuffer(), main.file.name);
+    const sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+    // the folder structure is kept: linked files resolve relative to the main file
+    const root = main.rel.includes('/') ? main.rel.slice(0, main.rel.lastIndexOf('/') + 1) : '';
+    const send = items.filter(i => i.rel.startsWith(root) && i.file.size < 400e6);
+    let done = 0;
+    const queue = [...send];
+    const worker = async () => { for (let i = queue.shift(); i; i = queue.shift()) {
+      const r = await fetch(`/upload?session=${sid}&name=${encodeURIComponent(i.rel)}`, { method: 'PUT', body: i.file });
+      if (!r.ok) throw new Error(`upload of ${i.file.name} failed (${r.status})`);
+      msg(`Uploading ${++done}/${send.length} ...`);
+    } };
+    msg(`Reading ${main.file.name} ...`);
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    await convert(`session=${sid}&main=${encodeURIComponent(main.rel)}`, main.file.name);
+  } catch (e) { failure('Cannot open ' + main.file.name, e.message || String(e)); }
+  finally { busyOpening = false; }
+}
+async function convert(query, name) {
+  msg(`Converting ${name} ...`);
+  const t = performance.now();
+  let r;
+  try { r = await fetch('/convert?' + query); } catch (e) { return failure('Cannot open ' + name, 'the converter is not reachable: start web/serve.py (' + e.message + ')'); }
+  if (!r.ok) {
+    let j = {}; try { j = await r.json(); } catch (_) { /* not JSON: a plain static server */ }
+    return failure('Cannot open ' + name, j.error || `the converter answered ${r.status}${r.status === 404 ? ' (web/serve.py is needed for formats other than .mesh)' : ''}`, j.detail);
+  }
+  const buf = await r.arrayBuffer();
+  let note = '';
+  try { const j = JSON.parse(r.headers.get('X-Convert-Info') || ''); note = `${j.triangles} triangles, ${j.instances} instances`; } catch (_) { note = (r.headers.get('X-Convert-Info') || '').slice(0, 160); }
+  openBuffer(buf, name, `converted in ${((performance.now() - t) / 1000).toFixed(1)} s${note ? ' (' + note + ')' : ''}`);
+}
+const openPath = () => {
+  const b = el('div'); b.append(el('div', '', 'Path of a file on this machine (linked parts are read from its folder):'));
+  const i = el('input'); i.style.cssText = 'width:100%;margin-top:6px;font:inherit;padding:3px'; i.placeholder = '/path/to/model.CATProduct'; b.append(i);
+  dialog('Open path', b, [['Open', () => { if (i.value.trim()) convert('path=' + encodeURIComponent(i.value.trim()), base(i.value.trim())).catch(e => failure('Cannot open', e.message)); }], ['Cancel']]);
+  setTimeout(() => i.focus(), 0);
+};
+const pickFiles = async e => { const f = [...e.target.files]; e.target.value = ''; openItems(f.map(file => ({ file, rel: file.webkitRelativePath || file.name }))); };
+$('pickfiles').onchange = pickFiles; $('pickdir').onchange = pickFiles;
+async function gather(entry, prefix, out) {
+  if (entry.isFile) await new Promise(res => entry.file(file => { out.push({ file, rel: prefix + entry.name }); res(); }, res));
+  else if (entry.isDirectory) {
+    const rd = entry.createReader();
+    for (;;) { const es = await new Promise(res => rd.readEntries(res, () => res([]))); if (!es.length) break; for (const x of es) await gather(x, prefix + entry.name + '/', out); }
+  }
+}
+const vp = $('vp');
+ondragover = e => { e.preventDefault(); vp.classList.add('over'); };
+ondragleave = e => { if (!e.relatedTarget) vp.classList.remove('over'); };
+ondrop = async e => {
+  e.preventDefault(); vp.classList.remove('over');
+  const out = [], its = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if (its.length) for (const en of its) await gather(en, '', out); else for (const f of e.dataTransfer.files) out.push({ file: f, rel: f.name });
+  openItems(out);
+};
+
+// ---- the specification tree -----------------------------------------------------------------------------------------
+let treeRoot = null, rowOf = new Map();
+function instsOf(n) { if (!n._i) n._i = [...(n.inst >= 0 ? [n.inst] : []), ...n.kids.flatMap(instsOf)]; return n._i; }
+function buildTree(root) {
+  treeRoot = root; rowOf = new Map();
+  const host = $('tree'); host.innerHTML = '';
+  const build = (n, depth, open) => {
+    const wrap = el('div'), row = el('div', 'row'), has = n.kids.length > 0;
+    row.style.paddingLeft = 4 + depth * 14 + 'px';
+    const car = el('span', 'caret' + (has ? (open ? ' open' : '') : ' none'), icon('caret', 10));
+    row.append(car, el('span', '', icon(n.kids.length ? (depth === 0 ? 'product' : 'product') : (n.inst >= 0 ? 'part' : 'instance'), 15).replace('<svg', '<svg class="ic"')));
+    const label = n.name.length > 70 ? n.name.slice(0, 34) + '...' + n.name.slice(-30) : n.name;
+    const lb = el('span', '', label.replace(/</g, '&lt;')); lb.title = n.name; row.append(lb);
+    const kids = el('div', 'kids' + (open ? ' open' : ''));
+    car.onclick = e => { e.stopPropagation(); if (!has) return; const o = kids.classList.toggle('open'); car.classList.toggle('open', o); };
+    row.onclick = e => { select(instsOf(n), e.ctrlKey || e.metaKey); };
+    row.ondblclick = () => { if (has) car.onclick(new Event('x')); else zoomTo(instsOf(n)); };
+    row.oncontextmenu = e => {
+      e.preventDefault();
+      if (!instsOf(n).every(i => S.selected[i])) select(instsOf(n), false);
+      showMenu([{ label: 'Hide', act: () => setHiddenOf(instsOf(n), true) }, { label: 'Show', act: () => setHiddenOf(instsOf(n), false) }, { label: 'Hide others', act: hideOthers }, { sep: 1 }, { label: 'Zoom to', act: () => zoomTo(instsOf(n)) }, { label: 'Show all', act: showAll }], e.clientX, e.clientY);
+    };
+    rowOf.set(n, row);
+    wrap.append(row);
+    if (has) { for (const k of n.kids) kids.append(build(k, depth + 1, depth < 1)); wrap.append(kids); }
+    return wrap;
+  };
+  host.append(build(root, 0, true));
+  paintTree();
+}
+function paintTree() {
+  if (!treeRoot) return;
+  for (const [n, row] of rowOf) {
+    const ids = instsOf(n);
+    row.classList.toggle('sel', ids.length > 0 && ids.every(i => S.selected[i]));
+    row.classList.toggle('hid', ids.length > 0 && !!S.hidden && ids.every(i => S.hidden[i]));
+  }
+}
+function select(ids, add) {
+  if (!add) S.selected.fill(0);
+  const on = add && ids.every(i => S.selected[i]) ? 0 : 1;
+  for (const i of ids) S.selected[i] = on;
+  const n = S.selected.reduce((a, b) => a + b, 0);
+  msg(n === 0 ? 'Select an object or a command' : n === 1 ? S.inst[S.selected.indexOf(1)].name : `${n} objects selected`);
+  paintTree(); redraw();
+}
+function applyHidden() {
+  if (S.hidden && !S.hidden.some(x => x)) S.hidden = null;
+  R.setHidden(S.hidden); paintTree(); redraw();
+}
+function setHiddenOf(ids, hide) {
+  if (!S.hidden) S.hidden = new Uint8Array(S.inst.length);
+  for (const i of ids) { S.hidden[i] = hide ? 1 : 0; if (hide) S.selected[i] = 0; }
+  applyHidden();
+}
+const selectedIds = () => S.inst.map((_, i) => i).filter(i => S.selected && S.selected[i]);
+const hideOthers = () => { const keep = new Set(selectedIds()); setHiddenOf(S.inst.map((_, i) => i).filter(i => !keep.has(i)), true); };
+const showAll = () => { S.hidden = null; applyHidden(); };
+function hideShow() {
+  const ids = selectedIds();
+  if (ids.length) { setHiddenOf(ids, true); msg(`${ids.length} object${ids.length > 1 ? 's' : ''} hidden`); }
+  else if (S.hidden) { showAll(); msg('All objects shown'); } else msg('Select an object to hide', true);
+}
+function swapVisible() {
+  if (!S.model) return;
+  const h = new Uint8Array(S.inst.length); S.inst.forEach((_, i) => { h[i] = S.hidden && S.hidden[i] ? 0 : 1; });
+  S.selected.fill(0); S.hidden = h;
+  if (h.every(x => x)) { S.hidden = null; msg('Nothing was hidden: nothing to swap'); }
+  applyHidden();
+}
+function zoomTo(ids) {
+  if (!S.model || !ids.length) return;
+  const { V, T } = S.model;
+  const lo = [1e30, 1e30, 1e30], hi = [-1e30, -1e30, -1e30];
+  for (const i of ids) for (let t = S.inst[i].tri[0]; t < S.inst[i].tri[0] + S.inst[i].tri[1]; t++) for (let k = 0; k < 3; k++) { const v = 3 * T[3 * t + k]; for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], V[v + a]); hi[a] = Math.max(hi[a], V[v + a]); } }
+  if (lo[0] > hi[0]) return;
+  const c = [0, 1, 2].map(a => (lo[a] + hi[a]) / 2), rad = Math.max(0.5 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]), 1e-6);
+  S.view = { ...S.view, c, pan: [0, 0], dist: N.fitDist(aspect(), rad) };
+  moving();
+}
+const instOfTri = t => { let a = 0, b = S.inst.length - 1; while (a < b) { const m = (a + b + 1) >> 1; if (S.inst[m].tri[0] <= t) a = m; else b = m - 1; } return S.inst.length && t >= S.inst[a].tri[0] && t < S.inst[a].tri[0] + S.inst[a].tri[1] ? a : -1; };
+
+// ---- views and commands -----------------------------------------------------------------------------------------------
+function setView(name) { if (!S.model) return; S.view = N.standardView(S.view, name, aspect()); msg(VIEW_NAMES[name]); moving(); }
+function fitAll() { if (!S.model) return; S.view = N.fitAll(S.view, aspect()); msg('Fit All In'); moving(); }
+function setStyle(k) {
+  if (k === 'custom') {
+    const b = el('div');
+    b.innerHTML = `<label><input type="checkbox" id="cv-fill" ${S.custom.fill ? 'checked' : ''}> Shading (faces)</label><label><input type="checkbox" id="cv-edges" ${S.custom.edges ? 'checked' : ''}> Edges</label>
+      <label>Smooth edges <select id="cv-smooth"><option value="full">visible</option><option value="half">half visible</option><option value="hidden">hidden</option></select></label>`;
+    b.querySelector('#cv-smooth').value = S.custom.smooth;
+    dialog('Customize View', b, [['OK', () => { S.custom = { fill: b.querySelector('#cv-fill').checked, edges: b.querySelector('#cv-edges').checked, smooth: b.querySelector('#cv-smooth').value }; S.style = 'custom'; redraw(); }], ['Cancel']]);
+    return;
+  }
+  S.style = k; msg(STYLES[k].label); redraw();
+}
+function zoomStep(f) { if (!S.model) return; S.view = N.zoomAt(S.view, f, 0, 0, aspect()); moving(); }
+function toggleTool(t) { S.tool = S.tool === t ? null : t; mouse.leftRotates = !S.tool && $('leftrot').checked; syncToolbar(); msg(S.tool ? `${t[0].toUpperCase() + t.slice(1)}: drag with the left button (Esc ends)` : 'Select an object or a command'); }
+function normalView() {
+  S.normalMode = !S.normalMode; cv.style.cursor = S.normalMode ? 'crosshair' : '';
+  syncToolbar(); msg(S.normalMode ? 'Normal View: click a face' : 'Select an object or a command');
+}
+const optionsDialog = () => {
+  const o = $('optionsbody'); o.hidden = false;
+  // the options live in the page always (their ids are read by the viewer); the dialog borrows them
+  dialog('Options', o, [['OK']], '', () => { o.hidden = true; document.body.append(o); mouse.leftRotates = !S.tool && $('leftrot').checked; redraw(); });
+};
+const shot = () => { frame(); cv.toBlob(b => { const a = el('a'); a.href = URL.createObjectURL(b); a.download = base(S.name || 'view') + '.png'; a.click(); }); };
+const helpMouse = () => dialog('Mouse controls', `<b>CATIA V5 mouse</b><br>Pan: middle button drag<br>Rotate: hold the middle button, then hold the left (or right) button and drag<br>Zoom: hold the middle button, click and release the left (or right) button, then drag; or Ctrl + middle drag<br>Recentre: middle click on a point of the model<br>Select: left click (Ctrl adds); Esc clears<br><br><b>Keys</b>: F fit all, 1 front, 2 back, 3 top, 4 bottom, 5 left, 6 right, 7 isometric, N normal view, S next render style, H hide / show selection`);
+
+// ---- menus and toolbar --------------------------------------------------------------------------------------------------
+const noModel = () => !S.model;
+const MENUS = {
+  Start: [{ label: 'Viewer', checked: true }, { sep: 1 }, { label: 'Mechanical Design', disabled: true }, { label: 'Shape', disabled: true }, { label: 'Analysis & Simulation', disabled: true }],
+  File: [
+    { label: 'Open...', key: 'Ctrl+O', act: () => $('pickfiles').click() }, { label: 'Open folder...', act: () => $('pickdir').click() }, { label: 'Open path on this machine...', act: openPath },
+    { sep: 1 }, { label: 'Notes while reading...', disabled: () => !S.warnings || !S.warnings.length, act: notes }, { label: 'Save picture (PNG)', disabled: noModel, act: shot },
+  ],
+  Edit: [
+    { label: 'Clear selection', key: 'Esc', disabled: () => !selectedIds().length, act: () => select([], false) },
+    { label: 'Hide / Show', key: 'H', disabled: noModel, act: hideShow }, { label: 'Swap visible space', disabled: noModel, act: swapVisible }, { label: 'Show all', disabled: () => !S.hidden, act: showAll },
+  ],
+  View: [
+    { label: 'Fit All In', key: 'F', disabled: noModel, act: fitAll }, { sep: 1 }, { head: 'Render Style' },
+    ...Object.entries(STYLES).map(([k, v]) => ({ label: v.label, checked: () => S.style === k, disabled: noModel, act: () => setStyle(k) })),
+    { sep: 1 }, { head: 'Named Views' }, ...Object.entries(VIEW_NAMES).map(([k, v], i) => ({ label: v, key: String(k === 'iso' ? 7 : ['front', 'back', 'top', 'bottom', 'left', 'right'].indexOf(k) + 1), disabled: noModel, act: () => setView(k) })),
+    { sep: 1 }, { label: 'Specification tree', checked: () => S.treeShown, act: () => { S.treeShown = !S.treeShown; $('main').classList.toggle('notree', !S.treeShown); redraw(); } },
+    { label: 'Compass', checked: () => S.compass, act: () => { S.compass = !S.compass; $('compass').style.display = S.compass ? '' : 'none'; } },
+    { label: 'Axis triad', checked: () => S.triad, act: () => { S.triad = !S.triad; $('triad').style.display = S.triad ? '' : 'none'; } },
+  ],
+  Insert: [{ label: 'Nothing to insert: this is a viewer', disabled: true }],
+  Tools: [{ label: 'Options...', act: optionsDialog }, { label: 'Customize View...', disabled: noModel, act: () => setStyle('custom') }, { label: 'Save picture (PNG)', disabled: noModel, act: shot }],
+  Window: [{ label: () => S.name ? base(S.name) : '(no document)', checked: true, disabled: true }],
+  Help: [{ label: 'Mouse controls and keys', act: helpMouse }, { label: 'About', act: () => dialog('About', 'Mesh preview: a viewer for the kernel\'s mesh files and for the files cadcore decodes.<br>Own code; the look follows the common CAD viewing conventions.') }],
+};
+function buildMenubar() {
+  const bar = $('menubar');
+  for (const [name, items] of Object.entries(MENUS)) {
+    const b = el('div', '', name);
+    const open = () => { closePopup(); b.classList.add('open'); const r = b.getBoundingClientRect(); showMenu(items.map(i => typeof i.label === 'function' ? { ...i, label: i.label() } : i), r.left, r.bottom); };
+    b.onmousedown = e => { e.stopPropagation(); if (b.classList.contains('open')) closePopup(); else open(); };
+    b.onmouseenter = () => { if (popup && document.querySelector('#menubar .open') && !b.classList.contains('open')) open(); };
+    bar.append(b);
+  }
+}
+const TB = [
+  { id: 'fly', icon: 'fly', tip: 'Fly mode (not available: this viewer examines)', disabled: true },
+  { id: 'fit', icon: 'fit', tip: 'Fit All In (F)', act: fitAll },
+  { id: 'pan', icon: 'pan', tip: 'Pan (or the middle button)', act: () => toggleTool('pan') },
+  { id: 'rotate', icon: 'rotate', tip: 'Rotate (or middle + left button)', act: () => toggleTool('rotate') },
+  { id: 'zin', icon: 'zoomin', tip: 'Zoom In', act: () => zoomStep(0.8) },
+  { id: 'zout', icon: 'zoomout', tip: 'Zoom Out', act: () => zoomStep(1.25) },
+  { id: 'normal', icon: 'normal', tip: 'Normal View: click a face (N)', act: normalView },
+  { sep: 1 },
+  { id: 'quick', icon: 'cube', tip: 'Quick View', dd: () => Object.entries(VIEW_NAMES).map(([k, v]) => ({ label: v, disabled: noModel, act: () => setView(k) })) },
+  { id: 'mode', icon: 'shade', tip: 'View Mode', dd: () => Object.entries(STYLES).map(([k, v]) => ({ label: v.short || v.label, checked: S.style === k, disabled: noModel, act: () => setStyle(k) })) },
+  { sep: 1 },
+  { id: 'hide', icon: 'eye', tip: 'Hide / Show (H)', act: hideShow },
+  { id: 'swap', icon: 'swap', tip: 'Swap visible space', act: swapVisible },
+];
+function buildToolbar() {
+  const bar = $('vtb');
+  for (const t of TB) {
+    if (t.sep) { bar.append(el('div', 'sep')); continue; }
+    const b = el('button', 'tb', icon(t.icon, 22) + (t.dd ? '<span class="dd">&#9660;</span>' : ''));
+    b.id = t.id; b.title = t.tip; b.disabled = !!t.disabled;
+    b.onmousedown = e => e.stopPropagation();
+    b.onclick = t.dd ? () => { const r = b.getBoundingClientRect(); popup && popup._for === t.id ? closePopup() : (showMenu(t.dd(), r.left, r.top, true)._for = t.id); } : t.act;
+    bar.append(b);
+  }
+}
+function syncToolbar() { for (const [id, on] of [['pan', S.tool === 'pan'], ['rotate', S.tool === 'rotate'], ['normal', S.normalMode]]) $(id).classList.toggle('on', on); }
+
+// ---- the mouse and keys ------------------------------------------------------------------------------------------------
+function gesture(g, e) {
+  if (!g || !S.model) return;
+  const { w, h } = size();
+  if (g.type === 'pan') S.view = N.pan(S.view, g.dx, g.dy, w, h);
+  else if (g.type === 'rotate') { const k = 1 / (0.5 * Math.min(w, h)); S.view = N.rotate(S.view, g.dy * k, g.dx * k); }
+  else if (g.type === 'zoom') { const [x, y] = ndc(e); S.view = N.zoomAt(S.view, Math.exp(g.dy * 0.005), x, y, aspect()); }
+  moving();
+}
+const ndc = e => { const r = cv.getBoundingClientRect(); return [2 * (e.clientX - r.left) / r.width - 1, 1 - 2 * (e.clientY - r.top) / r.height]; };
+const pos = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+function pick(e) {
+  if (!S.model) return null;
+  const [x, y] = ndc(e), r = N.ray(S.view, x, y, aspect());
+  // hidden instances are not hit: the nearest visible triangle
+  const hit = N.raycast(S.model, r.o, r.d, S.hidden ? (t => { const i = instOfTri(t); return !(i >= 0 && S.hidden[i]); }) : null);
+  return hit && { ...hit, p: N.hitPoint(r.o, r.d, hit.t) };
+}
+let down = null, toolDrag = null;
+cv.oncontextmenu = e => e.preventDefault();
+cv.onmousedown = e => {
+  e.preventDefault(); closePopup();
+  if (e.button === 0) down = { x: e.clientX, y: e.clientY };
+  if (S.normalMode && e.button === 0) {
+    const hit = pick(e);
+    if (hit) { S.view = N.normalTo(S.view, hit, aspect()); moving(); msg('Normal View'); } else msg('No face under the cursor', true);
+    normalView(); down = null; return;
+  }
+  if (e.button === 0 && S.tool && !mouse.mid) { toolDrag = { x: e.clientX, y: e.clientY }; return; }
+  const [x, y] = pos(e);
+  mouse.down(e.button, x, y, e.ctrlKey);
+  S.busy = mouse.mode() ? 1 : S.busy;
+};
+onmousemove = e => {
+  if (toolDrag) { const g = { type: S.tool, dx: e.clientX - toolDrag.x, dy: e.clientY - toolDrag.y }; toolDrag = { x: e.clientX, y: e.clientY }; return gesture(g, e); }
+  const [x, y] = pos(e); gesture(mouse.move(x, y), e);
+};
+onmouseup = e => {
+  const [x, y] = pos(e);
+  if (toolDrag) { toolDrag = null; S.busy = 0; redraw(); return; }
+  const g = mouse.up(e.button, x, y);
+  if (g && g.type === 'recentre') { const hit = pick(e); if (hit) { S.view = N.recentre(S.view, hit.p); redraw(); msg('Recentred'); } }
+  // a left click that did not move selects the instance under the cursor
+  if (e.button === 0 && down && Math.hypot(e.clientX - down.x, e.clientY - down.y) <= 3 && e.target === cv && S.model) {
+    const hit = pick(e), i = hit ? instOfTri(hit.tri) : -1;
+    if (i >= 0) select([i], e.ctrlKey); else if (!e.ctrlKey) select([], false);
+  }
+  if (e.button === 0) down = null;
+  if (!mouse.mid && !mouse.held.size) { S.busy = 0; redraw(); }
+};
+cv.onwheel = e => {
+  if (!$('wheel').checked || !S.model) return;
+  e.preventDefault();
+  const [x, y] = ndc(e);
+  S.view = N.zoomAt(S.view, Math.exp(e.deltaY * 0.0015), x, y, aspect());
+  moving();
+};
+onkeydown = e => {
+  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
+  if (e.key === 'Escape') { if (modalClose) modalClose(); else if (popup) closePopup(); else if (S.normalMode) normalView(); else if (S.tool) toggleTool(S.tool); else select([], false); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('pickfiles').click(); return; }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase(), v = { 1: 'front', 2: 'back', 3: 'top', 4: 'bottom', 5: 'left', 6: 'right', 7: 'iso' }[k];
+  if (v) setView(v); else if (k === 'f') fitAll(); else if (k === 'n') normalView(); else if (k === 'h') hideShow();
+  else if (k === 's') { const ks = Object.keys(STYLES).filter(x => x !== 'custom'); setStyle(ks[(ks.indexOf(S.style) + 1) % ks.length]); }
+};
+onresize = redraw;
+$('leftrot').onchange = () => { mouse.leftRotates = !S.tool && $('leftrot').checked; };
+
+// ---- measurement: ?bench=1 -> 120 frames of a turning view, synchronised by a pixel read --------------------------------
+async function bench() {
+  const px = new Uint8Array(4), gl = R.gl, raf = () => new Promise(r => requestAnimationFrame(r));
+  const turn = async (n, lod) => { const w = []; for (let i = 0; i < n; i++) {
+    const a = performance.now(); S.view = N.rotate(S.view, 0, 0.02); S.busy = lod ? 1 : 0; frame(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); w.push(performance.now() - a); await raf(); }
+    S.busy = 0; return w; };
+  const pct = (a, p) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(p * a.length))];
+  await turn(10, false);
+  const full = await turn(120, false), lod = await turn(120, true);
+  const out = { first: window.__first, fetchMs: window.__fetch, levels: window.__levels, fullMeshFrameMs: { median: pct(full, 0.5), p95: pct(full, 0.95), max: Math.max(...full) }, levelFrameMs: { median: pct(lod, 0.5), p95: pct(lod, 0.95), max: Math.max(...lod) }, renderer: (e => e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : '?')(gl.getExtension('WEBGL_debug_renderer_info')), canvas: `${cv.width}x${cv.height}` };
+  $('stat').textContent = JSON.stringify(out);
+  fetch('/result', { method: 'POST', body: JSON.stringify(out) }).catch(() => {});
+}
+
+// ---- start ------------------------------------------------------------------------------------------------------------------
+buildMenubar(); buildToolbar(); syncToolbar();
+if (Q.get('compass') === '0') { S.compass = false; $('compass').style.display = 'none'; }
+if (Q.get('triad') === '0') { S.triad = false; $('triad').style.display = 'none'; }
+if (STYLES[Q.get('mode')]) S.style = Q.get('mode');
+if (!R) failure('WebGL 2', 'this browser has no WebGL 2: the viewer cannot draw');
+window.__app = { S, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
+window.__view = () => S.view; // for tests
+if (Q.get('url')) { const t = performance.now(); fetch(Q.get('url')).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); window.__fetch = performance.now() - t; return openBuffer(await r.arrayBuffer(), Q.get('url')); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }
+else if (Q.get('path')) convert('path=' + encodeURIComponent(Q.get('path')), base(Q.get('path'))).catch(e => failure('Cannot open', e.message));

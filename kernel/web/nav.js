@@ -81,8 +81,8 @@ export function recentre(v, p) {
   return { ...v, c: p, pan: [0, 0], dist: Math.max(z, 1e-3) };
 }
 
-/** nearest hit of a ray with the triangles of a prepared mesh (raster.js `build`): { t, tri, n } or null */
-export function raycast(m, o, d) {
+/** nearest hit of a ray with the triangles of a prepared mesh (raster.js `build`): { t, tri, n } or null; `accept(tri)` skips triangles */
+export function raycast(m, o, d, accept = null) {
   const { V, T, nt } = m;
   let best = null;
   for (let i = 0; i < nt; i++) {
@@ -95,7 +95,7 @@ export function raycast(m, o, d) {
     const q = cross(s, e1), w = dot(d, q) / det;
     if (w < 0 || u + w > 1) continue;
     const t = dot(e2, q) / det;
-    if (t > 0 && (!best || t < best.t)) best = { t, tri: i, n: unit(cross(e1, e2)) };
+    if (t > 0 && (!best || t < best.t) && (!accept || accept(i))) best = { t, tri: i, n: unit(cross(e1, e2)) };
   }
   return best;
 }

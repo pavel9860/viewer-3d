@@ -15,6 +15,8 @@ export const LOOK = {
   light: [0.4, 0.6, 1.0],       // direction toward the light, view space (a headlight from the upper right)
   ambient: 0.35,                // diffuse = ambient + (1 - ambient) * max(n.l, 0)
   specular: 0.3, shininess: 40, // Blinn-Phong highlight (strength, exponent)
+  select: [255, 150, 30],       // selected instances (mixed into the part colour)
+  selectMix: 0.7,
 };
 const rgb = c => c.map(x => x / 255);
 
@@ -22,9 +24,9 @@ const VS = `#version 300 es
 in vec3 p; in vec3 col; in vec3 nrm; uniform mat4 mv, proj; out vec3 vp; out vec3 vc; out vec3 vn;
 void main() { vec4 q = mv * vec4(p, 1.0); vp = q.xyz; vc = col; vn = mat3(mv) * nrm; gl_Position = proj * q; }`;
 const FS = `#version 300 es
-precision highp float; in vec3 vp; in vec3 vc; in vec3 vn; uniform float wire; uniform vec3 plain, edgeCol, lightDir; uniform float ambient, spec, shine; uniform bool faces, smooth_; out vec4 o;
+precision highp float; in vec3 vp; in vec3 vc; in vec3 vn; uniform float wire, hl; uniform vec3 plain, edgeCol, lightDir, selCol; uniform float ambient, spec, shine; uniform bool faces, smooth_; out vec4 o;
 void main() {
-  vec3 base = faces ? vc : plain;
+  vec3 base = mix(faces ? vc : plain, selCol, hl);
   // wire: how far the edge colour replaces the face colour (1: fully; a tangent edge shown half visible: half)
   if (wire > 0.0) { o = vec4(mix(base, edgeCol, wire), 1.0); return; }
   vec3 n = smooth_ ? normalize(vn) : normalize(cross(dFdx(vp), dFdy(vp)));
@@ -54,33 +56,45 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
   const bg = gl.createProgram();
   gl.attachShader(bg, sh(gl.VERTEX_SHADER, BGVS)); gl.attachShader(bg, sh(gl.FRAGMENT_SHADER, BGFS)); gl.linkProgram(bg);
   const vaoBg = gl.createVertexArray();
-  const U = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine'].map(n => [n, gl.getUniformLocation(prog, n)]));
+  const U = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol'].map(n => [n, gl.getUniformLocation(prog, n)]));
   let mesh = null;
   const buf = (target, data) => { const x = gl.createBuffer(); gl.bindBuffer(target, x); gl.bufferData(target, data, gl.STATIC_DRAW); return x; };
 
   /** the file's edges as indexed lines over their own points, sharp and boundary first; the colour is the first face's */
   function loadEdges(ed, bufs) {
-    const { P, E, ne } = ed, cnt = [0, 0];
-    for (let e = 0; e < ne; e++) cnt[E[6 * e + 2] === 1 ? 1 : 0] += E[6 * e + 1] - 1;
-    const big = ed.np > 65535, IX = big ? Uint32Array : Uint16Array, lines = new IX((cnt[0] + cnt[1]) * 2);
-    const at = [0, 2 * cnt[0]], kinds = { sharp: 0, boundary: 0, smooth: 0 };
+    const { P, E, ne } = ed, kinds = { sharp: 0, boundary: 0, smooth: 0 };
+    const big = ed.np > 65535, IX = big ? Uint32Array : Uint16Array;
     const colour = new Uint8Array(ed.np * 4);
     for (let e = 0; e < ne; e++) {
-      const first = E[6 * e], n = E[6 * e + 1], kind = E[6 * e + 2], g = kind === 1 ? 1 : 0;
+      const first = E[6 * e], n = E[6 * e + 1], kind = E[6 * e + 2];
       kinds[['sharp', 'smooth', 'boundary'][kind]]++;
-      for (let i = 0; i + 1 < n; i++) { lines[at[g]++] = first + i; lines[at[g]++] = first + i + 1; }
       const c = hue(E[6 * e + 3]);
       for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) colour[4 * (first + i) + k] = Math.round(c[k] * 255);
     }
     const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
     const bp = buf(gl.ARRAY_BUFFER, P); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
     const bc = buf(gl.ARRAY_BUFFER, colour); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.UNSIGNED_BYTE, true, 4, 0);
-    const bl = buf(gl.ELEMENT_ARRAY_BUFFER, lines);
+    const bl = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bl);
     gl.bindVertexArray(null);
     bufs.push(bp, bc, bl);
-    return { vao, nSharp: 2 * cnt[0], nSmooth: 2 * cnt[1], type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, kinds, points: ed.np };
+    const out = { vao, nSharp: 0, nSmooth: 0, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, kinds, points: ed.np };
+    // the line indices of the visible edges (`visible`: a flag per edge, or null for all): sharp and boundary first, then tangent
+    out.rebuild = visible => {
+      const cnt = [0, 0];
+      for (let e = 0; e < ne; e++) if (!visible || visible[e]) cnt[E[6 * e + 2] === 1 ? 1 : 0] += E[6 * e + 1] - 1;
+      const lines = new IX((cnt[0] + cnt[1]) * 2), at = [0, 2 * cnt[0]];
+      for (let e = 0; e < ne; e++) {
+        if (visible && !visible[e]) continue;
+        const first = E[6 * e], n = E[6 * e + 1], g = E[6 * e + 2] === 1 ? 1 : 0;
+        for (let i = 0; i + 1 < n; i++) { lines[at[g]++] = first + i; lines[at[g]++] = first + i + 1; }
+      }
+      gl.bindVertexArray(vao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bl); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, lines, gl.STATIC_DRAW); gl.bindVertexArray(null);
+      out.nSharp = 2 * cnt[0]; out.nSmooth = 2 * cnt[1];
+    };
+    out.rebuild(null);
+    return out;
   }
-
 
   /** one triangle set as a vertex array: split by face, with colours and the file's normals */
   function buildMesh(m) {
@@ -127,12 +141,29 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
   const levelCount = () => (mesh ? mesh.levels.length : 0);
 
   /**
+   * The instances of the loaded mesh: `inst[i]` = { tri: [first, count], edge: [first, count] } ranges of the triangle
+   * list and of the edge list. Hiding and highlighting work on them; they need the full mesh (level 0).
+   */
+  function setScene(inst) { if (mesh) { mesh.inst = inst; mesh.hidden = null; mesh.edgeKey = ''; } }
+  /** hide the instances flagged in `hidden` (a Uint8Array per instance, or null): the triangles and edges are skipped */
+  function setHidden(hidden) {
+    if (!mesh || !mesh.edges) return;
+    const key = hidden ? hidden.join('') : '';
+    if (key === mesh.edgeKey) return;
+    mesh.edgeKey = key;
+    if (!hidden || !mesh.inst) { mesh.edges.rebuild(null); return; }
+    const vis = new Uint8Array(mesh.source.edges.ne).fill(1);
+    mesh.inst.forEach((x, i) => { if (hidden[i]) vis.fill(0, x.edge[0], x.edge[0] + x.edge[1]); });
+    mesh.edges.rebuild(vis);
+  }
+
+  /**
    * One frame. `view`: { r: the 9 rows of the world -> camera rotation, t: camera-space position of the model's
    * centre (the origin) } and the model fits in a sphere of radius 1 about the origin.
    * opts: `fill` draw the triangles (false: only their depth, so edges are hidden-line); `edges` the B-rep edges;
    * `smooth` tangent edges, one of SMOOTH_EDGES' keys; `faces` per-face colours; `level` the detail level.
    */
-  function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0 } = {}) {
+  function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0, hidden = null, selected = null } = {}) {
     if (!mesh) return;
     const me = mesh.levels[Math.min(level, mesh.levels.length - 1)];
     const w = cv.width, h = cv.height, r = view.r, t = view.t, tanHalf = view.tanHalf || Math.tan(0.4);
@@ -147,13 +178,30 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     gl.enable(gl.DEPTH_TEST);
     gl.useProgram(prog);
     gl.uniformMatrix4fv(U.mv, false, mv); gl.uniformMatrix4fv(U.proj, false, proj);
-    gl.uniform3fv(U.plain, rgb(LOOK.part)); gl.uniform3fv(U.edgeCol, rgb(LOOK.edge)); gl.uniform3fv(U.lightDir, LOOK.light);
+    gl.uniform3fv(U.plain, rgb(LOOK.part)); gl.uniform3fv(U.selCol, rgb(LOOK.select)); gl.uniform1f(U.hl, 0); gl.uniform3fv(U.edgeCol, rgb(LOOK.edge)); gl.uniform3fv(U.lightDir, LOOK.light);
     gl.uniform1f(U.ambient, LOOK.ambient); gl.uniform1f(U.spec, LOOK.specular); gl.uniform1f(U.shine, LOOK.shininess); gl.uniform1i(U.faces, faces ? 1 : 0); gl.uniform1i(U.smooth_, me.smooth ? 1 : 0);
     if (me.closed) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
     gl.uniform1f(U.wire, 0);
     if (!fill) gl.colorMask(false, false, false, false);
-    gl.bindVertexArray(me.vao); gl.drawElements(gl.TRIANGLES, me.nt * 3, me.type, 0);
+    gl.bindVertexArray(me.vao);
+    if (!hidden && !selected || !mesh.inst) gl.drawElements(gl.TRIANGLES, me.nt * 3, me.type, 0);
+    else {
+      // the visible instances' triangle ranges (adjacent ones merged), the selected ones highlighted
+      const ib = me.type === gl.UNSIGNED_INT ? 4 : 2;
+      for (const pass of [0, 1]) {
+        gl.uniform1f(U.hl, pass * LOOK.selectMix);
+        let from = -1, to = -1;
+        const flush = () => { if (from >= 0) gl.drawElements(gl.TRIANGLES, (to - from) * 3, me.type, from * 3 * ib); from = -1; };
+        mesh.inst.forEach((x, i) => {
+          const on = !(hidden && hidden[i]) && (selected && selected[i] ? 1 : 0) === pass;
+          if (!on) return;
+          if (from >= 0 && to === x.tri[0]) to += x.tri[1]; else { flush(); from = x.tri[0]; to = from + x.tri[1]; }
+        });
+        flush();
+      }
+      gl.uniform1f(U.hl, 0);
+    }
     if (!fill) gl.colorMask(true, true, true, true);
     const ed = mesh.edges;
     if (edges && ed) {
@@ -170,5 +218,5 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     const cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist);
     drawView({ r: rot.length === 9 ? rot : cam.r, t: cam.t, tanHalf: cam.tanHalf }, opts);
   }
-  return { gl, load, loadLevels, levelCount, draw, drawView };
+  return { gl, load, loadLevels, levelCount, draw, drawView, setScene, setHidden };
 }
