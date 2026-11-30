@@ -55,7 +55,9 @@ fn loose_faces_sew_into_a_closed_shell() {
         assert_eq!((st.free_after, st.shells_after, st.closed_after, st.conflicts), (0, 1, 1, 0), "{name}: {st:?}");
         let m = mesh_all(&b);
         assert_eq!(open_edges(&m), (0, 0), "{name}: sewn mesh not closed");
-        // the sewn faces may be triangulated differently (reversed faces mirror the parameter frame): equal to well within the chord
+        // A vertex jitter of any size (1e-14 gives the same) switches the refinement of the cylinder side to another discrete
+        // outcome (1010 instead of 1156 triangles, volumes 5.5e-5 apart; probably tie-breaking on its regular UV grid). The
+        // 128 fixed edge points already leave the mesh 3.5e-4 below the exact volume; interior points lie on the surface.
         assert!((volume(&m) - want).abs() < 2e-4 * want.abs(), "{name}: volume {} vs {want}", volume(&m));
     }
 }
