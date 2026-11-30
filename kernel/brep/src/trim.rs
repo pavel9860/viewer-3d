@@ -330,7 +330,7 @@ impl Trim {
         let mut out: Vec<(Id<Edge>, f64)> = self.loops.iter().flatten().filter_map(|it| {
             let worst = it.uv.windows(2).zip(it.p.windows(2)).map(|(w, q)| {
                 let r = self.raw([(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0]);
-                norm(sub(s.ev(r[0], r[1]).p, mulv(addv(q[0], q[1]), 0.5)))
+                norm(sub(s.point(r[0], r[1]), mulv(addv(q[0], q[1]), 0.5)))
             }).fold(0.0, f64::max);
             (worst > tol).then_some((it.e, worst))
         }).collect();
