@@ -144,61 +144,88 @@ pub fn triangulate_src(rings: &[Vec<P2>]) -> (Vec<P2>, Vec<(usize, usize)>, Vec<
 /// diagonal. Flat corners (points sampled along a straight edge) are cut off only when nothing else is left (a
 /// sliver piece along a diagonal), so each stays until a proper triangle uses it: every ring point is a mesh vertex
 /// and no T-junction arises.
+/// The best-shaped ear goes first (smallest longest edge squared over area): clipping in ring order makes fans of
+/// long triangles, which refinement then has to flip into shape one edge at a time (about 3 flips per triangle).
 /// Only reflex or flat vertices can lie in an ear's triangle or on its diagonal (a vertex inside the triangle of a
 /// simple polygon implies a reflex one inside; one on the chord of an ear that lies in the polygon has an interior
 /// angle of at least a half turn), so the ear test runs over those, not over the whole ring: the sample points of
-/// convex arcs (the common loop) cost nothing. The ring is a linked list, the cursor moves as in the array form.
+/// convex arcs (the common loop) cost nothing. The ring is a linked list; candidates sit in a heap with a stamp per
+/// corner, so an entry is stale once a neighbour changed.
 fn monotone(p: &[P2], face: &[usize], _above: &dyn Fn(usize, usize) -> bool, tris: &mut Vec<[usize; 3]>) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    // heap key: quality as ordered bits (non-negative finite floats order like their bits)
+    let key = |x: f64| x.max(0.0).to_bits();
     let m = face.len();
     let (mut prv, mut nxt): (Vec<usize>, Vec<usize>) = ((0..m).map(|i| (i + m - 1) % m).collect(), (0..m).map(|i| (i + 1) % m).collect());
     let mut alive = vec![true; m];
     let g = |i: usize| p[face[i]];
-    // vertices that are reflex or flat now or were (a clip can only make a neighbour more convex or less: re-listed then)
     let turn_open = |prv: &[usize], nxt: &[usize], i: usize| { let (a, b, c) = (g(prv[i]), g(i), g(nxt[i])); o2(a, b, c) <= 0 || flat(a, b, c) };
+    // reflex or flat vertices (stale entries are harmless: they only add tests)
     let mut open: Vec<usize> = (0..m).filter(|&i| turn_open(&prv, &nxt, i)).collect();
     let mut listed: Vec<bool> = vec![false; m];
     for &i in &open { listed[i] = true; }
-    let (mut head, mut cur, mut n, mut misses, mut slivers) = (0usize, 0usize, m, 0usize, false);
-    while n > 3 {
-        let (ia, ic) = (prv[cur], nxt[cur]);
-        let (a, b, c) = (g(ia), g(cur), g(ic));
+    // is the corner i an ear now (`slivers`: flat corners allowed, the closing diagonal may carry points)
+    let is_ear = |i: usize, prv: &[usize], nxt: &[usize], alive: &[bool], open: &[usize], slivers: bool| -> bool {
+        let (ia, ic) = (prv[i], nxt[i]);
+        let (a, b, c) = (g(ia), g(i), g(ic));
+        if !(o2(a, b, c) > 0 && (slivers || !flat(a, b, c))) { return false; }
         // a vertex farther than the `flat` tolerance outside the triangle's box is in neither test
         let slack = 1e-8 * ((a[0] - c[0]).abs() + (a[1] - c[1]).abs() + (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (b[0] - c[0]).abs() + (b[1] - c[1]).abs());
         let (lo, hi) = ([a[0].min(b[0]).min(c[0]) - slack, a[1].min(b[1]).min(c[1]) - slack], [a[0].max(b[0]).max(c[0]) + slack, a[1].max(b[1]).max(c[1]) + slack]);
-        let ear = o2(a, b, c) > 0 && (slivers || !flat(a, b, c)) && open.iter().all(|&q| {
-            if !alive[q] || q == ia || q == cur || q == ic { return true; }
+        open.iter().all(|&q| {
+            if !alive[q] || q == ia || q == i || q == ic { return true; }
             let x = g(q);
             if x[0] < lo[0] || x[0] > hi[0] || x[1] < lo[1] || x[1] > hi[1] { return true; }
             x == a || x == b || x == c || !((o2(a, b, x) > 0 && o2(b, c, x) > 0 && o2(c, a, x) >= 0) || (!slivers && on_seg(x, c, a)))
-        });
-        if ear {
-            tris.push([face[ia], face[cur], face[ic]]);
-            alive[cur] = false;
-            nxt[ia] = ic;
-            prv[ic] = ia;
-            n -= 1;
-            (misses, slivers) = (0, false);
-            // the array form moved to the corner before the removed one, or stayed at the start when it was the first
-            let removed_head = cur == head;
-            if removed_head { head = ic; }
-            cur = if removed_head { ic } else { ia };
-            for q in [ia, ic] { if !listed[q] && turn_open(&prv, &nxt, q) { listed[q] = true; open.push(q); } }
-        } else {
-            cur = nxt[cur];
-            misses += 1;
-            if misses > n {
-                // no proper ear: only flat corners left; then exact ears, then nothing (zero area)
-                if slivers { break; }
-                (misses, slivers) = (0, true);
-            }
+        })
+    };
+    let quality = |i: usize, prv: &[usize], nxt: &[usize]| {
+        let (a, b, c) = (g(prv[i]), g(i), g(nxt[i]));
+        let d2 = |u: P2, v: P2| (u[0] - v[0]).powi(2) + (u[1] - v[1]).powi(2);
+        let area2 = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+        d2(a, b).max(d2(b, c)).max(d2(c, a)) / area2.max(1e-300)
+    };
+    let mut stamp = vec![0u32; m];
+    let mut heap: BinaryHeap<Reverse<(u64, usize, u32)>> = BinaryHeap::new();
+    let (mut n, mut slivers) = (m, false);
+    let fill = |heap: &mut BinaryHeap<Reverse<(u64, usize, u32)>>, prv: &[usize], nxt: &[usize], alive: &[bool], stamp: &[u32], slivers: bool| {
+        heap.clear();
+        for i in (0..m).filter(|&i| alive[i]) {
+            let (a, b, c) = (g(prv[i]), g(i), g(nxt[i]));
+            if o2(a, b, c) > 0 && (slivers || !flat(a, b, c)) { heap.push(Reverse((key(quality(i, prv, nxt)), i, stamp[i]))); }
+        }
+    };
+    fill(&mut heap, &prv, &nxt, &alive, &stamp, slivers);
+    let mut refilled = true;
+    while n > 3 {
+        let Some(Reverse((_, i, st))) = heap.pop() else {
+            // every queued corner was blocked: blockers may have gone since; rebuild once, then allow slivers, then stop
+            if !refilled { fill(&mut heap, &prv, &nxt, &alive, &stamp, slivers); refilled = true; continue; }
+            if slivers { break; }
+            slivers = true;
+            fill(&mut heap, &prv, &nxt, &alive, &stamp, slivers);
+            continue;
+        };
+        if !alive[i] || stamp[i] != st || !is_ear(i, &prv, &nxt, &alive, &open, slivers) { continue; }
+        let (ia, ic) = (prv[i], nxt[i]);
+        tris.push([face[ia], face[i], face[ic]]);
+        alive[i] = false;
+        nxt[ia] = ic;
+        prv[ic] = ia;
+        n -= 1;
+        (refilled, slivers) = (false, false);
+        for q in [ia, ic] {
+            stamp[q] += 1;
+            if !listed[q] && turn_open(&prv, &nxt, q) { listed[q] = true; open.push(q); }
+            let (a, b, c) = (g(prv[q]), g(q), g(nxt[q]));
+            if o2(a, b, c) > 0 && !flat(a, b, c) { heap.push(Reverse((key(quality(q, &prv, &nxt)), q, stamp[q]))); }
         }
     }
     if n == 3 {
-        let (x, y, z) = (cur, nxt[cur], nxt[nxt[cur]]);
-        // in ring order as the array form had them
-        let mut t = [x, y, z];
-        t.sort_by_key(|&i| (i + m - head) % m);
-        if o2(g(t[0]), g(t[1]), g(t[2])) > 0 { tris.push([face[t[0]], face[t[1]], face[t[2]]]); }
+        let i = (0..m).find(|&i| alive[i]).unwrap();
+        let (x, y, z) = (i, nxt[i], nxt[nxt[i]]);
+        if o2(g(x), g(y), g(z)) > 0 { tris.push([face[x], face[y], face[z]]); }
     }
 }
 

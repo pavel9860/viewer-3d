@@ -156,7 +156,8 @@ impl Trim {
             p[n - 1] = b.vertices.get(v[1]).p;
             // the first point is the previous edge's last point (the same vertex): identical parameters
             let first = prev;
-            let mut uv: Vec<P2> = p.iter().map(|&q| { let w = t.unwrap(prev, t.uv_near(s, q, prev)); prev = Some(w); w }).collect();
+            let walk_tol = sag(e).min(1e-4);
+            let mut uv: Vec<P2> = p.iter().map(|&q| { let w = t.unwrap(prev, t.uv_near_tol(s, q, prev, walk_tol)); prev = Some(w); w }).collect();
             // a pole has no u of its own: it takes the u of its neighbour along this edge, and the loop runs along
             // the pole line from the previous edge's u to this one
             let pl = s.poles();
@@ -232,8 +233,11 @@ impl Trim {
     /// normalized parameters of a point (base sheet)
     pub fn uv(&self, s: &dyn Surf, p: V) -> P2 { let q = s.uv_of(p); [self.sg * q[0], q[1]] }
     /// normalized parameters of a point next to a known one (curve walking; see `uv_from`)
-    pub fn uv_near(&self, s: &dyn Surf, p: V, prev: Option<P2>) -> P2 {
-        let q = uv_from(s, p, prev.map(|g| self.raw(g)), 1e-4);
+    pub fn uv_near(&self, s: &dyn Surf, p: V, prev: Option<P2>) -> P2 { self.uv_near_tol(s, p, prev, 1e-4) }
+    /// as `uv_near`, accepting the walked parameters only when they map within `tol` of `p` (a wider tolerance than the
+    /// edge's sag accepts a wrong branch: near a pole the walk can stop on the pole itself)
+    pub fn uv_near_tol(&self, s: &dyn Surf, p: V, prev: Option<P2>, tol: f64) -> P2 {
+        let q = uv_from(s, p, prev.map(|g| self.raw(g)), tol);
         [self.sg * q[0], q[1]]
     }
     /// raw surface parameters of a normalized point

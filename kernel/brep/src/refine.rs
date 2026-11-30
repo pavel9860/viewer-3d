@@ -249,9 +249,10 @@ pub fn refine(ev: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &m
         let mut fixed = 0.0f64;
         // an edge of a sliver that could not be flipped away is fixed too: splitting it would put the new point on the
         // sliver's own line, next to its third vertex, and make more slivers
+        let sliver_t = m.sliver(t);
         for k in 0..3 {
             let u = m.nb[t][k];
-            if u == NONE || m.sliver(t) || m.sliver(u) { fixed = fixed.max(m.edge_info(x[k], x[(k + 1) % 3]).0); continue; }
+            if u == NONE || sliver_t || m.sliver(u) { fixed = fixed.max(m.edge_info(x[k], x[(k + 1) % 3]).0); continue; }
             let (a, c) = (x[k], x[(k + 1) % 3]);
             if a < n0 && c < n0 && same_edge(a, c) { same = k; }
             let (e, _) = m.edge_info(a, c);

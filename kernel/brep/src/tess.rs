@@ -11,7 +11,6 @@ use crate::par;
 use crate::topo::*;
 use crate::tri::triangulate_src;
 use crate::trim::{Trim, P2};
-use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Opts {
@@ -97,21 +96,21 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
 pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Mesh, Stats) {
     // edge tolerances: start at the chord; edges whose tessellation makes loops cross (loops closer than the chord)
     // or whose UV segments leave the chord tolerance are refined, for every face that uses them
-    let mut sag: HashMap<Id<Edge>, f64> = HashMap::new();
+    let mut sag: FxMap<Id<Edge>, f64> = FxMap::default();
     let t0 = std::time::Instant::now();
     // only faces using an edge refined in the previous round can change: the others are not rebuilt (a sewn model
     // has edges that never resolve, and rebuilding every face's trim each round cost 8 passes over the model)
-    let mut users: HashMap<Id<Edge>, Vec<usize>> = HashMap::new();
+    let mut users: FxMap<Id<Edge>, Vec<usize>> = FxMap::default();
     for (i, &f) in faces.iter().enumerate() { for l in b.face_loops(f) { for (e, _) in l { users.entry(e).or_default().push(i); } } }
     let mut todo: Vec<usize> = (0..faces.len()).collect();
     // each face's trim at the current edge tolerances: meshing reuses the last one built (a face is rebuilt only when
     // one of its edges was refined)
     let mut trims: Vec<Option<Trim>> = faces.iter().map(|_| None).collect();
-    let build = |i: usize, sag: &HashMap<Id<Edge>, f64>| { let fc = b.faces.get(faces[i]); Trim::with_edge_sag(b, fc.surface.as_ref(), fc.sense, &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.chord)) };
+    let build = |i: usize, sag: &FxMap<Id<Edge>, f64>| { let fc = b.faces.get(faces[i]); Trim::with_edge_sag(b, fc.surface.as_ref(), fc.sense, &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.chord)) };
     // the violation each edge showed when last refined, per kind (crossing pairs; bent distance): an edge is refined
     // again only while its violation keeps falling (a face whose edges lie farther off its surface than the chord, or
     // whose loops touch, would otherwise be refined to the round limit for nothing)
-    let mut last: HashMap<(bool, Id<Edge>), f64> = HashMap::new();
+    let mut last: FxMap<(bool, Id<Edge>), f64> = FxMap::default();
     for _ in 0..8 {
         let built: Vec<(Trim, Vec<(bool, Id<Edge>, f64)>)> = par::map(todo.len(), workers, |j| {
             let t = build(todo[j], &sag);
@@ -119,7 +118,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
             v.extend(t.bent_edges(b.faces.get(faces[todo[j]]).surface.as_ref(), o.chord).into_iter().map(|(e, d)| (false, e, d)));
             (t, v)
         });
-        let mut now: HashMap<(bool, Id<Edge>), f64> = HashMap::new();
+        let mut now: FxMap<(bool, Id<Edge>), f64> = FxMap::default();
         for (&i, (t, v)) in todo.iter().zip(built) {
             trims[i] = Some(t);
             for (k, e, m) in v { let x = now.entry((k, e)).or_insert(0.0); *x = x.max(m); }
