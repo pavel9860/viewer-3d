@@ -19,6 +19,7 @@ pub mod face_cache;
 pub mod geom;
 pub mod make;
 pub mod mesh;
+pub mod mesh_attr;
 pub mod mesh_file;
 pub mod nurbs;
 pub mod p21;
