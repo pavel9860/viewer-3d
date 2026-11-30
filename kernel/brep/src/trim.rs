@@ -320,23 +320,27 @@ impl Trim {
     }
     pub fn polygons(&self) -> &[Vec<P2>] { &self.poly }
     /// edges with a segment whose UV midpoint maps farther than `tol` from the segment's 3D midpoint (the straight UV
-    /// segment does not follow the 3D chord, e.g. near a pole): a face mesh along them cannot meet `tol`
-    pub fn bent_edges(&self, s: &dyn Surf, tol: f64) -> Vec<Id<Edge>> {
-        let mut out: Vec<Id<Edge>> = self.loops.iter().flatten().filter(|it| it.uv.windows(2).zip(it.p.windows(2)).any(|(w, q)| {
-            let r = self.raw([(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0]);
-            norm(sub(s.ev(r[0], r[1]).p, mulv(addv(q[0], q[1]), 0.5))) > tol
-        })).map(|it| it.e).collect();
-        out.sort_unstable_by_key(|e| e.0);
-        out.dedup();
+    /// segment does not follow the 3D chord, e.g. near a pole): a face mesh along them cannot meet `tol`. With the
+    /// largest such distance of each edge.
+    pub fn bent_edges(&self, s: &dyn Surf, tol: f64) -> Vec<(Id<Edge>, f64)> {
+        let mut out: Vec<(Id<Edge>, f64)> = self.loops.iter().flatten().filter_map(|it| {
+            let worst = it.uv.windows(2).zip(it.p.windows(2)).map(|(w, q)| {
+                let r = self.raw([(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0]);
+                norm(sub(s.ev(r[0], r[1]).p, mulv(addv(q[0], q[1]), 0.5)))
+            }).fold(0.0, f64::max);
+            (worst > tol).then_some((it.e, worst))
+        }).collect();
+        out.sort_unstable_by_key(|e| e.0 .0);
+        out.dedup_by(|a, b| { let same = a.0 == b.0; if same { b.1 = b.1.max(a.1); } same });
         out
     }
     /// edges whose tessellated segments cross or touch a non-adjacent segment of any loop (loops closer than the
-    /// tessellation tolerance): these need a finer tessellation
-    pub fn crossing_edges(&self) -> Vec<Id<Edge>> {
+    /// tessellation tolerance): these need a finer tessellation. With the number of such segment pairs of each edge.
+    pub fn crossing_edges(&self) -> Vec<(Id<Edge>, usize)> {
         let segs: Vec<(P2, P2, Id<Edge>)> = self.loops.iter().flatten().flat_map(|it| it.uv.windows(2).map(move |w| (w[0], w[1], it.e))).collect();
         let mut idx: Vec<usize> = (0..segs.len()).collect();
         idx.sort_by(|&i, &j| segs[i].0[0].min(segs[i].1[0]).total_cmp(&segs[j].0[0].min(segs[j].1[0])));
-        let mut out = vec![];
+        let mut hits: Vec<Id<Edge>> = vec![];
         for (k, &i) in idx.iter().enumerate() {
             let (a, b, ea) = segs[i];
             let xmax = a[0].max(b[0]);
@@ -347,12 +351,13 @@ impl Trim {
                 if a == c || a == d || b == c || b == d { continue; }
                 let (d1, d2, d3, d4) = (orient2d(c, d, a).0, orient2d(c, d, b).0, orient2d(a, b, c).0, orient2d(a, b, d).0);
                 if d1 * d2 <= 0 && d3 * d4 <= 0 && !(d1 == 0 && d2 == 0) {
-                    out.push(ea); out.push(eb);
+                    hits.push(ea); hits.push(eb);
                 }
             }
         }
-        out.sort_unstable_by_key(|e| e.0);
-        out.dedup();
+        hits.sort_unstable_by_key(|e| e.0);
+        let mut out: Vec<(Id<Edge>, usize)> = vec![];
+        for e in hits { match out.last_mut() { Some(l) if l.0 == e => l.1 += 1, _ => out.push((e, 1)) } }
         out
     }
 }

@@ -11,7 +11,8 @@ fn o2(a: P2, b: P2, c: P2) -> i8 { orient2d(a, b, c).0 }
 /// straight edge); such corners are not clipped as ears but inserted into the neighbouring triangles
 fn flat(a: P2, b: P2, c: P2) -> bool {
     let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
-    (u[0] * v[1] - u[1] * v[0]).abs() <= 1e-9 * u[0].hypot(u[1]) * v[0].hypot(v[1])
+    let cr = u[0] * v[1] - u[1] * v[0];
+    cr * cr <= 1e-18 * (u[0] * u[0] + u[1] * u[1]) * (v[0] * v[0] + v[1] * v[1])
 }
 
 /// rings: counter-clockwise outer boundaries and clockwise holes (region on the left of every edge).
@@ -161,9 +162,13 @@ fn monotone(p: &[P2], face: &[usize], _above: &dyn Fn(usize, usize) -> bool, tri
     while n > 3 {
         let (ia, ic) = (prv[cur], nxt[cur]);
         let (a, b, c) = (g(ia), g(cur), g(ic));
+        // a vertex farther than the `flat` tolerance outside the triangle's box is in neither test
+        let slack = 1e-8 * ((a[0] - c[0]).abs() + (a[1] - c[1]).abs() + (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (b[0] - c[0]).abs() + (b[1] - c[1]).abs());
+        let (lo, hi) = ([a[0].min(b[0]).min(c[0]) - slack, a[1].min(b[1]).min(c[1]) - slack], [a[0].max(b[0]).max(c[0]) + slack, a[1].max(b[1]).max(c[1]) + slack]);
         let ear = o2(a, b, c) > 0 && (slivers || !flat(a, b, c)) && open.iter().all(|&q| {
             if !alive[q] || q == ia || q == cur || q == ic { return true; }
             let x = g(q);
+            if x[0] < lo[0] || x[0] > hi[0] || x[1] < lo[1] || x[1] > hi[1] { return true; }
             x == a || x == b || x == c || !((o2(a, b, x) > 0 && o2(b, c, x) > 0 && o2(c, a, x) >= 0) || (!slivers && on_seg(x, c, a)))
         });
         if ear {

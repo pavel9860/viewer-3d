@@ -108,17 +108,29 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     // one of its edges was refined)
     let mut trims: Vec<Option<Trim>> = faces.iter().map(|_| None).collect();
     let build = |i: usize, sag: &HashMap<Id<Edge>, f64>| { let fc = b.faces.get(faces[i]); Trim::with_edge_sag(b, fc.surface.as_ref(), fc.sense, &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.chord)) };
+    // the violation each edge showed when last refined, per kind (crossing pairs; bent distance): an edge is refined
+    // again only while its violation keeps falling (a face whose edges lie farther off its surface than the chord, or
+    // whose loops touch, would otherwise be refined to the round limit for nothing)
+    let mut last: HashMap<(bool, Id<Edge>), f64> = HashMap::new();
     for _ in 0..8 {
-        let built: Vec<(Trim, Vec<Id<Edge>>)> = par::map(todo.len(), workers, |j| {
+        let built: Vec<(Trim, Vec<(bool, Id<Edge>, f64)>)> = par::map(todo.len(), workers, |j| {
             let t = build(todo[j], &sag);
-            let mut v = t.crossing_edges();
-            v.extend(t.bent_edges(b.faces.get(faces[todo[j]]).surface.as_ref(), o.chord));
+            let mut v: Vec<(bool, Id<Edge>, f64)> = t.crossing_edges().into_iter().map(|(e, n)| (true, e, n as f64)).collect();
+            v.extend(t.bent_edges(b.faces.get(faces[todo[j]]).surface.as_ref(), o.chord).into_iter().map(|(e, d)| (false, e, d)));
             (t, v)
         });
-        let mut bad: Vec<Vec<Id<Edge>>> = Vec::with_capacity(built.len());
-        for (&i, (t, v)) in todo.iter().zip(built) { trims[i] = Some(t); bad.push(v); }
-        if crate::debug("tess") { eprintln!("refine round: {} edges in {} faces", bad.iter().map(|v| v.len()).sum::<usize>(), bad.iter().filter(|v| !v.is_empty()).count()); }
-        let mut changed: Vec<Id<Edge>> = bad.into_iter().flatten().collect();
+        let mut now: HashMap<(bool, Id<Edge>), f64> = HashMap::new();
+        for (&i, (t, v)) in todo.iter().zip(built) {
+            trims[i] = Some(t);
+            for (k, e, m) in v { let x = now.entry((k, e)).or_insert(0.0); *x = x.max(m); }
+        }
+        if crate::debug("tess") { eprintln!("refine round: {} edge violations in {} faces", now.len(), todo.len()); }
+        let mut changed: Vec<Id<Edge>> = vec![];
+        for (&(k, e), &m) in &now {
+            // falling: fewer crossing pairs, or a bent distance down by a third
+            let falling = last.get(&(k, e)).map_or(true, |&p| if k { m < p } else { m < 0.7 * p });
+            if falling { last.insert((k, e), m); changed.push(e); }
+        }
         changed.sort_unstable_by_key(|e| e.0);
         changed.dedup();
         if changed.is_empty() { todo.clear(); break; }
