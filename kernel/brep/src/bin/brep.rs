@@ -1,6 +1,8 @@
 //! brep CLI.
 //!   brep check FILE.stp|LIST.tsv          import + validate
 //!   brep bool FILE.stp|LIST.tsv [SHELLS]  booleans of the largest closed shells with a cylinder through them
+//!   brep assembly FILE.stp [GT.tsv]       product structure, placements and instances; with a ground-truth occurrence table
+//!                                         (cadcore/tools/step_assembly_gt.py) the deviation of every placement
 //!   brep mesh FILE.stp|LIST.tsv [CHORD] [--out DIR]
 //!       sew open shells, tessellate (chord relative to the model diagonal, default 1e-3; edges at 0.1 x chord, or
 //!       --edge-ratio R x chord); --out writes DIR/<name>.mesh (triangles, detail levels, corner normals, edge
@@ -23,6 +25,7 @@ fn main() {
     let bad = match args[1].as_str() {
         "check" => files.iter().map(|f| check_file(f)).sum::<usize>(),
         "bool" => { let n = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2); files.iter().map(|f| bool_file(f, n)).sum() }
+        "assembly" => files.iter().map(|f| assembly_file(f, args.get(3).map(|s| s.as_str()))).sum(),
         "mesh" => {
             let out = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).cloned();
             let c = args.get(3).filter(|a| !a.starts_with("--")).and_then(|s| s.parse().ok()).unwrap_or(1e-3);
@@ -151,7 +154,22 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
         }
         start = end;
     }
-    if out.is_some() { all = whole; }
+    let mut diag = im.diag;
+    let mut placed_note = String::new();
+    if out.is_some() {
+        all = whole;
+        // an assembly is written placed: each part tessellated once, instances baked
+        match std::fs::read(f).map_err(|e| e.to_string()).and_then(|raw| brep::assembly::placed_mesh(&raw, chord, edge_ratio, WORKERS).map_err(|e| e.to_string())) {
+            Ok(Some(p)) => {
+                placed_note = format!(" | assembly: {} instances of {} parts -> {} triangles ({} notes)", p.structure.instances.len(), p.parts, p.mesh.tri.len(), p.structure.notes.len());
+                for n in &p.structure.notes { eprintln!("  note: {n}"); }
+                diag = p.diag;
+                all = p.mesh;
+            }
+            Ok(None) => {}
+            Err(e) => placed_note = format!(" | assembly placement FAILED: {e}"),
+        }
+    }
     let mut lods = String::new();
     if let Some(dir) = out {
         // tolerances from a quarter of the chord, doubling
@@ -160,10 +178,10 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
         let lv = brep::simplify::levels(&all.pos, &all.tri, &all.face, &tols, WORKERS);
         lods = format!(" | levels {} in {:.0} ms", lv.iter().map(|l| format!("{}@{:.1e}", l.tri.len(), l.err)).collect::<Vec<_>>().join(" "), ms(t1));
         let ln: Vec<Vec<brep::mesh_attr::Corner>> = lv.iter().map(|l| brep::mesh_attr::transfer_normals(&all, &l.pos, &l.tri, &l.tag, WORKERS)).collect();
-        write_mesh(dir, base(f), &all, chord, &lv, &ln, im.diag);
+        write_mesh(dir, base(f), &all, chord, &lv, &ln, diag);
     }
     let bad = open + empty + coarse;
-    println!("{:<26} {} faces -> {tris} triangles in {t:.0} ms | open edges {open} non-manifold {nonman} | empty faces {empty} coarse {coarse} | max dev {:.1e} mm | volume mesh/exact {:.6} (worst shell rel {vrel:.1e}) | area mesh/exact {:.6} (worst face rel {arel:.1e}){sew_note}{lods}{}",
+    println!("{:<26} {} faces -> {tris} triangles in {t:.0} ms | open edges {open} non-manifold {nonman} | empty faces {empty} coarse {coarse} | max dev {:.1e} mm | volume mesh/exact {:.6} (worst shell rel {vrel:.1e}) | area mesh/exact {:.6} (worst face rel {arel:.1e}){sew_note}{placed_note}{lods}{}",
         base(f), b.faces.len(), dev * im.diag, mv / ev, ma / ea, if bad > 0 { " FAIL" } else { "" });
     bad
 }
@@ -187,4 +205,38 @@ fn write_mesh(dir: &str, name: &str, m: &brep::tess::Mesh, err: f64, lv: &[brep:
     let levels: Vec<brep::mesh_file::Level> = lv.iter().zip(ln).map(|(l, n)| brep::mesh_file::Level { err: l.err, pos: &l.pos, tri: &l.tri, face: &l.tag, nrm: n }).collect();
     let file = format!("{}.mesh", name.trim_end_matches(".stp"));
     brep::mesh_file::write(dir, &file, m, Some((err, &levels)), scale).unwrap();
+}
+
+/// product structure of a file; with a ground-truth table, the placements compared
+fn assembly_file(f: &str, gt: Option<&str>) -> usize {
+    let t0 = Instant::now();
+    let raw = std::fs::read(f).unwrap();
+    let (m, _) = match brep::step::model(&raw, WORKERS) { Ok(x) => x, Err(e) => { println!("{f}: {e}"); return 1; } };
+    let st = match brep::assembly::structure(&raw, &m.e) { Ok(s) => s, Err(e) => { println!("{f}: {e}"); return 1; } };
+    let parts: std::collections::HashSet<u32> = st.instances.iter().map(|i| i.node).collect();
+    println!("{:<26} {} occurrences, {} parts, {} instances ({} faces placed), {} notes | {:.0} ms", base(f), st.occurrences.len(), parts.len(), st.instances.len(), st.instances.iter().map(|i| st.nodes[&i.node].len()).sum::<usize>(), st.notes.len(), ms(t0));
+    for n in &st.notes { println!("  note: {n}"); }
+    let Some(gt) = gt else { return st.notes.len() };
+    // ground truth rows by (name, parent, child): x y z axes then translation
+    let mut rows: std::collections::HashMap<(String, u32, u32), Vec<[f64; 12]>> = Default::default();
+    let mut total = 0;
+    for l in std::fs::read_to_string(gt).unwrap().lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+        let c: Vec<&str> = l.split('\t').collect();
+        let v: Vec<f64> = c[3].split_whitespace().map(|x| x.parse().unwrap()).collect();
+        rows.entry((c[0].to_string(), c[1].parse().unwrap(), c[2].parse().unwrap())).or_default().push(v.try_into().unwrap());
+        total += 1;
+    }
+    let (mut matched, mut missing, mut worst) = (0, 0, 0.0f64);
+    for o in &st.occurrences {
+        let ent = m.e.ent(o.nauo).unwrap();
+        let name = brep::step::first_string(&raw, ent.at as usize).unwrap_or_default();
+        let Some(g) = rows.get_mut(&(name, o.parent, o.child)).and_then(|q| if q.is_empty() { None } else { Some(q.remove(0)) }) else { missing += 1; continue };
+        let r = o.local.r;
+        let ours = [r[0][0], r[1][0], r[2][0], r[0][1], r[1][1], r[2][1], r[0][2], r[1][2], r[2][2], o.local.t[0], o.local.t[1], o.local.t[2]];
+        worst = worst.max(ours.iter().zip(&g).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max));
+        matched += 1;
+    }
+    let extra: usize = rows.values().map(|q| q.len()).sum();
+    println!("  ground truth: {total} rows, {matched} matched, {missing} occurrences without a row, {extra} rows without an occurrence, max deviation {worst:.3e}");
+    missing + extra + (worst > 1e-9) as usize
 }

@@ -8,6 +8,7 @@ pub fn debug(topic: &str) -> bool {
         Ok(v) => v.is_empty() || v == "1" || v == "all" || v.split(',').any(|t| t == topic),
     }
 }
+pub mod assembly;
 pub mod blend;
 pub mod boolean;
 pub mod cgm;
