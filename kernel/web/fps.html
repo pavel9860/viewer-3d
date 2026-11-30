@@ -4,14 +4,14 @@
 <style>html, body { margin: 0; height: 100%; overflow: hidden; background: #000 } iframe { border: 0; width: 100%; height: 100% }</style>
 <iframe id="f"></iframe>
 <script type="module">
-// Frame-time benchmark of a viewer page: ?page=mesh.html&m=a.mesh,b.mesh&frames=120&wire=0 (wire=0: edges off; borders: face-boundary edges only; sync=0: no readback, so the interval is the pipelined frame time, which shows the headroom when
+// Frame-time benchmark of a viewer page: ?page=mesh.html&m=a.mesh,b.mesh&frames=120&wire=0 (wire=0: edges off; smooth=hidden|half|full: tangent edges; sync=0: no readback, so the interval is the pipelined frame time, which shows the headroom when
 // Chrome runs with --disable-gpu-vsync --disable-frame-rate-limit).
 // Loads each mesh in the page, then forces a redraw per frame (a zero wheel event) while the view turns, and measures
 // (1) CPU+GPU time per frame, synchronised by a 1-pixel readPixels (gl.finish does not wait under ANGLE), (2) the presented frame interval through requestAnimationFrame.
 // The canvas backing store is set to the screen's physical size (4K on a 4K panel). The log is POSTed to /result.
 const q = new URLSearchParams(location.search);
 const page = q.get('page') || 'mesh.html', frames = +(q.get('frames') || 120);
-const meshes = (q.get('m') || 'Screw.mesh,3D1.4.0.mesh,1.0.mesh').split(',');
+const meshes = (q.get('m') || 'small.mesh,assembly.mesh,large.mesh').split(',');
 const f = document.getElementById('f'), lines = [];
 const log = s => { lines.push(s); console.log(s); };
 const raf = () => new Promise(r => requestAnimationFrame(r));
@@ -22,7 +22,7 @@ for (const m of meshes) {
   await new Promise(r => f.onload = r);
   const d = f.contentDocument, cv = d.getElementById('c');
   for (let i = 0; i < 200 && !/triangles/.test(d.getElementById('info').textContent); i++) await new Promise(r => setTimeout(r, 50));
-  if (q.has('borders')) d.getElementById('borders').checked = true;
+  if (q.has('smooth')) d.getElementById('smooth').value = q.get('smooth');
   if (q.get('wire') === '0') d.getElementById('wire').checked = false;
   const gl = cv.getContext('webgl2') || cv.getContext('webgl');
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');

@@ -6,6 +6,7 @@
 //! subdivision of interior edges until every triangle is within the chordal tolerance of the surface. The face
 //! meshes are merged on their shared points into one indexed mesh.
 use crate::geom::*;
+use crate::mesh_attr::{classify, surface_normal, Corner, EdgeUse, MeshEdge};
 use crate::par;
 use crate::topo::*;
 use crate::tri::triangulate_src;
@@ -18,16 +19,20 @@ pub struct Opts {
     pub chord: f64,
     /// triangle budget per face
     pub max_tris: usize,
+    /// the edges' chordal tolerance as a fraction of `chord` (CATIA draws curves finer than surfaces: 0.1)
+    pub edge_ratio: f64,
 }
-impl Default for Opts { fn default() -> Self { Opts { chord: 1e-3, max_tris: 200_000 } } }
+impl Default for Opts { fn default() -> Self { Opts { chord: 1e-3, max_tris: 200_000, edge_ratio: 0.1 } } }
+impl Opts { fn edge_chord(&self) -> f64 { self.chord * self.edge_ratio } }
 
 /// identity of a mesh point: a topological vertex, the k-th tessellation point of an edge, or a face-interior point
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Key { V(u32), E(u32, u32), F(u32, u32) }
 
-/// indexed triangle mesh; `face[i]` is the B-rep face of triangle i (index into the face list given)
+/// indexed triangle mesh; `face[i]` is the B-rep face of triangle i (index into the face list given); `nrm[i]` the
+/// surface normals at its corners and `edges` the B-rep edges (see `mesh_attr`)
 #[derive(Default)]
-pub struct Mesh { pub pos: Vec<V>, pub tri: Vec<[u32; 3]>, pub face: Vec<u32> }
+pub struct Mesh { pub pos: Vec<V>, pub tri: Vec<[u32; 3]>, pub face: Vec<u32>, pub nrm: Vec<Corner>, pub edges: Vec<MeshEdge> }
 
 #[derive(Default, Debug, Clone)]
 pub struct Stats {
@@ -38,15 +43,17 @@ pub struct Stats {
     pub coarse: usize,
     /// largest measured chord deviation (at edge midpoints and triangle centroids)
     pub max_dev: f64,
+    /// corners whose surface normal is undefined (zero vector in the mesh)
+    pub bad_normals: usize,
 }
 
-struct FaceMesh { keys: Vec<Key>, pos: Vec<V>, tri: Vec<[usize; 3]>, coarse: bool, dev: f64 }
+struct FaceMesh { keys: Vec<Key>, pos: Vec<V>, nrm: Vec<V>, uses: Vec<EdgeUse>, tri: Vec<[usize; 3]>, coarse: bool, dev: f64 }
 
 
 fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, sag: &HashMap<Id<Edge>, f64>) -> FaceMesh {
     let fc = b.faces.get(f);
     let s = fc.surface.as_ref();
-    let tr = Trim::with_edge_sag(b, s, fc.sense, &b.face_loops(f), &|e| sag.get(&e).copied().unwrap_or(o.chord));
+    let tr = Trim::with_edge_sag(b, s, fc.sense, &b.face_loops(f), &|e| sag.get(&e).copied().unwrap_or(o.edge_chord()));
     // ring points and their keys (the ring of a loop is its items' points without each item's last point)
     let mut rings: Vec<Vec<P2>> = vec![];
     let mut rkeys: Vec<Vec<(Key, V)>> = vec![];
@@ -90,7 +97,16 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, sag: &HashMap<Id<Edge>, f
     keys.extend((n0..uv.len()).map(|i| Key::F(fi, i as u32)));
     let (coarse, dev) = (r.coarse, r.dev);
     if cw { for t in tri.iter_mut() { t.swap(1, 2); } }
-    FaceMesh { keys, pos, tri, coarse, dev }
+    // outward surface normals at the mesh points and along the edges (zero where undefined)
+    let toward = [0.5 * (uv.iter().map(|q| q[0]).fold(f64::MAX, f64::min) + uv.iter().map(|q| q[0]).fold(f64::MIN, f64::max)), 0.5 * (uv.iter().map(|q| q[1]).fold(f64::MAX, f64::min) + uv.iter().map(|q| q[1]).fold(f64::MIN, f64::max))];
+    let normal = |q: P2| surface_normal(&ev, q, toward).unwrap_or([0.0; 3]);
+    let nrm: Vec<V> = uv.iter().map(|&q| normal(q)).collect();
+    let uses: Vec<EdgeUse> = tr.loops.iter().flatten().map(|it| {
+        let (mut pts, mut nrm): (Vec<V>, Vec<V>) = (it.p.clone(), it.uv.iter().map(|&q| normal(q)).collect());
+        if !it.sense { pts.reverse(); nrm.reverse(); }
+        EdgeUse { edge: it.e.0, face: fi, pts, nrm }
+    }).collect();
+    FaceMesh { keys, pos, nrm, uses, tri, coarse, dev }
 }
 
 /// tessellate the given faces into one mesh, merged on shared vertices and edge points
@@ -108,7 +124,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
         let bad: Vec<Vec<Id<Edge>>> = par::map(todo.len(), workers, |j| {
             let i = todo[j];
             let fc = b.faces.get(faces[i]);
-            let t = Trim::with_edge_sag(b, fc.surface.as_ref(), fc.sense, &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.chord));
+            let t = Trim::with_edge_sag(b, fc.surface.as_ref(), fc.sense, &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.edge_chord()));
             let mut v = t.crossing_edges();
             v.extend(t.bent_edges(fc.surface.as_ref(), o.chord));
             v
@@ -118,7 +134,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
         changed.sort_unstable_by_key(|e| e.0);
         changed.dedup();
         if changed.is_empty() { break; }
-        for &e in &changed { let v = sag.entry(e).or_insert(o.chord); *v *= 0.25; }
+        for &e in &changed { let v = sag.entry(e).or_insert(o.edge_chord()); *v *= 0.25; }
         todo = changed.iter().flat_map(|e| users.get(e).into_iter().flatten().copied()).collect();
         todo.sort_unstable();
         todo.dedup();
@@ -128,6 +144,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     let t2 = std::time::Instant::now();
     let mut st = Stats { faces: faces.len(), ..Default::default() };
     let mut m = Mesh::default();
+    let mut uses: Vec<EdgeUse> = vec![];
     let mut index: HashMap<Key, u32> = HashMap::new();
     for (fi, fm) in fms.into_iter().enumerate() {
         if fm.tri.is_empty() { st.empty += 1; }
@@ -135,13 +152,17 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
         if fm.coarse && crate::debug("tess") { let f = b.faces.get(faces[fi]); eprintln!("coarse face STEP #{} dom {:?} per {} {} tris {} dev {:.2e}", f.origin.src, f.surface.dom(), f.surface.per_u(), f.surface.per_v(), fm.tri.len(), fm.dev); }
         st.max_dev = st.max_dev.max(fm.dev);
         let ids: Vec<u32> = fm.keys.iter().zip(&fm.pos).map(|(k, p)| *index.entry(*k).or_insert_with(|| { m.pos.push(*p); (m.pos.len() - 1) as u32 })).collect();
-        for t in fm.tri {
-            let t = [ids[t[0]], ids[t[1]], ids[t[2]]];
+        for c in fm.tri {
+            let t = [ids[c[0]], ids[c[1]], ids[c[2]]];
             if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] { continue; }
             m.tri.push(t);
             m.face.push(fi as u32);
+            m.nrm.push(c.map(|k| fm.nrm[k].map(|x| x as f32)));
         }
+        uses.extend(fm.uses);
     }
+    st.bad_normals = m.nrm.iter().flatten().filter(|n| **n == [0.0; 3]).count();
+    m.edges = classify(uses);
     if crate::debug("time") { eprintln!("tessellate: edge rounds {:.0} ms, faces {:.0} ms, merge {:.0} ms ({workers} workers)", (t1 - t0).as_secs_f64() * 1e3, (t2 - t1).as_secs_f64() * 1e3, t2.elapsed().as_secs_f64() * 1e3); }
     (m, st)
 }
