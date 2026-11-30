@@ -40,6 +40,8 @@ impl Analytic {
 
 pub trait Surf: Send + Sync {
     fn ev(&self, u: f64, v: f64) -> D2;
+    /// the point of `ev(u, v)`, without derivatives (searches evaluate many points)
+    fn point(&self, u: f64, v: f64) -> V { self.ev(u, v).p }
     /// [u0, u1, v0, v1]
     fn dom(&self) -> [f64; 4];
     fn per_u(&self) -> bool { false }
@@ -169,6 +171,7 @@ impl Moved {
 }
 /// a shared surface used where an owned one is expected (e.g. `Moved` of a body's face surface)
 impl Surf for std::sync::Arc<dyn Surf> {
+    fn point(&self, u: f64, v: f64) -> V { (**self).point(u, v) }
     fn ev(&self, u: f64, v: f64) -> D2 { (**self).ev(u, v) }
     fn dom(&self) -> [f64; 4] { (**self).dom() }
     fn per_u(&self) -> bool { (**self).per_u() }
@@ -180,6 +183,7 @@ impl Surf for std::sync::Arc<dyn Surf> {
     fn analytic(&self) -> Option<Analytic> { (**self).analytic() }
 }
 impl Surf for Moved {
+    fn point(&self, u: f64, v: f64) -> V { addv(self.rot(self.s.point(u, v)), self.t) }
     fn ev(&self, u: f64, v: f64) -> D2 {
         let d = self.s.ev(u, v);
         D2 { p: addv(self.rot(d.p), self.t), u: self.rot(d.u), v: self.rot(d.v), uu: self.rot(d.uu), uv: self.rot(d.uv), vv: self.rot(d.vv) }
@@ -212,6 +216,7 @@ impl<'a> Window<'a> {
 }
 impl Surf for Window<'_> {
     fn ev(&self, u: f64, v: f64) -> D2 { self.s.ev(u, v) }
+    fn point(&self, u: f64, v: f64) -> V { self.s.point(u, v) }
     fn dom(&self) -> [f64; 4] { self.dom }
     fn per_u(&self) -> bool { self.s.per_u() && self.dom[0] <= self.s.dom()[0] && self.dom[1] >= self.s.dom()[1] }
     fn per_v(&self) -> bool { self.s.per_v() && self.dom[2] <= self.s.dom()[2] && self.dom[3] >= self.s.dom()[3] }
@@ -242,7 +247,7 @@ pub fn uv_newton(s: &dyn Surf, p: V) -> [f64; 2] {
     let mut best = (d[0], d[2], f64::MAX);
     for i in 0..=n { for j in 0..=n {
         let (u, v) = (d[0] + (d[1] - d[0]) * i as f64 / n as f64, d[2] + (d[3] - d[2]) * j as f64 / n as f64);
-        let q = norm(sub(s.ev(u, v).p, p));
+        let q = norm(sub(s.point(u, v), p));
         if q < best.2 { best = (u, v, q); }
     } }
     uv_refine(s, p, [best.0, best.1])

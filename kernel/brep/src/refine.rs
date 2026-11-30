@@ -12,7 +12,8 @@
 //! lie on the surface but whose planes cut across it (Schwarz's lantern); Delaunay in the metric excludes them.
 use crate::geom::*;
 use crate::trim::P2;
-use std::collections::{HashMap, VecDeque};
+use crate::fxhash::{FxMap, FxSet};
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Opts {
@@ -61,12 +62,12 @@ struct Mesh<'a> {
     tri: Vec<[usize; 3]>,
     nb: Vec<[usize; 3]>,
     /// per edge: chord error at its midpoint and length in the metric
-    edge: HashMap<(usize, usize), (f64, f64)>,
+    edge: FxMap<(usize, usize), (f64, f64)>,
     /// per triangle: its centroid's chord deviation, NaN until measured (and after the triangle changes)
     cent: Vec<f64>,
     /// every edge of the triangulation: a flip must not create one that exists already (where a ring is pinched, the
     /// new diagonal can be an edge elsewhere: the mesh would fold, non-manifold)
-    edges: std::collections::HashSet<(usize, usize)>,
+    edges: FxSet<(usize, usize)>,
     flips: usize,
 }
 
@@ -218,16 +219,16 @@ fn metric_of(d: &D2) -> [f64; 2] {
 pub fn refine(ev: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &mut Vec<[usize; 3]>, same_edge: &dyn Fn(usize, usize) -> bool, o: &Opts) -> Outcome {
     let (on, vm): (Vec<V>, Vec<[f64; 2]>) = uv.iter().map(|&q| { let d = ev(q); (d.p, metric_of(&d)) }).unzip();
     // neighbours: an edge of exactly two triangles in opposite directions is interior; any other is fixed
-    let mut by: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::with_capacity(tri.len() * 2);
+    let mut by: FxMap<(usize, usize), Vec<(usize, usize)>> = FxMap::with_capacity_and_hasher(tri.len() * 2, Default::default());
     for (t, x) in tri.iter().enumerate() { for k in 0..3 { by.entry(ekey(x[k], x[(k + 1) % 3])).or_default().push((t, k)); } }
     let mut nb = vec![[NONE; 3]; tri.len()];
     for v in by.values() {
         if let [(t, k), (u, l)] = v[..] { if tri[t][k] == tri[u][(l + 1) % 3] && tri[u][l] == tri[t][(k + 1) % 3] { nb[t][k] = u; nb[u][l] = t; } }
     }
     let n0 = uv.len();
-    let edges: std::collections::HashSet<(usize, usize)> = by.keys().copied().collect();
+    let edges: FxSet<(usize, usize)> = by.keys().copied().collect();
     let flips = 64 * (tri.len() + o.max_tris) + 1024;
-    let mut m = Mesh { ev, same_edge, n0, uv, pos, on, tri: std::mem::take(tri), nb, edge: HashMap::new(), cent: vec![], edges, flips };
+    let mut m = Mesh { ev, same_edge, n0, uv, pos, on, tri: std::mem::take(tri), nb, edge: FxMap::default(), cent: vec![], edges, flips };
     // the given triangulation made Delaunay first
     let mut touched = vec![];
     let all: Vec<(usize, usize)> = (0..m.tri.len()).flat_map(|t| (0..3).map(move |k| (t, k))).collect();

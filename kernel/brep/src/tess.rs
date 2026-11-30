@@ -6,6 +6,7 @@
 //! subdivision of interior edges until every triangle is within the chordal tolerance of the surface. The face
 //! meshes are merged on their shared points into one indexed mesh.
 use crate::geom::*;
+use crate::fxhash::FxMap;
 use crate::par;
 use crate::topo::*;
 use crate::tri::triangulate_src;
@@ -43,10 +44,9 @@ pub struct Stats {
 struct FaceMesh { keys: Vec<Key>, pos: Vec<V>, tri: Vec<[usize; 3]>, coarse: bool, dev: f64 }
 
 
-fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, sag: &HashMap<Id<Edge>, f64>) -> FaceMesh {
+fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
     let fc = b.faces.get(f);
     let s = fc.surface.as_ref();
-    let tr = Trim::with_edge_sag(b, s, fc.sense, &b.face_loops(f), &|e| sag.get(&e).copied().unwrap_or(o.chord));
     // ring points and their keys (the ring of a loop is its items' points without each item's last point)
     let mut rings: Vec<Vec<P2>> = vec![];
     let mut rkeys: Vec<Vec<(Key, V)>> = vec![];
@@ -104,31 +104,38 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     let mut users: HashMap<Id<Edge>, Vec<usize>> = HashMap::new();
     for (i, &f) in faces.iter().enumerate() { for l in b.face_loops(f) { for (e, _) in l { users.entry(e).or_default().push(i); } } }
     let mut todo: Vec<usize> = (0..faces.len()).collect();
+    // each face's trim at the current edge tolerances: meshing reuses the last one built (a face is rebuilt only when
+    // one of its edges was refined)
+    let mut trims: Vec<Option<Trim>> = faces.iter().map(|_| None).collect();
+    let build = |i: usize, sag: &HashMap<Id<Edge>, f64>| { let fc = b.faces.get(faces[i]); Trim::with_edge_sag(b, fc.surface.as_ref(), fc.sense, &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.chord)) };
     for _ in 0..8 {
-        let bad: Vec<Vec<Id<Edge>>> = par::map(todo.len(), workers, |j| {
-            let i = todo[j];
-            let fc = b.faces.get(faces[i]);
-            let t = Trim::with_edge_sag(b, fc.surface.as_ref(), fc.sense, &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.chord));
+        let built: Vec<(Trim, Vec<Id<Edge>>)> = par::map(todo.len(), workers, |j| {
+            let t = build(todo[j], &sag);
             let mut v = t.crossing_edges();
-            v.extend(t.bent_edges(fc.surface.as_ref(), o.chord));
-            v
+            v.extend(t.bent_edges(b.faces.get(faces[todo[j]]).surface.as_ref(), o.chord));
+            (t, v)
         });
+        let mut bad: Vec<Vec<Id<Edge>>> = Vec::with_capacity(built.len());
+        for (&i, (t, v)) in todo.iter().zip(built) { trims[i] = Some(t); bad.push(v); }
         if crate::debug("tess") { eprintln!("refine round: {} edges in {} faces", bad.iter().map(|v| v.len()).sum::<usize>(), bad.iter().filter(|v| !v.is_empty()).count()); }
         let mut changed: Vec<Id<Edge>> = bad.into_iter().flatten().collect();
         changed.sort_unstable_by_key(|e| e.0);
         changed.dedup();
-        if changed.is_empty() { break; }
+        if changed.is_empty() { todo.clear(); break; }
         for &e in &changed { let v = sag.entry(e).or_insert(o.chord); *v *= 0.25; }
         todo = changed.iter().flat_map(|e| users.get(e).into_iter().flatten().copied()).collect();
         todo.sort_unstable();
         todo.dedup();
     }
+    // the rounds are bounded: faces whose edges the last round refined are not yet rebuilt
+    let built = par::map(todo.len(), workers, |j| build(todo[j], &sag));
+    for (&i, t) in todo.iter().zip(built) { trims[i] = Some(t); }
     let t1 = std::time::Instant::now();
-    let fms: Vec<FaceMesh> = par::map(faces.len(), workers, |i| face_mesh(b, i as u32, faces[i], o, &sag));
+    let fms: Vec<FaceMesh> = par::map(faces.len(), workers, |i| face_mesh(b, i as u32, faces[i], o, trims[i].as_ref().unwrap()));
     let t2 = std::time::Instant::now();
     let mut st = Stats { faces: faces.len(), ..Default::default() };
     let mut m = Mesh::default();
-    let mut index: HashMap<Key, u32> = HashMap::new();
+    let mut index: FxMap<Key, u32> = FxMap::default();
     for (fi, fm) in fms.into_iter().enumerate() {
         if fm.tri.is_empty() { st.empty += 1; }
         st.coarse += fm.coarse as usize;
@@ -149,8 +156,8 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
 
 /// watertightness: directed edges without their reverse (open), and undirected edges used more than twice
 pub fn open_edges(m: &Mesh) -> (usize, usize) {
-    let mut d: HashMap<(u32, u32), i32> = HashMap::new();
-    let mut u: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut d: FxMap<(u32, u32), i32> = FxMap::default();
+    let mut u: FxMap<(u32, u32), u32> = FxMap::default();
     for t in &m.tri {
         for k in 0..3 {
             let (a, c) = (t[k], t[(k + 1) % 3]);

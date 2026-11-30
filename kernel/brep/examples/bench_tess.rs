@@ -19,6 +19,8 @@ fn run(name: &str, b: &Body, chord: f64, scale: f64) {
             let shells: Vec<_> = b.shells.iter().map(|(_, sh)| sh).collect();
             let faces: Vec<_> = shells.iter().flat_map(|sh| sh.faces.iter().copied()).collect();
             let (m, st) = tessellate(b, &faces, &o, w);
+            // the time is the tessellation only: the checks below are not part of it
+            best = best.min(t.elapsed().as_secs_f64() * 1e3);
             let mut r = (m.tri.len(), 0, open_edges(&m).1, st.max_dev, st.coarse, st.empty);
             let mut start = 0u32;
             let mut closed_tris = brep::tess::Mesh { pos: m.pos.clone(), ..Default::default() };
@@ -28,7 +30,6 @@ fn run(name: &str, b: &Body, chord: f64, scale: f64) {
                 start = end;
             }
             r.1 = open_edges(&closed_tris).0;
-            best = best.min(t.elapsed().as_secs_f64() * 1e3);
             res = r;
         }
         line += &format!(" | w{w} {best:9.2} ms");

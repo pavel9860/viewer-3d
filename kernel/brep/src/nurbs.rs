@@ -63,6 +63,19 @@ pub fn ders(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; 3] {
 /// rational B-spline surface, control points homogeneous (wx, wy, wz, w)
 pub struct BspS { pub pu: usize, pub pv: usize, pub ku: Vec<f64>, pub kv: Vec<f64>, pub cp: Vec<Vec<[f64; 4]>> }
 impl Surf for BspS {
+    fn point(&self, u: f64, v: f64) -> V {
+        let d = self.dom();
+        let (u, v) = (u.clamp(d[0], d[1]), v.clamp(d[2], d[3]));
+        let (nu, nv) = (self.cp.len() - 1, self.cp[0].len() - 1);
+        let (su, sv) = (span(nu, self.pu, u, &self.ku), span(nv, self.pv, v, &self.kv));
+        let (bu, bv) = (basis(su, u, self.pu, &self.ku), basis(sv, v, self.pv, &self.kv));
+        let mut a = [0.0; 4];
+        for i in 0..=self.pu { for j in 0..=self.pv {
+            let (w, c) = (bu[i] * bv[j], self.cp[su - self.pu + i][sv - self.pv + j]);
+            for k in 0..4 { a[k] += w * c[k]; }
+        } }
+        [a[0] / a[3], a[1] / a[3], a[2] / a[3]]
+    }
     fn ev(&self, u: f64, v: f64) -> D2 {
         // defined on its knot range only: evaluate at the clamped parameter
         let d = self.dom();
