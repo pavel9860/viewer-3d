@@ -98,7 +98,8 @@ impl Mesh<'_> {
         self.cent[t]
     }
     fn centroid(&self, t: usize) -> P2 { let [a, b, c] = self.tri[t]; [(self.uv[a][0] + self.uv[b][0] + self.uv[c][0]) / 3.0, (self.uv[a][1] + self.uv[b][1] + self.uv[c][1]) / 3.0] }
-    fn add(&mut self, q: P2) -> usize { let p = (self.ev)(q).p; self.uv.push(q); self.pos.push(p); self.on.push(p); self.uv.len() - 1 }
+    /// a new point at `q`, with the metric there (one surface evaluation)
+    fn add(&mut self, q: P2) -> (usize, [f64; 2]) { let d = (self.ev)(q); self.uv.push(q); self.pos.push(d.p); self.on.push(d.p); (self.uv.len() - 1, metric_of(&d)) }
     /// the index k' at which triangle u has the edge c -> a (the reverse of t's edge a -> c)
     fn back(&self, u: usize, a: usize, c: usize) -> usize { (0..3).find(|&k| self.tri[u][k] == c && self.tri[u][(k + 1) % 3] == a).unwrap() }
     /// triangle `x` across the edge p -> q (its own edge q -> p) now has the neighbour `to` (one edge, not every
@@ -144,8 +145,7 @@ impl Mesh<'_> {
     /// a new point inside triangle t (its centroid): t becomes three triangles
     fn insert(&mut self, t: usize, touched: &mut Vec<usize>) {
         let q = self.centroid(t);
-        let v = self.add(q);
-        let sc = metric(self.ev, q);
+        let (v, sc) = self.add(q);
         let [a, b, c] = self.tri[t];
         let [n0, n1, n2] = self.nb[t];
         self.edges.extend([ekey(a, v), ekey(b, v), ekey(c, v)]);
@@ -169,8 +169,7 @@ impl Mesh<'_> {
         let ku = self.back(u, a, c);
         let d = self.tri[u][(ku + 2) % 3];
         let q = [(self.uv[a][0] + self.uv[c][0]) / 2.0, (self.uv[a][1] + self.uv[c][1]) / 2.0];
-        let v = self.add(q);
-        let sc = metric(self.ev, q);
+        let (v, sc) = self.add(q);
         let (n_cb, n_ba) = (self.nb[t][(k + 1) % 3], self.nb[t][(k + 2) % 3]);
         let (n_ad, n_dc) = (self.nb[u][(ku + 1) % 3], self.nb[u][(ku + 2) % 3]);
         self.edges.remove(&ekey(a, c));
