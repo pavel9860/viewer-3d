@@ -11,7 +11,10 @@
 //!           point, then per edge six u32: first point, number of points, kind (0 sharp, 1 smooth (the faces' normals
 //!           agree within 1 degree), 2 boundary (one face)), face a, face b (u32::MAX: none; the ids of the face
 //!           column), the B-rep edge id. An edge's points are contiguous and run along the edge. Seam edges (the same
-//!           face on both sides) and degenerate edges are not written.
+//!           face on both sides) and degenerate edges are not written;
+//!   "TREE": UTF-8 JSON, the product and instance tree (see `assembly::tree_json`): {format, warnings, nodes: {name,
+//!           inst, kids}, instances: [{name, tri: [first, count], edge: [first, count], face: [first, count]}]}; the
+//!           ranges address the triangle, edge and face columns of the first block and the EDGE section.
 //! DIR/index.json lists the files of a directory.
 
 use crate::mesh_attr::Corner;
@@ -49,7 +52,7 @@ fn edges(b: &mut Vec<u8>, edges: &[crate::mesh_attr::MeshEdge], scale: f64) {
 }
 
 /// Write DIR/NAME (the mesh, and its levels with their chord when `lods` is given) and add NAME to DIR/index.json.
-pub fn write(dir: &str, name: &str, m: &crate::tess::Mesh, lods: Option<(f64, &[Level])>, scale: f64) -> std::io::Result<()> {
+pub fn write(dir: &str, name: &str, m: &crate::tess::Mesh, lods: Option<(f64, &[Level])>, scale: f64, tree: Option<&str>) -> std::io::Result<()> {
     let mut b: Vec<u8> = vec![];
     block(&mut b, &m.pos, &m.tri, &m.face, scale);
     if let Some((chord, lv)) = lods {
@@ -69,6 +72,7 @@ pub fn write(dir: &str, name: &str, m: &crate::tess::Mesh, lods: Option<(f64, &[
         edges(&mut p, &m.edges, scale);
         section(&mut b, b"EDGE", &p);
     }
+    if let Some(t) = tree { section(&mut b, b"TREE", t.as_bytes()); }
     std::fs::create_dir_all(dir)?;
     std::fs::write(format!("{dir}/{name}"), b)?;
     let idx = format!("{dir}/index.json");

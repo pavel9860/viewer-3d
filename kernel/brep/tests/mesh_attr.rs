@@ -170,7 +170,7 @@ fn file_sections_are_skippable_and_consistent() {
     let levels: Vec<brep::mesh_file::Level> = lv.iter().zip(&ln).map(|(l, n)| brep::mesh_file::Level { err: l.err, pos: &l.pos, tri: &l.tri, face: &l.tag, nrm: n }).collect();
     let dir = std::env::temp_dir().join(format!("mesh_attr_{}", std::process::id()));
     let dir = dir.to_str().unwrap();
-    brep::mesh_file::write(dir, "c.mesh", &m, Some((1e-4, &levels)), 2.0).unwrap();
+    brep::mesh_file::write(dir, "c.mesh", &m, Some((1e-4, &levels)), 2.0, None).unwrap();
     let f = std::fs::read(format!("{dir}/c.mesh")).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
     let u32at = |o: usize| u32::from_le_bytes(f[o..o + 4].try_into().unwrap()) as usize;

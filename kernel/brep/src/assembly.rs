@@ -62,7 +62,7 @@ pub struct Occurrence { pub nauo: u32, pub parent: u32, pub child: u32, pub loca
 
 /// a placed use of a node's faces
 #[derive(Clone, Debug)]
-pub struct Instance { pub node: u32, pub xf: Xf, /** the NAUO or MAPPED_ITEM ids from the root */ pub path: Vec<u32> }
+pub struct Instance { pub node: u32, /** the root product definition the path starts from */ pub root: u32, pub xf: Xf, /** the NAUO or MAPPED_ITEM ids from the root */ pub path: Vec<u32> }
 
 #[derive(Default, Debug)]
 pub struct Structure {
@@ -71,6 +71,8 @@ pub struct Structure {
     pub nodes: HashMap<u32, Vec<u32>>,
     /// node -> product id string
     pub names: HashMap<u32, String>,
+    /** NAUO or MAPPED_ITEM id -> its name (the occurrence's own label) */
+    pub labels: HashMap<u32, String>,
     pub instances: Vec<Instance>,
     /// things that could not be resolved (a placement without a transformation, an unsupported operator ...)
     pub notes: Vec<String>,
@@ -240,6 +242,7 @@ pub fn structure(raw: &[u8], e: &Model) -> R<Structure> {
     }
     // children of each node: NAUO occurrences, else the mapped items of the node's representations
     let mut kids: HashMap<u32, Vec<(u32, Xf, u32)>> = HashMap::new();
+    for o in &st.occurrences { if let Some(n) = e.ent(o.nauo).ok().and_then(|x| first_string(raw, x.at as usize)) { st.labels.insert(o.nauo, n); } }
     for o in &st.occurrences { kids.entry(o.parent).or_default().push((o.child, o.local, o.nauo)); }
     let (mapped, rmap) = (ty("MAPPED_ITEM"), ty("REPRESENTATION_MAP"));
     for x in e.ents().iter().filter(|x| x.ty == mapped) {
@@ -261,7 +264,10 @@ pub fn structure(raw: &[u8], e: &Model) -> R<Structure> {
         match place {
             Ok((prep, crep, t)) => {
                 let (parent, child) = (rep_pd.get(&prep).copied().unwrap_or(prep), rep_pd.get(&crep).copied().unwrap_or(crep));
-                if !st.occurrences.iter().any(|o| o.parent == parent) { kids.entry(parent).or_default().push((child, t, x.id)); }
+                if !st.occurrences.iter().any(|o| o.parent == parent) {
+                    kids.entry(parent).or_default().push((child, t, x.id));
+                    if let Some(n) = first_string(raw, x.at as usize).filter(|n| !n.is_empty()) { st.labels.insert(x.id, n); }
+                }
                 for n in [parent, child] { st.nodes.entry(n).or_insert_with(|| if pds.contains(&n) { c.faces_of(&reps[&n]) } else { c.faces_of(&[n]) }); }
             }
             Err(er) => if !er.msg.is_empty() { st.notes.push(format!("MAPPED_ITEM #{}: {}", x.id, er.msg)) },
@@ -288,23 +294,23 @@ pub fn structure(raw: &[u8], e: &Model) -> R<Structure> {
     let mut roots: Vec<u32> = st.nodes.iter().filter(|(n, f)| !children.contains(n) && (!f.is_empty() || kids.contains_key(n))).map(|(n, _)| *n).collect();
     roots.sort_unstable();
     let mut inst = vec![];
-    fn walk(n: u32, xf: Xf, path: &mut Vec<u32>, kids: &HashMap<u32, Vec<(u32, Xf, u32)>>, nodes: &HashMap<u32, Vec<u32>>, out: &mut Vec<Instance>, notes: &mut Vec<String>) {
+    fn walk(root: u32, n: u32, xf: Xf, path: &mut Vec<u32>, kids: &HashMap<u32, Vec<(u32, Xf, u32)>>, nodes: &HashMap<u32, Vec<u32>>, out: &mut Vec<Instance>, notes: &mut Vec<String>) {
         if path.len() > 64 || out.len() > 1_000_000 { notes.push(format!("assembly deeper than 64 levels or over a million instances below #{n}: cut")); return; }
-        if nodes.get(&n).map_or(false, |f| !f.is_empty()) { out.push(Instance { node: n, xf, path: path.clone() }); }
+        if nodes.get(&n).map_or(false, |f| !f.is_empty()) { out.push(Instance { node: n, root, xf, path: path.clone() }); }
         for &(c, local, id) in kids.get(&n).into_iter().flatten() {
             path.push(id);
-            walk(c, xf.after(&local), path, kids, nodes, out, notes);
+            walk(root, c, xf.after(&local), path, kids, nodes, out, notes);
             path.pop();
         }
     }
-    for r in roots { walk(r, Xf::ID, &mut vec![], &kids, &st.nodes, &mut inst, &mut st.notes); }
+    for r in roots { walk(r, r, Xf::ID, &mut vec![], &kids, &st.nodes, &mut inst, &mut st.notes); }
     // faces no instance reaches stay where they are
     let placed: HashSet<u32> = inst.iter().flat_map(|i| st.nodes[&i.node].iter().copied()).collect();
     let orphans: Vec<u32> = e.ents().iter().filter(|x| x.ty == ADVANCED_FACE && !placed.contains(&x.id)).map(|x| x.id).collect();
     if !orphans.is_empty() {
         st.notes.push(format!("{} faces belong to no placed product; kept at the origin", orphans.len()));
         st.nodes.insert(u32::MAX, orphans);
-        inst.push(Instance { node: u32::MAX, xf: Xf::ID, path: vec![] });
+        inst.push(Instance { node: u32::MAX, root: u32::MAX, xf: Xf::ID, path: vec![] });
     }
     st.instances = inst;
     Ok(st)
@@ -312,7 +318,7 @@ pub fn structure(raw: &[u8], e: &Model) -> R<Structure> {
 
 // ---------------------------------------------------------------------------------------------------- placed mesh
 /// the placed mesh of an assembly file, in coordinates centred and scaled to a unit bounding-box diagonal
-pub struct Placed { pub mesh: Mesh, pub diag: f64, /** model units = normalized * diag + off */ pub off: V, pub structure: Structure, pub parts: usize }
+pub struct Placed { pub tree: String, pub mesh: Mesh, pub diag: f64, /** model units = normalized * diag + off */ pub off: V, pub structure: Structure, pub parts: usize }
 
 /// Tessellate every distinct part once (chord relative to the placed model's diagonal) and bake its instances.
 /// None when the file has no assembly structure.
@@ -349,14 +355,18 @@ pub fn placed_mesh(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R
     });
     let mut out = Mesh::default();
     let mut face0 = 0u32;
+    let mut ranges: Vec<[usize; 6]> = vec![];
     for i in &st.instances {
+        let (t0, e0, f0) = (out.tri.len(), out.edges.len(), face0 as usize);
         let (pm, nf) = &meshes[index[&i.node]];
         // normalized coordinates: (R p + t - off) * sc
         let xf = Xf { r: i.xf.r.map(|r| mulv(r, sc)), t: mulv(sub(i.xf.t, off), sc) };
         bake(&mut out, pm, &xf, i.xf.det() < 0.0, &i.xf.normal_rows(), face0);
         face0 += *nf as u32;
+        ranges.push([t0, out.tri.len() - t0, e0, out.edges.len() - e0, f0, *nf]);
     }
-    Ok(Some(Placed { mesh: out, diag, off, parts: parts.len(), structure: st }))
+    let tree = tree_json(&st, &ranges);
+    Ok(Some(Placed { tree, mesh: out, diag, off, parts: parts.len(), structure: st }))
 }
 
 /// append the instance `xf` of `pm` to `out`; `mirror`: reverse the winding; `nrows`: the normal transform
@@ -374,4 +384,61 @@ fn bake(out: &mut Mesh, pm: &Mesh, xf: &Xf, mirror: bool, nrows: &[V; 3], face0:
         out.nrm.push(if mirror { [c[0], c[2], c[1]] } else { c });
     }
     for e in &pm.edges { out.edges.push(MeshEdge { id: e.id, kind: e.kind, faces: e.faces.map(|f| if f == u32::MAX { f } else { f + face0 }), pts: e.pts.iter().map(|&p| xf.apply(p)).collect() }); }
+}
+
+fn json_str(o: &mut String, s: &str) {
+    o.push('"');
+    for c in s.chars() { match c { '"' => o.push_str("\\\""), '\\' => o.push_str("\\\\"), c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)), c => o.push(c) } }
+    o.push('"');
+}
+
+/// The instance tree for the viewer as JSON: {"nodes": {name, inst, kids}, "instances": [{name, tri: [first, count],
+/// edge: [first, count], face: [first, count]}]}: products, then the occurrences below them, each leaf instance with
+/// its triangle, edge and face ranges of the placed mesh (`ranges`, one per instance).
+fn tree_json(st: &Structure, ranges: &[[usize; 6]]) -> String {
+    struct N { name: String, inst: Option<usize>, kids: Vec<usize> }
+    let mut nodes = vec![N { name: "Model".into(), inst: None, kids: vec![] }];
+    let mut at: HashMap<(usize, u32), usize> = HashMap::new();
+    let pname = |n: u32| st.names.get(&n).cloned().unwrap_or_else(|| if n == u32::MAX { "unplaced faces".into() } else { format!("#{n}") });
+    let mut inst_names = vec![];
+    for (k, i) in st.instances.iter().enumerate() {
+        // the root product, then one level per occurrence
+        let mut cur = *at.entry((0, i.root)).or_insert_with(|| { nodes.push(N { name: pname(i.root), inst: None, kids: vec![] }); nodes.len() - 1 });
+        if !nodes[0].kids.contains(&cur) { nodes[0].kids.push(cur); }
+        for &o in &i.path {
+            let next = match at.get(&(cur, o)) { Some(&x) => x, None => {
+                let label = st.labels.get(&o).cloned().unwrap_or_else(|| format!("#{o}"));
+                nodes.push(N { name: label, inst: None, kids: vec![] });
+                let x = nodes.len() - 1;
+                nodes[cur].kids.push(x);
+                at.insert((cur, o), x);
+                x
+            } };
+            cur = next;
+        }
+        nodes[cur].inst = Some(k);
+        // a leaf occurrence reads "label (product)"
+        if !i.path.is_empty() { nodes[cur].name = format!("{} ({})", nodes[cur].name, pname(i.node)); }
+        inst_names.push(nodes[cur].name.clone());
+    }
+    fn emit(n: usize, nodes: &[N], o: &mut String) {
+        o.push_str("{\"name\":");
+        json_str(o, &nodes[n].name);
+        o.push_str(&format!(",\"inst\":{},\"kids\":[", nodes[n].inst.map_or(-1, |x| x as i64)));
+        for (k, &c) in nodes[n].kids.iter().enumerate() { if k > 0 { o.push(','); } emit(c, nodes, o); }
+        o.push_str("]}");
+    }
+    let mut o = String::from("{\"format\":\"step-assembly\",\"warnings\":[");
+    for (k, n) in st.notes.iter().enumerate() { if k > 0 { o.push(','); } json_str(&mut o, n); }
+    o.push_str("],\"nodes\":");
+    emit(0, &nodes, &mut o);
+    o.push_str(",\"instances\":[");
+    for (k, r) in ranges.iter().enumerate() {
+        if k > 0 { o.push(','); }
+        o.push_str("{\"name\":");
+        json_str(&mut o, &inst_names[k]);
+        o.push_str(&format!(",\"tri\":[{},{}],\"edge\":[{},{}],\"face\":[{},{}]}}", r[0], r[1], r[2], r[3], r[4], r[5]));
+    }
+    o.push_str("]}");
+    o
 }

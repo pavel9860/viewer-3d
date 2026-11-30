@@ -156,6 +156,7 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
     }
     let mut diag = im.diag;
     let mut placed_note = String::new();
+    let mut tree: Option<String> = None;
     if out.is_some() {
         all = whole;
         // an assembly is written placed: each part tessellated once, instances baked
@@ -164,6 +165,7 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
                 placed_note = format!(" | assembly: {} instances of {} parts -> {} triangles ({} notes)", p.structure.instances.len(), p.parts, p.mesh.tri.len(), p.structure.notes.len());
                 for n in &p.structure.notes { eprintln!("  note: {n}"); }
                 diag = p.diag;
+                tree = Some(p.tree);
                 all = p.mesh;
             }
             Ok(None) => {}
@@ -178,7 +180,7 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
         let lv = brep::simplify::levels(&all.pos, &all.tri, &all.face, &tols, WORKERS);
         lods = format!(" | levels {} in {:.0} ms", lv.iter().map(|l| format!("{}@{:.1e}", l.tri.len(), l.err)).collect::<Vec<_>>().join(" "), ms(t1));
         let ln: Vec<Vec<brep::mesh_attr::Corner>> = lv.iter().map(|l| brep::mesh_attr::transfer_normals(&all, &l.pos, &l.tri, &l.tag, WORKERS)).collect();
-        write_mesh(dir, base(f), &all, chord, &lv, &ln, diag);
+        write_mesh(dir, base(f), &all, chord, &lv, &ln, diag, tree.as_deref());
     }
     let bad = open + empty + coarse;
     println!("{:<26} {} faces -> {tris} triangles in {t:.0} ms | open edges {open} non-manifold {nonman} | empty faces {empty} coarse {coarse} | max dev {:.1e} mm | volume mesh/exact {:.6} (worst shell rel {vrel:.1e}) | area mesh/exact {:.6} (worst face rel {arel:.1e}){sew_note}{placed_note}{lods}{}",
@@ -201,10 +203,10 @@ fn mesh_defects(b: &Body, faces: &[Id<Face>], m: &brep::tess::Mesh) {
 }
 
 /// DIR/NAME.mesh for the viewer (`brep::mesh_file`), with the detail levels
-fn write_mesh(dir: &str, name: &str, m: &brep::tess::Mesh, err: f64, lv: &[brep::simplify::Level], ln: &[Vec<brep::mesh_attr::Corner>], scale: f64) {
+fn write_mesh(dir: &str, name: &str, m: &brep::tess::Mesh, err: f64, lv: &[brep::simplify::Level], ln: &[Vec<brep::mesh_attr::Corner>], scale: f64, tree: Option<&str>) {
     let levels: Vec<brep::mesh_file::Level> = lv.iter().zip(ln).map(|(l, n)| brep::mesh_file::Level { err: l.err, pos: &l.pos, tri: &l.tri, face: &l.tag, nrm: n }).collect();
     let file = format!("{}.mesh", name.trim_end_matches(".stp"));
-    brep::mesh_file::write(dir, &file, m, Some((err, &levels)), scale).unwrap();
+    brep::mesh_file::write(dir, &file, m, Some((err, &levels)), scale, tree).unwrap();
 }
 
 /// product structure of a file; with a ground-truth table, the placements compared
