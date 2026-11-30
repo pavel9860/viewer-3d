@@ -6,19 +6,40 @@
 //   line draw. Sharp and boundary edges come first, tangent (smooth) edges after them, so hiding them is a shorter draw.
 import { camera, hue } from './raster.js';
 
+// CATIA V5 look: every colour and light constant is here (RGB 0-255).
+export const LOOK = {
+  part: [210, 210, 255],        // default solid colour
+  edge: [0, 0, 0],              // sharp and boundary edges
+  bgTop: [50, 70, 110],         // graduated background, top
+  bgBottom: [200, 210, 225],    // and bottom
+  light: [0.4, 0.6, 1.0],       // direction toward the light, view space (a headlight from the upper right)
+  ambient: 0.35,                // diffuse = ambient + (1 - ambient) * max(n.l, 0)
+  specular: 0.3, shininess: 40, // Blinn-Phong highlight (strength, exponent)
+};
+const rgb = c => c.map(x => x / 255);
+
 const VS = `#version 300 es
 in vec3 p; in vec3 col; in vec3 nrm; uniform mat4 mv, proj; out vec3 vp; out vec3 vc; out vec3 vn;
 void main() { vec4 q = mv * vec4(p, 1.0); vp = q.xyz; vc = col; vn = mat3(mv) * nrm; gl_Position = proj * q; }`;
 const FS = `#version 300 es
-precision highp float; in vec3 vp; in vec3 vc; in vec3 vn; uniform float wire; uniform vec3 plain; uniform bool faces, smooth_; out vec4 o;
+precision highp float; in vec3 vp; in vec3 vc; in vec3 vn; uniform float wire; uniform vec3 plain, edgeCol, lightDir; uniform float ambient, spec, shine; uniform bool faces, smooth_; out vec4 o;
 void main() {
   vec3 base = faces ? vc : plain;
   // wire: how far the edge colour replaces the face colour (1: fully; a tangent edge shown half visible: half)
-  if (wire > 0.0) { o = vec4(mix(base, vec3(0.05, 0.05, 0.06), wire), 1.0); return; }
+  if (wire > 0.0) { o = vec4(mix(base, edgeCol, wire), 1.0); return; }
   vec3 n = smooth_ ? normalize(vn) : normalize(cross(dFdx(vp), dFdy(vp)));
-  float d = abs(dot(n, normalize(vec3(0.4, 0.6, 1.0))));
-  o = vec4(base * (0.25 + 0.75 * d), 1.0);
+  vec3 v = normalize(-vp);
+  if (dot(n, v) < 0.0) n = -n; // two-sided
+  vec3 l = normalize(lightDir);
+  float d = ambient + (1.0 - ambient) * max(dot(n, l), 0.0);
+  float h = spec * pow(max(dot(n, normalize(l + v)), 0.0), shine);
+  o = vec4(base * d + h, 1.0);
 }`;
+
+const BGVS = `#version 300 es
+out float t; void main() { vec2 q = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); t = q.y; gl_Position = vec4(q * 2.0 - 1.0, 1.0, 1.0); }`;
+const BGFS = `#version 300 es
+precision highp float; in float t; uniform vec3 top, bottom; out vec4 o; void main() { o = vec4(mix(bottom, top, t), 1.0); }`;
 
 /** how tangent edges are drawn */
 export const SMOOTH_EDGES = { hidden: 0, half: 0.5, full: 1 };
@@ -30,7 +51,10 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
   const prog = gl.createProgram();
   gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
   gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'col'); gl.bindAttribLocation(prog, 2, 'nrm'); gl.linkProgram(prog);
-  const U = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_'].map(n => [n, gl.getUniformLocation(prog, n)]));
+  const bg = gl.createProgram();
+  gl.attachShader(bg, sh(gl.VERTEX_SHADER, BGVS)); gl.attachShader(bg, sh(gl.FRAGMENT_SHADER, BGFS)); gl.linkProgram(bg);
+  const vaoBg = gl.createVertexArray();
+  const U = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine'].map(n => [n, gl.getUniformLocation(prog, n)]));
   let mesh = null;
   const buf = (target, data) => { const x = gl.createBuffer(); gl.bindBuffer(target, x); gl.bufferData(target, data, gl.STATIC_DRAW); return x; };
 
@@ -87,7 +111,7 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
   }
 
   /** `edges`: draw the B-rep edges; `smooth`: tangent edges, one of SMOOTH_EDGES' keys */
-  function draw(rot, pan, dist, { edges = true, smooth = 'half', faces = true } = {}) {
+  function draw(rot, pan, dist, { edges = true, smooth = 'half', faces = false } = {}) {
     if (!mesh) return;
     // `rot`: [about x, about y] (the viewer's drag angles), or the 9 rows of a world -> camera rotation
     const w = cv.width, h = cv.height, cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist), r = rot.length === 9 ? rot : cam.r, t = cam.t;
@@ -95,11 +119,15 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     const f = 1 / cam.tanHalf, a = w / h, fr = dist + 2, nr = Math.max(dist - 2, fr * 1e-4); // the model fits in a sphere of radius 1
     const proj = new Float32Array([f / a, 0, 0, 0, 0, f, 0, 0, 0, 0, (fr + nr) / (nr - fr), -1, 0, 0, 2 * fr * nr / (nr - fr), 0]);
     gl.viewport(0, 0, w, h);
-    gl.clearColor(0.106, 0.114, 0.129, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.useProgram(bg);
+    gl.uniform3fv(gl.getUniformLocation(bg, 'top'), rgb(LOOK.bgTop)); gl.uniform3fv(gl.getUniformLocation(bg, 'bottom'), rgb(LOOK.bgBottom));
+    gl.bindVertexArray(vaoBg); gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.DEPTH_TEST);
     gl.useProgram(prog);
     gl.uniformMatrix4fv(U.mv, false, mv); gl.uniformMatrix4fv(U.proj, false, proj);
-    gl.uniform3f(U.plain, 0.8, 0.8, 0.8); gl.uniform1i(U.faces, faces ? 1 : 0); gl.uniform1i(U.smooth_, mesh.smooth ? 1 : 0);
+    gl.uniform3fv(U.plain, rgb(LOOK.part)); gl.uniform3fv(U.edgeCol, rgb(LOOK.edge)); gl.uniform3fv(U.lightDir, LOOK.light);
+    gl.uniform1f(U.ambient, LOOK.ambient); gl.uniform1f(U.spec, LOOK.specular); gl.uniform1f(U.shine, LOOK.shininess); gl.uniform1i(U.faces, faces ? 1 : 0); gl.uniform1i(U.smooth_, mesh.smooth ? 1 : 0);
     if (mesh.closed) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
     gl.uniform1f(U.wire, 0);
