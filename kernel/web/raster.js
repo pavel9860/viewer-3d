@@ -9,7 +9,11 @@
 /**
  * parse a `brep mesh --out` file (format in brep/src/bin/brep.rs), scaled so the full mesh's box has diagonal 2 and
  * centre 0. Returns the mesh with `chord` and `levels`: the mesh itself (err 0), then each coarser level with `err`,
- * its measured deviation from the mesh; lengths in the same scaled units.
+ * its measured deviation from the mesh; lengths in the same scaled units. Optional sections after the levels (format
+ * in brep/src/mesh_file.rs) give `NC` on every level (Int16Array, snorm x3 per triangle corner: the exact outward
+ * surface normals) and `m.edges` (`P` Float32Array of scaled points, `E` Uint32Array with six words per edge: first
+ * point, point count, kind (0 sharp, 1 smooth, 2 boundary), face a, face b (0xFFFFFFFF none), B-rep edge id), absent
+ * when the file has none.
  */
 export function prepare(buffer) {
   const dv = new DataView(buffer);
@@ -32,6 +36,20 @@ export function prepare(buffer) {
       m.levels.push(Object.assign(build(b, c, s), { err }));
       off = b.end;
     }
+  }
+  // sections: tag, byte length, payload
+  while (off + 8 <= buffer.byteLength) {
+    const tag = String.fromCharCode(...new Uint8Array(buffer, off, 4)), len = dv.getUint32(off + 4, true), p = off + 8;
+    if (tag === 'NRML') {
+      let q = p;
+      for (const l of m.levels) { l.NC = new Int16Array(buffer.slice(q, q + l.nt * 18)); q += l.nt * 18; }
+    } else if (tag === 'EDGE') {
+      const np = dv.getUint32(p, true), ne = dv.getUint32(p + 4, true), q = p + 8 + np * 12;
+      const P = new Float32Array(buffer.slice(p + 8, q));
+      for (let i = 0; i < np; i++) for (let k = 0; k < 3; k++) P[3 * i + k] = (P[3 * i + k] - c[k]) * s;
+      m.edges = { np, ne, P, E: new Uint32Array(buffer.slice(q, q + ne * 24)) };
+    }
+    off = p + len;
   }
   return m;
 }

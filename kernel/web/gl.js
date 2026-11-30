@@ -1,21 +1,27 @@
 // WebGL 2 renderer for prepared meshes (raster.js `prepare`): what one frame costs on an integrated GPU at 4K.
-// - Indexed geometry; a vertex is shared only inside one B-rep face, so the face colour is a vertex attribute.
-// - Flat shading from screen-space derivatives of the view position (no per-triangle vertex copies).
-// - Closed meshes are drawn with back faces culled; triangle edges are drawn once each (not once per triangle), or only
-//   the edges between B-rep faces.
-import { camera } from './raster.js';
+// - Indexed geometry; a vertex is shared only inside one B-rep face, so the face colour and the surface normal are
+//   vertex attributes (the exact normals of the file; without them, flat shading from screen-space derivatives).
+// - Closed meshes are drawn with back faces culled.
+// - B-rep edges, never triangle edges: the file's edge polylines (tessellated finer than the surfaces) in one indexed
+//   line draw. Sharp and boundary edges come first, tangent (smooth) edges after them, so hiding them is a shorter draw.
+import { camera, hue } from './raster.js';
 
 const VS = `#version 300 es
-in vec3 p; in vec3 col; uniform mat4 mv, proj; out vec3 vp; out vec3 vc;
-void main() { vec4 q = mv * vec4(p, 1.0); vp = q.xyz; vc = col; gl_Position = proj * q; }`;
+in vec3 p; in vec3 col; in vec3 nrm; uniform mat4 mv, proj; out vec3 vp; out vec3 vc; out vec3 vn;
+void main() { vec4 q = mv * vec4(p, 1.0); vp = q.xyz; vc = col; vn = mat3(mv) * nrm; gl_Position = proj * q; }`;
 const FS = `#version 300 es
-precision highp float; in vec3 vp; in vec3 vc; uniform float wire; uniform vec3 plain; uniform bool faces; out vec4 o;
+precision highp float; in vec3 vp; in vec3 vc; in vec3 vn; uniform float wire; uniform vec3 plain; uniform bool faces, smooth_; out vec4 o;
 void main() {
-  if (wire > 0.5) { o = vec4(0.05, 0.05, 0.06, 1.0); return; }
-  vec3 n = normalize(cross(dFdx(vp), dFdy(vp)));
+  vec3 base = faces ? vc : plain;
+  // wire: how far the edge colour replaces the face colour (1: fully; a tangent edge shown half visible: half)
+  if (wire > 0.0) { o = vec4(mix(base, vec3(0.05, 0.05, 0.06), wire), 1.0); return; }
+  vec3 n = smooth_ ? normalize(vn) : normalize(cross(dFdx(vp), dFdy(vp)));
   float d = abs(dot(n, normalize(vec3(0.4, 0.6, 1.0))));
-  o = vec4((faces ? vc : plain) * (0.25 + 0.75 * d), 1.0);
+  o = vec4(base * (0.25 + 0.75 * d), 1.0);
 }`;
+
+/** how tangent edges are drawn */
+export const SMOOTH_EDGES = { hidden: 0, half: 0.5, full: 1 };
 
 export function createGlRenderer(cv, { desynchronized = false } = {}) {
   const gl = cv.getContext('webgl2', { antialias: true, powerPreference: 'high-performance', desynchronized });
@@ -23,47 +29,65 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
   const sh = (t, src) => { const x = gl.createShader(t); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(x); return x; };
   const prog = gl.createProgram();
   gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
-  gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'col'); gl.linkProgram(prog);
-  const U = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces'].map(n => [n, gl.getUniformLocation(prog, n)]));
+  gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'col'); gl.bindAttribLocation(prog, 2, 'nrm'); gl.linkProgram(prog);
+  const U = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_'].map(n => [n, gl.getUniformLocation(prog, n)]));
   let mesh = null;
+  const buf = (target, data) => { const x = gl.createBuffer(); gl.bindBuffer(target, x); gl.bufferData(target, data, gl.STATIC_DRAW); return x; };
+
+  /** the file's edges as indexed lines over their own points, sharp and boundary first; the colour is the first face's */
+  function loadEdges(ed, bufs) {
+    const { P, E, ne } = ed, cnt = [0, 0];
+    for (let e = 0; e < ne; e++) cnt[E[6 * e + 2] === 1 ? 1 : 0] += E[6 * e + 1] - 1;
+    const big = ed.np > 65535, IX = big ? Uint32Array : Uint16Array, lines = new IX((cnt[0] + cnt[1]) * 2);
+    const at = [0, 2 * cnt[0]], kinds = { sharp: 0, boundary: 0, smooth: 0 };
+    const colour = new Uint8Array(ed.np * 4);
+    for (let e = 0; e < ne; e++) {
+      const first = E[6 * e], n = E[6 * e + 1], kind = E[6 * e + 2], g = kind === 1 ? 1 : 0;
+      kinds[['sharp', 'smooth', 'boundary'][kind]]++;
+      for (let i = 0; i + 1 < n; i++) { lines[at[g]++] = first + i; lines[at[g]++] = first + i + 1; }
+      const c = hue(E[6 * e + 3]);
+      for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) colour[4 * (first + i) + k] = Math.round(c[k] * 255);
+    }
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    const bp = buf(gl.ARRAY_BUFFER, P); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    const bc = buf(gl.ARRAY_BUFFER, colour); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.UNSIGNED_BYTE, true, 4, 0);
+    const bl = buf(gl.ELEMENT_ARRAY_BUFFER, lines);
+    gl.bindVertexArray(null);
+    bufs.push(bp, bc, bl);
+    return { vao, nSharp: 2 * cnt[0], nSmooth: 2 * cnt[1], type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, kinds, points: ed.np };
+  }
 
   function load(m) {
     if (mesh) for (const b of mesh.bufs) gl.deleteBuffer(b);
-    const { nv, nt, V, T, F, C, closed } = m;
-    // split vertices by face: key (vertex, face) -> new index
-    const map = new Map(), P = [], col = [], tri = new Uint32Array(nt * 3);
+    const { nt, V, T, F, C, NC, closed } = m;
+    // split vertices by face: key (vertex, face) -> new index; the first corner's normal stands for the vertex
+    const map = new Map(), P = [], col = [], nrm = [], tri = new Uint32Array(nt * 3);
     for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
       const v = T[3 * t + k], key = v * 4294967296 + F[t];
       let i = map.get(key);
-      if (i === undefined) { i = P.length / 3; map.set(key, i); P.push(V[3 * v], V[3 * v + 1], V[3 * v + 2]); col.push(C[3 * t], C[3 * t + 1], C[3 * t + 2]); }
+      if (i === undefined) {
+        i = P.length / 3; map.set(key, i);
+        P.push(V[3 * v], V[3 * v + 1], V[3 * v + 2]); col.push(C[3 * t], C[3 * t + 1], C[3 * t + 2]);
+        if (NC) nrm.push(NC[9 * t + 3 * k], NC[9 * t + 3 * k + 1], NC[9 * t + 3 * k + 2], 0);
+      }
       tri[3 * t + k] = i;
     }
-    // each triangle edge once (by original vertex pair), drawn between split vertices of one of its faces; edges
-    // between two B-rep faces (or on an open boundary) come first, so drawing only the face boundaries is a prefix
-    const first = new Map(), pair = [];
-    for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
-      const a = T[3 * t + k], b = T[3 * t + (k + 1) % 3], key = Math.min(a, b) * nv + Math.max(a, b), e = first.get(key);
-      if (e === undefined) { first.set(key, pair.length); pair.push([tri[3 * t + k], tri[3 * t + (k + 1) % 3], F[t], true]); }
-      else pair[e][3] = pair[e][2] !== F[t];
-    }
-    const lines = new Uint32Array(pair.length * 2);
-    let nb = 0, back = lines.length;
-    for (const [i, j, , border] of pair) if (border) { lines[nb++] = i; lines[nb++] = j; } else { lines[--back] = j; lines[--back] = i; }
     const n = P.length / 3, big = n > 65535, IX = big ? Uint32Array : Uint16Array;
+    const bufs = [];
     const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
-    const buf = (target, data) => { const x = gl.createBuffer(); gl.bindBuffer(target, x); gl.bufferData(target, data, gl.STATIC_DRAW); return x; };
     const bp = buf(gl.ARRAY_BUFFER, new Float32Array(P)); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
     const bc = buf(gl.ARRAY_BUFFER, new Uint8Array(col.map(x => Math.round(x * 255)))); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.UNSIGNED_BYTE, true, 0, 0);
-    const bt = buf(gl.ELEMENT_ARRAY_BUFFER, new IX(tri));
-    const vaoL = gl.createVertexArray(); gl.bindVertexArray(vaoL);
-    gl.bindBuffer(gl.ARRAY_BUFFER, bp); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-    const bl = buf(gl.ELEMENT_ARRAY_BUFFER, new IX(lines));
+    bufs.push(bp, bc);
+    if (NC) { bufs.push(buf(gl.ARRAY_BUFFER, new Int16Array(nrm))); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.SHORT, true, 8, 0); }
+    bufs.push(buf(gl.ELEMENT_ARRAY_BUFFER, new IX(tri)));
     gl.bindVertexArray(null);
-    mesh = { vao, vaoL, nt, nl: lines.length, nb, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, closed, bufs: [bp, bc, bt, bl], nv: n };
-    return { vertices: n, edges: lines.length / 2, borders: nb / 2 };
+    const edges = m.edges ? loadEdges(m.edges, bufs) : null;
+    mesh = { vao, nt, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, closed, bufs, edges, smooth: !!NC };
+    return { vertices: n, edges: edges ? edges.kinds : null, edgePoints: edges ? edges.points : 0, normals: !!NC };
   }
 
-  function draw(rot, pan, dist, { edges = true, borders = false, faces = true } = {}) {
+  /** `edges`: draw the B-rep edges; `smooth`: tangent edges, one of SMOOTH_EDGES' keys */
+  function draw(rot, pan, dist, { edges = true, smooth = 'half', faces = true } = {}) {
     if (!mesh) return;
     // `rot`: [about x, about y] (the viewer's drag angles), or the 9 rows of a world -> camera rotation
     const w = cv.width, h = cv.height, cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist), r = rot.length === 9 ? rot : cam.r, t = cam.t;
@@ -75,12 +99,18 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     gl.enable(gl.DEPTH_TEST);
     gl.useProgram(prog);
     gl.uniformMatrix4fv(U.mv, false, mv); gl.uniformMatrix4fv(U.proj, false, proj);
-    gl.uniform3f(U.plain, 0.8, 0.8, 0.8); gl.uniform1i(U.faces, faces ? 1 : 0);
+    gl.uniform3f(U.plain, 0.8, 0.8, 0.8); gl.uniform1i(U.faces, faces ? 1 : 0); gl.uniform1i(U.smooth_, mesh.smooth ? 1 : 0);
     if (mesh.closed) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
     gl.uniform1f(U.wire, 0);
     gl.bindVertexArray(mesh.vao); gl.drawElements(gl.TRIANGLES, mesh.nt * 3, mesh.type, 0);
-    if (edges) { gl.uniform1f(U.wire, 1); gl.bindVertexArray(mesh.vaoL); gl.drawElements(gl.LINES, borders ? mesh.nb : mesh.nl, mesh.type, 0); }
+    const ed = mesh.edges;
+    if (edges && ed) {
+      gl.bindVertexArray(ed.vao);
+      const ib = ed.type === gl.UNSIGNED_INT ? 4 : 2, half = SMOOTH_EDGES[smooth];
+      gl.uniform1f(U.wire, 1); gl.drawElements(gl.LINES, ed.nSharp, ed.type, 0);
+      if (half > 0 && ed.nSmooth) { gl.uniform1f(U.wire, half); gl.drawElements(gl.LINES, ed.nSmooth, ed.type, ed.nSharp * ib); }
+    }
     gl.bindVertexArray(null);
   }
   return { gl, load, draw };
