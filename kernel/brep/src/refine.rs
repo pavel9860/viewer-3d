@@ -21,6 +21,9 @@ pub struct Opts {
     pub chord: f64,
     /// triangle budget
     pub max_tris: usize,
+    /// the surface is a plane: every facet is exact, so only the interior edges between two points of one B-rep edge
+    /// are split (no Delaunay legalization, no deviation checks)
+    pub flat: bool,
 }
 
 /// result of `refine`
@@ -220,7 +223,7 @@ pub fn refine(ev: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &m
 
 /// as `refine`, with `ev1`: the surface to first order only, used for the deviation checks
 pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &mut Vec<[usize; 3]>, same_edge: &dyn Fn(usize, usize) -> bool, o: &Opts) -> Outcome {
-    let (on, vm): (Vec<V>, Vec<[f64; 2]>) = uv.iter().map(|&q| { let d = ev(q); (d.p, metric_of(&d)) }).unzip();
+    let (on, vm): (Vec<V>, Vec<[f64; 2]>) = if o.flat { (pos.clone(), vec![]) } else { uv.iter().map(|&q| { let d = ev(q); (d.p, metric_of(&d)) }).unzip() };
     // neighbours: an edge of exactly two triangles in opposite directions is interior; any other is fixed
     let mut by: FxMap<(usize, usize), Vec<(usize, usize)>> = FxMap::with_capacity_and_hasher(tri.len() * 2, Default::default());
     for (t, x) in tri.iter().enumerate() { for k in 0..3 { by.entry(ekey(x[k], x[(k + 1) % 3])).or_default().push((t, k)); } }
@@ -236,7 +239,7 @@ pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P
     let mut touched = vec![];
     let all: Vec<(usize, usize)> = (0..m.tri.len()).flat_map(|t| (0..3).map(move |k| (t, k))).collect();
     m.flips = 8 * m.tri.len() + 1024;
-    m.legalize(all, &mut touched, None, &vm);
+    if !o.flat { m.legalize(all, &mut touched, None, &vm); }
     m.flips = flips;
     let mut queue: VecDeque<usize> = (0..m.tri.len()).collect();
     let mut out = Outcome::default();
@@ -253,6 +256,18 @@ pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P
         let mut fixed = 0.0f64;
         // an edge of a sliver that could not be flipped away is fixed too: splitting it would put the new point on the
         // sliver's own line, next to its third vertex, and make more slivers
+        if o.flat {
+            // a plane: only an interior edge between two points of one B-rep edge needs work
+            let same = (0..3).find(|&k| { let (a, c) = (x[k], x[(k + 1) % 3]); m.nb[t][k] != NONE && a < n0 && c < n0 && same_edge(a, c) });
+            let Some(k) = same else { continue };
+            if m.tri.len() + 2 > o.max_tris { out.coarse = true; break; }
+            touched.clear();
+            m.split(t, k, &mut touched);
+            touched.sort_unstable();
+            touched.dedup();
+            queue.extend(touched.iter().copied());
+            continue;
+        }
         let sliver_t = m.sliver(t);
         for k in 0..3 {
             let u = m.nb[t][k];
@@ -280,6 +295,7 @@ pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P
     }
     // the deviation left: every edge (boundary ones included) and every centroid
     for t in 0..m.tri.len() {
+        if o.flat { break; }
         let x = m.tri[t];
         for k in 0..3 { let e = m.edge_info(x[k], x[(k + 1) % 3]).0; out.dev = out.dev.max(e); }
         out.dev = out.dev.max(m.cent_dev(t));
@@ -309,7 +325,7 @@ mod tests {
         ring.extend([[u0, 1.25], [u0, 0.0], [u0, -1.25]]);
         let (mut uv, mut tri) = crate::tri::triangulate(&[ring]);
         let mut pos: Vec<V> = uv.iter().map(|&q| ev(q).p).collect();
-        let out = refine(&ev, &mut uv, &mut pos, &mut tri, &|_, _| false, &Opts { chord: 0.11, max_tris: 200_000 });
+        let out = refine(&ev, &mut uv, &mut pos, &mut tri, &|_, _| false, &Opts { chord: 0.11, max_tris: 200_000, flat: false });
         assert!(!out.coarse && out.dev <= 0.11, "{out:?}");
         let exact = (u1 - u0) * 5.0;
         let mut a = 0.0;

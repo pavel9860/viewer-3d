@@ -84,7 +84,7 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
     // the surface over the triangulation's UV (u mirrored when the face is reversed: derivatives in u follow)
     let ev = |q: P2| { let r = tr.raw(q); let d = s.ev(r[0], r[1]); D2 { u: mulv(d.u, tr.sg), uv: mulv(d.uv, tr.sg), ..d } };
     let n0 = uv.len();
-    let ro = crate::refine::Opts { chord: o.chord, max_tris: o.max_tris };
+    let ro = crate::refine::Opts { chord: o.chord, max_tris: o.max_tris, flat: matches!(s.analytic(), Some(Analytic::Plane { .. })) };
     let ev1 = |q: P2| { let r = tr.raw(q); let d = s.ev1(r[0], r[1]); D2 { u: mulv(d.u, tr.sg), uv: mulv(d.uv, tr.sg), ..d } };
     let r = crate::refine::refine_with(&ev, &ev1, &mut uv, &mut pos, &mut tri, &same_edge, &ro);
     keys.extend((n0..uv.len()).map(|i| Key::F(fi, i as u32)));
@@ -143,7 +143,16 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     let built = par::map(todo.len(), workers, |j| build(todo[j], &sag));
     for (&i, t) in todo.iter().zip(built) { trims[i] = Some(t); }
     let t1 = std::time::Instant::now();
-    let fms: Vec<FaceMesh> = par::map(faces.len(), workers, |i| face_mesh(b, i as u32, faces[i], o, trims[i].as_ref().unwrap()));
+    // the faces with the most boundary points go first: they cost the most, and a big one met last leaves the other
+    // workers idle at the end
+    let mut order: Vec<usize> = (0..faces.len()).collect();
+    let cost = |i: usize| trims[i].as_ref().map_or(0, |t| t.loops.iter().flatten().map(|it| it.uv.len()).sum::<usize>());
+    order.sort_by_key(|&i| std::cmp::Reverse(cost(i)));
+    let mut meshed: Vec<Option<FaceMesh>> = par::map(faces.len(), workers, |j| { let i = order[j]; face_mesh(b, i as u32, faces[i], o, trims[i].as_ref().unwrap()) }).into_iter().map(Some).collect();
+    let mut fms: Vec<FaceMesh> = Vec::with_capacity(faces.len());
+    let mut slot: Vec<usize> = vec![0; faces.len()];
+    for (j, &i) in order.iter().enumerate() { slot[i] = j; }
+    for i in 0..faces.len() { fms.push(meshed[slot[i]].take().unwrap()); }
     let t2 = std::time::Instant::now();
     let mut st = Stats { faces: faces.len(), ..Default::default() };
     let mut m = Mesh::default();
