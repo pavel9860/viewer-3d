@@ -60,9 +60,9 @@ pub fn verify(name: &str, b: &Body, vol: f64, area: f64, chord: f64) -> Row {
 }
 /// asserts every property the suites share
 pub fn assert_ok(name: &str, b: &Body, vol: f64, area: f64, chord: f64) { assert_tol(name, b, vol, area, chord, 1e-9) }
-/// as `assert_ok` with the relative tolerance of volume and area: the integrators follow face boundaries as polylines of
-/// chordal tolerance trim::SAG (1e-5), so a face bounded by a curve that is not a parameter line (a planar disc) is
-/// exact only to ~SAG / radius
+/// as `assert_ok` with the relative tolerance of volume and area (the reference area here is a fixed-order quadrature over
+/// the face triangulation, so its error depends on the triangulation's shape; the exact integrals are checked to 1e-11
+/// at every scale in tess_scale_seam.rs)
 pub fn assert_tol(name: &str, b: &Body, vol: f64, area: f64, chord: f64, tol: f64) {
     let r = verify(name, b, vol, area, chord);
     assert_eq!(r.violations, 0, "{name}: checker violations");

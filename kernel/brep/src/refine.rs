@@ -12,7 +12,8 @@
 //! lie on the surface but whose planes cut across it (Schwarz's lantern); Delaunay in the metric excludes them.
 use crate::geom::*;
 use crate::trim::P2;
-use std::collections::{HashMap, VecDeque};
+use crate::fxhash::{FxMap, FxSet};
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Opts {
@@ -20,6 +21,9 @@ pub struct Opts {
     pub chord: f64,
     /// triangle budget
     pub max_tris: usize,
+    /// the surface is a plane: every facet is exact, so only the interior edges between two points of one B-rep edge
+    /// are split (no Delaunay legalization, no deviation checks)
+    pub flat: bool,
 }
 
 /// result of `refine`
@@ -48,6 +52,8 @@ fn apply(m: [f64; 2], uv: P2) -> P2 { [m[0] * uv[0], m[1] * uv[1]] }
 /// edge or an edge of more than two triangles (fixed: never flipped or split)
 struct Mesh<'a> {
     ev: &'a dyn Fn(P2) -> D2,
+    /// the surface to first order (point and tangent plane: enough for deviations; cheaper than `ev` on NURBS)
+    ev1: &'a dyn Fn(P2) -> D2,
     /// two of the given points on one B-rep edge (see `refine`): an edge between them is never created by a flip
     same_edge: &'a dyn Fn(usize, usize) -> bool,
     /// the given points are 0..n0
@@ -61,25 +67,24 @@ struct Mesh<'a> {
     tri: Vec<[usize; 3]>,
     nb: Vec<[usize; 3]>,
     /// per edge: chord error at its midpoint and length in the metric
-    edge: HashMap<(usize, usize), (f64, f64)>,
+    edge: FxMap<(usize, usize), (f64, f64)>,
     /// per triangle: its centroid's chord deviation, NaN until measured (and after the triangle changes)
     cent: Vec<f64>,
     /// every edge of the triangulation: a flip must not create one that exists already (where a ring is pinched, the
     /// new diagonal can be an edge elsewhere: the mesh would fold, non-manifold)
-    edges: std::collections::HashSet<(usize, usize)>,
+    edges: FxSet<(usize, usize)>,
     flips: usize,
 }
 
 impl Mesh<'_> {
+    /// chord error at the edge's midpoint (the second value is unused: kept 0)
     fn edge_info(&mut self, a: usize, c: usize) -> (f64, f64) {
         if let Some(&x) = self.edge.get(&ekey(a, c)) { return x; }
         let m = [(self.uv[a][0] + self.uv[c][0]) / 2.0, (self.uv[a][1] + self.uv[c][1]) / 2.0];
-        let d = (self.ev)(m);
-        let err = off(&d, mulv(addv(self.on[a], self.on[c]), 0.5));
-        let sc = metric_of(&d);
-        let l = ((self.uv[a][0] - self.uv[c][0]) * sc[0]).hypot((self.uv[a][1] - self.uv[c][1]) * sc[1]);
-        self.edge.insert(ekey(a, c), (err, l));
-        (err, l)
+        let d = (self.ev1)(m);
+        let x = (off(&d, mulv(addv(self.on[a], self.on[c]), 0.5)), 0.0);
+        self.edge.insert(ekey(a, c), x);
+        x
     }
     /// triangle t has no area in UV to rounding (its vertices on one line)
     fn sliver(&self, t: usize) -> bool {
@@ -92,12 +97,13 @@ impl Mesh<'_> {
         if self.cent.len() < self.tri.len() { self.cent.resize(self.tri.len(), f64::NAN); }
         if self.cent[t].is_nan() {
             let x = self.tri[t];
-            self.cent[t] = off(&(self.ev)(self.centroid(t)), mulv(addv(addv(self.on[x[0]], self.on[x[1]]), self.on[x[2]]), 1.0 / 3.0));
+            self.cent[t] = off(&(self.ev1)(self.centroid(t)), mulv(addv(addv(self.on[x[0]], self.on[x[1]]), self.on[x[2]]), 1.0 / 3.0));
         }
         self.cent[t]
     }
     fn centroid(&self, t: usize) -> P2 { let [a, b, c] = self.tri[t]; [(self.uv[a][0] + self.uv[b][0] + self.uv[c][0]) / 3.0, (self.uv[a][1] + self.uv[b][1] + self.uv[c][1]) / 3.0] }
-    fn add(&mut self, q: P2) -> usize { let p = (self.ev)(q).p; self.uv.push(q); self.pos.push(p); self.on.push(p); self.uv.len() - 1 }
+    /// a new point at `q`, with the metric there (one surface evaluation)
+    fn add(&mut self, q: P2) -> (usize, [f64; 2]) { let d = (self.ev)(q); self.uv.push(q); self.pos.push(d.p); self.on.push(d.p); (self.uv.len() - 1, metric_of(&d)) }
     /// the index k' at which triangle u has the edge c -> a (the reverse of t's edge a -> c)
     fn back(&self, u: usize, a: usize, c: usize) -> usize { (0..3).find(|&k| self.tri[u][k] == c && self.tri[u][(k + 1) % 3] == a).unwrap() }
     /// triangle `x` across the edge p -> q (its own edge q -> p) now has the neighbour `to` (one edge, not every
@@ -143,8 +149,7 @@ impl Mesh<'_> {
     /// a new point inside triangle t (its centroid): t becomes three triangles
     fn insert(&mut self, t: usize, touched: &mut Vec<usize>) {
         let q = self.centroid(t);
-        let v = self.add(q);
-        let sc = metric(self.ev, q);
+        let (v, sc) = self.add(q);
         let [a, b, c] = self.tri[t];
         let [n0, n1, n2] = self.nb[t];
         self.edges.extend([ekey(a, v), ekey(b, v), ekey(c, v)]);
@@ -168,8 +173,7 @@ impl Mesh<'_> {
         let ku = self.back(u, a, c);
         let d = self.tri[u][(ku + 2) % 3];
         let q = [(self.uv[a][0] + self.uv[c][0]) / 2.0, (self.uv[a][1] + self.uv[c][1]) / 2.0];
-        let v = self.add(q);
-        let sc = metric(self.ev, q);
+        let (v, sc) = self.add(q);
         let (n_cb, n_ba) = (self.nb[t][(k + 1) % 3], self.nb[t][(k + 2) % 3]);
         let (n_ad, n_dc) = (self.nb[u][(ku + 1) % 3], self.nb[u][(ku + 2) % 3]);
         self.edges.remove(&ekey(a, c));
@@ -215,24 +219,27 @@ fn metric_of(d: &D2) -> [f64; 2] {
 /// `same_edge(a, c)`: the two points lie on one B-rep edge, so an interior edge between them would duplicate a
 /// boundary edge of the neighbouring face (non-manifold connectivity); such edges are always split. New points are
 /// appended to `uv` and `pos` in order; `tri` is replaced.
-pub fn refine(ev: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &mut Vec<[usize; 3]>, same_edge: &dyn Fn(usize, usize) -> bool, o: &Opts) -> Outcome {
-    let (on, vm): (Vec<V>, Vec<[f64; 2]>) = uv.iter().map(|&q| { let d = ev(q); (d.p, metric_of(&d)) }).unzip();
+pub fn refine(ev: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &mut Vec<[usize; 3]>, same_edge: &dyn Fn(usize, usize) -> bool, o: &Opts) -> Outcome { refine_with(ev, ev, uv, pos, tri, same_edge, o) }
+
+/// as `refine`, with `ev1`: the surface to first order only, used for the deviation checks
+pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &mut Vec<[usize; 3]>, same_edge: &dyn Fn(usize, usize) -> bool, o: &Opts) -> Outcome {
+    let (on, vm): (Vec<V>, Vec<[f64; 2]>) = if o.flat { (pos.clone(), vec![]) } else { uv.iter().map(|&q| { let d = ev(q); (d.p, metric_of(&d)) }).unzip() };
     // neighbours: an edge of exactly two triangles in opposite directions is interior; any other is fixed
-    let mut by: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::with_capacity(tri.len() * 2);
+    let mut by: FxMap<(usize, usize), Vec<(usize, usize)>> = FxMap::with_capacity_and_hasher(tri.len() * 2, Default::default());
     for (t, x) in tri.iter().enumerate() { for k in 0..3 { by.entry(ekey(x[k], x[(k + 1) % 3])).or_default().push((t, k)); } }
     let mut nb = vec![[NONE; 3]; tri.len()];
     for v in by.values() {
         if let [(t, k), (u, l)] = v[..] { if tri[t][k] == tri[u][(l + 1) % 3] && tri[u][l] == tri[t][(k + 1) % 3] { nb[t][k] = u; nb[u][l] = t; } }
     }
     let n0 = uv.len();
-    let edges: std::collections::HashSet<(usize, usize)> = by.keys().copied().collect();
+    let edges: FxSet<(usize, usize)> = by.keys().copied().collect();
     let flips = 64 * (tri.len() + o.max_tris) + 1024;
-    let mut m = Mesh { ev, same_edge, n0, uv, pos, on, tri: std::mem::take(tri), nb, edge: HashMap::new(), cent: vec![], edges, flips };
+    let mut m = Mesh { ev, ev1, same_edge, n0, uv, pos, on, tri: std::mem::take(tri), nb, edge: FxMap::default(), cent: vec![], edges, flips };
     // the given triangulation made Delaunay first
     let mut touched = vec![];
     let all: Vec<(usize, usize)> = (0..m.tri.len()).flat_map(|t| (0..3).map(move |k| (t, k))).collect();
     m.flips = 8 * m.tri.len() + 1024;
-    m.legalize(all, &mut touched, None, &vm);
+    if !o.flat { m.legalize(all, &mut touched, None, &vm); }
     m.flips = flips;
     let mut queue: VecDeque<usize> = (0..m.tri.len()).collect();
     let mut out = Outcome::default();
@@ -249,9 +256,22 @@ pub fn refine(ev: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &m
         let mut fixed = 0.0f64;
         // an edge of a sliver that could not be flipped away is fixed too: splitting it would put the new point on the
         // sliver's own line, next to its third vertex, and make more slivers
+        if o.flat {
+            // a plane: only an interior edge between two points of one B-rep edge needs work
+            let same = (0..3).find(|&k| { let (a, c) = (x[k], x[(k + 1) % 3]); m.nb[t][k] != NONE && a < n0 && c < n0 && same_edge(a, c) });
+            let Some(k) = same else { continue };
+            if m.tri.len() + 2 > o.max_tris { out.coarse = true; break; }
+            touched.clear();
+            m.split(t, k, &mut touched);
+            touched.sort_unstable();
+            touched.dedup();
+            queue.extend(touched.iter().copied());
+            continue;
+        }
+        let sliver_t = m.sliver(t);
         for k in 0..3 {
             let u = m.nb[t][k];
-            if u == NONE || m.sliver(t) || m.sliver(u) { fixed = fixed.max(m.edge_info(x[k], x[(k + 1) % 3]).0); continue; }
+            if u == NONE || sliver_t || m.sliver(u) { fixed = fixed.max(m.edge_info(x[k], x[(k + 1) % 3]).0); continue; }
             let (a, c) = (x[k], x[(k + 1) % 3]);
             if a < n0 && c < n0 && same_edge(a, c) { same = k; }
             let (e, _) = m.edge_info(a, c);
@@ -275,6 +295,7 @@ pub fn refine(ev: &dyn Fn(P2) -> D2, uv: &mut Vec<P2>, pos: &mut Vec<V>, tri: &m
     }
     // the deviation left: every edge (boundary ones included) and every centroid
     for t in 0..m.tri.len() {
+        if o.flat { break; }
         let x = m.tri[t];
         for k in 0..3 { let e = m.edge_info(x[k], x[(k + 1) % 3]).0; out.dev = out.dev.max(e); }
         out.dev = out.dev.max(m.cent_dev(t));
@@ -304,7 +325,7 @@ mod tests {
         ring.extend([[u0, 1.25], [u0, 0.0], [u0, -1.25]]);
         let (mut uv, mut tri) = crate::tri::triangulate(&[ring]);
         let mut pos: Vec<V> = uv.iter().map(|&q| ev(q).p).collect();
-        let out = refine(&ev, &mut uv, &mut pos, &mut tri, &|_, _| false, &Opts { chord: 0.11, max_tris: 200_000 });
+        let out = refine(&ev, &mut uv, &mut pos, &mut tri, &|_, _| false, &Opts { chord: 0.11, max_tris: 200_000, flat: false });
         assert!(!out.coarse && out.dev <= 0.11, "{out:?}");
         let exact = (u1 - u0) * 5.0;
         let mut a = 0.0;

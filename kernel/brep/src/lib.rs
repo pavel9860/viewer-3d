@@ -17,6 +17,7 @@ pub mod check;
 pub mod classify;
 pub mod exact;
 pub mod face_cache;
+pub mod fxhash;
 pub mod geom;
 pub mod make;
 pub mod mesh;

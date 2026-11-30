@@ -103,7 +103,7 @@ fn main() -> ExitCode {
 fn write_mesh(b: &brep::topo::Body, chord: f64, dir: &str, name: &str) -> std::io::Result<()> {
     let faces: Vec<_> = b.shell_faces().collect();
     let (m, _) = brep::tess::tessellate(b, &faces, &brep::tess::Opts { chord, ..Default::default() }, 4);
-    brep::mesh_file::write(dir, name, &m, None, 1.0)
+    brep::mesh_file::write(dir, name, &m, None, 1.0, None)
 }
 
 /// One line per binding, then diagnostics and stats.

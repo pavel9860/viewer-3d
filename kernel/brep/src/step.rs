@@ -98,7 +98,8 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
             if t.abs() < 1e-12 { return Ok(None); }
             let apex = sub(o, mulv(z, r / t));
             let (lo, hi) = range(apex, z);
-            let (v0, v1) = if t > 0.0 { ((lo - margin).max(1e-6 * scale), hi + margin) } else { (lo - margin, (hi + margin).min(-1e-6 * scale)) };
+            // a range reaching the apex ends there exactly: the apex is a pole of the parametrization (`Cone::poles`)
+            let (v0, v1) = if t > 0.0 { ((lo - margin).max(0.0), hi + margin) } else { (lo - margin, (hi + margin).min(0.0)) };
             (placed(Box::new(Cone { t, v0, v1 }), x, y, z, apex), "cone")
         }
         "SPHERICAL_SURFACE" => { let (o, x, y, z) = m.ax2(a.rf(1)?)?; (placed(Box::new(Sphere { r: a.num(2)? * m.sc }), x, y, z, o), "sphere") }
