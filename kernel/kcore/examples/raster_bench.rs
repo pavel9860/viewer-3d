@@ -102,7 +102,7 @@ fn main() {
     let es = Edges { p: &ep, e: &ee };
     let mut vc = vec![Vtx::default(); nv];
     let mut cls = vec![Cluster::default(); nt.div_ceil(CL)];
-    clusters(&m, &mut cls);
+    clusters(&m, &[], &mut cls);
     let (ntx, nty) = ((w as usize).div_ceil(TW), (h as usize).div_ceil(TH));
     let ntl = ntx * nty;
     let nseg: usize = (0..ee.len() / 4).map(|e| ee[4 * e + 1] as usize).sum::<usize>() + 64;

@@ -116,7 +116,8 @@ pub struct Cluster {
     pub axis: [f64; 3],
     pub cos: f64,
     pub sin: f64,
-    pub pad: f64,
+    /// 1 when every triangle of the cluster lies on a closed shell (back faces can be culled), else 0
+    pub closed: f64,
 }
 pub const CL: usize = 32;
 /// a cluster is culled as back-facing only with this margin (in cos of the view angle) to spare: triangles nearly
@@ -282,7 +283,8 @@ pub fn renumber(t: &mut [u32], new: &mut [u32], old: &mut [u32]) {
 }
 
 /// bounding spheres and normal cones of the clusters of `CL` consecutive triangles (computed once per mesh)
-pub fn clusters(m: &Mesh, out: &mut [Cluster]) {
+/// `closed`: per triangle, 1 when it lies on a closed shell (empty: all do)
+pub fn clusters(m: &Mesh, closed: &[u8], out: &mut [Cluster]) {
     let nt = m.t.len() / 3;
     for (k, cl) in out.iter_mut().enumerate().take(nt.div_ceil(CL)) {
         let (t0, t1) = (k * CL, ((k + 1) * CL).min(nt));
@@ -318,7 +320,8 @@ pub fn clusters(m: &Mesh, out: &mut [Cluster]) {
             }
         }
         let sin = if cos > 0.0 { crate::own_sqrt((1.0 - cos * cos).max(0.0)) } else { 1.0 };
-        *cl = Cluster { c, rad, axis, cos, sin, pad: 0.0 };
+        let all = closed.is_empty() || closed[t0..t1].iter().all(|&c| c != 0);
+        *cl = Cluster { c, rad, axis, cos, sin, closed: all as u8 as f64 };
     }
 }
 
@@ -409,7 +412,8 @@ pub fn bin(m: &Mesh, cl: &[Cluster], cam: &Cam, c: &mut [Vtx], b: &mut Bins, t0:
     let mut t = t0;
     while t < t1 {
         let te = ((t / CL + 1) * CL).min(t1);
-        if hidden(cam, &eye, kx, ky, &cl[t / CL], cull) {
+        let ccull = cull && cl[t / CL].closed > 0.5;
+        if hidden(cam, &eye, kx, ky, &cl[t / CL], ccull) {
             t = te;
             continue;
         }
@@ -468,7 +472,7 @@ pub fn bin(m: &Mesh, cl: &[Cluster], cam: &Cam, c: &mut [Vtx], b: &mut Bins, t0:
                 let area = (x[1] - x[0]) as i64 * (y[2] - y[0]) as i64 - (x[2] - x[0]) as i64 * (y[1] - y[0]) as i64;
                 if area == 0 { continue; }
                 // a front face is counter-clockwise seen from the eye: negative area with y down
-                if cull && area > 0 { continue; }
+                if ccull && area > 0 { continue; }
                 let (mut x, mut y, mut z) = (x.map(|v| v as f64), y.map(|v| v as f64), [iz[0], iz[j], iz[j + 1]]);
                 let mut corner = [0usize, j, j + 1];
                 if area < 0 {
@@ -931,21 +935,43 @@ pub fn bin_edges(es: &Edges, cam: &Cam, b: &mut Bins, e0: usize, e1: usize) {
         let col = |q: usize| { let c = ((base >> (8 * q)) & 255) as f32 / 255.0; byte(c + (look.edge[q] - c) * mix) };
         let rgb = 0xff00_0000 | col(0) | col(1) << 8 | col(2) << 16;
         let mut prev = view(cam, &es.p[3 * first..3 * first + 3]);
+        // consecutive segments are merged until the chord is a pixel long (shorter pieces draw the same pixels): the
+        // pending segment runs from `anchor` to `last`
+        let mut pend: Option<([f32; 3], [f32; 3])> = None;
+        let mut emit = |nr: &mut usize, a: [f32; 3], l: [f32; 3]| {
+            if a[0] == l[0] && a[1] == l[1] { return; }
+            if *nr < b.seg.len() { b.seg[*nr] = Seg { x: [a[0], l[0]], y: [a[1], l[1]], z: [a[2], l[2]], rgb, pad: 0 }; }
+            *nr += 1;
+        };
         for i in 1..n {
             let cur = view(cam, &es.p[3 * (first + i)..3 * (first + i) + 3]);
             let (mut p, mut q) = (prev, cur);
             prev = cur;
             // near plane z > NEAR
-            if p.2 <= NEAR && q.2 <= NEAR { continue; }
+            if p.2 <= NEAR && q.2 <= NEAR { if let Some((a, l)) = pend.take() { emit(&mut nr, a, l); } continue; }
             if p.2 <= NEAR { let s = (NEAR - p.2) / (q.2 - p.2); p = (p.0 + s * (q.0 - p.0), p.1 + s * (q.1 - p.1), NEAR); }
             if q.2 <= NEAR { let s = (NEAR - q.2) / (p.2 - q.2); q = (q.0 + s * (p.0 - q.0), q.1 + s * (p.1 - q.1), NEAR); }
             let (sp, sq) = (cam.f / p.2, cam.f / q.2);
-            let (x0, y0, x1, y1) = ((cxs + sp * p.0) as f32, (cys - sp * p.1) as f32, (cxs + sq * q.0) as f32, (cys - sq * q.1) as f32);
-            if x0.max(x1) < 0.0 || x0.min(x1) > wf || y0.max(y1) < 0.0 || y0.min(y1) > hf { continue; }
-            if x0 == x1 && y0 == y1 { continue; }
-            if nr < b.seg.len() { b.seg[nr] = Seg { x: [x0, x1], y: [y0, y1], z: [(1.0 / p.2) as f32, (1.0 / q.2) as f32], rgb, pad: 0 }; }
-            nr += 1;
+            let ps = [(cxs + sp * p.0) as f32, (cys - sp * p.1) as f32, (1.0 / p.2) as f32];
+            let qs = [(cxs + sq * q.0) as f32, (cys - sq * q.1) as f32, (1.0 / q.2) as f32];
+            // far outside the frame: nothing to draw (and a gap in the chain)
+            if ps[0].max(qs[0]) < 0.0 || ps[0].min(qs[0]) > wf || ps[1].max(qs[1]) < 0.0 || ps[1].min(qs[1]) > hf {
+                if let Some((a, l)) = pend.take() { emit(&mut nr, a, l); }
+                continue;
+            }
+            match pend {
+                Some((a, l)) if l == ps => {
+                    let (dx, dy) = (qs[0] - a[0], qs[1] - a[1]);
+                    if dx * dx + dy * dy >= 1.0 { emit(&mut nr, a, qs); pend = Some((qs, qs)); } else { pend = Some((a, qs)); }
+                }
+                _ => {
+                    if let Some((a, l)) = pend.take() { emit(&mut nr, a, l); }
+                    let (dx, dy) = (qs[0] - ps[0], qs[1] - ps[1]);
+                    if dx * dx + dy * dy >= 1.0 { emit(&mut nr, ps, qs); pend = Some((qs, qs)); } else { pend = Some((ps, qs)); }
+                }
+            }
         }
+        if let Some((a, l)) = pend.take() { emit(&mut nr, a, l); }
     }
     let (ntx, nty) = (cam.ntx as usize, cam.nty as usize);
     let (wm, hm) = (cam.w as i32 - 1, cam.h as i32 - 1);

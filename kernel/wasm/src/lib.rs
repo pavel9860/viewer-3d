@@ -54,8 +54,9 @@ unsafe fn mesh<'a>(v: *const f64, t: *const u32, n: *const f64, c: *const f32, n
 #[no_mangle] pub unsafe extern "C" fn raster_renumber(t: *mut u32, nv: usize, nt: usize, new: *mut u32, old: *mut u32) {
     kcore::raster::renumber(slm(t, 3 * nt), slm(new, nv), slm(old, nv))
 }
-#[no_mangle] pub unsafe extern "C" fn raster_clusters(v: *const f64, t: *const u32, n: *const f64, c: *const f32, nv: usize, nt: usize, out: *mut Cluster) {
-    kcore::raster::clusters(&mesh(v, t, n, c, core::ptr::null(), nv, nt), slm(out, nt.div_ceil(CL)))
+/// `closed`: one byte per triangle (1: on a closed shell), or null for all
+#[no_mangle] pub unsafe extern "C" fn raster_clusters(v: *const f64, t: *const u32, n: *const f64, c: *const f32, nv: usize, nt: usize, closed: *const u8, out: *mut Cluster) {
+    kcore::raster::clusters(&mesh(v, t, n, c, core::ptr::null(), nv, nt), if closed.is_null() { &[] } else { sl(closed, nt) }, slm(out, nt.div_ceil(CL)))
 }
 /// the frame's argument block (u32 words, built by raster.js): 0 camera, 1 v, 2 t, 3 n, 4 c, 5 nv, 6 nt, 7 clusters,
 /// 8 descriptors, 9 chunk count, 10 frame, 11 corner normals (0: none), 12 edge points, 13 edge words, 14 edge count, 15 point count,

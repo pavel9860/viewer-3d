@@ -51,7 +51,7 @@ fn render_with(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], 
     let edges = Edges { p: ed.map_or(&[], |e| e.0), e: ed.map_or(&[], |e| e.1) };
     let ne = edges.e.len() / 4;
     let mut cl = vec![Cluster::default(); nt.div_ceil(CL)];
-    clusters(&m, &mut cl);
+    clusters(&m, &[], &mut cl);
     let (ntx, nty) = ((cam.w as usize).div_ceil(TW), (cam.h as usize).div_ceil(TH));
     let cam = Cam { ntx: ntx as u32, nty: nty as u32, flags: cam.flags | KEEP_DEPTH, ..cam };
     let ncl = nt.div_ceil(CL);

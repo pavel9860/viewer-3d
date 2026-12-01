@@ -88,14 +88,23 @@ function build({ nv, nt, P, T, F }, c, s) {
     N[3 * t] = nx / l; N[3 * t + 1] = ny / l; N[3 * t + 2] = nz / l;
     C.set(hue(F[t]), 3 * t);
   }
-  // closed (every directed edge has its reverse): back faces can be skipped
-  const half = new Map();
+  // closed shells (every directed edge has its reverse, within the shell): back faces of their triangles can be skipped
+  const parent = new Int32Array(nt);
+  for (let t = 0; t < nt; t++) parent[t] = t;
+  const find = t => { while (parent[t] !== t) { parent[t] = parent[parent[t]]; t = parent[t]; } return t; };
+  const dir = new Map(), bad = new Uint8Array(nt);
   for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
-    const a = T[3 * t + k], b = T[3 * t + (k + 1) % 3], key = a * nv + b, rev = b * nv + a;
-    if (half.has(rev)) { const n = half.get(rev) - 1; if (n) half.set(rev, n); else half.delete(rev); } else half.set(key, (half.get(key) || 0) + 1);
+    const a = T[3 * t + k], b = T[3 * t + (k + 1) % 3], key = a * nv + b, rev = b * nv + a, o = dir.get(rev);
+    if (o !== undefined) { dir.delete(rev); parent[find(t)] = find(o); }
+    else if (dir.has(key)) { bad[t] = 1; bad[dir.get(key)] = 1; } else dir.set(key, t);
   }
+  for (const t of dir.values()) bad[t] = 1;
+  const openRoot = new Uint8Array(nt), triClosed = new Uint8Array(nt);
+  for (let t = 0; t < nt; t++) if (bad[t]) openRoot[find(t)] = 1;
+  let allClosed = true;
+  for (let t = 0; t < nt; t++) { triClosed[t] = openRoot[find(t)] ? 0 : 1; if (!triClosed[t]) allClosed = false; }
   const [lo, hi] = bbox(V, nv);
-  return { nv, nt, V, T, F, N, C, closed: half.size === 0, lo, hi };
+  return { nv, nt, V, T, F, N, C, closed: allClosed, triClosed, anyClosed: triClosed.some(x => x), lo, hi };
 }
 
 /**
@@ -222,10 +231,10 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
     const pv0 = put(rt, m.V), pt0 = put(rt, m.T), pf0 = put(rt, m.F), pk = alloc(rt, 16 * nt), pp = alloc(rt, 4 * nt);
     X.raster_order(pv0, pt0, pf0, nv, nt, pk, pp);
     const perm = new Uint32Array(rt.mem.buffer, pp, nt).slice();
-    const T = new Uint32Array(3 * nt), F = new Uint32Array(nt), N = new Float64Array(3 * nt), C = new Float32Array(3 * nt), NC = m.NC ? new Int16Array(9 * nt) : null;
+    const T = new Uint32Array(3 * nt), F = new Uint32Array(nt), N = new Float64Array(3 * nt), C = new Float32Array(3 * nt), NC = m.NC ? new Int16Array(9 * nt) : null, TC = new Uint8Array(nt);
     for (let k = 0; k < nt; k++) {
       const o = perm[k];
-      F[k] = m.F[o];
+      F[k] = m.F[o]; TC[k] = m.triClosed[o];
       for (let j = 0; j < 3; j++) { T[3 * k + j] = m.T[3 * o + j]; N[3 * k + j] = m.N[3 * o + j]; C[3 * k + j] = m.C[3 * o + j]; }
       if (NC) for (let j = 0; j < 9; j++) NC[9 * k + j] = m.NC[9 * o + j];
     }
@@ -235,7 +244,7 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
     const old = new Uint32Array(rt.mem.buffer, pold, nv), V = new Float64Array(3 * nv);
     for (let i = 0; i < nv; i++) for (let j = 0; j < 3; j++) V[3 * i + j] = m.V[3 * old[i] + j];
     T.set(new Uint32Array(rt.mem.buffer, ptn, 3 * nt));
-    Object.assign(m, { T, F, N, C, V, NC, perm, vperm: old.slice() });
+    Object.assign(m, { T, F, N, C, V, NC, triClosed: TC, perm, vperm: old.slice() });
   }
   const pv = put(rt, m.V);
   const pt = put(rt, m.T), pn = put(rt, m.N), pc = put(rt, m.C), pnc = m.NC ? put(rt, m.NC) : 0;
@@ -243,7 +252,7 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
   for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) plain[3 * t + k] = LOOK.part[k] / 255;
   const pcPlain = put(rt, plain);
   const pcl = alloc(rt, CLB * Math.ceil(nt / CL));
-  X.raster_clusters(pv, pt, pn, pc, nv, nt, pcl);
+  X.raster_clusters(pv, pt, pn, pc, nv, nt, put(rt, m.triClosed), pcl);
   // contiguous triangle ranges (whole clusters), one per thread; their order is the draw order
   const ncl = Math.ceil(nt / CL);
   const ranges = [...Array(nw)].map((_, i) => [Math.min(nt, CL * Math.floor(ncl * i / nw)), Math.min(nt, CL * Math.floor(ncl * (i + 1) / nw))]);
@@ -316,7 +325,7 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
     // back faces are hidden by front faces only when the eye is outside the (closed) model's bounding box
     const e = [-(r[0] * tr[0] + r[3] * tr[1] + r[6] * tr[2]), -(r[1] * tr[0] + r[4] * tr[1] + r[7] * tr[2]), -(r[2] * tr[0] + r[5] * tr[1] + r[8] * tr[2])];
     const inside = [0, 1, 2].every(k => e[k] >= m.lo[k] && e[k] <= m.hi[k]);
-    const cull = m.closed && !opts.twoSided && !inside;
+    const cull = m.anyClosed && !opts.twoSided && !inside;
     const dv = new DataView(rt.mem.buffer, pcam, CAM_BYTES);
     for (let i = 0; i < 9; i++) dv.setFloat64(8 * i, r[i], true);
     for (let i = 0; i < 3; i++) dv.setFloat64(72 + 8 * i, tr[i], true);
