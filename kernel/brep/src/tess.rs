@@ -50,6 +50,43 @@ pub struct Stats {
 struct FaceMesh { keys: Vec<Key>, pos: Vec<V>, nrm: Vec<V>, uses: Vec<EdgeUse>, tri: Vec<[usize; 3]>, coarse: bool, dev: f64 }
 
 
+/// The mesh of a face whose boundary points all lie within `4 chord` of each other: the loops' points projected into the
+/// plane of their Newell normal (the face's outward normal: its loops run counter-clockwise about it), triangulated
+/// there. None for a bigger face, or a loop with no area.
+fn tiny_face(tr: &Trim, rkeys: &[Vec<(Key, V)>], fi: u32, chord: f64) -> Option<FaceMesh> {
+    let (keys, pos, tri, n) = tiny_triangles(rkeys, chord)?;
+    let nrm = vec![n; pos.len()];
+    let uses = tr.loops.iter().flatten().map(|it| {
+        let mut pts = it.p.clone();
+        if !it.sense { pts.reverse(); }
+        EdgeUse { edge: it.e.0, face: fi, nrm: vec![n; pts.len()], pts }
+    }).collect();
+    Some(FaceMesh { keys, pos, nrm, uses, tri, coarse: false, dev: 0.0 })
+}
+
+/// the points, triangles and outward normal of `tiny_face`
+fn tiny_triangles(rkeys: &[Vec<(Key, V)>], chord: f64) -> Option<(Vec<Key>, Vec<V>, Vec<[usize; 3]>, V)> {
+    let loops: Vec<Vec<(Key, V)>> = rkeys.iter().map(|r| { let mut q: Vec<(Key, V)> = vec![]; for &x in r { if q.last().map(|l| l.0) != Some(x.0) { q.push(x); } } while q.len() > 1 && q[0].0 == q[q.len() - 1].0 { q.pop(); } q }).filter(|q| q.len() >= 3).collect();
+    if loops.is_empty() { return None; }
+    let all: Vec<V> = loops.iter().flatten().map(|x| x.1).collect();
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for p in &all { for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); } }
+    if norm(sub(hi, lo)) > 4.0 * chord { return None; }
+    let mut nw = [0.0; 3];
+    for q in &loops { for k in 0..q.len() { nw = addv(nw, cross(q[k].1, q[(k + 1) % q.len()].1)); } }
+    if !(norm(nw) > 0.0) { return None; }
+    let n = unit(nw);
+    let a = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let e1 = unit(cross(n, a));
+    let e2 = cross(n, e1);
+    let rings: Vec<Vec<P2>> = loops.iter().map(|q| q.iter().map(|x| [dot(x.1, e1), dot(x.1, e2)]).collect()).collect();
+    let (_, src, tri) = triangulate_src(&rings);
+    if tri.is_empty() { return None; }
+    let keys = src.iter().map(|&(r, i)| loops[r][i].0).collect();
+    let pos = src.iter().map(|&(r, i)| loops[r][i].1).collect();
+    Some((keys, pos, tri, n))
+}
+
 fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
     let fc = b.faces.get(f);
     let s = fc.surface.as_ref();
@@ -83,6 +120,16 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
     if cw { rings[0].reverse(); rkeys[0].reverse(); }
     let (mut uv, src, mut tri) = triangulate_src(&rings);
     let mut keys: Vec<Key> = src.iter().map(|&(r, i)| rkeys[r][i].0).collect();
+    // a face no larger than the chord (its UV loop has collapsed: all its points lie within the tolerance of a pole, say) is
+    // flat to the tolerance: its triangles come from its boundary points in their best-fit plane
+    if tri.is_empty() {
+        if cw { rkeys[0].reverse(); }
+        if let Some(fm) = tiny_face(tr, &rkeys, fi, o.chord) { return fm; }
+        if cw { rkeys[0].reverse(); }
+    }
+    if std::env::var("BREP_RINGDUMP").ok().and_then(|x| x.parse::<u32>().ok()) == Some(b.faces.get(f).origin.src) {
+        for l in &tr.loops { for it in l { eprintln!("item edge #{} sense {} uv {:?} p {:?}", b.edges.get(it.e).origin.src, it.sense, it.uv, it.p); } }
+    }
     if let Some(id) = std::env::var("BREP_RINGDUMP").ok().and_then(|x| x.parse::<u32>().ok()) {
         if b.faces.get(f).origin.src == id { let t: Vec<String> = rings.iter().map(|r| r.iter().map(|q| format!("{:e} {:e}", q[0], q[1])).collect::<Vec<_>>().join(";")).collect(); let _ = std::fs::write(format!("ring_{id}.txt"), t.join("\n")); }
     }
@@ -247,5 +294,24 @@ mod tests {
             assert!(st.max_dev <= 1e-4, "{st:?}");
             assert!((mesh_volume(&m) - v).abs() / v < 1e-3, "volume {}", mesh_volume(&m));
         }
+    }
+
+    /// a face no bigger than the chord, whose UV loop has collapsed (all points at a pole): triangulated in the plane of
+    /// its boundary points, oriented along its loop; a bigger face is left to the UV triangulation
+    #[test]
+    fn a_face_smaller_than_the_chord_meshes_from_its_boundary_points() {
+        let sq = |s: f64| vec![(Key::V(0), [0.0, 0.0, 5.0]), (Key::V(1), [s, 0.0, 5.0]), (Key::V(2), [s, s, 5.0]), (Key::V(3), [0.0, s, 5.0])];
+        let (keys, pos, tri, n) = tiny_triangles(&[sq(1e-4)], 1e-3).unwrap();
+        assert_eq!((keys.len(), tri.len()), (4, 2));
+        assert!(n[2] > 0.999);
+        for t in &tri {
+            let g = cross(sub(pos[t[1]], pos[t[0]]), sub(pos[t[2]], pos[t[0]]));
+            assert!(g[2] > 0.0);
+        }
+        // reversed loop: the normal turns with it
+        let mut r = sq(1e-4);
+        r.reverse();
+        assert!(tiny_triangles(&[r], 1e-3).unwrap().3[2] < -0.999);
+        assert!(tiny_triangles(&[sq(1e-2)], 1e-3).is_none());
     }
 }

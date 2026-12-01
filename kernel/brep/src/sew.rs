@@ -308,7 +308,7 @@ pub fn sew(b: &mut Body, tol: f64) -> SewStats {
         taken[i] = true;
         taken[j] = true;
         repl[j] = Some((i, !same));
-        if crate::debug("sewpairs") && (face_of[i] != NONE && face_of[j] != NONE) { let src = |e: usize| b.faces.get(Id::new(face_of[e] as usize)).origin.src; if matches!(src(i), 15517 | 17597) || matches!(src(j), 15517 | 17597) { eprintln!("pair faces #{} #{} (strict {strict}, check {check})", src(i), src(j)); } }
+        if crate::debug("sewpairs") && (face_of[i] != NONE && face_of[j] != NONE) { let src = |e: usize| b.faces.get(Id::new(face_of[e] as usize)).origin.src; if matches!(src(i), 9983 | 23303) || matches!(src(j), 9983 | 23303) { eprintln!("pair faces #{} #{} (strict {strict}, check {check})", src(i), src(j)); } }
         if let Some((ri, pi, rj, pj, n)) = rel { if ri != rj { turn.join(ri, rj, pi ^ pj ^ n); } }
         if face_of[i] != NONE && face_of[j] != NONE { fs.union(face_of[i], face_of[j]); }
         st.edges_merged += 1;

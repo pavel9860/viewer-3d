@@ -359,4 +359,36 @@ mod tests {
         assert!((a - exact).abs() < 1e-3 * exact, "area {a} of {exact}");
         assert!(tri.len() < 200, "{} triangles for a strip", tri.len());
     }
+
+    /// a facet over the top of a torus ring (R = 10, tube radius 1.5, chord tolerance 1): its base is a chord of the ring
+    /// (half a radian: 0.31 of sag) and its apex lies on the surface just past the top toward the axis, yet nearer the
+    /// axis than the chord is nowhere near: the facet lies the other way up. Every measure the refinement takes along the
+    /// surface normal (edge midpoints, centroid: the normal is vertical here, the offset sideways) passes. It must be split.
+    #[test]
+    fn a_facet_turned_over_by_the_curvature_of_a_ring_is_split() {
+        let (rr, r) = (10.0, 1.5);
+        let ev = |q: P2| {
+            let (sa, ca) = q[0].sin_cos();
+            let (sb, cb) = q[1].sin_cos();
+            let w = rr + r * cb;
+            D2 { p: [w * ca, w * sa, r * sb], u: [-w * sa, w * ca, 0.0], v: [-r * sb * ca, -r * sb * sa, r * cb],
+                 uu: [-w * ca, -w * sa, 0.0], uv: [r * sb * sa, -r * sb * ca, 0.0], vv: [-r * cb * ca, -r * cb * sa, -r * sb] }
+        };
+        let top = std::f64::consts::FRAC_PI_2;
+        let (mut uv, mut tri) = (vec![[0.0, top], [0.5, top], [0.25, top + 0.1]], vec![[0usize, 1, 2]]);
+        let mut pos: Vec<V> = uv.iter().map(|&q| ev(q).p).collect();
+        let turned = |uv: &[P2], pos: &[V], t: &[usize; 3]| {
+            let g = cross(sub(pos[t[1]], pos[t[0]]), sub(pos[t[2]], pos[t[0]]));
+            let c = [(uv[t[0]][0] + uv[t[1]][0] + uv[t[2]][0]) / 3.0, (uv[t[0]][1] + uv[t[1]][1] + uv[t[2]][1]) / 3.0];
+            let d = ev(c);
+            dot(g, cross(d.u, d.v)) < 0.0
+        };
+        assert!(turned(&uv, &pos, &tri[0]), "the starting facet is not turned over: the case tests nothing");
+        // with a large enough chord the edge and centroid checks accept it
+        let out = refine(&ev, &mut uv, &mut pos, &mut tri, &|_, _| false, &Opts { chord: 1.0, max_tris: 10_000, flat: false });
+        assert!(!out.coarse && tri.len() > 1, "{} triangles", tri.len());
+        // the facet's base is a boundary edge, which refinement never splits: the facet itself is gone, replaced by
+        // facets around a new point (the boundary's own sampling has to be fine enough for the rest)
+        assert!(!tri.contains(&[0, 1, 2]) && tri.iter().all(|t| t.iter().any(|&i| i >= 3)), "{tri:?}");
+    }
 }

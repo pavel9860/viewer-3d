@@ -94,7 +94,7 @@ fn main() {
                 let [a, b, c] = t.map(|i| mesh.p[i as usize]);
                 let g = brep::geom::cross(brep::geom::sub(b, a), brep::geom::sub(c, a));
                 let e = per.entry(mesh.faces[f as usize].0).or_default();
-                if n.iter().any(|n| brep::geom::dot(g, n.map(|x| x as f64)) < 0.0) { let l2 = [brep::geom::sub(b, a), brep::geom::sub(c, b), brep::geom::sub(a, c)].map(|d| brep::geom::dot(d, d)).iter().cloned().fold(0.0, f64::max); if std::env::var("BREP_TRI").is_ok() { eprintln!("  corners {:?} normals {:?} geometric {:?}", [a, b, c], n, brep::geom::unit(g)); } eprintln!("normals: triangle in face {} flat measure {:.2e} twice-area {:.2e}", mesh.faces[f as usize].0, brep::geom::norm(g) / l2.max(1e-300), brep::geom::norm(g)); }
+                if n.iter().any(|n| brep::geom::dot(g, n.map(|x| x as f64)) < 0.0) { let l2 = [brep::geom::sub(b, a), brep::geom::sub(c, b), brep::geom::sub(a, c)].map(|d| brep::geom::dot(d, d)).iter().cloned().fold(0.0, f64::max); if std::env::var("BREP_TRI").is_ok() { eprintln!("  corners {:?} normals {:?} geometric {:?}", [a, b, c], n, brep::geom::unit(g)); } eprintln!("normals: triangle in face {} flat measure {:.2e} twice-area {:.2e} longest edge {:.2} sag", mesh.faces[f as usize].0, brep::geom::norm(g) / l2.max(1e-300), brep::geom::norm(g), l2.sqrt() / sag); }
                 e.0 += n.iter().filter(|n| brep::geom::dot(g, n.map(|x| x as f64)) < 0.0).count();
                 e.1 += 3;
             }
