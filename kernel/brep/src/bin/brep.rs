@@ -124,6 +124,13 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
     let faces: Vec<Id<Face>> = shells.iter().flat_map(|sh| sh.faces.iter().copied()).collect();
     let t0 = Instant::now();
     let (whole, st) = tessellate(b, &faces, &o, WORKERS);
+    if let Some(id) = std::env::var("BREP_OPENFACE").ok().and_then(|x| x.parse::<u32>().ok()) {
+        // the B-rep edges of that face as the mesh has them
+        let src = |f: u32| if f == u32::MAX { 0 } else { b.faces.get(faces[f as usize]).origin.src };
+        for e in whole.edges.iter().filter(|e| e.faces.iter().any(|&f| f != u32::MAX && src(f) == id)) {
+            eprintln!("  mesh edge of STEP face {id}: edge #{} {:?} faces STEP {:?} {} points, first {:?}", b.edges.get(Id::new(e.id as usize)).origin.src, e.kind, e.faces.map(src), e.pts.len(), e.pts[0]);
+        }
+    }
     t += ms(t0);
     empty += st.empty;
     coarse += st.coarse;

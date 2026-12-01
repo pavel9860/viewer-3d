@@ -15,6 +15,31 @@ fn flat(a: P2, b: P2, c: P2) -> bool {
     cr * cr <= 1e-18 * (u[0] * u[0] + u[1] * u[1]) * (v[0] * v[0] + v[1] * v[1])
 }
 
+/// A ring that passes through a point twice (rings that touch each other at several points, spliced at one of them) is
+/// two rings that touch there, when both parts have positive area: cut at each such point, so the pieces meet only in
+/// points. (A hole's splice point cuts into a clockwise part and is left: it is the hole.) A weakly simple ring with
+/// more than one pinch otherwise loses area in the sweep.
+fn pinch(r: Vec<(P2, (usize, usize))>) -> Vec<Vec<(P2, (usize, usize))>> {
+    let ring_area = |q: &[(P2, (usize, usize))]| -> f64 { (0..q.len()).map(|k| { let (a, b) = (q[k].0, q[(k + 1) % q.len()].0); a[0] * b[1] - a[1] * b[0] }).sum::<f64>() * 0.5 };
+    let mut out = vec![];
+    let mut stack = vec![r];
+    while let Some(r) = stack.pop() {
+        let mut seen: std::collections::HashMap<(u64, u64), Vec<usize>> = Default::default();
+        let mut cut = None;
+        'find: for k in 0..r.len() {
+            let key = (r[k].0[0].to_bits(), r[k].0[1].to_bits());
+            for &i in seen.get(&key).into_iter().flatten() {
+                let inner = r[i..k].to_vec();
+                let rest: Vec<_> = r[..i].iter().chain(&r[k..]).copied().collect();
+                if ring_area(&inner) > 0.0 && ring_area(&rest) > 0.0 { cut = Some((inner, rest)); break 'find; }
+            }
+            seen.entry(key).or_default().push(k);
+        }
+        match cut { Some((inner, rest)) => { stack.push(inner); stack.push(rest); } None => out.push(r) }
+    }
+    out
+}
+
 /// The rings as point lists with their source (ring, index). Where two segments coincide and run opposite ways (a slit:
 /// two loops of a face that share an edge, the face on both sides of it) the region lies on both sides, so the pair is
 /// no boundary: both are dropped and the rest is traced into new rings. Unchanged when there is no such pair.
@@ -29,6 +54,7 @@ fn cancel_slits(rings: &[Vec<P2>]) -> Vec<Vec<(P2, (usize, usize))>> {
         if a >= b { continue; }
         if let Some(vs) = at.get(&(b, a)) { for (&u, &v) in us.iter().zip(vs) { dead.insert(u); dead.insert(v); } }
     }
+    if crate::debug("slits") && !dead.is_empty() { eprintln!("slits: {} of {} segments cancel in {} rings", dead.len(), rings.iter().map(|r| r.len()).sum::<usize>(), rings.len()); }
     if dead.is_empty() { return plain(); }
     // trace the remaining directed segments: from a point take the unused segment that turns most to the left
     // (clockwise-most would join the other side of a pinch), so touching cycles stay separate where they can
@@ -84,7 +110,7 @@ pub fn triangulate_src(rings: &[Vec<P2>]) -> (Vec<P2>, Vec<(usize, usize)>, Vec<
             None => merged.push(q),
         }
     }
-    for q in merged {
+    for q in merged.into_iter().flat_map(pinch) {
         if q.len() < 3 { continue; }
         let s = p.len();
         let n = q.len();

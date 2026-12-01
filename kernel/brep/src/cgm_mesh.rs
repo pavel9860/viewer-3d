@@ -448,8 +448,14 @@ fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
         for (ri, r) in rings.iter().enumerate() { for (k, q) in r.0.iter().enumerate() { let a = s.ev(q[0], q[1]).p; let b = cx.p[r.1[k] as usize]; eprintln!("off ring {ri} {k} idx {} uv {:?} surface {:?} mesh {:?} d {:.3e}", r.1[k], q, a, b, norm(sub(a, b))); } }
     }
     if off > sag { return fail(fo, format!("boundary {off:.3e} off the shared edge points (p-curves disagree with the neighbouring faces)")); }
+    // The mesh points of the boundary are the shared edge points, which the face's own p-curves reach only within the
+    // tolerance. Triangles thinner than that offset would turn over in 3D, so the boundary's UV is moved to where the
+    // shared points lie on this surface (Gauss-Newton from the p-curve's UV).
+    if off > 1e-3 * sag {
+        for r in rings.iter_mut() { for (q, &i) in r.0.iter_mut().zip(&r.1) { let n = project_uv(s, *q, cx.p[i as usize]); if inside(n, d) { *q = n; } } }
+    }
     // outer loop: largest area, counter-clockwise; the others clockwise
-    let outer = (0..rings.len()).max_by(|&a, &b| area(&rings[a].0).abs().total_cmp(&area(&rings[b].0).abs())).unwrap();
+    let outer =(0..rings.len()).max_by(|&a, &b| area(&rings[a].0).abs().total_cmp(&area(&rings[b].0).abs())).unwrap();
     let chained = if area(&rings[outer].0) > 0.0 { 1 } else { -1 };
     for (i, r) in rings.iter_mut().enumerate() {
         let a = area(&r.0);
@@ -507,6 +513,31 @@ fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let uses: Vec<(usize, Vec<V>)> = edge_uv.iter().map(|(e, uv)| (*e, uv.iter().map(|&q| normal(q)).collect())).collect();
     fo.mesh = Some(FaceMeshOut { rec: (face.id, face.sense, shell_sense, dirs[outer], chained), index, new: pos.split_off(n0), tri, flip: shell_sense > 0, nrm, uses });
     fo
+}
+
+/// The UV near `q` whose surface point is closest to `p`: Gauss-Newton on the residual, kept only while it gets
+/// smaller; `q` itself where the surface is singular (a pole) or no step helps.
+fn project_uv(s: &dyn Surf, q: P2, p: V) -> P2 {
+    let mut q = q;
+    let mut d0 = sub(p, s.ev(q[0], q[1]).p);
+    let mut e0 = norm(d0);
+    for _ in 0..8 {
+        let e = s.ev(q[0], q[1]);
+        let (a, b, c) = (dot(e.u, e.u), dot(e.u, e.v), dot(e.v, e.v));
+        let det = a * c - b * b;
+        // a collapsed direction (a degenerate corner of a patch) leaves the position free along it: no projection there
+        if !(det > 1e-8 * a * c) || !det.is_finite() || a.min(c) <= 1e-12 * a.max(c) { break; }
+        let (r0, r1) = (dot(e.u, d0), dot(e.v, d0));
+        let n = [q[0] + (c * r0 - b * r1) / det, q[1] + (a * r1 - b * r0) / det];
+        // the move itself must be about the size of the offset (a pole or a fold sends Newton far away)
+        let moved = norm(sub(s.ev(n[0], n[1]).p, s.ev(q[0], q[1]).p));
+        let d1 = sub(p, s.ev(n[0], n[1]).p);
+        let e1 = norm(d1);
+        if !(e1 < e0) || moved > 2.0 * e0 + 1e-12 { break; }
+        (q, d0, e0) = (n, d1, e1);
+        if e0 <= 1e-14 * norm(p).max(1.0) { break; }
+    }
+    q
 }
 
 /// whether the loops' windings can cancel with some choice of loop directions (a bounded face's boundary is null-homologous
@@ -805,5 +836,17 @@ mod tests {
         let mesh = tessellate(&m, 1e-3, &[0], 1);
         assert!(mesh.failed.iter().any(|f| f.1.contains("wind around the surface")), "{:?}", mesh.failed);
         assert!(mesh.tris.is_empty());
+    }
+
+    /// the boundary's UV is moved to where a shared point lies on the face's surface: the p-curve's UV is off by 2e-4
+    #[test]
+    fn projection_moves_uv_to_the_shared_point_and_leaves_poles_alone() {
+        let plane = CgmPlane { o: [0.0; 3], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0] };
+        let q = project_uv(&plane, [3.0, 1e-4], [3.0, -1e-4, 0.0]);
+        assert!((q[0] - 3.0).abs() < 1e-12 && (q[1] + 1e-4).abs() < 1e-12, "{q:?}");
+        // a sphere's pole: u is free there, nothing moves
+        let sph = CgmSphere { o: [0.0; 3], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], c: [0.0, 0.0, 1.0], k: 1.0 };
+        let pole = [0.7, std::f64::consts::FRAC_PI_2];
+        assert_eq!(project_uv(&sph, pole, [0.0, 1e-6, 1.0]), pole);
     }
 }

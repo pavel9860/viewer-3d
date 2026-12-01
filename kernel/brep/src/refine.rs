@@ -74,6 +74,8 @@ struct Mesh<'a> {
     /// new diagonal can be an edge elsewhere: the mesh would fold, non-manifold)
     edges: FxSet<(usize, usize)>,
     flips: usize,
+    /// the chordal tolerance
+    chord: f64,
 }
 
 impl Mesh<'_> {
@@ -100,6 +102,21 @@ impl Mesh<'_> {
             self.cent[t] = off(&(self.ev1)(self.centroid(t)), mulv(addv(addv(self.on[x[0]], self.on[x[1]]), self.on[x[2]]), 1.0 / 3.0));
         }
         self.cent[t]
+    }
+    /// triangle t is folded over: its counter-clockwise UV order gives a normal against the surface's at its centroid
+    /// (a facet across a tube or a ring wider than the surface bends: the chord checks accept it when its edge midpoints
+    /// and centroid happen to lie near the surface). Only triangles larger than the chord can fold meaningfully: smaller
+    /// ones are within the noise of the boundary points.
+    fn folded(&mut self, t: usize) -> bool {
+        let x = self.tri[t];
+        let [a, b, c] = x.map(|i| self.on[i]);
+        let g = cross(sub(b, a), sub(c, a));
+        let big = [(a, b), (b, c), (c, a)].iter().any(|(p, q)| norm(sub(*p, *q)) > 4.0 * self.chord);
+        if !big { return false; }
+        let d = (self.ev1)(self.centroid(t));
+        let n = cross(d.u, d.v);
+        let (gl, nl) = (norm(g), norm(n));
+        gl > 0.0 && nl > 0.0 && dot(g, n) < 0.0
     }
     fn centroid(&self, t: usize) -> P2 { let [a, b, c] = self.tri[t]; [(self.uv[a][0] + self.uv[b][0] + self.uv[c][0]) / 3.0, (self.uv[a][1] + self.uv[b][1] + self.uv[c][1]) / 3.0] }
     /// a new point at `q`, with the metric there (one surface evaluation)
@@ -234,7 +251,7 @@ pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P
     let n0 = uv.len();
     let edges: FxSet<(usize, usize)> = by.keys().copied().collect();
     let flips = 64 * (tri.len() + o.max_tris) + 1024;
-    let mut m = Mesh { ev, ev1, same_edge, n0, uv, pos, on, tri: std::mem::take(tri), nb, edge: FxMap::default(), cent: vec![], edges, flips };
+    let mut m = Mesh { ev, ev1, same_edge, n0, uv, pos, on, tri: std::mem::take(tri), nb, edge: FxMap::default(), cent: vec![], edges, flips, chord: o.chord };
     // the given triangulation made Delaunay first
     let mut touched = vec![];
     let all: Vec<(usize, usize)> = (0..m.tri.len()).flat_map(|t| (0..3).map(move |k| (t, k))).collect();
@@ -281,7 +298,8 @@ pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P
         // an error that cannot be measured (the surface does not evaluate there) is no reason to refine: the face is
         // reported coarse instead of filling with points
         if worst.is_nan() || ec.is_nan() { out.coarse = true; continue; }
-        if same == NONE && worst <= o.chord && ec <= o.chord.max(fixed) { continue; }
+        let folded = !sliver_t && m.folded(t);
+        if same == NONE && worst <= o.chord && ec <= o.chord.max(fixed) && !folded { continue; }
         if m.tri.len() + 2 > o.max_tris { out.coarse = true; break; }
         touched.clear();
         if same != NONE { m.split(t, same, &mut touched); }

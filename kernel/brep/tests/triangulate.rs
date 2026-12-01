@@ -102,3 +102,26 @@ fn rings_sharing_an_edge_both_ways_are_one_region() {
     let got: f64 = tris.iter().map(|t| area(&[pts[t[0]], pts[t[1]], pts[t[2]]])).sum();
     assert!((got - 7.0).abs() < 1e-12, "area {got}");
 }
+
+/// a hole that touches the outer ring at two points cuts the region into two pieces that meet in those points
+#[test]
+fn a_hole_touching_the_outer_ring_twice_keeps_all_its_area() {
+    let outer = vec![[0.0, 0.0], [2.0, 0.0], [4.0, 0.0], [4.0, 4.0], [2.0, 4.0], [0.0, 4.0]];
+    let hole = vec![[2.0, 0.0], [1.0, 2.0], [2.0, 4.0], [3.0, 2.0]];
+    let (pts, tris) = triangulate(&[outer, hole]);
+    let got: f64 = tris.iter().map(|t| area(&[pts[t[0]], pts[t[1]], pts[t[2]]])).sum();
+    assert!((got - 12.0).abs() < 1e-12, "area {got}");
+    assert!(tris.iter().all(|t| brep::exact::orient2d(pts[t[0]], pts[t[1]], pts[t[2]]).0 > 0));
+}
+
+/// a thin ring face (two loops) that touches itself at 16 points and shares 32 segments in both directions between its
+/// loops (real face; UV loops dumped as in the other data files): no area may be lost
+#[test]
+fn thin_ring_with_pinches_and_slits() {
+    let r = load("face_pinched_slits.txt");
+    let (pts, tris) = triangulate(&r);
+    let want = area(&r[0]) + area(&r[1]);
+    let got: f64 = tris.iter().map(|t| area(&[pts[t[0]], pts[t[1]], pts[t[2]]])).sum();
+    assert!((got - want).abs() <= 1e-9 * want, "area {got} vs {want}");
+    assert!(tris.iter().all(|t| brep::exact::orient2d(pts[t[0]], pts[t[1]], pts[t[2]]).0 > 0));
+}

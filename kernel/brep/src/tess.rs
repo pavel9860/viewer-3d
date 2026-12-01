@@ -83,6 +83,20 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
     if cw { rings[0].reverse(); rkeys[0].reverse(); }
     let (mut uv, src, mut tri) = triangulate_src(&rings);
     let mut keys: Vec<Key> = src.iter().map(|&(r, i)| rkeys[r][i].0).collect();
+    if let Some(id) = std::env::var("BREP_RINGDUMP").ok().and_then(|x| x.parse::<u32>().ok()) {
+        if b.faces.get(f).origin.src == id { let t: Vec<String> = rings.iter().map(|r| r.iter().map(|q| format!("{:e} {:e}", q[0], q[1])).collect::<Vec<_>>().join(";")).collect(); let _ = std::fs::write(format!("ring_{id}.txt"), t.join("\n")); }
+    }
+    if crate::debug("lost") {
+        // ring segments that are not triangle edges (the triangulation skipped a ring point or cut across it)
+        let mut te: std::collections::HashSet<(usize, usize)> = Default::default();
+        for t in &tri { for k in 0..3 { let (a, c) = (t[k], t[(k + 1) % 3]); te.insert((a.min(c), a.max(c))); } }
+        let id: FxMap<(usize, usize), usize> = src.iter().enumerate().map(|(i, &x)| (x, i)).collect();
+        let lost = rings.iter().enumerate().flat_map(|(r, q)| (0..q.len()).map(move |k| (r, k))).filter(|&(r, k)| {
+            let n = rings[r].len();
+            match (id.get(&(r, k)), id.get(&(r, (k + 1) % n))) { (Some(&a), Some(&c)) => a != c && !te.contains(&(a.min(c), a.max(c))), _ => false }
+        }).count();
+        if lost > 0 { eprintln!("face STEP #{}: {lost} ring segments are not triangle edges ({} rings, {} points)", b.faces.get(f).origin.src, rings.len(), src.len()); }
+    }
     let on: Vec<[u32; 2]> = src.iter().map(|&(r, i)| ron[r][i]).collect();
     // an interior edge between two points of the same B-rep edge would also exist in the neighbouring face
     // (non-manifold connectivity): such edges are always split
@@ -180,7 +194,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     let mut uses: Vec<EdgeUse> = vec![];
     let mut index: FxMap<Key, u32> = FxMap::default();
     for (fi, fm) in fms.into_iter().enumerate() {
-        if fm.tri.is_empty() { st.empty += 1; }
+        if fm.tri.is_empty() { st.empty += 1; if crate::debug("tess") { eprintln!("empty face STEP #{}", b.faces.get(faces[fi]).origin.src); } }
         st.coarse += fm.coarse as usize;
         if fm.coarse && crate::debug("tess") { let f = b.faces.get(faces[fi]); eprintln!("coarse face STEP #{} dom {:?} per {} {} tris {} dev {:.2e}", f.origin.src, f.surface.dom(), f.surface.per_u(), f.surface.per_v(), fm.tri.len(), fm.dev); }
         if fm.dev > 1.5 * o.chord && crate::debug("tess") { let f = b.faces.get(faces[fi]); eprintln!("deviant face STEP #{} dom {:?} per {} {} tris {} dev {:.2e} (chord {:.2e})", f.origin.src, f.surface.dom(), f.surface.per_u(), f.surface.per_v(), fm.tri.len(), fm.dev, o.chord); }
