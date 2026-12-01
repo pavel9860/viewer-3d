@@ -9,6 +9,7 @@
 use crate::cgm::*;
 use crate::geom::*;
 use crate::exact::orient2d;
+use crate::mesh_attr::{classify, surface_normal, Corner, EdgeUse, MeshEdge};
 use crate::trim::{area, P2};
 use std::collections::HashMap;
 
@@ -28,6 +29,17 @@ pub struct Mesh {
     /// faces whose refinement ran out of passes or triangles before meeting the chord (meshed, coarser than asked),
     /// with the largest deviation left
     pub coarse: Vec<(u32, f64)>,
+    /// per triangle: the outward unit surface normals at its three corners (the face's surface at the corner's (u, v))
+    pub nrm: Vec<Corner>,
+    /// the B-rep edges as polylines (kind, faces: indices into `faces`; see `mesh_attr`)
+    pub edges: Vec<MeshEdge>,
+}
+
+impl Mesh {
+    /// the mesh in the form the STEP path produces (`tess::Mesh`), for the viewer's mesh file and detail levels
+    pub fn into_tess(self) -> crate::tess::Mesh {
+        crate::tess::Mesh { pos: self.p, tri: self.tris, face: self.tri_face, nrm: self.nrm, edges: self.edges }
+    }
 }
 
 /// open mesh edges by cause: on a B-rep edge used by one meshed coedge (its other face is not in the mesh), on a
@@ -148,6 +160,20 @@ pub fn orientation_fix(m: &Mesh) -> Option<Vec<bool>> {
     Some(flip.into_iter().map(|x| x.unwrap()).collect())
 }
 
+/// per vertex, the point most of the given coedges' ends at it lie at (within `tol`, the first such point on a tie);
+/// no entry for a vertex where no two ends agree. A coedge's range starts at its edge's first vertex.
+pub fn vertex_points(m: &Model, coedges: &[usize], tol: f64) -> HashMap<usize, V> {
+    let mut ends: HashMap<usize, Vec<V>> = HashMap::new();
+    for &c in coedges {
+        let ce = &m.coedges[c];
+        for k in 0..2 { let p = m.point(ce, ce.t[k]); if p.iter().all(|x| x.is_finite()) { ends.entry(m.edges[ce.edge][k]).or_default().push(p); } }
+    }
+    ends.into_iter().filter_map(|(v, ps)| {
+        let (n, p) = ps.iter().map(|&p| (ps.iter().filter(|&&q| norm(sub(p, q)) <= tol).count(), p)).fold((0, [0.0; 3]), |b, x| if x.0 > b.0 { x } else { b });
+        (n >= 2).then_some((v, p))
+    }).collect()
+}
+
 /// edge samples: parameters as fractions of the first coedge's range, and mesh point indices
 struct EdgeSamples { f: Vec<f64>, idx: Vec<u32> }
 
@@ -186,7 +212,7 @@ pub fn edge_bbox(m: &Model, shells: &[usize]) -> [f64; 6] {
 pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh {
     let timing = crate::debug("time");
     let t_all = std::time::Instant::now();
-    let mut out = Mesh { p: vec![], tris: vec![], tri_face: vec![], faces: vec![], failed: vec![], edge_pts: vec![], edge_uses: HashMap::new(), coarse: vec![] };
+    let mut out = Mesh { p: vec![], tris: vec![], tri_face: vec![], faces: vec![], failed: vec![], edge_pts: vec![], edge_uses: HashMap::new(), coarse: vec![], nrm: vec![], edges: vec![] };
     let mut vtx: Vec<Option<u32>> = vec![None; m.vertices];
     let mut edges: HashMap<usize, EdgeSamples> = HashMap::new();
     // faces of the shells, each once
@@ -202,10 +228,22 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
         let pc = &m.pcurves[ce.pcurve].1;
         [ce.t[0], (ce.t[0] + ce.t[1]) / 2.0, ce.t[1]].iter().all(|&t| inside(pc.uv(t), d))
     };
+    // a vertex lies where most coedge ends meeting there agree; an edge is sampled along a coedge that is in its
+    // surface's domain and whose ends are at its vertices' points, so one coedge with bad data fails its own face
+    // and does not move the vertex (and the neighbouring faces) with it
+    let agree = 0.1 * sag;
+    let usable: Vec<usize> = coedges.iter().copied().filter(|&c| m.bad_pcurve[m.coedges[c].pcurve].is_none() && m.bad_surface[surf_of[&c]].is_none()).collect();
+    let at = vertex_points(m, &usable, agree);
+    let rank = |c: usize| {
+        let ce = &m.coedges[c];
+        let ends = m.edges[ce.edge];
+        let near = |k: usize| at.get(&ends[k]).map_or(true, |q| norm(sub(m.point(ce, ce.t[k]), *q)) <= agree);
+        (in_dom(c), near(0) && near(1))
+    };
     let mut along: HashMap<usize, usize> = HashMap::new();
     for &c in &coedges {
         let e = m.coedges[c].edge;
-        match along.get(&e) { Some(&k) if in_dom(k) || !in_dom(c) => {} _ => { along.insert(e, c); } }
+        match along.get(&e) { Some(&k) if rank(k) >= rank(c) => {} _ => { along.insert(e, c); } }
     }
     // edge samples as fractions of the sampling coedge's range; refined where a face's UV rings cross
     let mut fr: HashMap<usize, Vec<f64>> = HashMap::new();
@@ -217,21 +255,37 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
     let cap: HashMap<usize, usize> = fr.iter().map(|(&e, f)| (e, 4 * f.len() + 64)).collect();
     let valid = |fi: usize| { let f = &m.faces[fi]; m.bad_surface[f.surface].is_none() && f.loops.iter().flat_map(|l| l.clone()).all(|c| m.bad_pcurve[m.coedges[c].pcurve].is_none()) };
     // a face keeps refining only while its crossings decrease (crossings of the curves themselves, i.e. bad loops,
-    // do not go away)
+    // do not go away); a face found clean is looked at again when a later round splits one of its edges, because new
+    // sample points move the chords of its rings (a thin face's two sides can cross only then)
+    let mut users: HashMap<usize, Vec<usize>> = HashMap::new();
+    for &(f, _) in &faces { for c in m.faces[f].loops.iter().flat_map(|l| l.clone()) { users.entry(m.coedges[c].edge).or_default().push(f); } }
     let mut last: HashMap<usize, usize> = HashMap::new();
+    let mut gave_up: std::collections::HashSet<usize> = Default::default();
+    // per face: the fewest crossings seen and the rounds since
+    let mut best: HashMap<usize, (usize, u32)> = HashMap::new();
+    /// rounds without a new fewest crossings after which a face stops asking for samples
+    const PATIENCE: u32 = 3;
     for _round in 0..10 {
         let mut split: HashMap<usize, Vec<usize>> = HashMap::new();
         let todo: Vec<usize> = faces.iter().map(|f| f.0).filter(|&fi| valid(fi) && last.get(&fi) != Some(&0)).collect();
-        let found = crate::par::map(todo.len(), workers, |i| face_rings(m, todo[i], &fr, &along).ok().map(|r| crossing_segments(&r)));
+        let found = crate::par::map(todo.len(), workers, |i| face_rings(m, todo[i], &fr, &along).ok().map(|r| crossing_segments(&r.0)));
         for (&fi, x) in todo.iter().zip(found) {
             let Some(x) = x else { continue };
-            let before = last.insert(fi, x.len());
-            if x.is_empty() || before.is_some_and(|b| x.len() >= b) { last.insert(fi, 0); continue; }
+            last.insert(fi, x.len());
+            if x.is_empty() { best.remove(&fi); continue; }
+            // the count can rise while the chords of a thin face's two sides are still resolving (more intervals
+            // cross); crossings that never fall are those of the curves themselves
+            let b = best.entry(fi).or_insert((usize::MAX, 0));
+            if x.len() < b.0 { *b = (x.len(), 0); } else { b.1 += 1; }
+            if b.1 >= PATIENCE { gave_up.insert(fi); last.insert(fi, 0); continue; }
             for (e, k) in x { split.entry(e).or_default().push(k); }
         }
         if split.is_empty() { break; }
         let mut grew = false;
-        for (e, mut ks) in split {
+        let mut es: Vec<usize> = split.keys().copied().collect();
+        es.sort_unstable();
+        for e in es {
+            let mut ks = split.remove(&e).unwrap();
             ks.sort_unstable();
             ks.dedup();
             let f = fr.get_mut(&e).unwrap();
@@ -239,6 +293,7 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
             if f.len() + ks.len() > cap[&e] { continue; }
             grew = true;
             for &k in ks.iter().rev() { let x = 0.5 * (f[k] + f[k + 1]); f.insert(k + 1, x); }
+            for &fi in &users[&e] { if !gave_up.contains(&fi) && last.get(&fi) == Some(&0) { last.remove(&fi); } }
         }
         if !grew { break; }
     }
@@ -252,10 +307,10 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
         let mut idx = Vec::with_capacity(f.len());
         for (k, &x) in f.iter().enumerate() {
             let at_end = if k == 0 { Some(ends[0]) } else if k + 1 == f.len() { Some(ends[1]) } else { None };
-            let new = |out: &mut Mesh| { out.p.push(m.point(ce, ce.t[0] + x * (ce.t[1] - ce.t[0]))); (out.p.len() - 1) as u32 };
+            let new = |out: &mut Mesh, v: Option<usize>| { out.p.push(v.and_then(|v| at.get(&v).copied()).unwrap_or_else(|| m.point(ce, ce.t[0] + x * (ce.t[1] - ce.t[0])))); (out.p.len() - 1) as u32 };
             idx.push(match at_end {
-                Some(v) => *vtx[v].get_or_insert_with(|| new(&mut out)),
-                None => new(&mut out),
+                Some(v) => *vtx[v].get_or_insert_with(|| new(&mut out, Some(v))),
+                None => new(&mut out, None),
             });
         }
         out.edge_pts.push((e, idx.clone()));
@@ -271,6 +326,7 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
     let cx = FaceCtx { m, sag, fr: &fr, along: &along, edges: &edges, p: &out.p, on_edge: &on_edge, ropts };
     let faces_out = crate::par::map(faces.len(), workers, |i| mesh_face(&cx, faces[i].0, faces[i].1));
     let (mut t_rings, mut t_tri, mut t_ref) = (0.0, 0.0, 0.0);
+    let mut uses: Vec<(usize, u32, Vec<V>)> = vec![];
     let mut slow: Vec<(f64, u32, usize)> = vec![];
     for fo in faces_out {
         t_rings += fo.t[0];
@@ -278,21 +334,29 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
         t_ref += fo.t[2];
         out.failed.extend(fo.failed.into_iter().map(|w| (fo.id, w)));
         if let Some(dev) = fo.coarse { out.coarse.push((fo.id, dev)); }
-        let Some((rec, index, new, tri, flip)) = fo.mesh else { continue };
+        let Some(fm) = fo.mesh else { continue };
+        let (rec, index, new, tri, flip) = (fm.rec, fm.index, fm.new, fm.tri, fm.flip);
         if timing { slow.push((fo.t.iter().sum(), fo.id, tri.len())); }
         let base = out.p.len() as u32;
         out.p.extend(new);
         let n0 = index.len();
         let at = |i: usize| if i < n0 { index[i] } else { base + (i - n0) as u32 };
         out.faces.push(rec);
+        let face_ix = (out.faces.len() - 1) as u32;
+        uses.extend(fm.uses.into_iter().map(|(edge, nrm)| (edge, face_ix, nrm)));
         for t in tri {
             let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
             // a triangle on a pole segment has the pole twice: no area, no part of the surface
             if a == b || b == c || c == a { continue; }
             out.tris.push(if flip { [a, c, b] } else { [a, b, c] });
+            let n = |k: usize| fm.nrm[k].map(|x| x as f32);
+            out.nrm.push(if flip { [n(t[0]), n(t[2]), n(t[1])] } else { [n(t[0]), n(t[1]), n(t[2])] });
             out.tri_face.push((out.faces.len() - 1) as u32);
         }
     }
+    // the B-rep edges: each use of an edge has the edge's points and its face's normals there
+    let epts: HashMap<usize, Vec<V>> = out.edge_pts.iter().map(|(e, idx)| (*e, idx.iter().map(|&i| out.p[i as usize]).collect())).collect();
+    out.edges = classify(uses.into_iter().map(|(e, face, nrm)| EdgeUse { edge: e as u32, face, pts: epts[&e].clone(), nrm }).collect());
     if timing {
         slow.sort_by(|x, y| y.0.total_cmp(&x.0));
         eprintln!("time: edges {:.1} ms, rings {:.1} ms, triangulation {:.1} ms, refinement {:.1} ms, total {:.1} ms; slowest faces (ms, id, triangles): {:?}",
@@ -325,8 +389,13 @@ struct FaceOut {
     failed: Vec<String>,
     coarse: Option<f64>,
     t: [f64; 3],
-    mesh: Option<((u32, i32, i32, i32, i32), Vec<u32>, Vec<V>, Vec<[usize; 3]>, bool)>,
+    mesh: Option<FaceMeshOut>,
 }
+
+/// a meshed face: its record, global indices of the local points that are edge points, the new interior points (local
+/// indices after those), triangles, whether to reverse them, the outward normal of every local point, and per use of
+/// an edge its normals along the edge's samples
+struct FaceMeshOut { rec: (u32, i32, i32, i32, i32), index: Vec<u32>, new: Vec<V>, tri: Vec<[usize; 3]>, flip: bool, nrm: Vec<V>, uses: Vec<(usize, Vec<V>)> }
 
 fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let (m, sag) = (cx.m, cx.sag);
@@ -341,10 +410,10 @@ fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let s = m.surfaces[face.surface].as_ref();
     // UV rings with their mesh point indices
     let t0 = std::time::Instant::now();
-    let (mut rings, dirs) = match face_rings(m, fi, cx.fr, cx.along) {
-        Ok(r) => {
+    let (mut rings, dirs, edge_uv) = match face_rings(m, fi, cx.fr, cx.along) {
+        Ok((r, edge_uv)) => {
             let dirs: Vec<i32> = r.iter().map(|x| x.2).collect();
-            (r.into_iter().filter(|x| x.0.len() >= 3).map(|(uv, refs, _)| (uv, refs.iter().map(|&(e, k, _)| cx.edges[&e].idx[k]).collect::<Vec<u32>>())).collect::<Vec<_>>(), dirs)
+            (r.into_iter().filter(|x| x.0.len() >= 3).map(|(uv, refs, _)| (uv, refs.iter().map(|&(e, k, _)| cx.edges[&e].idx[k]).collect::<Vec<u32>>())).collect::<Vec<_>>(), dirs, edge_uv)
         }
         Err(why) => return fail(fo, why),
     };
@@ -357,6 +426,9 @@ fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     if rings.is_empty() { return fail(fo, "no loop with 3 points".into()); }
     // the face's own p-curves must put its boundary on the shared edge points (within the chord tolerance)
     let off = rings.iter().flat_map(|r| r.0.iter().zip(&r.1)).map(|(q, &i)| norm(sub(s.ev(q[0], q[1]).p, cx.p[i as usize]))).fold(0.0, f64::max);
+    if off > sag && std::env::var("BREP_FACE").ok().and_then(|x| x.parse::<u32>().ok()) == Some(face.id) {
+        for (ri, r) in rings.iter().enumerate() { for (k, q) in r.0.iter().enumerate() { let a = s.ev(q[0], q[1]).p; let b = cx.p[r.1[k] as usize]; eprintln!("off ring {ri} {k} idx {} uv {:?} surface {:?} mesh {:?} d {:.3e}", r.1[k], q, a, b, norm(sub(a, b))); } }
+    }
     if off > sag { return fail(fo, format!("boundary {off:.3e} off the shared edge points (p-curves disagree with the neighbouring faces)")); }
     // outer loop: largest area, counter-clockwise; the others clockwise
     let outer = (0..rings.len()).max_by(|&a, &b| area(&rings[a].0).abs().total_cmp(&area(&rings[b].0).abs())).unwrap();
@@ -407,14 +479,21 @@ fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     // UV counter-clockwise gives the normal Su x Sv. A shell's sense +1 puts the material on the
     // surface-normal side, so the outward normal is -sense * (Su x Sv) (2,930 of 2,934 faces of
     // the closed meshes of the corpus; the face record's own i16 does not enter)
-    pos.drain(..n0);
-    fo.mesh = Some(((face.id, face.sense, shell_sense, dirs[outer], chained), index, pos, tri, shell_sense > 0));
+    // outward normals: Su x Sv for a counter-clockwise UV triangle, reversed with the triangles when the shell sense is +1
+    let sg = if shell_sense > 0 { -1.0 } else { 1.0 };
+    let ev = |q: P2| s.ev(q[0], q[1]);
+    let (lo, hi) = uvs.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(l, h), q| ([l[0].min(q[0]), l[1].min(q[1])], [h[0].max(q[0]), h[1].max(q[1])]));
+    let toward = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+    let normal = |q: P2| surface_normal(&ev, q, toward).map_or([0.0; 3], |n| mulv(n, sg));
+    let nrm: Vec<V> = uvs.iter().map(|&q| normal(q)).collect();
+    let uses: Vec<(usize, Vec<V>)> = edge_uv.iter().map(|(e, uv)| (*e, uv.iter().map(|&q| normal(q)).collect())).collect();
+    fo.mesh = Some(FaceMeshOut { rec: (face.id, face.sense, shell_sense, dirs[outer], chained), index, new: pos.split_off(n0), tri, flip: shell_sense > 0, nrm, uses });
     fo
 }
 
 /// UV rings of a face from edge sample fractions `fr`, each point with its (edge, sample index, interval of the
 /// segment starting there), and the loop direction. On a periodic surface each coedge is shifted by whole periods to start where the previous one ended.
-fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashMap<usize, usize>) -> Result<Vec<(Vec<P2>, Vec<(usize, usize, usize)>, i32)>, String> {
+fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashMap<usize, usize>) -> Result<(Vec<(Vec<P2>, Vec<(usize, usize, usize)>, i32)>, Vec<(usize, Vec<P2>)>), String> {
     let face = &m.faces[fi];
     // two parameter points of one vertex are a pole segment where the surface is singular there (Su x Sv vanishes:
     // a sphere's pole, a cone's or a spindle torus's apex) and they differ; elsewhere they differ by rounding only
@@ -427,6 +506,8 @@ fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashM
     };
     let per = m.surfaces[face.surface].periods();
     let mut rings = vec![];
+    // per coedge: its edge and the UV of the edge's samples in sample order (the ends included)
+    let mut edge_uv: Vec<(usize, Vec<P2>)> = vec![];
     for l in &face.loops {
         let dir = loop_direction(m, l.clone()).ok_or("loop does not chain in either direction")?;
         let (mut uv, mut refs) = (vec![], vec![]);
@@ -479,6 +560,7 @@ fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashM
                     if k != 0.0 { for q in pts.iter_mut() { q[a] += k * per[a]; } }
                 }
             }
+            edge_uv.push((ce.edge, if ce.sense * dir > 0 { pts.clone() } else { pts.iter().rev().copied().collect() }));
             if let Some((q, r)) = tail.take() { if pole(q, pts[0]) { uv.push(q); refs.push(r); } }
             last = pts.last().copied();
             for (j, &k) in order.iter().enumerate().take(n - 1) { uv.push(pts[j]); refs.push((ce.edge, k, k.min(order[j + 1]))); }
@@ -503,7 +585,7 @@ fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashM
             }
         }
     }
-    Ok(rings)
+    Ok((rings, edge_uv))
 }
 
 /// sample interval of a ring segment that lies on no edge (a pole segment between two parameter points of one vertex)
@@ -562,4 +644,78 @@ fn sample(f: impl Fn(f64) -> V, t0: f64, t1: f64, sag: f64) -> Vec<f64> {
         rec(&g, (a, g(a)), (b, g(b)), sag, 0, &mut out);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// plane z = 0 in (u, v) with the given p-curves: (curve, edge vertices, sense, range); one loop over coedges
+    /// `loop_of`, one face, one solid shell
+    fn model(pcs: Vec<PCurve>, edges: Vec<[usize; 2]>, coedges: Vec<(usize, usize, i32, [f64; 2])>, loop_of: Option<std::ops::Range<usize>>) -> Model {
+        let n = pcs.len();
+        Model {
+            surfaces: vec![Arc::new(CgmPlane { o: [0.0; 3], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0] })], surface_kinds: vec![1],
+            pcurve_kinds: vec![1; n], pcurves: pcs.into_iter().map(|p| (0, Arc::new(p))).collect(), vertices: edges.iter().flatten().max().map_or(0, |v| v + 1), edges,
+            coedges: coedges.into_iter().map(|(pcurve, edge, sense, t)| Coedge { pcurve, edge, sense, t }).collect(),
+            faces: loop_of.map_or(vec![], |l| vec![Face { surface: 0, sense: 1, loops: vec![l], id: 1 }]),
+            shells: vec![Shell { id: 1, solid: true, faces: vec![(0, 1)] }], bodies: vec![], skipped: vec![], bad_surface: vec![None], bad_pcurve: vec![None; n],
+        }
+    }
+
+    #[test]
+    fn a_vertex_lies_where_most_coedge_ends_agree_not_at_the_first_one() {
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        // vertex 0 is the start of three edges; the first-listed coedge starts elsewhere
+        let m = model(vec![line([5.0, 5.0], [1.0, 0.0]), line([0.0, 0.0], [1.0, 0.0]), line([0.0, 0.0], [0.0, 1.0])],
+            vec![[0, 1], [0, 2], [0, 3]], vec![(0, 0, 1, [0.0, 1.0]), (1, 1, 1, [0.0, 1.0]), (2, 2, 1, [0.0, 1.0])], None);
+        let at = vertex_points(&m, &[0, 1, 2], 1e-6);
+        assert_eq!(at[&0], [0.0, 0.0, 0.0]);
+        // the far ends of the three edges agree with nothing: no consensus
+        assert!(!at.contains_key(&1) && !at.contains_key(&2));
+    }
+
+    /// two circular arcs between the same end points whose chords cross when sampled to the chord tolerance (the lune
+    /// between them is thinner than the tolerance): the arcs' samples are refined until the ring is simple
+    #[test]
+    fn a_face_thinner_than_the_chord_tolerance_meshes() {
+        let (r1, r2, th): (f64, f64, f64) = (10.0, 10.02, 0.3);
+        let p = [r1, 0.0];
+        let q = [r1 * th.cos(), r1 * th.sin()];
+        let (mx, my) = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0);
+        let (l, ml) = (((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt(), mx.hypot(my));
+        let d2 = (r2 * r2 - l * l / 4.0).sqrt();
+        let c2 = [mx - mx / ml * d2, my - my / ml * d2];
+        let ang = |c: [f64; 2], x: [f64; 2]| (x[1] - c[1]).atan2(x[0] - c[0]);
+        let (a0, a1) = (ang(c2, p), ang(c2, q));
+        let m = model(vec![PCurve::Circle { c: [0.0; 2], r: r1, s: 1.0 }, PCurve::Circle { c: c2, r: r2, s: 1.0 }], vec![[0, 1], [0, 1]],
+            vec![(0, 0, 1, [0.0, th * r1]), (1, 1, -1, [a0 * r2, a1 * r2])], Some(0..2));
+        let seg = |r: f64, a: f64| 0.5 * r * r * (a - a.sin());
+        let want = seg(r1, th) - seg(r2, a1 - a0);
+        let mesh = tessellate(&m, 3e-3, &[0], 1);
+        assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
+        let area: f64 = stats(&mesh).area;
+        assert!((area - want).abs() < 0.02 * want, "area {area} vs {want}");
+    }
+
+    #[test]
+    fn mesh_has_outward_normals_and_boundary_edges() {
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        // the unit square of the plane z = 0, counter-clockwise: edges 0..4, vertices 0..4
+        let m = model(vec![line([0.0, 0.0], [1.0, 0.0]), line([1.0, 0.0], [0.0, 1.0]), line([1.0, 1.0], [-1.0, 0.0]), line([0.0, 1.0], [0.0, -1.0])],
+            vec![[0, 1], [1, 2], [2, 3], [3, 0]], (0..4).map(|k| (k, k, 1, [0.0, 1.0])).collect(), Some(0..4));
+        let mesh = tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.is_empty());
+        // shell sense +1: the material is on the surface-normal side, so the outward normal is -z
+        assert_eq!(mesh.nrm.len(), mesh.tris.len());
+        assert!(mesh.nrm.iter().flatten().all(|n| *n == [0.0, 0.0, -1.0]));
+        // the triangles agree with the normals
+        for (t, n) in mesh.tris.iter().zip(&mesh.nrm) {
+            let [a, b, c] = t.map(|i| mesh.p[i as usize]);
+            assert!(dot(cross(sub(b, a), sub(c, a)), n[0].map(|x| x as f64)) > 0.0);
+        }
+        assert_eq!(mesh.edges.len(), 4);
+        assert!(mesh.edges.iter().all(|e| e.kind == crate::mesh_attr::EdgeKind::Boundary && e.faces == [0, u32::MAX] && e.pts.len() >= 2));
+    }
 }

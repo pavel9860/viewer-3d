@@ -43,6 +43,7 @@ python3 -I tools/export_parts.py samples/catia DATA ../cadcore/build/cadcli "ASS
 ./target/release/spike real DATA                   # real data; writes DATA/parts.bin/.idx for the web page
 wasm/build.sh && cp DATA/parts.* web/              # then serve web/ (python3 -I web/serve.py) and open it
 ./target/release/brep mesh spike/catia_steps.tsv --out web/meshes   # meshes for mesh.html / render_test.html / bench.html (needs k.wasm)
+./target/release/cgm IR.cgmir --out DIR                           # CATIA CGM exact B-rep (IR from `cadcli cgm PART IR`): DIR/NAME.mesh with levels, normals, edges; JSON line with face failures
 BREP_DEBUG=sew,tess ./target/release/brep mesh FILE.stp            # diagnostics: BREP_DEBUG=1 (all) or topics check,bool,time,mesh,tess,sew,orient,open,nonman,gaps,faces,tri; BREP_FACE=ID dumps one CGM face
 ```
 
