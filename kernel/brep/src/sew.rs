@@ -133,15 +133,16 @@ fn split_at_vertices(b: &mut Body, tol: f64) -> usize {
     pieces.len()
 }
 
-/// reverse every loop of a face (the face normal stays)
-fn reverse_loops(b: &mut Body, f: Id<Face>) {
-    for &l in &b.faces.get(f).loops.clone() {
-        let mut cs = b.loops.get(l).coedges.clone();
-        cs.reverse();
-        for &c in &cs { let ce = b.coedges.get_mut(c); ce.sense = !ce.sense; }
-        b.loops.get_mut(l).coedges = cs;
-    }
+/// reverse one loop (its face's normal stays)
+fn reverse_loop(b: &mut Body, l: Id<Loop>) {
+    let mut cs = b.loops.get(l).coedges.clone();
+    cs.reverse();
+    for &c in &cs { let ce = b.coedges.get_mut(c); ce.sense = !ce.sense; }
+    b.loops.get_mut(l).coedges = cs;
 }
+
+/// reverse every loop of a face (the face normal stays)
+fn reverse_loops(b: &mut Body, f: Id<Face>) { for &l in &b.faces.get(f).loops.clone() { reverse_loop(b, l); } }
 
 fn flip_face(b: &mut Body, f: Id<Face>) {
     reverse_loops(b, f);
@@ -167,29 +168,42 @@ fn orient(b: &mut Body, faces: &[Id<Face>], conflicts: &mut usize) -> usize {
         adj[u[1].0].push((u[0].0, differ, k));
     }
     let debug = crate::debug("sew");
+    // spanning-tree orientation from each face not yet reached
     let mut flip: Vec<Option<bool>> = vec![None; n];
     for s in 0..n {
         if flip[s].is_some() { continue; }
         flip[s] = Some(false);
         let mut q = std::collections::VecDeque::from([s]);
         while let Some(i) = q.pop_front() {
-            for &(j, d, ek) in &adj[i] {
-                let want = flip[i].unwrap() ^ d;
-                match flip[j] {
-                    None => { flip[j] = Some(want); q.push_back(j); }
-                    Some(x) if x != want => {
-                        *conflicts += 1;
-                        if debug {
-                            let ed = b.edges.get(Id::new(ek as usize));
-                            eprintln!("conflict faces #{} #{} edge #{}", b.faces.get(faces[i]).origin.src, b.faces.get(faces[j]).origin.src, ed.origin.src);
-                        }
-                    }
-                    _ => {}
+            for &(j, d, _) in &adj[i] {
+                if flip[j].is_none() { flip[j] = Some(flip[i].unwrap() ^ d); q.push_back(j); }
+            }
+        }
+    }
+    let mut flip: Vec<bool> = flip.into_iter().map(Option::unwrap).collect();
+    // The tree fixes each face from whichever neighbour reached it first: one wrongly paired edge would put a whole
+    // face against all its other neighbours. Flip any face with more violated shared edges than satisfied ones (each
+    // flip lowers the number of violated edges, so this ends); what is left are the edges no orientation can satisfy.
+    loop {
+        let mut changed = false;
+        for i in 0..n {
+            let bad = adj[i].iter().filter(|&&(j, d, _)| (flip[i] ^ flip[j]) != d).count();
+            if 2 * bad > adj[i].len() { flip[i] = !flip[i]; changed = true; }
+        }
+        if !changed { break; }
+    }
+    for i in 0..n {
+        for &(j, d, ek) in &adj[i] {
+            if i < j && (flip[i] ^ flip[j]) != d {
+                *conflicts += 1;
+                if debug {
+                    let ed = b.edges.get(Id::new(ek as usize));
+                    eprintln!("conflict faces #{} #{} edge #{}", b.faces.get(faces[i]).origin.src, b.faces.get(faces[j]).origin.src, ed.origin.src);
                 }
             }
         }
     }
-    let mut fl: Vec<bool> = flip.into_iter().map(Option::unwrap).collect();
+    let mut fl = flip;
     if 2 * fl.iter().filter(|x| **x).count() > n { for x in fl.iter_mut() { *x = !*x; } }
     for (i, &x) in fl.iter().enumerate() { if x { flip_face(b, faces[i]); } }
     let count = fl.iter().filter(|x| **x).count();
@@ -263,6 +277,7 @@ pub fn sew(b: &mut Body, tol: f64) -> SewStats {
         if face_of[i] != NONE && face_of[j] != NONE { fs.union(face_of[i], face_of[j]); }
         st.edges_merged += 1;
     };
+    if crate::debug("sew") { let mut h: std::collections::BTreeMap<usize, usize> = Default::default(); for g in groups.values() { *h.entry(g.len()).or_default() += 1; } eprintln!("free-edge groups by size: {h:?}"); }
     for g in keys.iter().map(|k| &groups[k]).filter(|g| g.len() == 2) { pair(&mut fs, g[0], g[1], false); }
     // ambiguous groups (duplicated faces): three passes within joined faces (joins grow each pass), then any
     for strict in [true, true, true, false] {
@@ -306,4 +321,29 @@ pub fn sew(b: &mut Body, tol: f64) -> SewStats {
     st.shells_after = b.shells.len();
     st.closed_after = b.shells.iter().filter(|s| s.1.closed).count();
     st
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// one wrongly paired edge must cost one conflict, not a whole face: the spanning tree reaches a face through the
+    /// bad edge first and would set it against its three other neighbours
+    #[test]
+    fn a_single_bad_edge_is_a_single_conflict() {
+        let mut b = crate::make::block([0.0; 3], [1.0, 1.0, 1.0]);
+        let faces: Vec<Id<Face>> = b.faces.ids().collect();
+        let mut c = 0;
+        orient(&mut b, &faces, &mut c);
+        assert_eq!(c, 0);
+        // the first face's edge with the smallest id: turn that face's use of it around
+        let first = faces[0];
+        let k = b.face_coedges(first).map(|ce| ce.edge.0).min().unwrap();
+        let cid = b.loops.get(b.faces.get(first).loops[0]).coedges.iter().copied().find(|&c| b.coedges.get(c).edge.0 == k).unwrap();
+        let s = b.coedges.get(cid).sense;
+        b.coedges.get_mut(cid).sense = !s;
+        let mut c = 0;
+        orient(&mut b, &faces, &mut c);
+        assert_eq!(c, 1);
+    }
 }
