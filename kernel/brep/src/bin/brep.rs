@@ -157,6 +157,7 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
     let mut diag = im.diag;
     let mut placed_note = String::new();
     let mut tree: Option<String> = None;
+    let mut placed_levels: Option<Vec<brep::assembly::PlacedLevel>> = None;
     if out.is_some() {
         all = whole;
         // an assembly is written placed: each part tessellated once, instances baked
@@ -167,6 +168,7 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
                 diag = p.diag;
                 tree = Some(p.tree);
                 all = p.mesh;
+                placed_levels = Some(p.levels);
             }
             Ok(None) => {}
             Err(e) => placed_note = format!(" | assembly placement FAILED: {e}"),
@@ -174,12 +176,27 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
     }
     let mut lods = String::new();
     if let Some(dir) = out {
-        // tolerances from a quarter of the chord, doubling
         let t1 = Instant::now();
-        let tols: Vec<f64> = (0..10).map(|k| 0.25 * chord * (1u64 << k) as f64).collect();
-        let lv = brep::simplify::levels(&all.pos, &all.tri, &all.face, &tols, WORKERS);
-        lods = format!(" | levels {} in {:.0} ms", lv.iter().map(|l| format!("{}@{:.1e}", l.tri.len(), l.err)).collect::<Vec<_>>().join(" "), ms(t1));
-        let ln: Vec<Vec<brep::mesh_attr::Corner>> = lv.iter().map(|l| brep::mesh_attr::transfer_normals(&all, &l.pos, &l.tri, &l.tag, WORKERS)).collect();
+        // tolerances from a quarter of the chord, doubling; an assembly's levels come from its parts (simplified once, the
+        // instances baked), a single body's from the whole mesh. Corner normals are exact: the surface evaluated at the
+        // simplified vertices (the nearest full-mesh vertex's normal where that fails)
+        let mut fell = (0usize, 0usize);
+        let (lv, ln): (Vec<brep::simplify::Level>, Vec<Vec<brep::mesh_attr::Corner>>) = match placed_levels {
+            Some(pl) => { fell = pl.iter().map(|l| (l.fell, 3 * l.tri.len())).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)); pl.into_iter().map(|l| (brep::simplify::Level { pos: l.pos, tri: l.tri, tag: l.tag, err: l.err }, l.nrm)).unzip() }
+            None => {
+                let tols: Vec<f64> = (0..10).map(|k| 0.25 * chord * (1u64 << k) as f64).collect();
+                let lv = brep::simplify::levels(&all.pos, &all.tri, &all.face, &tols, WORKERS);
+                let ln = lv.iter().map(|l| {
+                    let fb = brep::mesh_attr::transfer_normals(&all, &l.pos, &l.tri, &l.tag, WORKERS);
+                    let (n, f) = brep::mesh_attr::exact_normals(b, &faces, &l.pos, &l.tri, &l.tag, 2.0 * (l.err + chord), &fb, WORKERS);
+                    fell.0 += f;
+                    fell.1 += 3 * l.tri.len();
+                    n
+                }).collect();
+                (lv, ln)
+            }
+        };
+        lods = format!(" | levels {} in {:.0} ms | level corners on the nearest-vertex normal {} of {}", lv.iter().map(|l| format!("{}@{:.1e}", l.tri.len(), l.err)).collect::<Vec<_>>().join(" "), ms(t1), fell.0, fell.1);
         write_mesh(dir, base(f), &all, chord, &lv, &ln, diag, tree.as_deref());
     }
     let bad = open + empty + coarse;

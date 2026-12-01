@@ -165,7 +165,13 @@ fn push(s: &S, h: &mut BinaryHeap<Entry>, a: u32, b: u32) {
 
 /// Levels of increasing tolerance `tols` (model units; a level is kept only when it removed triangles). Every
 /// collapse of level k has quadric error at most tols[k]; the reported error is measured.
-pub fn levels(pos: &[V], tri: &[[u32; 3]], tag: &[u32], tols: &[f64], workers: usize) -> Vec<Level> {
+pub fn levels(pos: &[V], tri: &[[u32; 3]], tag: &[u32], tols: &[f64], workers: usize) -> Vec<Level> { levels_impl(pos, tri, tag, tols, workers, false) }
+
+/// Like `levels`, but one level per tolerance (a level that removed nothing repeats the previous one, the original mesh
+/// for the first), so the levels of several meshes line up by index.
+pub fn levels_each(pos: &[V], tri: &[[u32; 3]], tag: &[u32], tols: &[f64], workers: usize) -> Vec<Level> { levels_impl(pos, tri, tag, tols, workers, true) }
+
+fn levels_impl(pos: &[V], tri: &[[u32; 3]], tag: &[u32], tols: &[f64], workers: usize, each: bool) -> Vec<Level> {
     let nv = pos.len();
     let mut s = S { pos: pos.to_vec(), tri: tri.to_vec(), alive: vec![true; tri.len()], vt: vec![vec![]; nv], q: vec![Q::default(); nv], lock: vec![false; nv], stamp: vec![0; nv], gone: vec![false; nv], tag };
     let mut edges: std::collections::HashMap<(u32, u32), u32> = Default::default();
@@ -204,7 +210,10 @@ pub fn levels(pos: &[V], tri: &[[u32; 3]], tag: &[u32], tols: &[f64], workers: u
             for n in s.ring(a) { push(&s, &mut h, a, n); }
         }
         let n = s.alive.iter().filter(|x| **x).count();
-        if n < last {
+        if n >= last && each {
+            let prev = out.last().cloned().unwrap_or_else(|| Level { pos: pos.to_vec(), tri: tri.to_vec(), tag: tag.to_vec(), err: 0.0 });
+            out.push(prev);
+        } else if n < last {
             last = n;
             let mut l = s.level();
             l.err = deviation(pos, tri, &l.pos, &l.tri, workers);
