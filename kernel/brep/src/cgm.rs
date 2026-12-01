@@ -306,7 +306,15 @@ impl Surf for CgmRuled {
 pub struct CgmOffset { pub base: Arc<dyn Surf>, pub d: f64 }
 impl Surf for CgmOffset {
     fn ev(&self, u: f64, v: f64) -> D2 {
-        let at = |u: f64, v: f64| { let e = self.base.ev(u, v); addv(e.p, mulv(unit(cross(e.u, e.v)), self.d)) };
+        // where the base surface is singular (a collapsed edge, a pole) Su x Sv vanishes: its normal is the limit from inside
+        let d = self.base.dom();
+        let toward = [0.5 * (d[0] + d[1]), 0.5 * (d[2] + d[3])];
+        let base = |q: [f64; 2]| self.base.ev(q[0], q[1]);
+        let at = |u: f64, v: f64| {
+            let e = base([u, v]);
+            let n = crate::mesh_attr::surface_normal(&base, [u, v], toward).unwrap_or([f64::NAN; 3]);
+            addv(e.p, mulv(n, self.d))
+        };
         diff(at, u, v)
     }
     fn dom(&self) -> [f64; 4] { self.base.dom() }

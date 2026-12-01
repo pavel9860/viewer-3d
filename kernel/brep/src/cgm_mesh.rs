@@ -45,7 +45,9 @@ impl Mesh {
 /// open mesh edges by cause: on a B-rep edge used by one meshed coedge (its other face is not in the mesh), on a
 /// B-rep edge used by two or more (the tessellation does not join), or not on a B-rep edge (inside a face)
 #[derive(Debug, Default)]
-pub struct OpenCauses { pub lone: usize, pub joined: usize, pub inside: usize, pub lone_edges: Vec<usize>, pub joined_edges: Vec<usize>, pub inside_faces: Vec<u32> }
+pub struct OpenCauses { pub lone: usize, pub joined: usize, pub inside: usize, pub lone_edges: Vec<usize>, pub joined_edges: Vec<usize>, pub inside_faces: Vec<u32>,
+    /// B-rep edges carrying a mesh edge used by more than two triangles, and such mesh edges inside faces
+    pub nonmanifold_edges: Vec<usize>, pub nonmanifold_inside: usize }
 
 pub fn open_causes(m: &Mesh) -> OpenCauses {
     let mut uses: HashMap<(u32, u32), i32> = HashMap::new();
@@ -63,6 +65,9 @@ pub fn open_causes(m: &Mesh) -> OpenCauses {
             Some(&e) => { c.joined += 1; c.joined_edges.push(e); }
         }
     }
+    for (k, _) in uses.iter().filter(|x| *x.1 > 2) { match on.get(k) { Some(&e) => c.nonmanifold_edges.push(e), None => c.nonmanifold_inside += 1 } }
+    c.nonmanifold_edges.sort_unstable();
+    c.nonmanifold_edges.dedup();
     c.lone_edges.sort_unstable();
     c.lone_edges.dedup();
     c.joined_edges.sort_unstable();
@@ -407,11 +412,24 @@ fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
         let pc = m.coedges[c].pcurve;
         return fail(fo, format!("p-curve kind {}: {}", m.pcurve_kinds[pc], m.bad_pcurve[pc].as_ref().unwrap()));
     }
+    // a loop of two coedges that run along one another (a circle made of two half-circle edges that both trace the
+    // same half) encloses nothing: no triangulation of it covers a face
+    for l in face.loops.iter().filter(|l| l.len() == 2) {
+        // each one's middle lies on the other's curve (a collapsed coedge lies on the other, not the other on it)
+        let along = |a: &Coedge, b: &Coedge| {
+            let mid = m.point(a, 0.5 * (a.t[0] + a.t[1]));
+            let poly: Vec<V> = (0..=64).map(|k| m.point(b, b.t[0] + (b.t[1] - b.t[0]) * k as f64 / 64.0)).collect();
+            poly.windows(2).map(|w| { let e = sub(w[1], w[0]); let q = dot(e, e); let t = if q > 0.0 { (dot(sub(mid, w[0]), e) / q).clamp(0.0, 1.0) } else { 0.0 }; norm(sub(mid, addv(w[0], mulv(e, t)))) }).fold(f64::MAX, f64::min) <= 1e-6 * sag
+        };
+        let (a, b) = (&m.coedges[l.start], &m.coedges[l.start + 1]);
+        if along(a, b) && along(b, a) { return fail(fo, "a loop of two coedges runs along itself: the face encloses no area".into()); }
+    }
     let s = m.surfaces[face.surface].as_ref();
     // UV rings with their mesh point indices
     let t0 = std::time::Instant::now();
     let (mut rings, dirs, edge_uv) = match face_rings(m, fi, cx.fr, cx.along) {
-        Ok((r, edge_uv)) => {
+        Ok((_, _, winds)) if !winds_balance(&winds) => return fail(fo, format!("the loops wind around the surface (net {:?} periods per loop, in no way that cancels): the face would be unbounded", winds)),
+        Ok((r, edge_uv, _)) => {
             let dirs: Vec<i32> = r.iter().map(|x| x.2).collect();
             (r.into_iter().filter(|x| x.0.len() >= 3).map(|(uv, refs, _)| (uv, refs.iter().map(|&(e, k, _)| cx.edges[&e].idx[k]).collect::<Vec<u32>>())).collect::<Vec<_>>(), dirs, edge_uv)
         }
@@ -472,7 +490,7 @@ fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
         let t0 = std::time::Instant::now();
         let r = crate::refine::refine(&|q: P2| s.ev(q[0], q[1]), &mut uvs, &mut pos, &mut tri, &same_edge, &cx.ropts);
         fo.t[2] = t0.elapsed().as_secs_f64();
-        if r.coarse { fo.coarse = Some(r.dev); }
+        if r.coarse || r.dev > 1.5 * sag { fo.coarse = Some(r.dev); }
     }
     // BREP_FACE=ID: also the refined triangles in UV
     if dump { for t in &tri { eprintln!("refined {:?} {:?} {:?}", uvs[t[0]], uvs[t[1]], uvs[t[2]]); } }
@@ -491,9 +509,20 @@ fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     fo
 }
 
+/// whether the loops' windings can cancel with some choice of loop directions (a bounded face's boundary is null-homologous
+/// on a cylinder or torus: a cylinder's two circles wind +1 and -1, one loop that winds alone bounds an unbounded region)
+fn winds_balance(w: &[[i64; 2]]) -> bool {
+    if w.len() > 16 { return true; }
+    (0u32..1 << w.len()).any(|mask| (0..2).all(|a| w.iter().enumerate().map(|(i, x)| if mask >> i & 1 == 1 { -x[a] } else { x[a] }).sum::<i64>() == 0))
+}
+
 /// UV rings of a face from edge sample fractions `fr`, each point with its (edge, sample index, interval of the
 /// segment starting there), and the loop direction. On a periodic surface each coedge is shifted by whole periods to start where the previous one ended.
-fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashMap<usize, usize>) -> Result<(Vec<(Vec<P2>, Vec<(usize, usize, usize)>, i32)>, Vec<(usize, Vec<P2>)>), String> {
+/// a face's UV rings (points, their (edge, sample, interval) and the loop direction), its coedges' sample UV, and each
+/// loop's winding: the periods its UV gap closes over (a pole's gap is no whole number of periods and is not counted)
+type FaceRings = (Vec<(Vec<P2>, Vec<(usize, usize, usize)>, i32)>, Vec<(usize, Vec<P2>)>, Vec<[i64; 2]>);
+
+fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashMap<usize, usize>) -> Result<FaceRings, String> {
     let face = &m.faces[fi];
     // two parameter points of one vertex are a pole segment where the surface is singular there (Su x Sv vanishes:
     // a sphere's pole, a cone's or a spindle torus's apex) and they differ; elsewhere they differ by rounding only
@@ -508,6 +537,7 @@ fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashM
     let mut rings = vec![];
     // per coedge: its edge and the UV of the edge's samples in sample order (the ends included)
     let mut edge_uv: Vec<(usize, Vec<P2>)> = vec![];
+    let mut winds: Vec<[i64; 2]> = vec![];
     for l in &face.loops {
         let dir = loop_direction(m, l.clone()).ok_or("loop does not chain in either direction")?;
         let (mut uv, mut refs) = (vec![], vec![]);
@@ -567,6 +597,11 @@ fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashM
             tail = Some((pts[n - 1], (ce.edge, order[n - 1], POLE)));
         }
         if let Some((q, r)) = tail { if !uv.is_empty() && pole(q, uv[0]) { uv.push(q); refs.push(r); } }
+        let mut w = [0i64; 2];
+        if let (Some((q, _)), Some(f)) = (tail, uv.first()) {
+            for a in 0..2 { if per[a] > 0.0 { let k = ((q[a] - f[a]) / per[a]).round(); if (q[a] - f[a] - k * per[a]).abs() <= 1e-6 * per[a] { w[a] = k as i64; } } }
+        }
+        winds.push(w);
         rings.push((uv, refs, dir));
     }
     // a vertex met again in the face (a hole touching another loop) takes its first UV when the two agree within
@@ -585,7 +620,7 @@ fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashM
             }
         }
     }
-    Ok((rings, edge_uv))
+    Ok((rings, edge_uv, winds))
 }
 
 /// sample interval of a ring segment that lies on no edge (a pole segment between two parameter points of one vertex)
@@ -676,6 +711,32 @@ mod tests {
         assert!(!at.contains_key(&1) && !at.contains_key(&2));
     }
 
+    /// a curved band of width `w` (plane z = 0): an outer arc of radius `r` over angle 0..th, the inner arc of radius
+    /// r - w over dth..th - dth, closed by two short straight edges. Its sides are sampled independently, so where one
+    /// side's sample points fall between the other's, the chords of the two sides cross when w is below the chord tolerance
+    fn band(r: f64, w: f64, th: f64, dth: f64) -> Model {
+        let r2 = r - w;
+        let pt = |r: f64, a: f64| [r * a.cos(), r * a.sin()];
+        let (p1, q1, p2, q2) = (pt(r, 0.0), pt(r, th), pt(r2, dth), pt(r2, th - dth));
+        let seg = |a: [f64; 2], b: [f64; 2]| { let d = [b[0] - a[0], b[1] - a[1]]; let l = d[0].hypot(d[1]); (PCurve::Line { o: a, d: [d[0] / l, d[1] / l] }, l) };
+        let (l1, n1) = seg(q1, q2);
+        let (l2, n2) = seg(p2, p1);
+        model(vec![PCurve::Circle { c: [0.0; 2], r, s: 1.0 }, l1, PCurve::Circle { c: [0.0; 2], r: r2, s: 1.0 }, l2],
+            vec![[0, 1], [1, 2], [3, 2], [3, 0]],
+            vec![(0, 0, 1, [0.0, th * r]), (1, 1, 1, [0.0, n1]), (2, 2, -1, [dth * r2, (th - dth) * r2]), (3, 3, 1, [0.0, n2])], Some(0..4))
+    }
+
+    /// a band 2e-4 wide at chord tolerance 3e-3: the first round's refinement leaves more crossing chords than it
+    /// found (each split interval crosses again), and only the later rounds clear them. A face that gives up when the
+    /// count does not fall (PATIENCE 1) fails with a ring that crosses itself.
+    #[test]
+    fn a_band_thinner_than_the_tolerance_meshes() {
+        let m = band(100.0, 2e-4, 0.2, 3e-3);
+        let mesh = tessellate(&m, 3e-3, &[0], 1);
+        assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
+        assert!(mesh.tris.len() > 4);
+    }
+
     /// two circular arcs between the same end points whose chords cross when sampled to the chord tolerance (the lune
     /// between them is thinner than the tolerance): the arcs' samples are refined until the ring is simple
     #[test]
@@ -717,5 +778,32 @@ mod tests {
         }
         assert_eq!(mesh.edges.len(), 4);
         assert!(mesh.edges.iter().all(|e| e.kind == crate::mesh_attr::EdgeKind::Boundary && e.faces == [0, u32::MAX] && e.pts.len() >= 2));
+    }
+
+    /// a disc given as two half-circle edges that trace the same half: its loop encloses nothing (a decoder fault the
+    /// mesher must name, not mesh as a disc)
+    #[test]
+    fn a_loop_of_two_coedges_on_one_arc_is_reported() {
+        let pi = std::f64::consts::PI;
+        let c = || PCurve::Circle { c: [0.0; 2], r: 1.0, s: 1.0 };
+        let m = model(vec![c(), c()], vec![[0, 1], [0, 1]], vec![(0, 0, 1, [0.0, pi]), (1, 1, -1, [0.0, pi])], Some(0..2));
+        let mesh = tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.iter().any(|f| f.1.contains("runs along itself")), "{:?}", mesh.failed);
+        assert!(mesh.tris.is_empty());
+    }
+
+    /// a cylinder face whose single loop winds once around it is unbounded: the bottom runs over half the circle, the
+    /// top over the other half, the sides at u = pi and u = 2 pi join them (closed in 3D, closed in UV only after one
+    /// period). It is reported, not triangulated.
+    #[test]
+    fn a_loop_that_winds_around_a_cylinder_is_reported() {
+        let pi = std::f64::consts::PI;
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        let mut m = model(vec![line([0.0, 0.0], [1.0, 0.0]), line([pi, 0.0], [0.0, 1.0]), line([pi, 1.0], [1.0, 0.0]), line([2.0 * pi, 1.0], [0.0, -1.0])],
+            vec![[0, 1], [1, 2], [2, 3], [3, 0]], vec![(0, 0, 1, [0.0, pi]), (1, 1, 1, [0.0, 1.0]), (2, 2, 1, [0.0, pi]), (3, 3, 1, [0.0, 1.0])], Some(0..4));
+        m.surfaces[0] = Arc::new(CgmCyl { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], r: 1.0, su: 1.0 });
+        let mesh = tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.iter().any(|f| f.1.contains("wind around the surface")), "{:?}", mesh.failed);
+        assert!(mesh.tris.is_empty());
     }
 }

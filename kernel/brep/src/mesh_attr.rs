@@ -40,7 +40,11 @@ pub fn surface_normal(ev: &dyn Fn(P2) -> D2, q: P2, toward: P2) -> Option<V> {
         let d = ev(q);
         let n = cross(d.u, d.v);
         let (l, s) = (norm(n), norm(d.u) * norm(d.v));
-        (l.is_finite() && l > 1e-9 * s && l > 0.0).then(|| mulv(n, 1.0 / l))
+        // a parameter direction that has collapsed (a pole: the u speed is cos(v) = 6e-17, not 0) leaves a cross product
+        // that is orthogonal to its factors but pure rounding noise in sign: only a speed ratio shows it
+        let (su, sv) = (norm(d.u), norm(d.v));
+        let collapsed = su.min(sv) <= 1e-7 * su.max(sv);
+        (l.is_finite() && l > 1e-9 * s && l > 0.0 && !collapsed).then(|| mulv(n, 1.0 / l))
     };
     at(q).or_else(|| [1e-6, 1e-4, 1e-2, 5e-2].iter().find_map(|&t| at([q[0] + t * (toward[0] - q[0]), q[1] + t * (toward[1] - q[1])])))
 }

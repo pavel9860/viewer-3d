@@ -31,6 +31,8 @@ REASONS = [
     (re.compile(r"boundary segments are not triangle edges"), "boundary segments lost"),
     (re.compile(r"triangulation covered"), "triangles do not cover the UV area"),
     (re.compile(r"outside the surface domain"), "boundary outside the surface domain"),
+    (re.compile(r"loops wind around"), "loops wind around the surface"),
+    (re.compile(r"coarse"), "coarse (deviation over the chord, or budget out)"),
     (re.compile(r"weight"), "invalid NURBS weights"),
     (re.compile(r"finite"), "non-finite parameters"),
     (re.compile(r"knot"), "decreasing knots"),
@@ -148,7 +150,10 @@ def summary(d):
     print(f"parts {len(rows)}; IR written {sum(os.path.exists(r['ir']) for r in rows)}; meshed {len(meshed)}; "
           f"mesh errors {sum('error' in (r.get('mesh') or {}) for r in rows)}")
     print(f"faces {tot('faces')}; skipped by the decoder {tot('skipped')}; failed in the kernel {tot('failed')}")
-    print(f"open edges {tot('open_edges')}; non-manifold edges {tot('nonmanifold_edges')}")
+    print(f"open mesh edges {tot('open_edges')}; non-manifold {tot('nonmanifold_edges')}")
+    if all("open_brep_edges" in r["mesh"] for r in meshed):
+        print(f"B-rep edges with open mesh edges {tot('open_brep_edges')} (and {tot('open_inside_faces')} faces open inside); "
+              f"B-rep edges with non-manifold mesh edges {tot('nonmanifold_brep_edges')}")
     print(f"closed parts (indicator) {sum(r['mesh']['open_edges'] == 0 for r in meshed)} of {len(meshed)}")
     print(f"complete parts (no failed/skipped face) {len(comp)}; of those within 1% of the stored area (indicator) "
           f"{sum(area_ok(r) for r in comp)}")

@@ -198,3 +198,18 @@ fn file_sections_are_skippable_and_consistent() {
     for i in 0..ne { assert_eq!(u32at(e0 + 24 * i), first); first += u32at(e0 + 24 * i + 4); }
     assert_eq!(first, np);
 }
+
+/// at a pole the u speed is cos(v), 1e-16 and of either sign, not 0: the cross product is rounding noise there, and the
+/// normal must be the limit toward the face whatever the sign of that noise
+#[test]
+fn normal_at_a_pole_is_the_limit_whichever_side_rounding_puts_it() {
+    let ev = |q: [f64; 2]| {
+        let (su, cu) = q[0].sin_cos();
+        let (sv, cv) = q[1].sin_cos();
+        D2 { p: [cv * cu, cv * su, sv], u: [-cv * su, cv * cu, 0.0], v: [-sv * cu, -sv * su, cv], uu: [0.0; 3], uv: [0.0; 3], vv: [0.0; 3] }
+    };
+    for v in [std::f64::consts::FRAC_PI_2 - 3e-16, std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2 + 3e-16, std::f64::consts::FRAC_PI_2 + 4.4e-16] {
+        let n = brep::mesh_attr::surface_normal(&ev, [1.0, v], [1.0, 0.0]).unwrap();
+        assert!(dot(n, Z) > 0.999999, "v = {v}: {n:?}");
+    }
+}
