@@ -109,7 +109,7 @@ function invDepth(m, cam, w, h, t, px, py) {
 
 // ---------------------------------------------------------------- one view
 async function checkView(R, m, acc, cam, w, h, step) {
-  const fr = await R.render(cam, w, h, { edges: false, twoSided: params.has('twosided') });
+  const fr = await R.render(cam, w, h, { edges: false, keepDepth: true, twoSided: params.has('twosided') });
   const c = { ok: 0, hole: 0, spill: 0, occluded: 0, outline: 0 };
   const bad = [];
   for (let py = step >> 1; py < h; py += step) for (let px = step >> 1; px < w; px += step) {
@@ -232,7 +232,7 @@ try {
       }
       // determinism and timing at viewer resolutions
       const cam = camera([0.6, -0.5], [0, 0], 2.5);
-      const fh = async (r) => { const f = await r.render(cam, 640, 480, { edges: true }); return hash(f.color) + hash(f.id) + hash(f.depth); };
+      const fh = async (r) => { const f = await r.render(cam, 640, 480, { edges: true, keepDepth: true }); return hash(f.color) + hash(f.id) + hash(f.depth); };
       const ha = await fh(R), hb = await fh(R), h1 = await fh(R1);
       // frame time over the 14 directions at the default distance: median and worst
       const time = async (w, h) => {
@@ -250,7 +250,7 @@ try {
       const [t800, w800] = lv ? [0, 0] : await time(800, 600), [t400] = lv ? [0] : await time(400, 300), [t1080] = quick || lv ? [0] : await time(1920, 1080);
       const picked = pickLevel(M, camera([0, 0], [0, 0], 2.5), 600);
       // degenerate sizes must not throw
-      for (const [w, h] of [[1, 1], [7, 5], [3, 200]]) await R.render(cam, w, h, {});
+      for (const [w, h] of [[1, 1], [7, 5], [3, 200]]) await R.render(cam, w, h, { keepDepth: true });
       const errs = tot.hole + tot.spill + tot.occluded;
       const outlineRate = tot.outline / (tot.ok + errs + tot.outline);
       const det = ha === hb && ha === h1;

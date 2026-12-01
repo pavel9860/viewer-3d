@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CPU renderer frame-time benchmark</title>
+<style>html, body { margin: 0; background: #000 } canvas { width: 100vw; height: auto; display: block }</style>
+<canvas id="c" width="3840" height="2160"></canvas>
+<pre id="o" style="position:fixed;top:0;left:0;color:#ddd;font:12px monospace;margin:4px"></pre>
+<script type="module" src="cpu_bench.js"></script>
+<!-- ?m=A.mesh,B.mesh &w=3840 &h=2160 &frames=120 &threads=4 &edges=1 &faces=1 &level=K (fixed detail level; default: screen-space pick)
+     A full frame per iteration while the view turns: render (all threads), copy out of shared memory, putImageData.
+     The result is POSTed to /result (web/results/). -->

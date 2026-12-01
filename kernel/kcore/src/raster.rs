@@ -9,16 +9,20 @@
 //!
 //! Parallel structure (sort-middle), two phases with a barrier between them:
 //!   1. `bin`: each worker takes a contiguous range of triangles ("chunk"), transforms their vertices, clips, culls,
-//!      shades, and appends one record per screen triangle to its chunk, indexed into the bands it overlaps.
-//!   2. `raster`: each worker owns a set of bands (rows `band*BH .. +BH`, interleaved across workers for balance),
-//!      clears them and draws the records binned there, chunk by chunk, in triangle order.
+//!      and appends one record per screen triangle to its chunk (with the plane equations of its interpolated
+//!      normal), indexed into the bands it overlaps; `bin_edges` does the same for a range of B-rep edges.
+//!   2. `raster`: each worker owns a set of bands (rows `band*BH .. +BH`, interleaved across workers for balance). For
+//!      each band: clear depth and record ids, draw the triangle records binned there, chunk by chunk, in triangle
+//!      order (depth and record id only), then shade every covered pixel once from its record (deferred shading:
+//!      per-pixel Blinn-Phong with the normal interpolated perspective-correct, as the WebGL path), then draw the
+//!      B-rep edge segments binned there with a depth test against the finished surface.
 //! Every pixel therefore sees all its triangles in the original order: the frame is identical for any number of
 //! workers and bands (the first triangle with the greatest depth wins).
 
+use crate::simd::{F4, I4};
+
 pub const SUB: f64 = 16.0;
 pub const NEAR: f64 = 1e-3;
-pub const BACKGROUND: u32 = 0xff21_1d1b;
-const EDGE: u32 = 0xff10_0f0d;
 
 /// per-frame camera and options, shared by all workers
 #[derive(Clone, Copy)]
@@ -32,20 +36,59 @@ pub struct Cam {
     pub f: f64,
     pub w: u32,
     pub h: u32,
-    /// bit 0: cull back faces, bit 1: edge lines, bit 2: face colours
+    /// bit 0: cull back faces, bit 1: B-rep edges (when the mesh has them), bit 3: keep depth and ids (see KEEP_DEPTH)
     pub flags: u32,
     pub frame: u32,
-    /// band height in rows and number of bands
-    pub bh: u32,
-    pub nb: u32,
+    /// number of tiles across and down (tiles are `TW` x `TH` pixels)
+    pub ntx: u32,
+    pub nty: u32,
+    pub look: Look,
 }
 
-/// the mesh, normalized: positions, triangles, unit normals and base colours per triangle
+/// colours and light of the CATIA V5 look (the WebGL path's `LOOK`), all RGB in 0..1
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Look {
+    /// unit direction toward the light in view space
+    pub light: [f32; 3],
+    /// diffuse = ambient + (1 - ambient) max(n.l, 0)
+    pub ambient: f32,
+    pub spec: f32,
+    pub shine: u32,
+    /// edges farther behind the surface than this (view-space depth) are hidden
+    pub bias: f32,
+    /// how far a smooth (tangent) edge's colour goes to the edge colour: 0 hidden, 0.5 half visible, 1 full
+    pub smooth: f32,
+    /// background gradient
+    pub top: [f32; 3],
+    pub pad1: f32,
+    pub bottom: [f32; 3],
+    pub pad2: f32,
+    pub edge: [f32; 3],
+    pub pad3: f32,
+}
+impl Default for Look {
+    fn default() -> Look {
+        let l = (1.0 / crate::own_sqrt(0.4 * 0.4 + 0.6 * 0.6 + 1.0)) as f32;
+        Look { light: [0.4 * l, 0.6 * l, l], ambient: 0.35, spec: 0.3, shine: 40, bias: 0.0, smooth: 0.5, top: [50.0 / 255.0, 70.0 / 255.0, 110.0 / 255.0], pad1: 0.0, bottom: [200.0 / 255.0, 210.0 / 255.0, 225.0 / 255.0], pad2: 0.0, edge: [0.0; 3], pad3: 0.0 }
+    }
+}
+
+/// the mesh, normalized: positions, triangles, unit normals and base colours per triangle, and optionally the exact
+/// surface normals at the triangle corners (`nc`: snorm 16-bit, 9 per triangle; empty: flat shading)
 pub struct Mesh<'a> {
     pub v: &'a [f64],
     pub t: &'a [u32],
     pub n: &'a [f64],
     pub c: &'a [f32],
+    pub nc: &'a [i16],
+}
+
+/// B-rep edge polylines: points (x, y, z f32 triples) and four words per edge: first point, point count, kind (0 sharp,
+/// 1 smooth (tangent), 2 boundary) and the packed RGB (0xBBGGRR) the edge mixes with
+pub struct Edges<'a> {
+    pub p: &'a [f32],
+    pub e: &'a [u32],
 }
 
 /// per-worker vertex cache entry, valid when `stamp` equals the frame number: snapped screen position (1/16 px)
@@ -79,8 +122,6 @@ pub const CL: usize = 32;
 /// a cluster is culled as back-facing only with this margin (in cos of the view angle) to spare: triangles nearly
 /// edge-on are left to the exact per-triangle test on snapped coordinates
 const CONE_MARGIN: f64 = 0.05;
-/// bounding boxes narrower than this many pixels are drawn by testing every pixel instead of computing spans
-const NARROW: i64 = 16;
 
 /// a screen triangle, counter-clockwise (positive area, y down), 1/16-pixel coordinates, 1/z depths
 #[derive(Clone, Copy, Default)]
@@ -97,20 +138,39 @@ pub struct Rec {
     pub maxx: i32,
     pub miny: i32,
     pub maxy: i32,
+    /// the interpolated view-space normal times 1/z (its direction is the normal's) as three planes, each c + cx dx +
+    /// cy dy in pixels from (minx, miny): [c, cx, cy] for x, y, z
+    pub pl: [f32; 9],
+    /// 1 when the three corner normals are equal (a planar face, or flat shading): the direction is constant
+    pub flat: u32,
 }
 
-/// one chunk's binning output: records, and per band a list (in record order) of the records overlapping it.
-/// The lists are linked through `pool` entries [record, next]; `need` reports the entries the frame required, so
-/// the caller can grow `pool` and bin again when it was too small (`need > pool.len() / 2`).
+/// a screen line segment of an edge: pixel coordinates (y down), 1/z at its ends, and its final colour
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct Seg {
+    pub x: [f32; 2],
+    pub y: [f32; 2],
+    pub z: [f32; 2],
+    pub rgb: u32,
+    pub pad: u32,
+}
+
+/// one chunk's binning output: the records, and per tile (row-major) the indices of the records overlapping it in
+/// record order: `list[start[t]..start[t + 1]]`. `need` is the list length the frame required; when it exceeds
+/// `list.len()` the caller grows the list and bins again. The same for the edge segments.
 pub struct Bins<'a> {
     pub rec: &'a mut [Rec],
-    pub head: &'a mut [u32],
-    pub tail: &'a mut [u32],
-    pub pool: &'a mut [u32],
+    pub start: &'a mut [u32],
+    pub list: &'a mut [u32],
     pub need: &'a mut u32,
+    pub seg: &'a mut [Seg],
+    pub sstart: &'a mut [u32],
+    pub slist: &'a mut [u32],
+    pub sneed: &'a mut u32,
 }
-const NIL: u32 = u32::MAX;
 
+/// the frame: colours, and with `KEEP_DEPTH` the depth (1/z) and triangle id of every pixel (else empty slices)
 pub struct Frame<'a> {
     pub color: &'a mut [u32],
     pub depth: &'a mut [f32],
@@ -122,6 +182,13 @@ fn floor(x: f64) -> f64 {
     let t = x as i64 as f64;
     if t > x { t - 1.0 } else { t }
 }
+#[inline(always)]
+fn ffloor(x: f32) -> f32 {
+    let t = x as i64 as f32;
+    if t > x { t - 1.0 } else { t }
+}
+#[inline(always)]
+fn fceil(x: f32) -> f32 { -ffloor(-x) }
 #[inline(always)]
 fn round(x: f64) -> f64 { floor(x + 0.5) }
 #[inline(always)]
@@ -158,19 +225,6 @@ fn vertex(m: &Mesh, cam: &Cam, c: &mut [Vtx], i: usize) -> Vtx {
         c.iz = 0.0;
     }
     *c
-}
-
-#[inline(always)]
-fn shade(m: &Mesh, cam: &Cam, t: usize) -> u32 {
-    let (r, n) = (&cam.r, &m.n[3 * t..3 * t + 3]);
-    let nx = r[0] * n[0] + r[1] * n[1] + r[2] * n[2];
-    let ny = r[3] * n[0] + r[4] * n[1] + r[5] * n[2];
-    let nz = r[6] * n[0] + r[7] * n[1] + r[8] * n[2];
-    let l = nx * (0.4 / 1.2329) + ny * (0.6 / 1.2329) + nz * (1.0 / 1.2329);
-    let d = 0.25 + 0.75 * l.abs();
-    let (cr, cg, cb) = if cam.flags & 4 != 0 { (m.c[3 * t] as f64, m.c[3 * t + 1] as f64, m.c[3 * t + 2] as f64) } else { (0.8, 0.8, 0.8) };
-    let q = |v: f64| ((v * d * 255.0) as u32).min(255);
-    0xff00_0000 | q(cb) << 16 | q(cg) << 8 | q(cr)
 }
 
 /// draw order for culling: triangles grouped by B-rep face, then along a Morton curve of their centroids, so each
@@ -293,20 +347,64 @@ fn hidden(cam: &Cam, eye: &[f64; 3], kx: [f64; 2], ky: [f64; 2], cl: &Cluster, c
     dt * cl.cos - cr * cl.sin > rad + CONE_MARGIN * l
 }
 
+#[inline(always)]
+fn pack(c: f32) -> u32 { ((c * 255.0 + 0.5) as i32).clamp(0, 255) as u32 }
+
+/// the view-space unit normals at the corners of triangle `t`: the file's exact corner normals when present and
+/// `smooth` (an unclipped triangle), else the triangle's normal; a corner without a normal takes the triangle's
+fn corner_normals(m: &Mesh, cam: &Cam, t: usize, smooth: bool) -> [[f64; 3]; 3] {
+    let r = &cam.r;
+    let rot = |n: [f64; 3]| [r[0] * n[0] + r[1] * n[1] + r[2] * n[2], r[3] * n[0] + r[4] * n[1] + r[5] * n[2], r[6] * n[0] + r[7] * n[1] + r[8] * n[2]];
+    let flat = rot([m.n[3 * t], m.n[3 * t + 1], m.n[3 * t + 2]]);
+    let mut out = [flat; 3];
+    if smooth && m.nc.len() >= 9 * t + 9 {
+        for (k, o) in out.iter_mut().enumerate() {
+            let q = |i: usize| m.nc[9 * t + 3 * k + i] as f64 / 32767.0;
+            let n = [q(0), q(1), q(2)];
+            // a zero normal is "undefined" in the file
+            if n[0] * n[0] + n[1] * n[1] + n[2] * n[2] > 0.25 { *o = rot(n); }
+        }
+    }
+    out
+}
+
+/// the planes of the perspective-correct normal direction N = sum_i w_i n_i / z_i over a triangle (1/16-pixel vertex
+/// coordinates, counter-clockwise, `area` the doubled area in the same units, w the barycentric weights): value at
+/// pixel (minx + dx, miny + dy) = c + cx dx + cy dy, in `[c, cx, cy]` per component
+fn planes(x: &[f64; 3], y: &[f64; 3], z: &[f64; 3], area: f64, n: &[[f64; 3]; 3], minx: i32, miny: i32) -> [f32; 9] {
+    let (px, py) = (minx as f64 * SUB + SUB / 2.0, miny as f64 * SUB + SUB / 2.0);
+    // edge k is opposite vertex k; w_k = E_k / area
+    let e = [(x[2] - x[1]) * (py - y[1]) - (y[2] - y[1]) * (px - x[1]), (x[0] - x[2]) * (py - y[2]) - (y[0] - y[2]) * (px - x[2]), (x[1] - x[0]) * (py - y[0]) - (y[1] - y[0]) * (px - x[0])];
+    let ax = [(y[1] - y[2]) * SUB, (y[2] - y[0]) * SUB, (y[0] - y[1]) * SUB];
+    let by = [(x[2] - x[1]) * SUB, (x[0] - x[2]) * SUB, (x[1] - x[0]) * SUB];
+    let inv = 1.0 / area;
+    let mut out = [0f32; 9];
+    for q in 0..3 {
+        let (mut c, mut cx, mut cy) = (0.0, 0.0, 0.0);
+        for i in 0..3 {
+            let m = n[i][q] * z[i] * inv;
+            c += e[i] * m;
+            cx += ax[i] * m;
+            cy += by[i] * m;
+        }
+        out[3 * q] = c as f32;
+        out[3 * q + 1] = cx as f32;
+        out[3 * q + 2] = cy as f32;
+    }
+    out
+}
+
 /// phase 1: transform, clip, cull and bin triangles [t0, t1); `t0` is a multiple of `CL`
 pub fn bin(m: &Mesh, cl: &[Cluster], cam: &Cam, c: &mut [Vtx], b: &mut Bins, t0: usize, t1: usize) {
     let cull = cam.flags & 1 != 0;
     let (cxs, cys) = (cam.w as f64 / 2.0, cam.h as f64 / 2.0);
     let (wl, hl) = (cam.w as i32 - 1, cam.h as i32 - 1);
-    let (bh, nb) = (cam.bh as i32, cam.nb as usize);
     let (r, tr) = (&cam.r, &cam.t);
     let eye = [-(r[0] * tr[0] + r[3] * tr[1] + r[6] * tr[2]), -(r[1] * tr[0] + r[4] * tr[1] + r[7] * tr[2]), -(r[2] * tr[0] + r[5] * tr[1] + r[8] * tr[2])];
     let kx0 = (cxs + 2.0) / cam.f;
     let ky0 = (cys + 2.0) / cam.f;
     let (kx, ky) = ([kx0, 1.0 / crate::own_sqrt(1.0 + kx0 * kx0)], [ky0, 1.0 / crate::own_sqrt(1.0 + ky0 * ky0)]);
-    b.head[..nb].fill(NIL);
-    let cap = b.pool.len() / 2;
-    let (mut nr, mut ne) = (0usize, 0usize);
+    let mut nr = 0usize;
     let (mut sx, mut sy, mut iz) = ([0i32; 4], [0i32; 4], [0f64; 4]);
     let mut t = t0;
     while t < t1 {
@@ -355,6 +453,9 @@ pub fn bin(m: &Mesh, cl: &[Cluster], cam: &Cam, c: &mut [Vtx], b: &mut Bins, t0:
                 }
                 k = n;
             }
+            // the corner normals (view space) of an unclipped triangle; a clipped one is flat
+            let mut cn = [[0.0f64; 3]; 3];
+            let mut cn_done = false;
             let mut rgb = 0;
             for j in 1..k.saturating_sub(1) {
                 let (x, y) = ([sx[0], sx[j], sx[j + 1]], [sy[0], sy[j], sy[j + 1]]);
@@ -369,54 +470,114 @@ pub fn bin(m: &Mesh, cl: &[Cluster], cam: &Cam, c: &mut [Vtx], b: &mut Bins, t0:
                 // a front face is counter-clockwise seen from the eye: negative area with y down
                 if cull && area > 0 { continue; }
                 let (mut x, mut y, mut z) = (x.map(|v| v as f64), y.map(|v| v as f64), [iz[0], iz[j], iz[j + 1]]);
+                let mut corner = [0usize, j, j + 1];
                 if area < 0 {
                     x.swap(1, 2);
                     y.swap(1, 2);
                     z.swap(1, 2);
+                    corner.swap(1, 2);
                 }
-                if rgb == 0 { rgb = shade(m, cam, t); }
-                b.rec[nr] = Rec { x, y, z, area: area.abs() as f64, tid: t as u32, rgb, minx: minx.max(0), maxx: maxx.min(wl), miny, maxy };
-                for band in (miny / bh) as usize..=(maxy / bh) as usize {
-                    if ne < cap {
-                        b.pool[2 * ne] = nr as u32;
-                        b.pool[2 * ne + 1] = NIL;
-                        if b.head[band] == NIL { b.head[band] = ne as u32; } else { b.pool[2 * b.tail[band] as usize + 1] = ne as u32; }
-                        b.tail[band] = ne as u32;
-                    }
-                    ne += 1;
+                if rgb == 0 {
+                    rgb = 0xff00_0000 | pack(m.c[3 * t]) | pack(m.c[3 * t + 1]) << 8 | pack(m.c[3 * t + 2]) << 16;
                 }
+                if !cn_done {
+                    cn_done = true;
+                    cn = corner_normals(m, cam, t, k == 3);
+                }
+                let (minx, maxx) = (minx.max(0), maxx.min(wl));
+                let pl = planes(&x, &y, &z, area.abs() as f64, &[cn[corner[0].min(2)], cn[corner[1].min(2)], cn[corner[2].min(2)]], minx, miny);
+                let flat = (cn[0] == cn[1] && cn[1] == cn[2]) as u32;
+                b.rec[nr] = Rec { x, y, z, area: area.abs() as f64, tid: t as u32, rgb, minx, maxx, miny, maxy, pl, flat };
                 nr += 1;
             }
         }
         t = te;
     }
-    *b.need = ne as u32;
+    let (ntx, nty) = (cam.ntx as usize, cam.nty as usize);
+    let rec = &*b.rec;
+    bucket(nr, |i| { let r = &rec[i]; [r.minx, r.maxx, r.miny, r.maxy] }, ntx, nty, b.start, b.list, b.need);
 }
 
-pub fn clear_rows(fr: &mut Frame, w: usize, y0: usize, y1: usize) {
-    let (s, e) = (y0 * w, y1 * w);
-    fr.color[s..e].fill(BACKGROUND);
-    fr.depth[s..e].fill(0.0);
-    fr.id[s..e].fill(-1);
+// ---- tiles
+
+/// tile size in pixels: depth and record ids of a tile (16 KB) stay in the L1 cache while its triangles are drawn
+pub const TW: usize = 64;
+pub const TH: usize = 32;
+/// the tile's local rows are padded by a group of four pixels, so four-pixel groups starting inside a row stay in it
+const TS: usize = TW + 4;
+
+/// stage switches in `Cam::flags` for profiling (a stage is skipped when its bit is set)
+pub const NO_TRIS: u32 = 1 << 4;
+pub const NO_SHADE: u32 = 1 << 5;
+pub const NO_EDGES: u32 = 1 << 6;
+/// `Cam::flags` bit 3: also store the frame's depth (1/z) and triangle ids (tests, picking)
+pub const KEEP_DEPTH: u32 = 1 << 3;
+
+/// record ids in a tile: chunk index above this many bits, the record's index below
+const CHUNK_SHIFT: u32 = 26;
+
+/// one tile's working set
+struct Tile {
+    depth: [f32; TS * TH],
+    id: [i32; TS * TH],
+    /// pixel box [x0, x1) x [y0, y1) in the frame
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
 }
 
-/// phase 2: clear band `band` and draw every chunk's records binned there, in chunk order; returns pixel writes
-pub fn raster(cam: &Cam, chunks: &[Bins], fr: &mut Frame, band: usize) -> u64 {
+/// bucket `n` boxes (inclusive pixel bounds from `bx`, clamped to the frame) into tiles: `start[t]..start[t + 1]` of
+/// `list` holds the indices of the boxes overlapping tile t, in index order. `need` is the list length required; when
+/// it exceeds `list.len()` nothing was stored and the caller grows the list and calls again.
+fn bucket(n: usize, bx: impl Fn(usize) -> [i32; 4], ntx: usize, nty: usize, start: &mut [u32], list: &mut [u32], need: &mut u32) {
+    let nt = ntx * nty;
+    start[..=nt].fill(0);
+    let range = |i: usize| {
+        let b = bx(i);
+        ((b[0] as usize / TW).min(ntx - 1), (b[1] as usize / TW).min(ntx - 1), (b[2] as usize / TH).min(nty - 1), (b[3] as usize / TH).min(nty - 1))
+    };
+    for i in 0..n {
+        let (a, b, c, d) = range(i);
+        for ty in c..=d { for tx in a..=b { start[ty * ntx + tx + 1] += 1; } }
+    }
+    for t in 0..nt { start[t + 1] += start[t]; }
+    *need = start[nt];
+    if start[nt] as usize > list.len() { return; }
+    // fill, advancing start[t] to the end of tile t's range, then shift back
+    for i in 0..n {
+        let (a, b, c, d) = range(i);
+        for ty in c..=d { for tx in a..=b { let s = &mut start[ty * ntx + tx]; list[*s as usize] = i as u32; *s += 1; } }
+    }
+    for t in (1..=nt).rev() { start[t] = start[t - 1]; }
+    start[0] = 0;
+}
+
+/// phase 2 for one tile: its triangles from every chunk in chunk order (depth and record id), the shading of the covered
+/// pixels (each once, into the frame's colour), then the edge segments
+pub fn draw_tile(cam: &Cam, chunks: &[Bins], fr: &mut Frame, tile: usize) {
     let (w, h) = (cam.w as usize, cam.h as usize);
-    let y0 = band * cam.bh as usize;
-    let y1 = (y0 + cam.bh as usize).min(h);
-    if y0 >= y1 { return 0; }
-    clear_rows(fr, w, y0, y1);
-    let edges = cam.flags & 2 != 0;
-    let mut drawn = 0;
-    for b in chunks {
-        let mut e = b.head[band];
-        while e != NIL {
-            drawn += tri(&b.rec[b.pool[2 * e as usize] as usize], edges, w as i64, y0 as i64, y1 as i64 - 1, fr);
-            e = b.pool[2 * e as usize + 1];
+    let (tx, ty) = (tile % cam.ntx as usize, tile / cam.ntx as usize);
+    let mut t = Tile { depth: [0.0; TS * TH], id: [-1; TS * TH], x0: tx * TW, x1: ((tx + 1) * TW).min(w), y0: ty * TH, y1: ((ty + 1) * TH).min(h) };
+    if cam.flags & NO_TRIS == 0 {
+        for (ci, b) in chunks.iter().enumerate() {
+            for k in b.start[tile] as usize..b.start[tile + 1] as usize {
+                let ri = b.list[k] as usize;
+                tri(&b.rec[ri], ((ci as i32) << CHUNK_SHIFT) | ri as i32, &mut t);
+            }
         }
     }
-    drawn
+    if cam.flags & NO_SHADE == 0 { shade_tile(cam, chunks, &mut t, fr); } else { fill_background(cam, &t, fr); }
+    if cam.flags & 2 != 0 && cam.flags & NO_EDGES == 0 {
+        for b in chunks {
+            for k in b.sstart[tile] as usize..b.sstart[tile + 1] as usize { draw_seg(&b.seg[b.slist[k] as usize], cam, &mut t, fr); }
+        }
+    }
+    if cam.flags & KEEP_DEPTH != 0 {
+        for y in t.y0..t.y1 {
+            for x in t.x0..t.x1 { fr.depth[y * w + x] = t.depth[(y - t.y0) * TS + x - t.x0]; fr.id[y * w + x] = t.id[(y - t.y0) * TS + x - t.x0]; }
+        }
+    }
 }
 
 #[inline(always)]
@@ -424,48 +585,117 @@ fn clamp(z: f64, lo: f64, hi: f64) -> f64 {
     if z < lo { lo } else if z > hi { hi } else { z }
 }
 
-/// pixels [s, e) of one row: depth test and write; `ed` gives the edge values at s and their steps (edge lines)
+/// pixels [s, e) (tile-local indices) of one row: depth test; the winner's depth and record id are stored
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn span<const EDGES: bool>(fr: &mut Frame, s: usize, e: usize, mut zz: f64, dzdx: f64, zlo: f64, zhi: f64, rgb: u32, tid: i32, ed: &mut [f64; 9]) -> u64 {
-    assert!(e <= fr.depth.len() && e <= fr.id.len() && e <= fr.color.len());
-    let mut covered = 0;
-    let (dep, ids, col) = (fr.depth.as_mut_ptr(), fr.id.as_mut_ptr(), fr.color.as_mut_ptr());
+fn span(t: &mut Tile, s: usize, e: usize, mut zz: f64, dzdx: f64, zlo: f64, zhi: f64, rid: i32) {
     for o in s..e {
         // a near-degenerate triangle's snapped barycentrics can extrapolate: clamp to its vertex depths
         let zc = clamp(zz, zlo, zhi) as f32;
-        // SAFETY: o < e <= every buffer's length (asserted above)
-        unsafe {
-            if zc > *dep.add(o) {
-                *dep.add(o) = zc;
-                *ids.add(o) = tid;
-                *col.add(o) = if EDGES && (ed[0] * ed[0] < ed[6] || ed[1] * ed[1] < ed[7] || ed[2] * ed[2] < ed[8]) { EDGE } else { rgb };
-                covered += 1;
-            }
-        }
-        if EDGES {
-            ed[0] += ed[3];
-            ed[1] += ed[4];
-            ed[2] += ed[5];
+        if zc > t.depth[o] {
+            t.depth[o] = zc;
+            t.id[o] = rid;
         }
         zz += dzdx;
     }
-    covered
 }
 
-#[inline(always)]
-fn tri(r: &Rec, edges: bool, w: i64, ya: i64, yb: i64, fr: &mut Frame) -> u64 {
-    if edges { tri_e::<true>(r, w, ya, yb, fr) } else { tri_e::<false>(r, w, ya, yb, fr) }
-}
+/// triangles whose snapped extent is below this many sixteenths of a pixel in both directions (16384 px) have per-pixel
+/// and per-row steps of their edge functions below 2^22, so a tile's i32 edge functions cannot overflow (see `small`):
+/// the rest take the f64 path
+const SMALL: f64 = 262143.0;
+const LIM: f64 = 1073741824.0;
 
-/// one counter-clockwise triangle in 1/16-pixel integer coordinates, rows [ya, yb]: spans from exact edge
-/// functions with a top-left rule
+/// a triangle with i32-exact edge functions (see `SMALL`) over the pixel box [xa, xb] x [ya, yb] of the tile: per row,
+/// groups of four pixels tested together (coverage from the sign bits of the three edge functions, depth from the
+/// plane); lanes past the box end fall in the row's padding or in pixels the triangle does not cover
 #[inline(always)]
-fn tri_e<const EDGES: bool>(r: &Rec, w: i64, ya: i64, yb: i64, fr: &mut Frame) -> u64 {
+fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) {
     let ([x0, x1, x2], [y0, y1, y2], [z0, z1, z2]) = (r.x, r.y, r.z);
-    let (minx, maxx) = (r.minx as i64, r.maxx as i64);
-    let (miny, maxy) = ((r.miny as i64).max(ya), (r.maxy as i64).min(yb));
-    if miny > maxy { return 0; }
+    // edge k opposite vertex k: E increases by A per pixel in x and by B per row, in 1/256 px^2 (exact integers)
+    let (a0, b0, a1, b1, a2, b2) = (((y1 - y2) * SUB) as i32, ((x2 - x1) * SUB) as i32, ((y2 - y0) * SUB) as i32, ((x0 - x2) * SUB) as i32, ((y0 - y1) * SUB) as i32, ((x1 - x0) * SUB) as i32);
+    let tl = |dx: f64, dy: f64| if dy < 0.0 || (dy == 0.0 && dx > 0.0) { 0i32 } else { -1 };
+    let (o0, o1, o2) = (tl(x2 - x1, y2 - y1), tl(x0 - x2, y0 - y2), tl(x1 - x0, y1 - y0));
+    let px = xa as f64 * SUB + SUB / 2.0;
+    let py = ya as f64 * SUB + SUB / 2.0;
+    // the edge functions at the first pixel, exact in f64; their signs are all the coverage needs, and they change by
+    // less than 2^29 over a tile, so values beyond 2^30 are clamped (the sign over the tile is that of the clamp)
+    let (f0, f1, f2) = ((x2 - x1) * (py - y1) - (y2 - y1) * (px - x1), (x0 - x2) * (py - y2) - (y0 - y2) * (px - x2), (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0));
+    let cl = |f: f64, o: i32| f.max(-LIM).min(LIM) as i32 + o;
+    let (mut e0, mut e1, mut e2) = (cl(f0, o0), cl(f1, o1), cl(f2, o2));
+    let inv = 1.0 / r.area;
+    let (z0u, z1u, z2u) = (z0 * inv, z1 * inv, z2 * inv);
+    let dzdx = a0 as f64 * z0u + a1 as f64 * z1u + a2 as f64 * z2u;
+    let dzdy = b0 as f64 * z0u + b1 as f64 * z1u + b2 as f64 * z2u;
+    // depth from the unbiased edge values (the fill-rule bias is not geometry) at the first pixel of the first row
+    let mut zrow = f0 * z0u + f1 * z1u + f2 * z2u;
+    let (zlo, zhi) = (F4::splat(min3(z0, z1, z2) as f32), F4::splat(max3(z0, z1, z2) as f32));
+    let dz = dzdx as f32;
+    let lanes = I4::new(0, 1, 2, 3);
+    let (la0, la1, la2) = (I4::new(0, a0, 2 * a0, 3 * a0), I4::new(0, a1, 2 * a1, 3 * a1), I4::new(0, a2, 2 * a2, 3 * a2));
+    let (st0, st1, st2) = (I4::splat(4 * a0), I4::splat(4 * a1), I4::splat(4 * a2));
+    let (lz, stz) = (lanes.to_f32() * F4::splat(dz), F4::splat(4.0 * dz));
+    let ridv = I4::splat(rid);
+    let nx = (xb - xa + 1) as i32;
+    // the covered interval of a row from the edges' slopes (in f32: widened by a pixel, the exact test below decides)
+    let inv = |a: i32| if a != 0 { 1.0 / a as f32 } else { 0.0 };
+    let (ia0, ia1, ia2) = (inv(a0), inv(a1), inv(a2));
+    let (p0, p1, p2, n0, n1, n2) = (a0 > 0, a1 > 0, a2 > 0, a0 < 0, a1 < 0, a2 < 0);
+    for yy in ya..=yb {
+        let row = (yy as usize - t.y0) * TS + xa as usize - t.x0;
+        // branch-free: the edges with a > 0 raise the interval's start, those with a < 0 lower its end, a row of an edge
+        // with a = 0 and e < 0 is empty
+        let (mut lo, mut hi) = (0i32, nx - 1);
+        if nx > 8 {
+            for (e, ia, pos, neg) in [(e0, ia0, p0, n0), (e1, ia1, p1, n1), (e2, ia2, p2, n2)] {
+                let q = (-(e as f32) * ia).max(-1e6).min(1e6) as i32;
+                lo = lo.max(if pos { q - 1 } else { i32::MIN });
+                hi = hi.min(if neg { q + 1 } else { i32::MAX });
+                hi = if !pos & !neg & (e < 0) { -1 } else { hi };
+            }
+        }
+        if lo <= hi {
+            let (g0, g1) = (lo / 4, hi / 4);
+            let ngroups = (g1 - g0 + 1) as usize;
+            let s0 = 4 * g0;
+            let (mut c0, mut c1, mut c2) = (I4::splat(e0 + a0 * s0) + la0, I4::splat(e1 + a1 * s0) + la1, I4::splat(e2 + a2 * s0) + la2);
+            let mut zv = F4::splat((zrow + dzdx * s0 as f64) as f32) + lz;
+            let base = row + s0 as usize;
+            let (dep, ids) = (&mut t.depth[base..base + 4 * ngroups], &mut t.id[base..base + 4 * ngroups]);
+            for g in 0..ngroups {
+                let o = 4 * g;
+                // all ones where a pixel is NOT covered (some edge function negative)
+                let out = (c0.or(c1).or(c2)).sra31();
+                let z = zv.max(zlo).min(zhi);
+                let d = F4::load(&dep[o..]);
+                let win = out.andnot(z.gt(d));
+                win.select(z.bits(), d.bits()).bits().store(&mut dep[o..]);
+                win.select(ridv, I4::load(&ids[o..])).store(&mut ids[o..]);
+                c0 = c0 + st0;
+                c1 = c1 + st1;
+                c2 = c2 + st2;
+                zv = zv + stz;
+            }
+        }
+        e0 += b0;
+        e1 += b1;
+        e2 += b2;
+        zrow += dzdy;
+    }
+}
+
+/// one counter-clockwise triangle in 1/16-pixel integer coordinates, clipped to the tile: triangles of moderate size
+/// by `small`, huge ones by spans from f64 edge functions with a top-left rule
+#[inline(always)]
+fn tri(r: &Rec, rid: i32, t: &mut Tile) {
+    let ([x0, x1, x2], [y0, y1, y2], [z0, z1, z2]) = (r.x, r.y, r.z);
+    let (minx, maxx) = ((r.minx as i64).max(t.x0 as i64), (r.maxx as i64).min(t.x1 as i64 - 1));
+    let (miny, maxy) = ((r.miny as i64).max(t.y0 as i64), (r.maxy as i64).min(t.y1 as i64 - 1));
+    if minx > maxx || miny > maxy { return; }
+    if max3(x0, x1, x2) - min3(x0, x1, x2) < SMALL && max3(y0, y1, y2) - min3(y0, y1, y2) < SMALL {
+        small(r, rid, minx, maxx, miny, maxy, t);
+        return;
+    }
     // edge k opposite vertex k: E increases by A per pixel in x and by B per row
     let (a0, b0, a1, b1, a2, b2) = ((y1 - y2) * SUB, (x2 - x1) * SUB, (y2 - y0) * SUB, (x0 - x2) * SUB, (y0 - y1) * SUB, (x1 - x0) * SUB);
     // top-left rule: on an edge that is neither top nor left the boundary is outside (bias -1 on exact integers)
@@ -477,43 +707,11 @@ fn tri_e<const EDGES: bool>(r: &Rec, w: i64, ya: i64, yb: i64, fr: &mut Frame) -
     let mut r1 = (x0 - x2) * (py - y2) - (y0 - y2) * (px - x2) + o1;
     let mut r2 = (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0) + o2;
     let inv = 1.0 / r.area;
-    // 0.6 px edge lines: E < 0.6 SUB |edge|, compared squared (E >= 0 inside)
-    let el = |dx: f64, dy: f64| 0.36 * SUB * SUB * (dx * dx + dy * dy);
-    let (w0, w1, w2) = if EDGES { (el(x2 - x1, y2 - y1), el(x0 - x2, y0 - y2), el(x1 - x0, y1 - y0)) } else { (0.0, 0.0, 0.0) };
     let (z0u, z1u, z2u) = (z0 * inv, z1 * inv, z2 * inv);
     let dzdx = a0 * z0u + a1 * z1u + a2 * z2u;
     let (zlo, zhi) = (min3(z0, z1, z2), max3(z0, z1, z2));
-    let (rgb, tid) = (r.rgb, r.tid as i32);
-    let wu = w as usize;
-    let mut covered = 0u64;
     // depth from the unbiased edge values (the fill-rule bias is not geometry)
     let depth_at = |e0: f64, e1: f64, e2: f64| (e0 - o0) * z0u + (e1 - o1) * z1u + (e2 - o2) * z2u;
-    // narrow triangles (most of a fine mesh): the first and last covered pixel of a row by testing the bounding box
-    if maxx - minx < NARROW {
-        for yy in miny..=maxy {
-            let (mut xs, mut xe) = (maxx + 1, minx - 1);
-            let (mut e0, mut e1, mut e2) = (r0, r1, r2);
-            for xx in minx..=maxx {
-                if (e0 >= 0.0) & (e1 >= 0.0) & (e2 >= 0.0) {
-                    xs = xs.min(xx);
-                    xe = xx;
-                }
-                e0 += a0;
-                e1 += a1;
-                e2 += a2;
-            }
-            if xs <= xe {
-                let i = (xs - minx) as f64;
-                let mut ed = [r0 + a0 * i, r1 + a1 * i, r2 + a2 * i, a0, a1, a2, w0, w1, w2];
-                let row = yy as usize * wu;
-                covered += span::<EDGES>(fr, row + xs as usize, row + xe as usize + 1, depth_at(ed[0], ed[1], ed[2]), dzdx, zlo, zhi, rgb, tid, &mut ed);
-            }
-            r0 += b0;
-            r1 += b1;
-            r2 += b2;
-        }
-        return covered;
-    }
     // span ends from the reciprocal slopes (approximate; made exact by the widen-and-shrink below)
     let inva = |a: f64| if a != 0.0 { 1.0 / a } else { 0.0 };
     let (i0, i1, i2) = (inva(a0), inva(a1), inva(a2));
@@ -537,14 +735,256 @@ fn tri_e<const EDGES: bool>(r: &Rec, w: i64, ya: i64, yb: i64, fr: &mut Frame) -
             while xe >= xs && !inside(r0, r1, r2, xe - minx) { xe -= 1; }
             if xs <= xe {
                 let i = (xs - minx) as f64;
-                let mut ed = [r0 + a0 * i, r1 + a1 * i, r2 + a2 * i, a0, a1, a2, w0, w1, w2];
-                let row = yy as usize * wu;
-                covered += span::<EDGES>(fr, row + xs as usize, row + xe as usize + 1, depth_at(ed[0], ed[1], ed[2]), dzdx, zlo, zhi, rgb, tid, &mut ed);
+                let row = (yy as usize - t.y0) * TS - t.x0;
+                span(t, row + xs as usize, row + xe as usize + 1, depth_at(r0 + a0 * i, r1 + a1 * i, r2 + a2 * i), dzdx, zlo, zhi, rid);
             }
         }
         r0 += b0;
         r1 += b1;
         r2 += b2;
     }
-    covered
+}
+
+// ---- shading
+
+/// per-frame constants of the shading
+pub struct Shade {
+    pub light: [f32; 3],
+    pub ambient: f32,
+    pub spec: f32,
+    pub shine: u32,
+    /// pixel -> view-ray slope, and the principal point
+    pub inv_f: f32,
+    pub cx: f32,
+    pub cy: f32,
+}
+
+impl Shade {
+    pub fn new(cam: &Cam) -> Shade {
+        let lk = &cam.look;
+        Shade { light: lk.light, ambient: lk.ambient, spec: lk.spec, shine: lk.shine, inv_f: (1.0 / cam.f) as f32, cx: (cam.w as f64 / 2.0) as f32, cy: (cam.h as f64 / 2.0) as f32 }
+    }
+}
+
+/// the lit colour of four pixels: the normal direction `n` (any length) and the pixel's view ray `d` = (dx, dy, -1)
+/// (unnormalized), as the WebGL fragment shader: two-sided, ambient + diffuse, Blinn-Phong highlight with the half
+/// vector between the light and the direction to the eye; returns the three channels (unclamped)
+#[inline(always)]
+pub fn light4(s: &Shade, n: [F4; 3], dx: F4, dy: F4, base: [f32; 3]) -> [F4; 3] {
+    let l = s.light;
+    let a = n[0] * F4::splat(l[0]) + n[1] * F4::splat(l[1]) + n[2] * F4::splat(l[2]);
+    // b = -n . d ; n . v = b / (|d| |n|)
+    let b = n[2] - n[0] * dx - n[1] * dy;
+    let rn = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).rsqrt();
+    let rd = (F4::splat(1.0) + dx * dx + dy * dy).rsqrt();
+    // l . v = -(l . d) / |d|; |l + v|^2 = 2 + 2 l . v
+    let lv = (F4::splat(l[2]) - dx * F4::splat(l[0]) - dy * F4::splat(l[1])) * rd;
+    let rh = (F4::splat(2.0) + lv + lv).rsqrt();
+    // two-sided: the normal faces the eye
+    let sg = F4::splat(0.0).gt(b).select(F4::splat(-1.0).bits(), F4::splat(1.0).bits()).bits();
+    let ndl = sg * a * rn;
+    let ndh = sg * (a + b * rd) * rn * rh;
+    let diff = F4::splat(s.ambient) + F4::splat(1.0 - s.ambient) * ndl.max(F4::splat(0.0));
+    // (n.h)^shine by squaring
+    let mut p = ndh.max(F4::splat(0.0));
+    let mut acc = F4::splat(1.0);
+    let mut e = s.shine;
+    while e > 0 {
+        if e & 1 != 0 { acc = acc * p; }
+        p = p * p;
+        e >>= 1;
+    }
+    let h = F4::splat(s.spec) * acc;
+    [F4::splat(base[0]) * diff + h, F4::splat(base[1]) * diff + h, F4::splat(base[2]) * diff + h]
+}
+
+/// `light4` for a constant unit normal `n` (a planar face): the normal's own terms are scalars
+#[inline(always)]
+pub fn light4_flat(s: &Shade, n: [f32; 3], dx: F4, dy: F4, base: [f32; 3]) -> [F4; 3] {
+    let l = s.light;
+    let a = n[0] * l[0] + n[1] * l[1] + n[2] * l[2];
+    let b = F4::splat(n[2]) - dx * F4::splat(n[0]) - dy * F4::splat(n[1]);
+    let rd = (F4::splat(1.0) + dx * dx + dy * dy).rsqrt();
+    let lv = (F4::splat(l[2]) - dx * F4::splat(l[0]) - dy * F4::splat(l[1])) * rd;
+    let rh = (F4::splat(2.0) + lv + lv).rsqrt();
+    let sg = F4::splat(0.0).gt(b).select(F4::splat(-1.0).bits(), F4::splat(1.0).bits()).bits();
+    let ndl = sg * F4::splat(a);
+    let ndh = sg * (F4::splat(a) + b * rd) * rh;
+    let diff = F4::splat(s.ambient) + F4::splat(1.0 - s.ambient) * ndl.max(F4::splat(0.0));
+    let mut p = ndh.max(F4::splat(0.0));
+    let mut acc = F4::splat(1.0);
+    let mut e = s.shine;
+    while e > 0 {
+        if e & 1 != 0 { acc = acc * p; }
+        p = p * p;
+        e >>= 1;
+    }
+    let h = F4::splat(s.spec) * acc;
+    [F4::splat(base[0]) * diff + h, F4::splat(base[1]) * diff + h, F4::splat(base[2]) * diff + h]
+}
+
+#[inline(always)]
+pub fn byte(x: f32) -> u32 { (x.max(0.0).min(1.0) * 255.0 + 0.5) as u32 }
+
+/// four channels 0..1 to packed opaque colours
+#[inline(always)]
+fn pack4(c: [F4; 3]) -> [i32; 4] {
+    let q = |v: F4| (v.max(F4::splat(0.0)).min(F4::splat(1.0)) * F4::splat(255.0) + F4::splat(0.5)).to_i32();
+    let mut o = [0i32; 4];
+    q(c[0]).or(q(c[1]).shl8()).or(q(c[2]).shl16()).or(I4::splat(0xff00_0000u32 as i32)).store(&mut o);
+    o
+}
+
+/// the graduated background colour of row y (top colour at the top)
+fn background(cam: &Cam, y: usize) -> u32 {
+    let lk = &cam.look;
+    let t = 1.0 - (y as f32 + 0.5) / cam.h as f32;
+    0xff00_0000 | byte(lk.bottom[0] + (lk.top[0] - lk.bottom[0]) * t) | byte(lk.bottom[1] + (lk.top[1] - lk.bottom[1]) * t) << 8 | byte(lk.bottom[2] + (lk.top[2] - lk.bottom[2]) * t) << 16
+}
+
+fn fill_background(cam: &Cam, t: &Tile, fr: &mut Frame) {
+    let w = cam.w as usize;
+    for y in t.y0..t.y1 { fr.color[y * w + t.x0..y * w + t.x1].fill(background(cam, y)); }
+}
+
+/// shade the covered pixels of a tile from their records (and set each pixel's id to the triangle's); the uncovered
+/// ones get the background gradient
+fn shade_tile(cam: &Cam, chunks: &[Bins], t: &mut Tile, fr: &mut Frame) {
+    let w = cam.w as usize;
+    let sh = Shade::new(cam);
+    let nx = t.x1 - t.x0;
+    for y in t.y0..t.y1 {
+        let (row, lrow) = (y * w + t.x0, (y - t.y0) * TS);
+        let bg = background(cam, y);
+        let dy = F4::splat(-((y as f32 + 0.5) - sh.cy) * sh.inv_f);
+        let mut x = 0;
+        while x < nx {
+            let rid = t.id[lrow + x];
+            let mut e = x + 1;
+            while e < nx && t.id[lrow + e] == rid { e += 1; }
+            if rid < 0 {
+                fr.color[row + x..row + e].fill(bg);
+                x = e;
+                continue;
+            }
+            let r = &chunks[(rid >> CHUNK_SHIFT) as usize].rec[(rid & ((1 << CHUNK_SHIFT) - 1)) as usize];
+            let base = [(r.rgb & 255) as f32 / 255.0, (r.rgb >> 8 & 255) as f32 / 255.0, (r.rgb >> 16 & 255) as f32 / 255.0];
+            let yi = (y as i32 - r.miny) as f32;
+            let c0 = [r.pl[0] + r.pl[2] * yi, r.pl[3] + r.pl[5] * yi, r.pl[6] + r.pl[8] * yi];
+            let (gx, gy, gz) = (r.pl[1], r.pl[4], r.pl[7]);
+            let flat_n = if r.flat != 0 {
+                let (nx, ny, nz) = (r.pl[0], r.pl[3], r.pl[6]);
+                let il = 1.0 / crate::own_sqrt((nx * nx + ny * ny + nz * nz) as f64) as f32;
+                Some([nx * il, ny * il, nz * il])
+            } else { None };
+            let mut p = x;
+            while p < e {
+                let k = (e - p).min(4);
+                let px = t.x0 + p;
+                let lane = F4::new(0.0, 1.0, 2.0, 3.0);
+                let dx = (F4::splat(px as f32 + 0.5 - sh.cx) + lane) * F4::splat(sh.inv_f);
+                let c = if let Some(n) = flat_n {
+                    light4_flat(&sh, n, dx, dy, base)
+                } else {
+                    let xi = F4::splat((px as i32 - r.minx) as f32) + lane;
+                    let n = [F4::splat(c0[0]) + F4::splat(gx) * xi, F4::splat(c0[1]) + F4::splat(gy) * xi, F4::splat(c0[2]) + F4::splat(gz) * xi];
+                    light4(&sh, n, dx, dy, base)
+                };
+                let px4 = pack4(c);
+                for i in 0..k { fr.color[row + p + i] = px4[i] as u32; }
+                p += 4;
+            }
+            // the ids become the triangles' (for picking and tests)
+            for i in x..e { t.id[lrow + i] = r.tid as i32; }
+            x = e;
+        }
+    }
+}
+
+// ---- edges
+
+/// view-space position of a world point (z = distance in front of the eye)
+#[inline(always)]
+fn view(cam: &Cam, p: &[f32]) -> (f64, f64, f64) {
+    let (r, t) = (&cam.r, &cam.t);
+    let (x, y, z) = (p[0] as f64, p[1] as f64, p[2] as f64);
+    (r[0] * x + r[1] * y + r[2] * z + t[0], r[3] * x + r[4] * y + r[5] * z + t[1], -(r[6] * x + r[7] * y + r[8] * z + t[2]))
+}
+
+/// phase 1 for edges [e0, e1): clip each polyline segment to the near plane, project, and bin it into the tiles it
+/// overlaps (call after `bin`). Smooth (tangent) edges are skipped when the look hides them, else their colour is
+/// mixed `look.smooth` of the way to the edge colour.
+pub fn bin_edges(es: &Edges, cam: &Cam, b: &mut Bins, e0: usize, e1: usize) {
+    let (cxs, cys) = (cam.w as f64 / 2.0, cam.h as f64 / 2.0);
+    let (wf, hf) = (cam.w as f32, cam.h as f32);
+    let mut nr = 0usize;
+    let look = &cam.look;
+    for e in e0..e1 {
+        let (first, n, kind, base) = (es.e[4 * e] as usize, es.e[4 * e + 1] as usize, es.e[4 * e + 2], es.e[4 * e + 3]);
+        let mix = if kind == 1 { look.smooth } else { 1.0 };
+        if mix <= 0.0 || n < 2 { continue; }
+        let col = |q: usize| { let c = ((base >> (8 * q)) & 255) as f32 / 255.0; byte(c + (look.edge[q] - c) * mix) };
+        let rgb = 0xff00_0000 | col(0) | col(1) << 8 | col(2) << 16;
+        let mut prev = view(cam, &es.p[3 * first..3 * first + 3]);
+        for i in 1..n {
+            let cur = view(cam, &es.p[3 * (first + i)..3 * (first + i) + 3]);
+            let (mut p, mut q) = (prev, cur);
+            prev = cur;
+            // near plane z > NEAR
+            if p.2 <= NEAR && q.2 <= NEAR { continue; }
+            if p.2 <= NEAR { let s = (NEAR - p.2) / (q.2 - p.2); p = (p.0 + s * (q.0 - p.0), p.1 + s * (q.1 - p.1), NEAR); }
+            if q.2 <= NEAR { let s = (NEAR - q.2) / (p.2 - q.2); q = (q.0 + s * (p.0 - q.0), q.1 + s * (p.1 - q.1), NEAR); }
+            let (sp, sq) = (cam.f / p.2, cam.f / q.2);
+            let (x0, y0, x1, y1) = ((cxs + sp * p.0) as f32, (cys - sp * p.1) as f32, (cxs + sq * q.0) as f32, (cys - sq * q.1) as f32);
+            if x0.max(x1) < 0.0 || x0.min(x1) > wf || y0.max(y1) < 0.0 || y0.min(y1) > hf { continue; }
+            if x0 == x1 && y0 == y1 { continue; }
+            if nr < b.seg.len() { b.seg[nr] = Seg { x: [x0, x1], y: [y0, y1], z: [(1.0 / p.2) as f32, (1.0 / q.2) as f32], rgb, pad: 0 }; }
+            nr += 1;
+        }
+    }
+    let (ntx, nty) = (cam.ntx as usize, cam.nty as usize);
+    let (wm, hm) = (cam.w as i32 - 1, cam.h as i32 - 1);
+    let seg = &*b.seg;
+    if nr > seg.len() {
+        // too many segments for the record array: report them as needed list entries (the caller grows both)
+        *b.sneed = nr as u32 + b.slist.len() as u32 + 1;
+        return;
+    }
+    let boxf = |i: usize| { let s = &seg[i]; [(s.x[0].min(s.x[1]).max(0.0) as i32).min(wm), (s.x[0].max(s.x[1]).max(0.0) as i32).min(wm), (s.y[0].min(s.y[1]).max(0.0) as i32).min(hm), (s.y[0].max(s.y[1]).max(0.0) as i32).min(hm)] };
+    bucket(nr, boxf, ntx, nty, b.sstart, b.slist, b.sneed);
+}
+
+/// draw a segment one pixel wide into the tile: stepping along the major axis, depth-tested against the surface with
+/// `look.bias` of slack (an edge lies on its faces: the tessellated surface may pass in front of it by up to the chord)
+fn draw_seg(s: &Seg, cam: &Cam, t: &mut Tile, fr: &mut Frame) {
+    let w = cam.w as usize;
+    let bias = cam.look.bias;
+    let (dx, dy) = (s.x[1] - s.x[0], s.y[1] - s.y[0]);
+    let (x0t, x1t, y0t, y1t) = (t.x0 as i64, t.x1 as i64, t.y0 as i64, t.y1 as i64);
+    let mut put = |x: i64, y: i64, z: f32| {
+        if x < x0t || x >= x1t || y < y0t || y >= y1t { return; }
+        let d = t.depth[(y - y0t) as usize * TS + (x - x0t) as usize];
+        if z * (1.0 + bias * d) >= d { fr.color[y as usize * w + x as usize] = s.rgb; }
+    };
+    if dx.abs() >= dy.abs() {
+        let (lo, hi) = if s.x[0] <= s.x[1] { (0, 1) } else { (1, 0) };
+        let (xl, xh) = (s.x[lo], s.x[hi]);
+        let (xa, xb) = (fceil(xl - 0.5).max(x0t as f32) as i64, ffloor(xh - 0.5).min(x1t as f32 - 1.0) as i64);
+        let inv = 1.0 / (xh - xl);
+        for xi in xa..=xb {
+            let k = (xi as f32 + 0.5 - xl) * inv;
+            let y = s.y[lo] + k * (s.y[hi] - s.y[lo]);
+            put(xi, ffloor(y) as i64, s.z[lo] + k * (s.z[hi] - s.z[lo]));
+        }
+    } else {
+        let (lo, hi) = if s.y[0] <= s.y[1] { (0, 1) } else { (1, 0) };
+        let (yl, yh) = (s.y[lo], s.y[hi]);
+        let (ya, yb) = (fceil(yl - 0.5).max(y0t as f32) as i64, ffloor(yh - 0.5).min(y1t as f32 - 1.0) as i64);
+        let inv = 1.0 / (yh - yl);
+        for yi in ya..=yb {
+            let k = (yi as f32 + 0.5 - yl) * inv;
+            let x = s.x[lo] + k * (s.x[hi] - s.x[lo]);
+            put(ffloor(x) as i64, yi, s.z[lo] + k * (s.z[hi] - s.z[lo]));
+        }
+    }
 }

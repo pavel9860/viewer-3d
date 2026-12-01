@@ -3,6 +3,7 @@
 #![no_std]
 
 pub mod raster;
+pub mod simd;
 
 pub const SUM_N: usize = 4_000_000;
 pub const SUM_CH: usize = 65_536;
