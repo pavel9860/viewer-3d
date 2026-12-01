@@ -15,6 +15,49 @@ fn flat(a: P2, b: P2, c: P2) -> bool {
     cr * cr <= 1e-18 * (u[0] * u[0] + u[1] * u[1]) * (v[0] * v[0] + v[1] * v[1])
 }
 
+/// The rings as point lists with their source (ring, index). Where two segments coincide and run opposite ways (a slit:
+/// two loops of a face that share an edge, the face on both sides of it) the region lies on both sides, so the pair is
+/// no boundary: both are dropped and the rest is traced into new rings. Unchanged when there is no such pair.
+fn cancel_slits(rings: &[Vec<P2>]) -> Vec<Vec<(P2, (usize, usize))>> {
+    let plain = || rings.iter().enumerate().map(|(ri, r)| r.iter().enumerate().map(|(k, &x)| (x, (ri, k))).collect()).collect::<Vec<Vec<_>>>();
+    let key = |p: P2| (p[0].to_bits(), p[1].to_bits());
+    let seg = |ri: usize, k: usize| { let r = &rings[ri]; (r[k], r[(k + 1) % r.len()]) };
+    let mut at: std::collections::HashMap<((u64, u64), (u64, u64)), Vec<(usize, usize)>> = Default::default();
+    for (ri, r) in rings.iter().enumerate() { for k in 0..r.len() { let (a, b) = seg(ri, k); if a != b { at.entry((key(a), key(b))).or_default().push((ri, k)); } } }
+    let mut dead: std::collections::HashSet<(usize, usize)> = Default::default();
+    for (&(a, b), us) in &at {
+        if a >= b { continue; }
+        if let Some(vs) = at.get(&(b, a)) { for (&u, &v) in us.iter().zip(vs) { dead.insert(u); dead.insert(v); } }
+    }
+    if dead.is_empty() { return plain(); }
+    // trace the remaining directed segments: from a point take the unused segment that turns most to the left
+    // (clockwise-most would join the other side of a pinch), so touching cycles stay separate where they can
+    let mut out_at: std::collections::HashMap<(u64, u64), Vec<(usize, usize)>> = Default::default();
+    for (ri, r) in rings.iter().enumerate() { for k in 0..r.len() { if !dead.contains(&(ri, k)) && seg(ri, k).0 != seg(ri, k).1 { out_at.entry(key(seg(ri, k).0)).or_default().push((ri, k)); } } }
+    let mut used: std::collections::HashSet<(usize, usize)> = Default::default();
+    let mut starts: Vec<(usize, usize)> = out_at.values().flatten().copied().collect();
+    starts.sort_unstable();
+    let mut cycles = vec![];
+    for s in starts {
+        if used.contains(&s) { continue; }
+        let mut cyc = vec![];
+        let mut cur = s;
+        loop {
+            used.insert(cur);
+            let (a, b) = seg(cur.0, cur.1);
+            cyc.push((a, cur));
+            // next: among the unused outgoing segments at b, the one making the smallest clockwise turn from the way back
+            let next = out_at.get(&key(b)).into_iter().flatten().copied().filter(|c| !used.contains(c) || *c == s).min_by(|&x, &y| {
+                let ang = |c: (usize, usize)| { let (p, q) = seg(c.0, c.1); let back = [a[0] - b[0], a[1] - b[1]]; let d = [q[0] - p[0], q[1] - p[1]]; let t = (back[0] * d[1] - back[1] * d[0]).atan2(back[0] * d[0] + back[1] * d[1]); if t <= 0.0 { t + std::f64::consts::TAU } else { t } };
+                ang(x).total_cmp(&ang(y))
+            });
+            match next { Some(n) if n != s => cur = n, _ => break }
+        }
+        cycles.push(cyc);
+    }
+    cycles
+}
+
 /// rings: counter-clockwise outer boundaries and clockwise holes (region on the left of every edge).
 /// Returns the points (ring points, consecutive repeats removed) and counter-clockwise triangles.
 pub fn triangulate(rings: &[Vec<P2>]) -> (Vec<P2>, Vec<[usize; 3]>) { let (p, _, t) = triangulate_src(rings); (p, t) }
@@ -26,9 +69,10 @@ pub fn triangulate_src(rings: &[Vec<P2>]) -> (Vec<P2>, Vec<(usize, usize)>, Vec<
     let mut src = vec![];
     // rings that touch another ring at a point are spliced into it there (one weakly simple ring)
     let mut merged: Vec<Vec<(P2, (usize, usize))>> = vec![];
-    for (ri, r) in rings.iter().enumerate() {
+    for (ri, r) in cancel_slits(rings).into_iter().enumerate() {
         let mut q: Vec<(P2, (usize, usize))> = vec![];
-        for (k, &x) in r.iter().enumerate() { if q.last().map(|l| l.0) != Some(x) { q.push((x, (ri, k))); } }
+        for &(x, from) in &r { if q.last().map(|l| l.0) != Some(x) { q.push((x, from)); } }
+        let _ = ri;
         while q.len() > 1 && q[0].0 == q[q.len() - 1].0 { q.pop(); }
         let touch = merged.iter().enumerate().find_map(|(mi, m)| q.iter().position(|a| m.iter().any(|b| b.0 == a.0)).map(|j| (mi, j, m.iter().position(|b| b.0 == q[j].0).unwrap())));
         match touch {

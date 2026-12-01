@@ -33,6 +33,19 @@ pub struct SewStats {
 
 const NONE: u32 = u32::MAX;
 
+/// union-find that also keeps, per element, whether it is turned against its parent: `find` gives (root, turned)
+struct ParityDsu { p: Vec<u32>, w: Vec<bool> }
+impl ParityDsu {
+    fn new(n: usize) -> Self { ParityDsu { p: (0..n as u32).collect(), w: vec![false; n] } }
+    fn find(&self, i: u32) -> (u32, bool) {
+        let (mut r, mut t) = (i, false);
+        while self.p[r as usize] != r { t ^= self.w[r as usize]; r = self.p[r as usize]; }
+        (r, t)
+    }
+    /// root `a` now hangs under root `b`, turned by `t`
+    fn join(&mut self, a: u32, b: u32, t: bool) { self.p[a as usize] = b; self.w[a as usize] = t; }
+}
+
 /// whether edge `a` runs within `tol` of edge `e` (same end vertices), checked at ¼, ½, ¾; Some(same direction)
 fn coincide(a: &Edge, e: &Edge, tol: f64) -> Option<bool> {
     let (ca, ce) = (a.curve.as_ref()?, e.curve.as_ref()?);
@@ -266,23 +279,45 @@ pub fn sew(b: &mut Body, tol: f64) -> SewStats {
     // edge -> (kept edge, reversed)
     let mut repl: Vec<Option<(usize, bool)>> = vec![None; ne];
     let mut taken = vec![false; ne];
-    // `strict`: only edges whose faces are already joined
-    let mut pair = |fs: &mut Dsu, i: usize, j: usize, strict: bool| {
+    // Orientation of the faces joined so far, relative to one another: a face turned or not against the root of its
+    // component. A pairing of two free edges needs the two faces to run their loops opposite ways along it, once the
+    // loops are counter-clockwise about their face normals (positive summed UV area); among coincident edges (more
+    // than two) a pair that would need a relative turn the component already contradicts is not made.
+    let mut turn = ParityDsu::new(b.faces.len());
+    let mut ccw: HashMap<u32, bool> = HashMap::new();
+    let by_dir = |ccw: &mut HashMap<u32, bool>, e: usize| -> bool {
+        let f = Id::new(face_of[e] as usize);
+        let up = *ccw.entry(f.0).or_insert_with(|| crate::mesh::face_trim(b, f).polygons().iter().map(|p| crate::trim::area(p)).sum::<f64>() >= 0.0);
+        let sense = b.face_coedges(f).find(|ce| ce.edge.ix() == e).map_or(true, |ce| ce.sense);
+        sense == up
+    };
+    // `strict`: only edges whose faces are already joined; `check`: only pairs that agree with the turns so far
+    let mut pair = |fs: &mut Dsu, i: usize, j: usize, strict: bool, check: bool| {
         if taken[i] || taken[j] { return; }
         if strict && (face_of[i] == NONE || face_of[j] == NONE || fs.find(face_of[i]) != fs.find(face_of[j])) { return; }
         let Some(same) = coincide(b.edges.get(Id::new(i)), b.edges.get(Id::new(j)), tol) else { return };
+        let mut rel = None;
+        if face_of[i] != NONE && face_of[j] != NONE {
+            // j's direction along the edge as seen from i's: equal directions need one of the two faces turned
+            let (di, dj) = (by_dir(&mut ccw, i), by_dir(&mut ccw, j) == same);
+            let n = di == dj;
+            let ((ri, pi), (rj, pj)) = (turn.find(face_of[i]), turn.find(face_of[j]));
+            if check && ri == rj && (pi ^ pj) != n { return; }
+            rel = Some((ri, pi, rj, pj, n));
+        }
         taken[i] = true;
         taken[j] = true;
         repl[j] = Some((i, !same));
+        if let Some((ri, pi, rj, pj, n)) = rel { if ri != rj { turn.join(ri, rj, pi ^ pj ^ n); } }
         if face_of[i] != NONE && face_of[j] != NONE { fs.union(face_of[i], face_of[j]); }
         st.edges_merged += 1;
     };
     if crate::debug("sew") { let mut h: std::collections::BTreeMap<usize, usize> = Default::default(); for g in groups.values() { *h.entry(g.len()).or_default() += 1; } eprintln!("free-edge groups by size: {h:?}"); }
-    for g in keys.iter().map(|k| &groups[k]).filter(|g| g.len() == 2) { pair(&mut fs, g[0], g[1], false); }
-    // ambiguous groups (duplicated faces): three passes within joined faces (joins grow each pass), then any
+    for g in keys.iter().map(|k| &groups[k]).filter(|g| g.len() == 2) { pair(&mut fs, g[0], g[1], false, false); }
+    // ambiguous groups (duplicated geometry): three passes within joined faces (joins grow each pass), then any
     for strict in [true, true, true, false] {
         for g in keys.iter().map(|k| &groups[k]).filter(|g| g.len() > 2) {
-            for i in 0..g.len() { for j in i + 1..g.len() { pair(&mut fs, g[i], g[j], strict); } }
+            for i in 0..g.len() { for j in i + 1..g.len() { pair(&mut fs, g[i], g[j], strict, true); } }
         }
     }
     for c in 0..b.coedges.len() {

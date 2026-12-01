@@ -6,11 +6,14 @@ use brep::topo::*;
 
 /// every face of `b` as its own open shell with its own vertices (moved by up to `jitter`) and edges; faces with
 /// odd index reversed (loops and sense)
-fn explode(b: &Body, jitter: f64) -> Body {
+fn explode(b: &Body, jitter: f64) -> Body { explode_copies(b, jitter, 1) }
+
+/// `explode` with every face present `copies` times (duplicated geometry: coincident edges in groups of 2 x copies)
+fn explode_copies(b: &Body, jitter: f64, copies: usize) -> Body {
     let mut o = Body { tol: b.tol, ..Default::default() };
     let mut k = 0u32;
     for (_, sh) in b.shells.iter() {
-        for &f in &sh.faces {
+        for &f in sh.faces.iter().flat_map(|f| std::iter::repeat(f).take(copies)) {
             let fc = b.faces.get(f);
             let mut vmap = std::collections::HashMap::new();
             let mut loops = vec![];
@@ -92,4 +95,14 @@ fn levels_stay_closed_within_tolerance() {
     }
     // each level's measured deviation is within the largest tolerance it was made with
     for (l, &t) in lv.iter().zip(&tols) { assert!(l.err <= t, "deviation {} over tolerance {t}", l.err); }
+}
+
+/// two copies of a block as loose faces: every edge is shared by four coincident free edges. Whatever pairs the sewing
+/// makes, every edge must end up with two uses and the faces must be oriented consistently
+#[test]
+fn duplicated_loose_faces_sew_without_conflicts() {
+    let solid = brep::make::block([0.1, 0.0, -0.2], [0.3, 0.2, 0.25]);
+    let mut b = explode_copies(&solid, 0.3 * 1e-6, 2);
+    let st = brep::sew::sew(&mut b, 1e-6);
+    assert_eq!((st.free_after, st.conflicts), (0, 0), "{st:?}");
 }

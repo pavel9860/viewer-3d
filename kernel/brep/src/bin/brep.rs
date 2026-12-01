@@ -196,7 +196,7 @@ fn mesh_defects(b: &Body, faces: &[Id<Face>], m: &brep::tess::Mesh) {
     let mut open: std::collections::BTreeMap<u32, usize> = Default::default();
     for (e, ts) in &d {
         let back = d.get(&(e.1, e.0)).map_or(0, |x| x.len());
-        if back == 0 { for &i in ts { *open.entry(src(i)).or_default() += 1; } }
+        if back == 0 { for &i in ts { *open.entry(src(i)).or_default() += 1; if std::env::var("BREP_OPENFACE").ok().and_then(|x| x.parse::<u32>().ok()) == Some(src(i)) { eprintln!("  open edge of STEP face {}: {:?} -> {:?}", src(i), m.pos[e.0 as usize], m.pos[e.1 as usize]); } } }
         if e.0 < e.1 && ts.len() + back > 2 { eprintln!("  non-manifold mesh edge {:?} -> {:?} faces STEP {:?}", m.pos[e.0 as usize], m.pos[e.1 as usize], ts.iter().chain(d.get(&(e.1, e.0)).into_iter().flatten()).map(|&i| src(i)).collect::<Vec<_>>()); }
     }
     if !open.is_empty() { eprintln!("  open edges by face (STEP id: count): {open:?}"); }

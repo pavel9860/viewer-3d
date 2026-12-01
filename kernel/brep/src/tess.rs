@@ -140,7 +140,12 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
             trims[i] = Some(t);
             for (k, e, m) in v { let x = now.entry((k, e)).or_insert(0.0); *x = x.max(m); }
         }
-        if crate::debug("tess") { eprintln!("refine round: {} edge violations in {} faces", now.len(), todo.len()); }
+        if crate::debug("tess") {
+            eprintln!("refine round: {} edge violations in {} faces", now.len(), todo.len());
+            let mut v: Vec<_> = now.iter().map(|(&(k, e), &m)| (b.edges.get(e).origin.src, if k { "crossing pairs" } else { "bent distance" }, m)).collect();
+            v.sort_by(|x, y| x.0.cmp(&y.0));
+            for (e, k, m) in v { eprintln!("  edge #{e}: {k} {m:.3e}"); }
+        }
         let mut changed: Vec<Id<Edge>> = vec![];
         for (&(k, e), &m) in &now {
             // falling: fewer crossing pairs, or a bent distance down by a third

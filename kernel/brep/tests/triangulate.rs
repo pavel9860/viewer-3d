@@ -83,3 +83,22 @@ fn plate_with_two_holes_and_collinear_runs() { conforming("face_collinear", &loa
 
 #[test]
 fn face_with_sampled_straight_edges() { conforming("face_flat", &load("face_flat.txt")) }
+
+/// two rings that share an edge and run along it in opposite directions (a face with a slit: the face lies on both sides
+/// of it): the shared edge is no boundary, the region is the union
+#[test]
+fn rings_sharing_an_edge_both_ways_are_one_region() {
+    let a = vec![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [2.0, 2.0], [0.0, 2.0]];
+    let b = vec![[2.0, 0.0], [4.0, 0.0], [4.0, 2.0], [2.0, 2.0], [2.0, 1.0]];
+    let (pts, tris) = triangulate(&[a, b]);
+    let got: f64 = tris.iter().map(|t| area(&[pts[t[0]], pts[t[1]], pts[t[2]]])).sum();
+    assert!((got - 8.0).abs() < 1e-12, "area {got}");
+    assert!(tris.iter().all(|t| brep::exact::orient2d(pts[t[0]], pts[t[1]], pts[t[2]]).0 > 0));
+    // with a hole in one half, still the union minus the hole
+    let h = vec![[0.5, 0.5], [0.5, 1.5], [1.5, 1.5], [1.5, 0.5]];
+    let a = vec![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [2.0, 2.0], [0.0, 2.0]];
+    let b = vec![[2.0, 0.0], [4.0, 0.0], [4.0, 2.0], [2.0, 2.0], [2.0, 1.0]];
+    let (pts, tris) = triangulate(&[a, b, h]);
+    let got: f64 = tris.iter().map(|t| area(&[pts[t[0]], pts[t[1]], pts[t[2]]])).sum();
+    assert!((got - 7.0).abs() < 1e-12, "area {got}");
+}
