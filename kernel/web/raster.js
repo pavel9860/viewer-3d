@@ -326,10 +326,10 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
     dv.setUint32(112, (cull ? 1 : 0) | (opts.edges && ed ? 2 : 0) | (opts.keepDepth ? 8 : 0) | (opts.skip || 0), true);
     dv.setUint32(116, frameNo, true); dv.setUint32(120, Math.ceil(w / TW), true); dv.setUint32(124, Math.ceil(h / TH), true);
     // the look (kcore::raster::Look)
-    const f = (o, ...x) => x.forEach((v, i) => dv.setFloat32(136 + o + 4 * i, v, true));
+    const f = (o, ...x) => x.forEach((v, i) => dv.setFloat32(128 + o + 4 * i, v, true));
     const l = LOOK.light, ln = Math.hypot(...l);
     f(0, l[0] / ln, l[1] / ln, l[2] / ln, LOOK.ambient, LOOK.specular);
-    dv.setUint32(156, LOOK.shininess, true);
+    dv.setUint32(148, LOOK.shininess, true);
     f(24, opts.bias ?? 2 * (m.chord || 0.002), SMOOTH_EDGES[opts.smooth ?? 'half']);
     f(32, ...LOOK.bgTop.map(x => x / 255), 0, ...LOOK.bgBottom.map(x => x / 255), 0, ...LOOK.edge.map(x => x / 255), 0);
     return opts.edges && ed;

@@ -8,8 +8,10 @@ brep/         kernel core: geom (Surf trait, analytic surfaces), nurbs (B-spline
               make (primitives), mesh (UV triangulation, volume), classify (point in body), boolean (union/intersection/difference on Body);
               `brep check|bool FILE|LIST`
 kcore/        no_std shared math (PRNG, hash, own sin/sqrt, synthetic + real mesh workloads); native and wasm32;
-              raster (exact CPU rasterizer: 1/16-px coverage, sort-middle over threads, cluster culling; tests/raster.rs,
-              examples/raster_bench.rs FILE.mesh: native per-phase timing)
+              raster (CPU renderer: exact 1/16-px coverage, 64x32 tiles, sort-middle over threads, SIMD edge functions, cluster
+              culling, deferred per-pixel shading as the WebGL shader (corner normals, two-sided Blinn-Phong), B-rep edge
+              polylines depth-tested; tests/raster.rs, examples/raster_bench.rs FILE.mesh: native per-phase timing),
+              simd (four f32 / i32 lanes: SSE2, wasm simd128, or arrays)
 spike/src/
   ssi_cases.rs  hand-made hard cases + randomized analytic stress test
   pred.rs       exact predicate benchmark
@@ -23,6 +25,8 @@ web/          mesh.html (viewer: WebGL, else the CPU renderer: raster.js driving
               draws the coarsest detail level within 1 px of the full mesh), render_test.html (renderer vs exact ray
               casting over 14 directions x 7 distances x 2 pans per model and per detail level: cracks, spills, occlusion,
               outline, determinism incl. 1 vs 4 threads; 800x600 budget 3.3 ms for the picked level), bench.html (frame times),
+              cpu_bench.html (4K CPU frame times: render, copy-out, putImageData; ?profile=1 per-phase on one thread;
+              run with tools/cpu_bench.py, PAGE=render_test.html for the render tests), shot.html (WebGL and CPU frame side by side),
               index.html (WASM tests), serve.py (COOP/COEP, POST /result)
 tools/        export_parts.py (CATIA -> PLY via cadcli); cgm_corpus.py (CGM corpus run/sum/diff vs CATIA's stored
               tessellation); mesh_area_compare.py (kernel STL vs stored PLY: area per normal direction and curved patch)

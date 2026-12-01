@@ -29,7 +29,7 @@ def main():
     time.sleep(1)
     prof = subprocess.run(["mktemp", "-d"], capture_output=True, text=True).stdout.strip()
     browser = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", f"--user-data-dir={prof}", "--window-size=3840,2160",
-                                "--disable-gpu-vsync", "--disable-frame-rate-limit", "--enable-unsafe-webgpu",
+                                "--disable-gpu-vsync", "--disable-frame-rate-limit", "--enable-unsafe-swiftshader", "--use-gl=angle", "--use-angle=swiftshader",
                                 f"http://127.0.0.1:{PORT}/{os.environ.get("PAGE", "cpu_bench.html")}?{query}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         end = time.time() + int(os.environ.get("TIMEOUT", "600"))

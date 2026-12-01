@@ -661,16 +661,21 @@ fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) {
             let (mut c0, mut c1, mut c2) = (I4::splat(e0 + a0 * s0) + la0, I4::splat(e1 + a1 * s0) + la1, I4::splat(e2 + a2 * s0) + la2);
             let mut zv = F4::splat((zrow + dzdx * s0 as f64) as f32) + lz;
             let base = row + s0 as usize;
-            let (dep, ids) = (&mut t.depth[base..base + 4 * ngroups], &mut t.id[base..base + 4 * ngroups]);
+            // the groups stay inside the tile's arrays: base + 4 ngroups <= (row + 1) TS (row padding), asserted once
+            assert!(base + 4 * ngroups <= t.depth.len());
+            let (dp, ip) = (t.depth.as_mut_ptr(), t.id.as_mut_ptr());
             for g in 0..ngroups {
-                let o = 4 * g;
+                let o = base + 4 * g;
                 // all ones where a pixel is NOT covered (some edge function negative)
                 let out = (c0.or(c1).or(c2)).sra31();
                 let z = zv.max(zlo).min(zhi);
-                let d = F4::load(&dep[o..]);
-                let win = out.andnot(z.gt(d));
-                win.select(z.bits(), d.bits()).bits().store(&mut dep[o..]);
-                win.select(ridv, I4::load(&ids[o..])).store(&mut ids[o..]);
+                // SAFETY: o + 4 <= base + 4 ngroups <= depth.len() = id.len() (asserted above)
+                unsafe {
+                    let d = F4::loadp(dp.add(o));
+                    let win = out.andnot(z.gt(d));
+                    win.select(z.bits(), d.bits()).bits().storep(dp.add(o));
+                    win.select(ridv, I4::loadp(ip.add(o))).storep(ip.add(o));
+                }
                 c0 = c0 + st0;
                 c1 = c1 + st1;
                 c2 = c2 + st2;

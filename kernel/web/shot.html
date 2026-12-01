@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CPU and GL renderer, side by side</title>
+<style>html, body { margin: 0; background: #000 } canvas { display: block }</style>
+<canvas id="gl"></canvas><canvas id="cpu"></canvas>
+<script type="module">
+// ?m=NAME.mesh &w=960 &h=600 &rx=0.6 &ry=-0.5 &dist=2.6 &faces=0 &smooth=half|hidden|full
+// Draws the model with the WebGL path (left) and the CPU renderer (right) from the same camera, then POSTs the PNG
+// of the pair (as a data URL) to /result.
+import { prepare, camera, createLodRenderer } from './raster.js';
+import { createGlRenderer } from './gl.js';
+const q = new URLSearchParams(location.search);
+const W = +(q.get('w') || 960), H = +(q.get('h') || 600);
+const opts = { edges: q.get('edges') !== '0', faces: q.get('faces') === '1', smooth: q.get('smooth') || 'half', level: 0 };
+const rot = [+(q.get('rx') || 0.6), +(q.get('ry') || -0.5)], dist = +(q.get('dist') || 2.6);
+const gl = document.getElementById('gl'), cpu = document.getElementById('cpu');
+gl.width = cpu.width = W; gl.height = cpu.height = H;
+const m = prepare(await (await fetch('meshes/' + q.get('m'))).arrayBuffer());
+const R = createGlRenderer(gl);
+if (R) { R.load(m); R.draw(rot, [0, 0], dist, { ...opts, level: 0 }); }
+const C = await createLodRenderer(m, 4);
+const fr = await C.render(camera(rot, [0, 0], dist), W, H, opts);
+const img = new ImageData(W, H);
+img.data.set(new Uint8Array(fr.color.buffer, fr.color.byteOffset, 4 * W * H));
+cpu.getContext('2d').putImageData(img, 0, 0);
+const both = document.createElement('canvas'); both.width = 2 * W; both.height = H;
+const c = both.getContext('2d');
+if (R) R.draw(rot, [0, 0], dist, { ...opts, level: 0 }); // the drawing buffer is only readable in the task that drew it
+c.drawImage(gl, 0, 0); c.drawImage(cpu, W, 0);
+await fetch('/result', { method: 'POST', body: `${R ? 'gl ok' : 'no webgl'}\n` + both.toDataURL('image/png') });
+document.title = 'DONE';
+</script>
