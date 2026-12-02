@@ -179,3 +179,37 @@ pub fn step_boxes(boxes: &[(V, V)]) -> String {
     }
     format!("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('t','',(''),(''),'','','');\nFILE_SCHEMA(('AP214'));\nENDSEC;\nDATA;\n{}\nENDSEC;\nEND-ISO-10303-21;\n", e.join("\n"))
 }
+
+/// STEP text of a capped cylinder about the z axis through `c` (radius r, half height h): two planar caps and a
+/// cylindrical lateral face with a seam line, circles as closed edges
+pub fn step_cylinder(c: V, r: f64, h: f64) -> String {
+    let mut e: Vec<String> = vec![];
+    let mut add = |s: String| { e.push(format!("#{}={s};", e.len() + 1)); e.len() };
+    let pt = |add: &mut dyn FnMut(String) -> usize, p: V| add(format!("CARTESIAN_POINT('',({:?},{:?},{:?}))", p[0], p[1], p[2]));
+    let dir = |add: &mut dyn FnMut(String) -> usize, p: V| add(format!("DIRECTION('',({:?},{:?},{:?}))", p[0], p[1], p[2]));
+    let (zlo, zhi) = ([c[0], c[1], c[2] - h], [c[0], c[1], c[2] + h]);
+    let (plo, phi) = (pt(&mut add, [zlo[0] + r, zlo[1], zlo[2]]), pt(&mut add, [zhi[0] + r, zhi[1], zhi[2]]));
+    let (vlo, vhi) = (add(format!("VERTEX_POINT('',#{plo})")), add(format!("VERTEX_POINT('',#{phi})")));
+    let (dx, dz) = (dir(&mut add, X), dir(&mut add, Z));
+    let axis = |add: &mut dyn FnMut(String) -> usize, o: V, z: usize| { let p = pt(add, o); add(format!("AXIS2_PLACEMENT_3D('',#{p},#{z},#{dx})")) };
+    let (alo, ahi, amid) = (axis(&mut add, zlo, dz), axis(&mut add, zhi, dz), axis(&mut add, c, dz));
+    let (clo, chi) = (add(format!("CIRCLE('',#{alo},{r:?})")), add(format!("CIRCLE('',#{ahi},{r:?})")));
+    let v = add(format!("VECTOR('',#{dz},{:?})", 2.0 * h));
+    let seam = add(format!("LINE('',#{plo},#{v})"));
+    let (elo, ehi) = (add(format!("EDGE_CURVE('',#{vlo},#{vlo},#{clo},.T.)")), add(format!("EDGE_CURVE('',#{vhi},#{vhi},#{chi},.T.)")));
+    let es = add(format!("EDGE_CURVE('',#{vlo},#{vhi},#{seam},.T.)"));
+    let oe = |add: &mut dyn FnMut(String) -> usize, e: usize, fwd: bool| add(format!("ORIENTED_EDGE('',*,*,#{e},{})", if fwd { ".T." } else { ".F." }));
+    let lp = |add: &mut dyn FnMut(String) -> usize, oes: &[usize]| { let l = add(format!("EDGE_LOOP('',({}))", oes.iter().map(|o| format!("#{o}")).collect::<Vec<_>>().join(","))); add(format!("FACE_OUTER_BOUND('',#{l},.T.)")) };
+    // lateral (normal outward): bottom circle ccw, seam up, top circle clockwise, seam down
+    let o = [oe(&mut add, elo, true), oe(&mut add, es, true), oe(&mut add, ehi, false), oe(&mut add, es, false)];
+    let (b_side, cyl) = (lp(&mut add, &o), add(format!("CYLINDRICAL_SURFACE('',#{amid},{r:?})")));
+    let side = add(format!("ADVANCED_FACE('',(#{b_side}),#{cyl},.T.)"));
+    let (b_bot, b_top) = { let o = oe(&mut add, elo, false); let bb = lp(&mut add, &[o]); let o = oe(&mut add, ehi, true); (bb, lp(&mut add, &[o])) };
+    let (pbot, ptop) = (add(format!("PLANE('',#{alo})")), add(format!("PLANE('',#{ahi})")));
+    // the bottom cap faces -z: its plane normal is +z, so the face is reversed
+    let bot = add(format!("ADVANCED_FACE('',(#{b_bot}),#{pbot},.F.)"));
+    let top = add(format!("ADVANCED_FACE('',(#{b_top}),#{ptop},.T.)"));
+    let sh = add(format!("CLOSED_SHELL('',(#{side},#{bot},#{top}))"));
+    add(format!("MANIFOLD_SOLID_BREP('',#{sh})"));
+    format!("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('t','',(''),(''),'','','');\nFILE_SCHEMA(('AP214'));\nENDSEC;\nDATA;\n{}\nENDSEC;\nEND-ISO-10303-21;\n", e.join("\n"))
+}

@@ -106,7 +106,7 @@ fn knot_multiplicity_sets_the_continuity() {
             let (l, rr) = (c.ev(1.0 - e), c.ev(1.0 + e));
             // order 0 and 1 of ev are the point and first derivative; the continuity order is p - m
             let cont = p - m;
-            if cont >= 0 { assert!(near(l.0, rr.0, 1e-7), "p {p} m {m}: point jumps"); }
+            assert!(near(l.0, rr.0, 1e-7), "p {p} m {m}: point jumps");
             if cont >= 1 { assert!(near(l.1, rr.1, 1e-6), "p {p} m {m}: first derivative jumps"); } else { assert!(norm(sub(l.1, rr.1)) > 1e-3, "p {p} m {m}: first derivative should jump"); }
             if cont >= 2 { assert!(near(l.2, rr.2, 1e-4), "p {p} m {m}: second derivative jumps"); } else if p >= 2 && cont == 1 { assert!(norm(sub(l.2, rr.2)) > 1e-3, "p {p} m {m}: second derivative should jump"); }
             assert_eq!(c.smooth(), p >= 2 && m < p, "smooth() p {p} m {m}");

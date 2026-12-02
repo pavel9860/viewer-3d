@@ -29,7 +29,7 @@ fn under_load<T>(f: impl FnOnce() -> T) -> T {
 
 #[test]
 fn passes_under_load_and_fails_three_times_slower() {
-    let base = ratio(|| work(8), 9);
+    let base = (0..3).map(|_| ratio(|| work(8), 9)).fold(f64::MAX, f64::min);
     eprintln!("base ratio {base:.3}, budget {:.3}", base * MARGIN);
     // the same operation while the machine is saturated: the ratio holds
     let loaded = under_load(|| check_with(quiet(), base, || work(8)));

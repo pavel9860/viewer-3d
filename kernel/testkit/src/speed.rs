@@ -106,7 +106,7 @@ pub fn check_with(cfg: Config, base: f64, mut op: impl FnMut()) -> Outcome {
 pub fn assert_speed(name: &str, base: f64, mut op: impl FnMut()) {
     // SPEED_FAULT=k runs the operation k times per measurement: the budget must then fail (proves it bites)
     let k: usize = std::env::var("SPEED_FAULT").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    let mut op = move || for _ in 0..k { op(); };
+    let op = move || for _ in 0..k { op(); };
     if std::env::var_os("SPEED_BASE").is_some() { eprintln!("speed {name}: ratio {:.3}", ratio(op, 9)); return; }
     match check_with(Config::default(), base, op) {
         Outcome::Pass { ratio } => if std::env::var_os("SPEED_REPORT").is_some() { eprintln!("speed {name}: ratio {ratio:.3} (budget {:.3})", base * MARGIN) },

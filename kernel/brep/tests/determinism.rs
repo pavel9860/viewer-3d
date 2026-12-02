@@ -244,3 +244,23 @@ fn explode_jittered(b: &Body, jitter: f64, seed: u64) -> Body {
     }
     o
 }
+
+/// curved STEP entities (CIRCLE, CYLINDRICAL_SURFACE, seam LINE) through the importer: exact volume and area, checker
+/// clean, closed mesh, and the same body as the primitive builder makes
+#[test]
+fn step_cylinder_imports_as_the_primitive() {
+    let (c, r, h) = ([1.0, -2.0, 0.5], 1.25, 0.75);
+    let text = step_cylinder(c, r, h);
+    let imp = brep::step::from_bytes_in(text.as_bytes(), 1, brep::step::Units::Model).unwrap();
+    assert!(imp.unsupported.is_empty(), "{:?}", imp.unsupported);
+    assert_eq!((imp.body.shells.len(), imp.body.faces.len()), (1, 3));
+    assert_eq!(brep::check::check(&imp.body, 9, 1).violations(), 0);
+    let (v, a) = exact_va(&imp.body);
+    let (wv, wa) = (2.0 * PI * r * r * h, 2.0 * PI * r * (r + 2.0 * h));
+    assert!((v - wv).abs() < 1e-11 * wv && (a - wa).abs() < 1e-11 * wa, "volume {v} vs {wv}, area {a} vs {wa}");
+    let (m, st) = mesh(&imp.body, 1e-3, 1);
+    assert_eq!((open_edges(&m), st.empty, st.coarse), ((0, 0), 0, 0));
+    assert!((brep::tess::mesh_volume(&m) - wv).abs() < wa * 1e-3);
+    let (made_v, made_a) = exact_va(&cylinder(c, r, h, X, Y, Z));
+    assert!((made_v - v).abs() < 1e-11 * v && (made_a - a).abs() < 1e-11 * a);
+}
