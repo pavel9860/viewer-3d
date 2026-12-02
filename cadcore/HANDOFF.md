@@ -34,7 +34,8 @@ commits, code and docs. Find cases by symptom, or by the neutral keys in the loc
 - Own code only, no third-party code. Modular code, tests in seconds.
 - At most 4 workers, and every run under `ulimit -v 8388608`.
 - The repo is public: no sample data, names or local paths.
-- Never edit `kernel/`: the kernel sessions own it. If the IR needs something, propose it in
+- Never edit `kernel/`: the kernel sessions own it. If the IR needs something, list it in
+  `kernel/DECODING_NEEDS.md` and specify it in
   `research/cgm/KERNEL_SPEC.md`.
 - Speed target: decoding and encoding 10x over the 2026-11-22 baseline, with measured multi-threading.
   Remove unnecessary machinery and repeated code.
@@ -152,7 +153,7 @@ What this means:
    - `decode_brep`, `brep::encode` and `brep::decode_binary` are declared in `brep.hpp` but **not
      implemented** (a caller does not link). Implement them for CATPart first; the CATPart warning already
      names `decode_brep`.
-   - IR v3 is a proposal only: nothing writes or reads it. Build it only if IGES, SAT or Parasolid need it.
+   - What the kernel needs (STEP, IR v3, writers) is listed in `kernel/DECODING_NEEDS.md`.
    - Then OCCT BREP and FCStd, IGES, Parasolid X_T (519 samples), IFC.
 3. **Lossless mesh decoders:** finish `wip/mesh-decoders-lossless`, then:
    - the OFF colour-run form;

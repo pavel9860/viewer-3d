@@ -113,12 +113,9 @@ node = code nvals vals[nvals] nkids node[nkids]
   neighbours within 9.5e-6 of the part size; sphere curves match the projected neighbour edges;
   stored-mesh vertices lie on them (cadcore FINDINGS.md).
 
-## Still open (not emitted)
-
-
 # IR v3 (proposal): 3D vertices, 3D edge curves, optional p-curves
 
-Why: STEP, IGES, SAT, Parasolid and OCCT BREP give edges as 3D curves between 3D vertices; p-curves
+Not implemented. Why: STEP, IGES, SAT, Parasolid and OCCT BREP give edges as 3D curves between 3D vertices; p-curves
 are optional (STEP: `PCURVE` in 246 of 555 corpus files; Parasolid: none; 3DM and OCCT BREP: both).
 The v2 IR has only p-curves and a vertex count. Backward compatible: a model without 3D geometry is
 written as v2, byte for byte as now; a v3 reader reads v2; a v2 reader rejects v3 by its magic.
@@ -167,9 +164,4 @@ the format defines by a procedure are sampled to kind 5 or 4 and reported in `wa
 - IGES 128 / 120 / 122 / 190 to 198 and the OCCT, SAT, Parasolid analytic surfaces map the same way. Surfaces
   with no kind (bounded composite surfaces, swept surfaces by guide) are skipped with the reason.
 
-## What cadcore does without the kernel
-
-The decoder side of STEP and the others is complete and testable on its own: the cadcore tests check the
-model for closure (every edge used by two coedges, loops close at the vertex positions within the model's
-tolerance) and, where the file also carries a tessellation or a second export of the same part, area and
-volume. Meshing needs the kernel's projection for p-curve-less coedges.
+Who needs it and what is missing: `kernel/DECODING_NEEDS.md`. STEP is read in the kernel and does not use v3.
