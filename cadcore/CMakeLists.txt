@@ -14,6 +14,7 @@ option(CADCORE_TESTS "Build tests and tools" ON)
 
 # --- library -------------------------------------------------------------------------------------
 add_library(cadcore STATIC
+  src/brep/brep.cpp
   src/core/core.cpp
   src/core/stats.cpp
   src/core/compare.cpp

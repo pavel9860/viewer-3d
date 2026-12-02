@@ -718,13 +718,6 @@ private:
     }
 };
 
-struct Out {
-    std::vector<std::uint8_t> b;
-    void u32(std::uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(std::uint8_t(v >> (8 * i))); }
-    void i32(std::int32_t v) { u32(std::uint32_t(v)); }
-    void f64(double d) { std::uint64_t v; std::memcpy(&v, &d, 8); for (int i = 0; i < 8; ++i) b.push_back(std::uint8_t(v >> (8 * i))); }
-};
-
 }  // namespace
 
 Ir decode(const Stream& stream, const std::vector<std::vector<std::uint32_t>>& visible, const DecodeOptions& options) {
@@ -734,21 +727,6 @@ Ir decode(const Stream& stream, const std::vector<std::vector<std::uint32_t>>& v
     return Decoder(stream, visible, &*layout, options).run();
 }
 
-std::vector<std::uint8_t> serialize(const Ir& ir) {
-    Out o;
-    const char magic[8] = {'C', 'G', 'M', 'I', 'R', 0, 0, 2};
-    o.b.assign(magic, magic + 8);
-    for (std::size_t n : {ir.surfaces.size(), ir.pcurves.size(), ir.vertices.size(), ir.edges.size(), ir.coedges.size(), ir.loops.size(), ir.faces.size(), ir.shells.size(), ir.bodies.size(), ir.skipped.size()}) o.u32(std::uint32_t(n));
-    for (const auto& s : ir.surfaces) { o.u32(s.kind); o.u32(s.id); o.u32(std::uint32_t(s.p.size())); for (double d : s.p) o.f64(d); }
-    for (const auto& c : ir.pcurves) { o.u32(c.kind); o.u32(c.surface); o.u32(c.id); o.u32(std::uint32_t(c.p.size())); for (double d : c.p) o.f64(d); }
-    for (const auto& e : ir.edges) { o.u32(e.v0); o.u32(e.v1); o.u32(e.id); }
-    for (const auto& c : ir.coedges) { o.u32(c.pcurve); o.u32(c.edge); o.i32(c.sense); o.u32(0); o.f64(c.t0); o.f64(c.t1); }
-    for (const auto& l : ir.loops) { o.u32(l.first); o.u32(l.count); }
-    for (const auto& f : ir.faces) { o.u32(f.surface); o.i32(f.sense); o.u32(f.first_loop); o.u32(f.loops); o.u32(f.id); }
-    for (const auto& s : ir.shells) { o.u32(s.id); o.u32(s.solid ? 1u : 0u); o.u32(std::uint32_t(s.faces.size())); for (std::size_t i = 0; i < s.faces.size(); ++i) { o.u32(s.faces[i]); o.i32(s.senses[i]); } }
-    for (const auto& b : ir.bodies) { o.u32(b.id); o.u32(b.flags); o.u32(std::uint32_t(b.shells.size())); for (auto i : b.shells) o.u32(i); }
-    for (const auto& k : ir.skipped) { o.u32(k.id); o.u32(k.type); o.u32(std::uint32_t(k.why.size())); o.b.insert(o.b.end(), k.why.begin(), k.why.end()); }
-    return o.b;
-}
+std::vector<std::uint8_t> serialize(const Ir& ir) { return brep::encode(ir); }
 
 }  // namespace cadcore::formats::catia::cgm
