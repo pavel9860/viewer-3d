@@ -144,10 +144,15 @@ public:
         // Polyline segments as vertex pairs; points that are not vertices yet are appended.
         std::vector<std::uint32_t> edges;
         std::vector<Color> edge_colors;
-        std::size_t added = 0, split = 0, dropped = 0;
+        std::size_t split = 0, dropped = 0;
         if (!m.lines.empty()) {
             std::unordered_map<Key, std::uint32_t, KeyHash> at;
-            for (std::size_t i = 0; i < m.xyz.size() / 3; ++i) at.emplace(key_of(&m.xyz[i * 3]), std::uint32_t(i));
+            // Edges end at vertices that triangles use or at appended vertices: the decoder takes a vertex only an edge
+            // uses for a polyline point, so a point or an unused vertex of the scene must not be shared with an edge.
+            std::vector<char> used(m.xyz.size() / 3, 0);
+            for (std::uint32_t i : m.indices) used[i] = 1;
+            for (std::size_t i = 0; i < used.size(); ++i)
+                if (used[i]) at.emplace(key_of(&m.xyz[i * 3]), std::uint32_t(i));
             for (const Line& l : m.lines) {
                 const std::size_t n = l.points.size() / 3;
                 if (n < 2) { ++dropped; continue; }
@@ -162,7 +167,6 @@ public:
                         if (!m.normals.empty()) m.normals.insert(m.normals.end(), {0.0f, 0.0f, 0.0f});
                         if (!m.rgba.empty()) m.rgba.insert(m.rgba.end(), {l.color.r, l.color.g, l.color.b, l.color.a});
                         it = at.emplace(k, id).first;
-                        ++added;
                     }
                     ids.push_back(it->second);
                 }
@@ -172,7 +176,6 @@ public:
                 }
             }
         }
-        if (added) losses.add("polyline-vertices", std::to_string(added) + " polyline points are not mesh vertices and were appended to the vertex list");
         if (split) losses.add("polylines", std::to_string(split) + " polylines longer than one segment were split into 2-point edges");
         if (dropped) losses.add("polylines", std::to_string(dropped) + " polylines with fewer than 2 points not stored");
         bool edge_color = false;
@@ -181,7 +184,6 @@ public:
         const std::size_t nv = m.xyz.size() / 3, nf = m.indices.size() / 3, ne = edges.size() / 2;
         if (nv > 0xFFFFFFFFull) fail(EncodeErrorCode::Unsupported, "more than 2^32 - 1 vertices");
         const bool normals = !m.normals.empty(), vcolor = !m.rgba.empty(), fcolor = !m.face_colors.empty();
-        if (nv > 0 && nf == 0 && !m.points_only) losses.add("topology", "a mesh without triangles reads back as a point cloud");
 
         std::string h = "ply\nformat ";
         h += enc == Enc::Ascii ? "ascii" : enc == Enc::LE ? "binary_little_endian" : "binary_big_endian";

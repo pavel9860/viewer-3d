@@ -2,6 +2,7 @@
 
 #ifdef CADCORE_HAS_ENCODE
 
+#include <algorithm>
 #include <map>
 
 #include "cadcore/encode.hpp"
@@ -31,8 +32,11 @@ std::vector<Pair> encoder_pairs() {
                 return out;
             };
             p.allowed_losses = cadcore::compare::allowed_losses(cap);
-            p.expect = cadcore::compare::options_for(cap);
-            if (!cap.tree) p.project = [](const cadcore::Scene& s) { return cadcore::compare::flatten(s); };
+            p.expect_for = [cap](const std::vector<std::string>& reported) { return cadcore::compare::options_for(cap, reported); };
+            if (!cap.tree)
+                p.project = [](const cadcore::Scene& s, const std::vector<std::string>& reported) {
+                    return cadcore::compare::flatten(s, std::find(reported.begin(), reported.end(), "topology") != reported.end());
+                };
             out.push_back(std::move(p));
         }
     }

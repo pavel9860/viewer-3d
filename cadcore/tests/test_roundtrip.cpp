@@ -232,7 +232,7 @@ Pair writer_pair(const testgen::Variant& v, const testgen::Model& model) {
     Pair p;
     p.name = v.id;
     p.encode = [&v, &model](const Scene&, unsigned) { return Encoded{v.write(model), {}}; };
-    p.project = [](const Scene& s) { return flatten(s); };
+    p.project = [](const Scene& s, const std::vector<std::string>&) { return flatten(s); };
     p.expect.triangle_set = true;
     p.expect.position = model.instances.empty() ? 0 : 1e-4;
     p.expect.triangle_colors = v.id.rfind("stl", 0) != 0;  // STL stores no colour
@@ -294,7 +294,9 @@ TEST_CASE("scene comparator: expand_vertices ignores vertex sharing and order, n
 }
 
 TEST_CASE("format capabilities: the presets follow the table, unknown formats are strict") {
-    const Capability stl = capability_of("stl", "binary"), ply = capability_of("ply", "ascii"), unknown = capability_of("nope", "");
+    const Capability stl = capability_of("stl", "ascii"), ply = capability_of("ply", "ascii"), unknown = capability_of("nope", "");
+    CHECK(capability_of("stl", "binary").colors);  // 5 bits per channel, no alpha
+    CHECK(!capability_of("stl", "binary").color_exact);
     CHECK(!stl.colors);
     CHECK(!stl.tree);
     CHECK(ply.colors);
@@ -309,5 +311,6 @@ TEST_CASE("format capabilities: the presets follow the table, unknown formats ar
     CHECK(has(allowed_losses(ply), "group-boundaries"));
     CHECK(options_for(unknown).tree);
     CHECK(!options_for(stl).tree);
-    CHECK(!options_for(stl).triangle_colors);
+    CHECK(!options_for(stl, {"colors"}).vertex_colors);
+    CHECK(options_for(stl).vertex_colors);  // compared unless the encoder reported the loss
 }

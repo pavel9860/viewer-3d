@@ -1,16 +1,14 @@
 // Corpus round trips of the STL, OBJ, PLY and OFF encoders: for every sample file
 // decode(encode(decode(F))) must equal decode(F) exactly (compare::differences, zero tolerance), in every variant.
 //
-// A mismatch is acceptable only when it is explained, and the test checks the explanation:
-//  - the encoder returned a loss for what the target cannot hold (binary STL has one solid: several
-//    meshes merge, reported as "mesh-boundaries");
-//  - OFF binary only: the binary OFF decoder keeps a single coloured run of faces as one group, the ASCII decoder
-//    folds it into Mesh::color. A scene decoded from ASCII therefore reads back from binary with the colour in a
-//    group. Same content, two decoder conventions (reported in the gap audit).
+// A mismatch is acceptable only when it is explained, and the test checks the explanation: the encoder reported a
+// loss for what the target cannot hold (binary STL has one solid: several meshes merge, "mesh-boundaries"), and the
+// scenes are equal in everything it did not report (compare::options_for, as the corpus round trip tool compares).
 // Files above kMaxBytes are left to `cadcli roundtrip` (the whole corpus runs in a few seconds there).
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <algorithm>
 #include <map>
 #include <string>
 
@@ -78,11 +76,15 @@ TEST_CASE("encode corpus: decode(encode(decode(F))) == decode(F) for STL, OBJ, P
             RoundTrip r;
             REQUIRE_NOTHROW(r = round_trip(scene, e->info().id, opt));
             if (r.diff.empty()) { ++t.exact; continue; }
-            const bool declared = !r.encoded.losses.empty();
-            // known decoder gap: the ASCII OFF decoder folds one colour run into Mesh::color, binary keeps a group
-            const bool off_binary_color = key == "off/binary" && (r.diff.front().find("color") != std::string::npos || r.diff.front().find("groups") != std::string::npos);
+            // explained: the same comparison as the corpus tool, in world space, without what the encoder reported
+            std::vector<std::string> features;
+            for (const Loss& l : r.encoded.losses) features.push_back(l.feature);
             CAPTURE(r.diff.front());
-            CHECK(declared || off_binary_color);
+            CHECK(!features.empty());
+            const compare::Capability cap = compare::capability_of(e->info().id, v);
+            const bool topology = std::find(features.begin(), features.end(), "topology") != features.end();
+            const auto diffs = compare::differences(compare::flatten(scene, topology), compare::flatten(r.decoded, topology), compare::options_for(cap, features));
+            CHECK(diffs.empty());
             ++t.explained;
         }
     }

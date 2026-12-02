@@ -57,7 +57,7 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
     out.losses = enc.losses;
     for (const std::string& loss : enc.losses) {
         bool allowed = false;
-        for (const std::string& a : pair.allowed_losses) allowed |= loss.find(a) != std::string::npos;
+        for (const std::string& a : pair.allowed_losses) allowed |= loss.compare(0, loss.find(':'), a) == 0;  // the feature key, not the detail text
         if (!allowed) return fail("losses", "undeclared loss reported: " + loss);
     }
     if (enc.files.empty()) return fail("encode", "no files written");
@@ -69,7 +69,10 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
     }
     out.decode_ms = since(clock);
     {
-        auto d = pair.project ? differences(pair.project(input), pair.project(first), pair.expect) : differences(input, first, pair.expect);
+        std::vector<std::string> features;
+        for (const std::string& loss : enc.losses) features.push_back(loss.substr(0, loss.find(':')));
+        const CompareOptions expect = pair.expect_for ? pair.expect_for(features) : pair.expect;
+        auto d = pair.project ? differences(pair.project(input, features), pair.project(first, features), expect) : differences(input, first, expect);
         out.compare_ms = since(clock);
         if (!d.empty()) return fail("preserved", {}, std::move(d));
     }

@@ -73,12 +73,13 @@ void compare_exact(Diff& d, const std::string& path, const std::vector<T>& a, co
         }
 }
 
-bool same_color(Color a, Color b, int tol) {
-    return std::abs(a.r - b.r) <= tol && std::abs(a.g - b.g) <= tol && std::abs(a.b - b.b) <= tol && std::abs(a.a - b.a) <= tol;
+bool same_color(Color a, Color b, const CompareOptions& o) {
+    const int tol = o.color;
+    return std::abs(a.r - b.r) <= tol && std::abs(a.g - b.g) <= tol && std::abs(a.b - b.b) <= tol && (!o.alpha || std::abs(a.a - b.a) <= tol);
 }
 
-void compare_color(Diff& d, const std::string& path, Color a, Color b, int tol) {
-    if (!same_color(a, b, tol)) d.add(path, hex(a) + " vs " + hex(b) + " (tolerance " + std::to_string(tol) + ")");
+void compare_color(Diff& d, const std::string& path, Color a, Color b, const CompareOptions& o) {
+    if (!same_color(a, b, o)) d.add(path, hex(a) + " vs " + hex(b) + " (tolerance " + std::to_string(o.color) + (o.alpha ? "" : ", alpha ignored") + ")");
 }
 
 std::uint32_t pack(Color c) { return std::uint32_t(c.r) << 24 | std::uint32_t(c.g) << 16 | std::uint32_t(c.b) << 8 | c.a; }
@@ -95,10 +96,10 @@ Color triangle_color(const Mesh& m, std::size_t t) {
     return m.color;
 }
 
-std::vector<Color> triangle_colors(const Mesh& m) {
+std::vector<Color> triangle_colors(const Mesh& m, bool vertex_fallback) {
     const std::size_t n = m.triangle_count();
     std::vector<Color> out(n, m.color);
-    if (!m.colors.empty())
+    if (vertex_fallback && !m.colors.empty())
         for (std::size_t t = 0; t < n; ++t) {
             const std::size_t v = m.indices[3 * t];
             if (4 * v + 3 < m.colors.size()) out[t] = {m.colors[4 * v], m.colors[4 * v + 1], m.colors[4 * v + 2], m.colors[4 * v + 3]};
@@ -156,42 +157,51 @@ void compare_triangle_sets(Diff& d, const std::string& path, const Mesh& a, cons
     }
 }
 
-// Corner by corner in triangle order: position, normal, vertex colour (a missing array must be missing on both sides).
+// One vertex of each mesh: position, normal, colour (a missing array must be missing on both sides, checked by the caller).
+// Returns false (after reporting) when they differ.
+bool compare_vertex(Diff& d, const std::string& at, const Mesh& a, std::size_t va, const Mesh& b, std::size_t vb, const CompareOptions& o, bool normals, bool colors) {
+    if (3 * va + 2 >= a.positions.size() || 3 * vb + 2 >= b.positions.size()) {
+        d.add(at, "index out of range");
+        return false;
+    }
+    for (std::size_t k = 0; k < 3; ++k) {
+        const std::size_t ka = 3 * va + k, kb = 3 * vb + k;
+        if (!same_number(a.positions[ka], b.positions[kb], o.position)) { d.add(at + ".position." + "xyz"[k], num(a.positions[ka]) + " vs " + num(b.positions[kb]) + " (tolerance " + num(o.position) + ")"); return false; }
+        if (normals && !same_number(a.normals[ka], b.normals[kb], o.normal)) { d.add(at + ".normal." + "xyz"[k], num(a.normals[ka]) + " vs " + num(b.normals[kb])); return false; }
+    }
+    if (colors)
+        for (std::size_t k = 0; k < (o.alpha ? 4u : 3u); ++k)
+            if (std::abs(int(a.colors[4 * va + k]) - int(b.colors[4 * vb + k])) > o.color) { d.add(at + ".color." + "rgba"[k], std::to_string(a.colors[4 * va + k]) + " vs " + std::to_string(b.colors[4 * vb + k])); return false; }
+    return true;
+}
+
+// Corner by corner in triangle order (a point cloud: vertex by vertex): position, normal, vertex colour.
 void compare_corners(Diff& d, const std::string& path, const Mesh& a, const Mesh& b, const CompareOptions& o) {
-    if (a.topology == Topology::Points || b.topology == Topology::Points) {
-        compare_floats(d, path + ".positions", a.positions, b.positions, o.position, 3);
+    const bool points = a.topology == Topology::Points || b.topology == Topology::Points;
+    if (!points && a.indices.size() != b.indices.size()) {
+        d.add(path + ".indices.size()", std::to_string(a.indices.size()) + " vs " + std::to_string(b.indices.size()));
         return;
     }
-    if (a.indices.size() != b.indices.size()) {
-        d.add(path + ".indices.size()", std::to_string(a.indices.size()) + " vs " + std::to_string(b.indices.size()));
+    if (points && a.vertex_count() != b.vertex_count()) {
+        d.add(path + ".positions.size()", std::to_string(a.positions.size()) + " vs " + std::to_string(b.positions.size()));
         return;
     }
     auto has = [](const std::vector<float>& v) { return !v.empty(); };
     const bool normals = o.normals && has(a.normals) && has(b.normals), colors = o.vertex_colors && !a.colors.empty() && !b.colors.empty();
     if (o.normals && has(a.normals) != has(b.normals)) d.add(path + ".normals", "present in only one scene");
     if (o.vertex_colors && a.colors.empty() != b.colors.empty()) d.add(path + ".colors", "present in only one scene");
-    for (std::size_t i = 0; i < a.indices.size() && !d.full(); ++i) {
-        const std::size_t va = a.indices[i], vb = b.indices[i];
-        const std::string corner = path + ".triangle[" + std::to_string(i / 3) + "].corner[" + std::to_string(i % 3) + "]";
-        if (3 * va + 2 >= a.positions.size() || 3 * vb + 2 >= b.positions.size()) {
-            d.add(corner, "index out of range");
-            return;
-        }
-        for (int k = 0; k < 3; ++k) {
-            const std::size_t ka = 3 * va + std::size_t(k), kb = 3 * vb + std::size_t(k);
-            if (!same_number(a.positions[ka], b.positions[kb], o.position)) { d.add(corner + ".position." + "xyz"[k], num(a.positions[ka]) + " vs " + num(b.positions[kb]) + " (tolerance " + num(o.position) + ")"); return; }
-            if (normals && ka < a.normals.size() && kb < b.normals.size() && !same_number(a.normals[ka], b.normals[kb], o.normal)) { d.add(corner + ".normal." + "xyz"[k], num(a.normals[ka]) + " vs " + num(b.normals[kb])); return; }
-        }
-        if (colors)
-            for (std::size_t k = 0; k < 4; ++k)
-                if (4 * va + k < a.colors.size() && 4 * vb + k < b.colors.size() && std::abs(int(a.colors[4 * va + k]) - int(b.colors[4 * vb + k])) > o.color) { d.add(corner + ".color." + "rgba"[k], std::to_string(a.colors[4 * va + k]) + " vs " + std::to_string(b.colors[4 * vb + k])); return; }
+    const std::size_t n = points ? a.vertex_count() : a.indices.size();
+    for (std::size_t i = 0; i < n && !d.full(); ++i) {
+        const std::size_t va = points ? i : a.indices[i], vb = points ? i : b.indices[i];
+        const std::string at = points ? path + ".point[" + std::to_string(i) + "]" : path + ".triangle[" + std::to_string(i / 3) + "].corner[" + std::to_string(i % 3) + "]";
+        if (!compare_vertex(d, at, a, va, b, vb, o, normals, colors)) return;
     }
 }
 
 void compare_mesh(Diff& d, const std::string& path, const Mesh& a, const Mesh& b, const CompareOptions& o) {
     if (o.names && a.name != b.name) d.add(path + ".name", "'" + a.name + "' vs '" + b.name + "'");
     if (o.kinds) {
-        if (a.kind != b.kind) d.add(path + ".kind", std::to_string(int(a.kind)) + " vs " + std::to_string(int(b.kind)));
+        if (o.body_kind && a.kind != b.kind) d.add(path + ".kind", std::to_string(int(a.kind)) + " vs " + std::to_string(int(b.kind)));
         if (a.topology != b.topology) d.add(path + ".topology", std::to_string(int(a.topology)) + " vs " + std::to_string(int(b.topology)));
     }
     if (o.triangle_set) {
@@ -217,9 +227,9 @@ void compare_mesh(Diff& d, const std::string& path, const Mesh& a, const Mesh& b
             if (a.groups[i].first != b.groups[i].first || a.groups[i].count != b.groups[i].count)
                 d.add(gp, "range [" + std::to_string(a.groups[i].first) + "+" + std::to_string(a.groups[i].count) + ") vs [" + std::to_string(b.groups[i].first) + "+" +
                               std::to_string(b.groups[i].count) + ")");
-            else compare_color(d, gp + ".color", a.groups[i].color, b.groups[i].color, o.color);
+            else compare_color(d, gp + ".color", a.groups[i].color, b.groups[i].color, o);
         }
-    if (o.mesh_color) compare_color(d, path + ".color", a.color, b.color, o.color);
+    if (o.mesh_color) compare_color(d, path + ".color", a.color, b.color, o);
 }
 
 void compare_node(Diff& d, const std::string& path, const Node& a, const Node& b, const CompareOptions& o) {
@@ -267,13 +277,22 @@ std::vector<Difference> differences(const Scene& a, const Scene& b, const Compar
     if (o.format && a.format != b.format) d.add("format", "'" + a.format + "' vs '" + b.format + "'");
     if (o.unit_check && !same_number(a.unit_to_mm, b.unit_to_mm, 0) && std::fabs(a.unit_to_mm - b.unit_to_mm) > o.unit * std::max(std::fabs(a.unit_to_mm), std::fabs(b.unit_to_mm)))
         d.add("unit_to_mm", num(a.unit_to_mm) + " vs " + num(b.unit_to_mm) + " (relative tolerance " + num(o.unit) + ")");
-    if (same_size(d, "meshes", a.meshes, b.meshes))
-        for (std::size_t i = 0; i < a.meshes.size() && !d.full(); ++i) compare_mesh(d, "meshes[" + std::to_string(i) + "]", a.meshes[i], b.meshes[i], o);
+    if (o.points) {
+        if (same_size(d, "meshes", a.meshes, b.meshes))
+            for (std::size_t i = 0; i < a.meshes.size() && !d.full(); ++i) compare_mesh(d, "meshes[" + std::to_string(i) + "]", a.meshes[i], b.meshes[i], o);
+    } else {  // without the point clouds: the remaining meshes pair up in order
+        std::vector<std::size_t> ia, ib;
+        for (std::size_t i = 0; i < a.meshes.size(); ++i) if (a.meshes[i].topology != Topology::Points) ia.push_back(i);
+        for (std::size_t i = 0; i < b.meshes.size(); ++i) if (b.meshes[i].topology != Topology::Points) ib.push_back(i);
+        if (ia.size() != ib.size()) d.add("meshes (without point clouds)", std::to_string(ia.size()) + " vs " + std::to_string(ib.size()));
+        else
+            for (std::size_t k = 0; k < ia.size() && !d.full(); ++k) compare_mesh(d, "meshes[" + std::to_string(ia[k]) + "]", a.meshes[ia[k]], b.meshes[ib[k]], o);
+    }
     if (o.polylines && same_size(d, "polylines", a.polylines, b.polylines))
         for (std::size_t i = 0; i < a.polylines.size() && !d.full(); ++i) {
             const std::string p = "polylines[" + std::to_string(i) + "]";
             compare_floats(d, p + ".points", a.polylines[i].points, b.polylines[i].points, o.position, 3);
-            if (o.mesh_color) compare_color(d, p + ".color", a.polylines[i].color, b.polylines[i].color, o.color);
+            if (o.mesh_color && o.line_colors) compare_color(d, p + ".color", a.polylines[i].color, b.polylines[i].color, o);
         }
     if ((o.tree || o.names || o.properties) && same_size(d, "nodes", a.nodes, b.nodes))
         for (std::size_t i = 0; i < a.nodes.size() && !d.full(); ++i) compare_node(d, "nodes[" + std::to_string(i) + "]", a.nodes[i], b.nodes[i], o);
@@ -293,16 +312,18 @@ std::string to_string(const Difference& d) { return d.path + ": " + d.detail; }
 
 Capability capability_of(std::string_view encoder, std::string_view variant) {
     struct Row { const char* key; Capability c; };
+    // What each format can store. A false entry is something the encoder may report as lost, never something it may
+    // lose silently: the comparison covers everything that is not reported.
     static const Row table[] = {
-        //            colors tree  names normals props polylines groups unit  position
-        {"stl", {false, false, false, false, false, false, false, false, 0}},
-        {"obj", {false, false, true, true, false, true, false, false, 0}},
-        {"ply", {true, false, false, true, false, false, false, false, 0}},
-        {"off", {true, false, false, false, false, false, false, false, 0}},
-        {"gltf", {true, true, true, true, false, false, true, true, 0}},
-        {"glb", {true, true, true, true, false, false, true, true, 0}},
-        {"3mf", {true, true, true, false, false, false, true, true, 0}},
-        {"dxf", {true, true, true, false, false, true, true, true, 0}},
+        {"stl", {.colors = false, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .points = false, .per_mesh = false}},
+        {"stl/binary", {.colors = true, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .color_exact = false, .points = false, .per_mesh = false}},
+        {"obj", {.colors = true, .tree = false, .names = true, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .color_exact = false}},
+        {"ply", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false}},
+        {"off", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false}},
+        {"gltf", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false}},
+        {"glb", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false}},
+        {"3mf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = false}},
+        {"dxf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = true}},
     };
     const std::string key = std::string(encoder) + "/" + std::string(variant);
     const Row* best = nullptr;
@@ -311,30 +332,44 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
     return best ? best->c : Capability{};
 }
 
-CompareOptions options_for(const Capability& cap) {
-    CompareOptions o;
+CompareOptions options_for(const Capability& cap, const std::vector<std::string>& reported) {
+    CompareOptions o;  // everything, exact, corner by corner
     o.position = cap.position;
-    o.triangle_set = true;
-    o.triangle_colors = cap.colors;
-    o.names = cap.names;
-    o.tree = cap.tree;
-    o.normals = cap.normals;
-    o.properties = cap.properties;
-    o.polylines = cap.polylines;
-    o.vertex_colors = o.mesh_color = cap.colors;
-    o.groups = cap.groups;
-    o.kinds = false;  // body kind (solid/surface) is a CATIA notion
+    o.expand_vertices = true;
     o.unit = 1e-9;
-    o.unit_check = cap.unit;
+    o.tree = cap.tree;
+    o.names = cap.names;
+    o.properties = cap.properties;
+    for (const std::string& f : reported) {
+        if (f == "mesh-names") o.names = false;
+        else if (f == "colors" || f == "vertex-colors" || f == "color-precision") o.vertex_colors = o.mesh_color = o.groups = false;
+        else if (f == "alpha") o.alpha = false;
+        else if (f == "groups" || f == "group-boundaries") o.groups = false;
+        else if (f == "normals") o.normals = false;
+        else if (f == "polylines" || f == "polyline-vertices") o.polylines = false;
+        else if (f == "line-color") o.line_colors = false;
+        else if (f == "units") o.unit_check = false;
+        else if (f == "node-properties") o.properties = false;
+        else if (f == "body-kind") o.body_kind = false;
+        else if (f == "topology") o.kinds = false;
+        else if (f == "point-clouds") o.points = false;
+        else if (f == "warnings") o.warnings = MessageRule::NoneInB;
+        else if (f == "node-tree" || f == "transforms" || f == "unreferenced-meshes" || f == "unreferenced-polylines" || f == "mesh-boundaries") o.tree = false;
+    }
     return o;
 }
 
 std::vector<std::string> allowed_losses(const Capability& cap) {
-    std::vector<std::string> out = {"body-kind", "topology"};
+    // Always possible: the messages of the source's decode are not content of the format; solid / surface is a CATIA
+    // notion no mesh format stores; point clouds and triangle meshes may be told apart by no flat format.
+    std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes"};
     auto allow = [&](bool held, std::initializer_list<const char*> features) {
         if (!held) out.insert(out.end(), features.begin(), features.end());
     };
     allow(cap.colors, {"colors", "vertex-colors", "alpha", "color-precision"});
+    allow(cap.color_exact, {"alpha", "color-precision"});
+    allow(cap.per_mesh, {"normals", "vertex-colors"});
+    allow(cap.points, {"point-clouds"});
     allow(cap.groups, {"groups", "group-boundaries"});
     allow(cap.tree, {"node-tree", "transforms", "unreferenced-meshes", "unreferenced-polylines", "mesh-boundaries"});
     allow(cap.unit, {"units"});
@@ -345,31 +380,72 @@ std::vector<std::string> allowed_losses(const Capability& cap) {
     return out;
 }
 
-Scene flatten(const Scene& scene) {
+Scene flatten(const Scene& scene, bool unreferenced_as_points) {
     Scene out;
     out.format = "flat";
     out.unit_to_mm = scene.unit_to_mm;
     out.warnings = scene.warnings;
     out.notes = scene.notes;
+    // Per class (triangle meshes, point clouds): whether any mesh of the class has normals / vertex colours.
+    bool tri_normals = false, tri_colors = false, pt_normals = false, pt_colors = false;
+    for (const Mesh& m : scene.meshes) {
+        (m.topology == Topology::Points ? pt_normals : tri_normals) |= !m.normals.empty();
+        (m.topology == Topology::Points ? pt_colors : tri_colors) |= !m.colors.empty();
+    }
     Mesh tris, pts;
     pts.topology = Topology::Points;
     for_each_node(scene, [&](const Node& n, const Matrix4& world) {
+        const NormalMap normal_map(world);
+        const bool flip = mirrors(world), identity = world == kIdentity;  // a mirrored instance keeps its outward side with the winding reversed
+        // Vertex v of `m` in world space, with its normal and colour, appended to dst.
+        auto emit = [&](const Mesh& m, std::size_t v, Mesh& dst) {
+            const bool normals = dst.topology == Topology::Points ? pt_normals : tri_normals, colors = dst.topology == Topology::Points ? pt_colors : tri_colors;
+            if (identity) dst.positions.insert(dst.positions.end(), &m.positions[v * 3], &m.positions[v * 3] + 3);  // as the encoders: the identity must not touch non-finite values (0 * inf)
+            else
+                for (double c : apply(world, &m.positions[v * 3])) dst.positions.push_back(float(c));
+            if (normals) {
+                if (m.normals.empty()) dst.normals.insert(dst.normals.end(), {0.0f, 0.0f, 0.0f});
+                else if (identity) dst.normals.insert(dst.normals.end(), &m.normals[v * 3], &m.normals[v * 3] + 3);
+                else {
+                    const auto nrm = normal_map(&m.normals[v * 3]);
+                    dst.normals.insert(dst.normals.end(), nrm.begin(), nrm.end());
+                }
+            }
+            if (colors) {
+                if (m.colors.empty()) dst.colors.insert(dst.colors.end(), {m.color.r, m.color.g, m.color.b, m.color.a});
+                else dst.colors.insert(dst.colors.end(), m.colors.begin() + std::ptrdiff_t(v * 4), m.colors.begin() + std::ptrdiff_t(v * 4 + 4));
+            }
+        };
         for (std::uint32_t mi : n.meshes) {
             const Mesh& m = scene.meshes.at(mi);
-            Mesh& dst = m.topology == Topology::Points ? pts : tris;
+            const bool is_points = m.topology == Topology::Points;
+            Mesh& dst = is_points ? pts : tris;
             const std::uint32_t base = std::uint32_t(dst.positions.size() / 3);
-            for (std::size_t v = 0; v + 2 < m.positions.size(); v += 3) {
-                const auto p = apply(world, &m.positions[v]);
-                for (double c : p) dst.positions.push_back(float(c));
+            const std::size_t nv = m.vertex_count();
+            for (std::size_t v = 0; v < nv; ++v) emit(m, v, dst);
+            if (is_points) continue;
+            if (unreferenced_as_points) {  // formats with one vertex list cannot tell these from points
+                std::vector<char> used(nv, 0);
+                for (std::uint32_t i : m.indices) used[i] = 1;
+                for (std::size_t v = 0; v < nv; ++v)
+                    if (!used[v]) emit(m, v, pts);
             }
-            if (m.topology == Topology::Points) continue;
-            const std::vector<Color> tc = triangle_colors(m);
+            const std::vector<Color> tc = triangle_colors(m, false);
             for (std::size_t t = 0; t < m.triangle_count(); ++t) {
                 const Color c = tc[t];
                 if (dst.groups.empty() || !(dst.groups.back().color == c)) dst.groups.push_back({std::uint32_t(dst.indices.size() / 3), 0, c});
                 ++dst.groups.back().count;
-                for (int k = 0; k < 3; ++k) dst.indices.push_back(base + m.indices[3 * t + std::size_t(k)]);
+                for (std::size_t k = 0; k < 3; ++k) dst.indices.push_back(base + m.indices[3 * t + (flip && k ? 3 - k : k)]);
             }
+        }
+        for (std::uint32_t li : n.polylines) {
+            Polyline pl = scene.polylines.at(li);
+            if (!identity)
+                for (std::size_t i = 0; i + 2 < pl.points.size(); i += 3) {
+                    const auto p = cadcore::apply(world, &pl.points[i]);
+                    for (std::size_t k = 0; k < 3; ++k) pl.points[i + k] = float(p[k]);
+                }
+            out.polylines.push_back(std::move(pl));
         }
     });
     if (!tris.indices.empty()) out.meshes.push_back(std::move(tris));

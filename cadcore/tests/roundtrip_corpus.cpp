@@ -1,7 +1,7 @@
 // Corpus round trip: every file of the given directories that a decoder reads is decoded, encoded by every
 // encoder variant, decoded again and compared (support/roundtrip.hpp). Built with the encoder API.
 //
-//   cadcore_roundtrip DIR... [--encoder ID] [--max-bytes N] [--full] [--jobs N] [--profile] [--verbose]
+//   cadcore_roundtrip DIR... [--encoder ID] [--only NAME] [--max-bytes N] [--full] [--jobs N] [--profile] [--verbose]
 //
 // Every file is accounted for: it is undecodable (the corpus command's business, listed with the reason),
 // decodes to no geometry, or is tested; each variant's ok + failed equals the number tested. Files over
@@ -64,13 +64,14 @@ double ms_since(std::chrono::steady_clock::time_point t) { return std::chrono::d
 
 int main(int argc, char** argv) {
     std::vector<fs::path> dirs;
-    std::string only;
+    std::string only, name;
     std::uintmax_t max_bytes = 4u << 20;
     int jobs = 2;
     bool full = false, profile = false, verbose = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--encoder" && i + 1 < argc) only = argv[++i];
+        else if (a == "--only" && i + 1 < argc) name = argv[++i];
         else if (a == "--max-bytes" && i + 1 < argc) max_bytes = std::uintmax_t(std::atoll(argv[++i]));
         else if (a == "--jobs" && i + 1 < argc) jobs = std::min(2, std::max(1, std::atoi(argv[++i])));
         else if (a == "--full") { full = true; max_bytes = UINTMAX_MAX; }
@@ -90,7 +91,7 @@ int main(int argc, char** argv) {
             if (e.size() < 2) continue;
             e = e.substr(1);
             std::transform(e.begin(), e.end(), e.begin(), ::tolower);
-            if (!exts.count(e)) continue;
+            if (!exts.count(e) || it->path().string().find(name) == std::string::npos) continue;
             Row r;
             r.path = it->path();
             r.bytes = it->file_size();

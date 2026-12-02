@@ -6,8 +6,8 @@
 //   encode     the encoder throws nothing
 //   losses     every loss the encoder reports matches one of the pair's declared losses
 //   decode     decoding the written files throws nothing
-//   preserved  decode(encode(x)) equals x under Pair::expect (attributes switched off there are the
-//              declared losses of the format; everything else must survive)
+//   preserved  decode(encode(x)) equals x under Pair::expect, or Pair::expect_for(reported losses): only what the
+//              encoder reported as lost may differ
 //   stable     decode(encode(decode(encode(x)))) equals decode(encode(x)) exactly (no drift)
 //   repeat     encoding the same scene twice gives identical bytes (no hidden state / timestamps)
 //   threads    encoding with 1 thread and with 6 gives identical bytes
@@ -34,10 +34,13 @@ struct Pair {
     std::string name;                         // "ply-le", "gltf/embedded", ...
     EncodeFn encode;
     cadcore::compare::CompareOptions expect;                    // decode(encode(x)) vs x
-    // Applied to both scenes before the `preserved` comparison (e.g. flatten: compare in world space
+    // When set, replaces `expect`: the comparison for the losses the encoder reported (their Loss::feature keys), so
+    // everything the encoder did not report as lost is compared.
+    std::function<cadcore::compare::CompareOptions(const std::vector<std::string>& reported)> expect_for;
+    // Applied to both scenes before the `preserved` comparison (given the Loss::feature keys the encoder reported) (e.g. flatten: compare in world space
     // when the format may restructure the tree); empty = compare as decoded.
-    std::function<cadcore::Scene(const cadcore::Scene&)> project;
-    std::vector<std::string> allowed_losses;  // substrings; empty = the encoder must report none
+    std::function<cadcore::Scene(const cadcore::Scene&, const std::vector<std::string>& reported)> project;
+    std::vector<std::string> allowed_losses;  // Loss::feature keys; empty = the encoder must report none
     bool check_stable = true;
     bool check_repeat = true;
     bool check_threads = true;
