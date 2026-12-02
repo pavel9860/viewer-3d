@@ -16,3 +16,8 @@ __pycache__/
 /.claude/
 /.git-premerge/
 /kernel/spike/catia_steps.tsv
+
+# private: never committed (checked by tools/private_guard.py)
+/.private-names
+*.local.md
+*_NOTE.md

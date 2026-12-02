@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuses private names, local paths and CAD samples: see tools/private_guard.py
+exec python3 -I "$(dirname "$0")/../tools/private_guard.py" commit-msg "$@"

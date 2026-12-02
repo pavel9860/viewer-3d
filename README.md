@@ -10,3 +10,9 @@ FORMAT_COVERAGE.md   which formats and features are covered
 ```
 
 Each folder has its own README with build and test commands. Sample CAD files are not part of the repository.
+
+## Private names
+
+The repository is public. Names of private parts and projects live only in the git-ignored `.private-names`. Git hooks
+refuse commits and pushes that contain one. Turn them on in a new clone with `python3 -I tools/private_guard.py install`
+(`update DIR...` fills the list; tests: `python3 -I tools/test_private_guard.py`).
