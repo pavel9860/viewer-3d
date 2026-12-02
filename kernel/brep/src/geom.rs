@@ -40,6 +40,11 @@ impl Analytic {
 
 pub trait Surf: Send + Sync {
     fn ev(&self, u: f64, v: f64) -> D2;
+    /// `ev` to first order: the point and the first derivatives (the second ones left zero), where that is cheaper;
+    /// for checks that need the tangent plane only
+    fn ev1(&self, u: f64, v: f64) -> D2 { self.ev(u, v) }
+    /// the point of `ev(u, v)`, without derivatives (searches evaluate many points)
+    fn point(&self, u: f64, v: f64) -> V { self.ev(u, v).p }
     /// [u0, u1, v0, v1]
     fn dom(&self) -> [f64; 4];
     fn per_u(&self) -> bool { false }
@@ -169,6 +174,8 @@ impl Moved {
 }
 /// a shared surface used where an owned one is expected (e.g. `Moved` of a body's face surface)
 impl Surf for std::sync::Arc<dyn Surf> {
+    fn ev1(&self, u: f64, v: f64) -> D2 { (**self).ev1(u, v) }
+    fn point(&self, u: f64, v: f64) -> V { (**self).point(u, v) }
     fn ev(&self, u: f64, v: f64) -> D2 { (**self).ev(u, v) }
     fn dom(&self) -> [f64; 4] { (**self).dom() }
     fn per_u(&self) -> bool { (**self).per_u() }
@@ -180,6 +187,8 @@ impl Surf for std::sync::Arc<dyn Surf> {
     fn analytic(&self) -> Option<Analytic> { (**self).analytic() }
 }
 impl Surf for Moved {
+    fn ev1(&self, u: f64, v: f64) -> D2 { let d = self.s.ev1(u, v); D2 { p: addv(self.rot(d.p), self.t), u: self.rot(d.u), v: self.rot(d.v), uu: [0.0; 3], uv: [0.0; 3], vv: [0.0; 3] } }
+    fn point(&self, u: f64, v: f64) -> V { addv(self.rot(self.s.point(u, v)), self.t) }
     fn ev(&self, u: f64, v: f64) -> D2 {
         let d = self.s.ev(u, v);
         D2 { p: addv(self.rot(d.p), self.t), u: self.rot(d.u), v: self.rot(d.v), uu: self.rot(d.uu), uv: self.rot(d.uv), vv: self.rot(d.vv) }
@@ -212,6 +221,8 @@ impl<'a> Window<'a> {
 }
 impl Surf for Window<'_> {
     fn ev(&self, u: f64, v: f64) -> D2 { self.s.ev(u, v) }
+    fn point(&self, u: f64, v: f64) -> V { self.s.point(u, v) }
+    fn ev1(&self, u: f64, v: f64) -> D2 { self.s.ev1(u, v) }
     fn dom(&self) -> [f64; 4] { self.dom }
     fn per_u(&self) -> bool { self.s.per_u() && self.dom[0] <= self.s.dom()[0] && self.dom[1] >= self.s.dom()[1] }
     fn per_v(&self) -> bool { self.s.per_v() && self.dom[2] <= self.s.dom()[2] && self.dom[3] >= self.s.dom()[3] }
@@ -242,22 +253,27 @@ pub fn uv_newton(s: &dyn Surf, p: V) -> [f64; 2] {
     let mut best = (d[0], d[2], f64::MAX);
     for i in 0..=n { for j in 0..=n {
         let (u, v) = (d[0] + (d[1] - d[0]) * i as f64 / n as f64, d[2] + (d[3] - d[2]) * j as f64 / n as f64);
-        let q = norm(sub(s.ev(u, v).p, p));
+        let q = norm(sub(s.point(u, v), p));
         if q < best.2 { best = (u, v, q); }
     } }
     uv_refine(s, p, [best.0, best.1])
 }
-/// Newton on the closest-point conditions from a starting guess, clamped to the domain
+/// Closest-point iteration from a starting guess, clamped to the domain. Gauss-Newton first (first derivatives only:
+/// the second-order terms are scaled by the residual, which is ~0 for a point on the surface, and the NURBS first-order
+/// evaluation is far cheaper); the full Newton step when that does not settle.
 pub fn uv_refine(s: &dyn Surf, p: V, g: [f64; 2]) -> [f64; 2] {
+    match refine_steps(s, p, g, false, 30) { (uv, true) => uv, _ => refine_steps(s, p, g, true, 60).0 }
+}
+fn refine_steps(s: &dyn Surf, p: V, g: [f64; 2], second: bool, max: usize) -> ([f64; 2], bool) {
     let d = s.dom();
     let (mut u, mut v) = (g[0], g[1]);
-    for _ in 0..60 {
-        let e = s.ev(u, v);
+    for _ in 0..max {
+        let e = if second { s.ev(u, v) } else { s.ev1(u, v) };
         let r = sub(e.p, p);
         let (f1, f2) = (dot(r, e.u), dot(r, e.v));
-        let (a11, a12, a22) = (dot(e.u, e.u) + dot(r, e.uu), dot(e.u, e.v) + dot(r, e.uv), dot(e.v, e.v) + dot(r, e.vv));
+        let (a11, a12, a22) = if second { (dot(e.u, e.u) + dot(r, e.uu), dot(e.u, e.v) + dot(r, e.uv), dot(e.v, e.v) + dot(r, e.vv)) } else { (dot(e.u, e.u), dot(e.u, e.v), dot(e.v, e.v)) };
         let det = a11 * a22 - a12 * a12;
-        if !(det.abs() > 1e-300) { break; }
+        if !(det.abs() > 1e-300) { return ([u, v], true); }
         let (du, dv) = ((a22 * f1 - a12 * f2) / det, (a11 * f2 - a12 * f1) / det);
         // periodic parameters wrap, bounded ones clamp to the domain
         let lim = |x: f64, lo: f64, hi: f64, per: bool| if per { lo + (x - lo).rem_euclid(hi - lo) } else { x.clamp(lo, hi) };
@@ -266,16 +282,16 @@ pub fn uv_refine(s: &dyn Surf, p: V, g: [f64; 2]) -> [f64; 2] {
         // ulp of parameters ~ 10 and never held: every call ran all 60 iterations)
         let done = (nu - u).abs() + (nv - v).abs() <= 4.0 * f64::EPSILON * (1.0 + u.abs() + v.abs());
         u = nu; v = nv;
-        if done { break; }
+        if done { return ([u, v], true); }
     }
-    [u, v]
+    ([u, v], false)
 }
 /// parameters of p continuing from a nearby point's parameters (walking along a curve on the surface): Newton from
 /// the guess for surfaces without a closed-form inverse, the global inverse when that fails or for analytic surfaces
 pub fn uv_from(s: &dyn Surf, p: V, guess: Option<[f64; 2]>, tol: f64) -> [f64; 2] {
     if let (Some(g), None) = (guess, s.implicit(p)) {
         let uv = uv_refine(s, p, g);
-        if norm(sub(s.ev(uv[0], uv[1]).p, p)) <= tol { return uv; }
+        if norm(sub(s.point(uv[0], uv[1]), p)) <= tol { return uv; }
     }
     s.uv_of(p)
 }

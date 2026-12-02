@@ -11,7 +11,77 @@ fn o2(a: P2, b: P2, c: P2) -> i8 { orient2d(a, b, c).0 }
 /// straight edge); such corners are not clipped as ears but inserted into the neighbouring triangles
 fn flat(a: P2, b: P2, c: P2) -> bool {
     let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
-    (u[0] * v[1] - u[1] * v[0]).abs() <= 1e-9 * u[0].hypot(u[1]) * v[0].hypot(v[1])
+    let cr = u[0] * v[1] - u[1] * v[0];
+    cr * cr <= 1e-18 * (u[0] * u[0] + u[1] * u[1]) * (v[0] * v[0] + v[1] * v[1])
+}
+
+/// A ring that passes through a point twice (rings that touch each other at several points, spliced at one of them) is
+/// two rings that touch there, when both parts have positive area: cut at each such point, so the pieces meet only in
+/// points. (A hole's splice point cuts into a clockwise part and is left: it is the hole.) A weakly simple ring with
+/// more than one pinch otherwise loses area in the sweep.
+fn pinch(r: Vec<(P2, (usize, usize))>) -> Vec<Vec<(P2, (usize, usize))>> {
+    let ring_area = |q: &[(P2, (usize, usize))]| -> f64 { (0..q.len()).map(|k| { let (a, b) = (q[k].0, q[(k + 1) % q.len()].0); a[0] * b[1] - a[1] * b[0] }).sum::<f64>() * 0.5 };
+    let mut out = vec![];
+    let mut stack = vec![r];
+    while let Some(r) = stack.pop() {
+        let mut seen: std::collections::HashMap<(u64, u64), Vec<usize>> = Default::default();
+        let mut cut = None;
+        'find: for k in 0..r.len() {
+            let key = (r[k].0[0].to_bits(), r[k].0[1].to_bits());
+            for &i in seen.get(&key).into_iter().flatten() {
+                let inner = r[i..k].to_vec();
+                let rest: Vec<_> = r[..i].iter().chain(&r[k..]).copied().collect();
+                if ring_area(&inner) > 0.0 && ring_area(&rest) > 0.0 { cut = Some((inner, rest)); break 'find; }
+            }
+            seen.entry(key).or_default().push(k);
+        }
+        match cut { Some((inner, rest)) => { stack.push(inner); stack.push(rest); } None => out.push(r) }
+    }
+    out
+}
+
+/// The rings as point lists with their source (ring, index). Where two segments coincide and run opposite ways (a slit:
+/// two loops of a face that share an edge, the face on both sides of it) the region lies on both sides, so the pair is
+/// no boundary: both are dropped and the rest is traced into new rings. Unchanged when there is no such pair.
+fn cancel_slits(rings: &[Vec<P2>]) -> Vec<Vec<(P2, (usize, usize))>> {
+    let plain = || rings.iter().enumerate().map(|(ri, r)| r.iter().enumerate().map(|(k, &x)| (x, (ri, k))).collect()).collect::<Vec<Vec<_>>>();
+    let key = |p: P2| (p[0].to_bits(), p[1].to_bits());
+    let seg = |ri: usize, k: usize| { let r = &rings[ri]; (r[k], r[(k + 1) % r.len()]) };
+    let mut at: std::collections::HashMap<((u64, u64), (u64, u64)), Vec<(usize, usize)>> = Default::default();
+    for (ri, r) in rings.iter().enumerate() { for k in 0..r.len() { let (a, b) = seg(ri, k); if a != b { at.entry((key(a), key(b))).or_default().push((ri, k)); } } }
+    let mut dead: std::collections::HashSet<(usize, usize)> = Default::default();
+    for (&(a, b), us) in &at {
+        if a >= b { continue; }
+        if let Some(vs) = at.get(&(b, a)) { for (&u, &v) in us.iter().zip(vs) { dead.insert(u); dead.insert(v); } }
+    }
+    if crate::debug("slits") && !dead.is_empty() { eprintln!("slits: {} of {} segments cancel in {} rings", dead.len(), rings.iter().map(|r| r.len()).sum::<usize>(), rings.len()); }
+    if dead.is_empty() { return plain(); }
+    // trace the remaining directed segments: from a point take the unused segment that turns most to the left
+    // (clockwise-most would join the other side of a pinch), so touching cycles stay separate where they can
+    let mut out_at: std::collections::HashMap<(u64, u64), Vec<(usize, usize)>> = Default::default();
+    for (ri, r) in rings.iter().enumerate() { for k in 0..r.len() { if !dead.contains(&(ri, k)) && seg(ri, k).0 != seg(ri, k).1 { out_at.entry(key(seg(ri, k).0)).or_default().push((ri, k)); } } }
+    let mut used: std::collections::HashSet<(usize, usize)> = Default::default();
+    let mut starts: Vec<(usize, usize)> = out_at.values().flatten().copied().collect();
+    starts.sort_unstable();
+    let mut cycles = vec![];
+    for s in starts {
+        if used.contains(&s) { continue; }
+        let mut cyc = vec![];
+        let mut cur = s;
+        loop {
+            used.insert(cur);
+            let (a, b) = seg(cur.0, cur.1);
+            cyc.push((a, cur));
+            // next: among the unused outgoing segments at b, the one making the smallest clockwise turn from the way back
+            let next = out_at.get(&key(b)).into_iter().flatten().copied().filter(|c| !used.contains(c) || *c == s).min_by(|&x, &y| {
+                let ang = |c: (usize, usize)| { let (p, q) = seg(c.0, c.1); let back = [a[0] - b[0], a[1] - b[1]]; let d = [q[0] - p[0], q[1] - p[1]]; let t = (back[0] * d[1] - back[1] * d[0]).atan2(back[0] * d[0] + back[1] * d[1]); if t <= 0.0 { t + std::f64::consts::TAU } else { t } };
+                ang(x).total_cmp(&ang(y))
+            });
+            match next { Some(n) if n != s => cur = n, _ => break }
+        }
+        cycles.push(cyc);
+    }
+    cycles
 }
 
 /// rings: counter-clockwise outer boundaries and clockwise holes (region on the left of every edge).
@@ -25,9 +95,10 @@ pub fn triangulate_src(rings: &[Vec<P2>]) -> (Vec<P2>, Vec<(usize, usize)>, Vec<
     let mut src = vec![];
     // rings that touch another ring at a point are spliced into it there (one weakly simple ring)
     let mut merged: Vec<Vec<(P2, (usize, usize))>> = vec![];
-    for (ri, r) in rings.iter().enumerate() {
+    for (ri, r) in cancel_slits(rings).into_iter().enumerate() {
         let mut q: Vec<(P2, (usize, usize))> = vec![];
-        for (k, &x) in r.iter().enumerate() { if q.last().map(|l| l.0) != Some(x) { q.push((x, (ri, k))); } }
+        for &(x, from) in &r { if q.last().map(|l| l.0) != Some(x) { q.push((x, from)); } }
+        let _ = ri;
         while q.len() > 1 && q[0].0 == q[q.len() - 1].0 { q.pop(); }
         let touch = merged.iter().enumerate().find_map(|(mi, m)| q.iter().position(|a| m.iter().any(|b| b.0 == a.0)).map(|j| (mi, j, m.iter().position(|b| b.0 == q[j].0).unwrap())));
         match touch {
@@ -39,7 +110,7 @@ pub fn triangulate_src(rings: &[Vec<P2>]) -> (Vec<P2>, Vec<(usize, usize)>, Vec<
             None => merged.push(q),
         }
     }
-    for q in merged {
+    for q in merged.into_iter().flat_map(pinch) {
         if q.len() < 3 { continue; }
         let s = p.len();
         let n = q.len();
@@ -143,22 +214,47 @@ pub fn triangulate_src(rings: &[Vec<P2>]) -> (Vec<P2>, Vec<(usize, usize)>, Vec<
 /// diagonal. Flat corners (points sampled along a straight edge) are cut off only when nothing else is left (a
 /// sliver piece along a diagonal), so each stays until a proper triangle uses it: every ring point is a mesh vertex
 /// and no T-junction arises.
+/// Only reflex or flat vertices can lie in an ear's triangle or on its diagonal (a vertex inside the triangle of a
+/// simple polygon implies a reflex one inside; one on the chord of an ear that lies in the polygon has an interior
+/// angle of at least a half turn), so the ear test runs over those, not over the whole ring: the sample points of
+/// convex arcs (the common loop) cost nothing. The ring is a linked list, the cursor moves as in the array form.
 fn monotone(p: &[P2], face: &[usize], _above: &dyn Fn(usize, usize) -> bool, tris: &mut Vec<[usize; 3]>) {
-    let mut v: Vec<usize> = face.to_vec();
-    let (mut i, mut misses, mut slivers) = (0usize, 0usize, false);
-    while v.len() > 3 {
-        let n = v.len();
-        i %= n;
-        let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
-        let ear = o2(p[a], p[b], p[c]) > 0 && (slivers || !flat(p[a], p[b], p[c])) && v.iter().all(|&q| q == a || q == b || q == c || p[q] == p[a] || p[q] == p[b] || p[q] == p[c]
-            || !((o2(p[a], p[b], p[q]) > 0 && o2(p[b], p[c], p[q]) > 0 && o2(p[c], p[a], p[q]) >= 0) || (!slivers && on_seg(p[q], p[c], p[a]))));
+    let m = face.len();
+    let (mut prv, mut nxt): (Vec<usize>, Vec<usize>) = ((0..m).map(|i| (i + m - 1) % m).collect(), (0..m).map(|i| (i + 1) % m).collect());
+    let mut alive = vec![true; m];
+    let g = |i: usize| p[face[i]];
+    // vertices that are reflex or flat now or were (a clip can only make a neighbour more convex or less: re-listed then)
+    let turn_open = |prv: &[usize], nxt: &[usize], i: usize| { let (a, b, c) = (g(prv[i]), g(i), g(nxt[i])); o2(a, b, c) <= 0 || flat(a, b, c) };
+    let mut open: Vec<usize> = (0..m).filter(|&i| turn_open(&prv, &nxt, i)).collect();
+    let mut listed: Vec<bool> = vec![false; m];
+    for &i in &open { listed[i] = true; }
+    let (mut head, mut cur, mut n, mut misses, mut slivers) = (0usize, 0usize, m, 0usize, false);
+    while n > 3 {
+        let (ia, ic) = (prv[cur], nxt[cur]);
+        let (a, b, c) = (g(ia), g(cur), g(ic));
+        // a vertex farther than the `flat` tolerance outside the triangle's box is in neither test
+        let slack = 1e-8 * ((a[0] - c[0]).abs() + (a[1] - c[1]).abs() + (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (b[0] - c[0]).abs() + (b[1] - c[1]).abs());
+        let (lo, hi) = ([a[0].min(b[0]).min(c[0]) - slack, a[1].min(b[1]).min(c[1]) - slack], [a[0].max(b[0]).max(c[0]) + slack, a[1].max(b[1]).max(c[1]) + slack]);
+        let ear = o2(a, b, c) > 0 && (slivers || !flat(a, b, c)) && open.iter().all(|&q| {
+            if !alive[q] || q == ia || q == cur || q == ic { return true; }
+            let x = g(q);
+            if x[0] < lo[0] || x[0] > hi[0] || x[1] < lo[1] || x[1] > hi[1] { return true; }
+            x == a || x == b || x == c || !((o2(a, b, x) > 0 && o2(b, c, x) > 0 && o2(c, a, x) >= 0) || (!slivers && on_seg(x, c, a)))
+        });
         if ear {
-            tris.push([a, b, c]);
-            v.remove(i);
+            tris.push([face[ia], face[cur], face[ic]]);
+            alive[cur] = false;
+            nxt[ia] = ic;
+            prv[ic] = ia;
+            n -= 1;
             (misses, slivers) = (0, false);
-            i = i.saturating_sub(1);
+            // the array form moved to the corner before the removed one, or stayed at the start when it was the first
+            let removed_head = cur == head;
+            if removed_head { head = ic; }
+            cur = if removed_head { ic } else { ia };
+            for q in [ia, ic] { if !listed[q] && turn_open(&prv, &nxt, q) { listed[q] = true; open.push(q); } }
         } else {
-            i += 1;
+            cur = nxt[cur];
             misses += 1;
             if misses > n {
                 // no proper ear: only flat corners left; then exact ears, then nothing (zero area)
@@ -167,7 +263,13 @@ fn monotone(p: &[P2], face: &[usize], _above: &dyn Fn(usize, usize) -> bool, tri
             }
         }
     }
-    if v.len() == 3 && o2(p[v[0]], p[v[1]], p[v[2]]) > 0 { tris.push([v[0], v[1], v[2]]); }
+    if n == 3 {
+        let (x, y, z) = (cur, nxt[cur], nxt[nxt[cur]]);
+        // in ring order as the array form had them
+        let mut t = [x, y, z];
+        t.sort_by_key(|&i| (i + m - head) % m);
+        if o2(g(t[0]), g(t[1]), g(t[2])) > 0 { tris.push([face[t[0]], face[t[1]], face[t[2]]]); }
+    }
 }
 
 /// q on segment ab, exactly or within the `flat` tolerance, strictly between its ends

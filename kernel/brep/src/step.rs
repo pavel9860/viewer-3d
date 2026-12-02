@@ -98,7 +98,8 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
             if t.abs() < 1e-12 { return Ok(None); }
             let apex = sub(o, mulv(z, r / t));
             let (lo, hi) = range(apex, z);
-            let (v0, v1) = if t > 0.0 { ((lo - margin).max(1e-6 * scale), hi + margin) } else { (lo - margin, (hi + margin).min(-1e-6 * scale)) };
+            // a range reaching the apex ends there exactly: the apex is a pole of the parametrization (`Cone::poles`)
+            let (v0, v1) = if t > 0.0 { ((lo - margin).max(0.0), hi + margin) } else { (lo - margin, (hi + margin).min(0.0)) };
             (placed(Box::new(Cone { t, v0, v1 }), x, y, z, apex), "cone")
         }
         "SPHERICAL_SURFACE" => { let (o, x, y, z) = m.ax2(a.rf(1)?)?; (placed(Box::new(Sphere { r: a.num(2)? * m.sc }), x, y, z, o), "sphere") }
@@ -244,56 +245,13 @@ pub fn model(raw: &[u8], workers: usize) -> R<(M, f64)> {
 pub enum Units { Normalized, Model }
 
 /// the first quoted string of the instance at byte offset `at` (the parser keeps no string values)
-fn first_string(raw: &[u8], at: usize) -> Option<String> {
+pub fn first_string(raw: &[u8], at: usize) -> Option<String> {
     let i = at + raw[at..].iter().position(|&c| c == b'\'')? + 1;
     let j = i + raw[i..].iter().position(|&c| c == b'\'')?;
     Some(String::from_utf8_lossy(&raw[i..j]).into_owned())
 }
 
-/// The ADVANCED_FACE ids of one product of an assembly, by its PRODUCT id (the first string, e.g. "P-100"): the
-/// product's definitions up to its SHAPE_DEFINITION_REPRESENTATION, that shape representation, the representations
-/// related to it that are no product's own shape (its B-rep), and every face these reach. Faces are in the part's
-/// own coordinates. An unknown id is an error listing the products in the file.
-pub fn product_faces(raw: &[u8], e: &Model, id: &str) -> R<Vec<u32>> {
-    let ty = |n: &str| e.ty(n).unwrap_or(u32::MAX - 1);
-    let (product, sdr) = (ty("PRODUCT"), ty("SHAPE_DEFINITION_REPRESENTATION"));
-    let ents = e.ents();
-    let products: Vec<(u32, String)> = ents.iter().filter(|x| x.ty == product).filter_map(|x| Some((x.id, first_string(raw, x.at as usize)?))).collect();
-    let Some(&(pid, _)) = products.iter().find(|(_, n)| n == id) else {
-        let mut names: Vec<&str> = products.iter().map(|(_, n)| n.as_str()).collect();
-        names.sort();
-        return Err(Error { at: UNLOCATED, msg: format!("no product `{id}`; the file has {}", names.join(", ")) });
-    };
-    // who refers to whom
-    let mut parents: HashMap<u32, Vec<u32>> = HashMap::new();
-    for x in ents { for r in e.refs_of(x) { parents.entry(r).or_default().push(x.id); } }
-    let up = |ids: &[u32], name: &str| -> Vec<u32> { let t = ty(name); ids.iter().flat_map(|i| parents.get(i).into_iter().flatten()).copied().filter(|p| e.ent(*p).map_or(false, |x| x.ty == t)).collect() };
-    let pdf = up(&[pid], "PRODUCT_DEFINITION_FORMATION");
-    let pdf = if pdf.is_empty() { up(&[pid], "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE") } else { pdf };
-    let pd = up(&pdf, "PRODUCT_DEFINITION");
-    let pds = up(&pd, "PRODUCT_DEFINITION_SHAPE");
-    let sdrs = up(&pds, "SHAPE_DEFINITION_REPRESENTATION");
-    let own: Vec<u32> = sdrs.iter().filter_map(|&s| e.args(s).ok()?.rf(1).ok()).collect();
-    // every product's own shape representation: a relationship leading there is an assembly placement, not followed
-    let shapes: std::collections::HashSet<u32> = ents.iter().filter(|x| x.ty == sdr).filter_map(|x| e.args_of(x).rf(1).ok()).collect();
-    let mut reps = own.clone();
-    for &r in &own {
-        for &rel in parents.get(&r).into_iter().flatten() {
-            if !e.kind(e.ent(rel)?).contains("RELATIONSHIP") { continue; }
-            for o in e.refs_of(e.ent(rel)?) { if o != r && !shapes.contains(&o) && e.kind(e.ent(o)?).contains("REPRESENTATION") && !reps.contains(&o) { reps.push(o); } }
-        }
-    }
-    // faces reached from the representations (not through other representations or relationships)
-    let (mut faces, mut seen, mut todo) = (vec![], std::collections::HashSet::new(), reps.clone());
-    while let Some(i) = todo.pop() {
-        if !seen.insert(i) { continue; }
-        let x = e.ent(i)?;
-        if x.ty == ADVANCED_FACE { faces.push(i); continue; }
-        for r in e.refs_of(x) { if !seen.contains(&r) && !shapes.contains(&r) { todo.push(r); } }
-    }
-    faces.sort_unstable();
-    Ok(faces)
-}
+pub use crate::assembly::product_faces;
 
 /// import from the bytes of a STEP file, normalized; malformed input is an `Error` with the byte offset
 pub fn from_bytes(raw: &[u8], workers: usize) -> R<Import> { from_bytes_in(raw, workers, Units::Normalized) }
@@ -303,7 +261,30 @@ pub fn from_bytes_in(raw: &[u8], workers: usize, units: Units) -> R<Import> { fr
 pub fn from_bytes_part(raw: &[u8], workers: usize, units: Units, part: Option<&str>) -> R<Import> {
     let (mut m, model_tol) = model(raw, workers)?;
     let only: Option<std::collections::HashSet<u32>> = match part { Some(id) => Some(product_faces(raw, &m.e, id)?.into_iter().collect()), None => None };
+    import_subset(&mut m, model_tol, units, only.as_ref(), workers)
+}
+
+/// the EDGE_CURVE ids on the boundaries of the given ADVANCED_FACEs
+fn face_edges(e: &Model, faces: &std::collections::HashSet<u32>) -> std::collections::HashSet<u32> {
+    let mut out = std::collections::HashSet::new();
+    for &f in faces {
+        let Ok(a) = e.args(f) else { continue };
+        let Ok(bounds) = a.list(1).and_then(|l| l.refs()) else { continue };
+        for bd in bounds {
+            let Ok(l) = e.args(bd).and_then(|b| b.rf(1)).and_then(|l| e.args(l)) else { continue };
+            let Ok(Some(oes)) = l.try_list(1) else { continue };
+            for oe in oes.refs().unwrap_or_default() { if let Ok(x) = e.args(oe).and_then(|o| o.rf(3)) { out.insert(x); } }
+        }
+    }
+    out
+}
+
+/// Import the faces `only` (all faces when None) of an already parsed model; `m` gets the coordinates `units`
+/// asks for. Only the edges and vertices of those faces are built.
+pub fn import_subset(m: &mut M, model_tol: f64, units: Units, only: Option<&std::collections::HashSet<u32>>, workers: usize) -> R<Import> {
+    let used = only.map(|o| face_edges(&m.e, o));
     if units == Units::Model { m.sc = 1.0; m.off = [0.0; 3]; m.unit = m.diag; }
+    let (m, only) = (&*m, only);
     let diag = m.diag;
     let mut b = Body { tol: if units == Units::Model { model_tol } else { model_tol / diag }, ..Default::default() };
     let mut unsupported: HashMap<String, usize> = HashMap::new();
@@ -311,7 +292,8 @@ pub fn from_bytes_part(raw: &[u8], workers: usize, units: Units, part: Option<&s
     let located = |x: Error, ent: &Ent| x.located(ent.at as usize);
     let of_ty = |ty: u32| ents.iter().enumerate().filter(move |(_, x)| x.ty == ty).collect::<Vec<_>>();
     // vertices: ids follow first use by the edges (start vertex before end vertex)
-    let (edges, mut vmap) = (of_ty(EDGE_CURVE), vec![None; ents.len()]);
+    let edges: Vec<_> = of_ty(EDGE_CURVE).into_iter().filter(|(_, x)| used.as_ref().map_or(true, |u| u.contains(&x.id))).collect();
+    let mut vmap = vec![None; ents.len()];
     let mut ends = Vec::with_capacity(edges.len());
     for &(_, ent) in &edges {
         let a = m.e.args_of(ent);
@@ -326,7 +308,7 @@ pub fn from_bytes_part(raw: &[u8], workers: usize, units: Units, part: Option<&s
     // edges (shared by every face that uses them)
     let built = map(edges.len(), workers, |i| {
         let p = ends[i].map(|v| b.vertices.get(v).p);
-        build_edge(&m, m.e.args_of(edges[i].1), p).map_err(|x| located(x, edges[i].1))
+        build_edge(m, m.e.args_of(edges[i].1), p).map_err(|x| located(x, edges[i].1))
     });
     let mut emap: Vec<Option<Id<Edge>>> = vec![None; ents.len()];
     for (((slot, ent), v), eb) in edges.into_iter().zip(ends).zip(built) {
@@ -335,8 +317,8 @@ pub fn from_bytes_part(raw: &[u8], workers: usize, units: Units, part: Option<&s
         emap[slot] = Some(b.edges.push(Edge { curve: eb.curve.map(Arc::from), v, t: eb.t, tol: b.tol, origin: Origin { op: 0, src: ent.id } }));
     }
     // faces with loops of coedges
-    let faces: Vec<_> = of_ty(ADVANCED_FACE).into_iter().filter(|(_, x)| only.as_ref().map_or(true, |o| o.contains(&x.id))).collect();
-    let built = map(faces.len(), workers, |i| build_face(&m, &b, &emap, m.e.args_of(faces[i].1)).map_err(|x| located(x, faces[i].1)));
+    let faces: Vec<_> = of_ty(ADVANCED_FACE).into_iter().filter(|(_, x)| only.map_or(true, |o| o.contains(&x.id))).collect();
+    let built = map(faces.len(), workers, |i| build_face(m, &b, &emap, m.e.args_of(faces[i].1)).map_err(|x| located(x, faces[i].1)));
     let mut fmap: Vec<Option<Id<Face>>> = vec![None; ents.len()];
     for ((slot, ent), fb) in faces.into_iter().zip(built) {
         let fb = fb?;

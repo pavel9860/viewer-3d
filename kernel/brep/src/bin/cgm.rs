@@ -1,9 +1,10 @@
-//! cgm IR... [--sag S] [--sheets] [--all-solids] [--bodies] [--stl OUT.stl]
+//! cgm IR... [--sag S] [--sheets] [--all-solids] [--bodies] [--stl OUT.stl] [--out DIR]
 //!
 //! Meshes CATIA CGM B-reps (IR from `cadcli cgm PART OUT`) and prints one JSON line per part:
 //! faces, left-out faces, triangles, area, volume, closure. By default the shells the part shows
 //! (`cgm_mesh::shown_shells`); `--all-solids` meshes every solid; `--bodies` prints one line per body
-//! with the volume of its solids and its flags instead.
+//! with the volume of its solids and its flags instead. `--out DIR` also writes DIR/NAME.mesh, the viewer's mesh file
+//! (`brep::mesh_file`) with detail levels, per-corner surface normals and the B-rep edges, as the STEP path does.
 use brep::cgm::Model;
 use brep::cgm_mesh::{shown_shells, stats, tessellate};
 use std::io::Write;
@@ -15,15 +16,25 @@ const WORKERS: usize = 4;
 /// a JSON number with 6 decimals, null when not finite
 fn num(x: f64) -> String { if x.is_finite() { format!("{x:.6}") } else { "null".into() } }
 
+/// DIR/NAME.mesh: the mesh with detail levels (tolerances from a quarter of the chord, doubling), normals and edges
+fn write_mesh(dir: &str, name: &str, m: brep::tess::Mesh, chord: f64) {
+    let tols: Vec<f64> = (0..10).map(|k| 0.25 * chord * (1u64 << k) as f64).collect();
+    let lv = brep::simplify::levels(&m.pos, &m.tri, &m.face, &tols, WORKERS);
+    let ln: Vec<Vec<brep::mesh_attr::Corner>> = lv.iter().map(|l| brep::mesh_attr::transfer_normals(&m, &l.pos, &l.tri, &l.tag, WORKERS)).collect();
+    let levels: Vec<brep::mesh_file::Level> = lv.iter().zip(&ln).map(|(l, n)| brep::mesh_file::Level { err: l.err, pos: &l.pos, tri: &l.tri, face: &l.tag, nrm: n }).collect();
+    brep::mesh_file::write(dir, &format!("{name}.mesh"), &m, Some((chord, &levels)), 1.0, None).expect("cannot write the mesh file");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut files = vec![];
-    let (mut sag_rel, mut stl, mut sheets, mut all, mut bodies) = (1e-3, None, false, false, false);
+    let (mut sag_rel, mut stl, mut sheets, mut all, mut bodies, mut out) = (1e-3, None, false, false, false, None);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--sag" => { sag_rel = args[i + 1].parse().expect("--sag S (fraction of the part's diagonal)"); i += 1; }
             "--stl" => { stl = Some(args[i + 1].clone()); i += 1; }
+            "--out" => { out = Some(args[i + 1].clone()); i += 1; }
             "--sheets" => sheets = true,
             "--all-solids" => all = true,
             "--bodies" => bodies = true,
@@ -31,7 +42,7 @@ fn main() {
         }
         i += 1;
     }
-    if files.is_empty() { eprintln!("usage: cgm IR... [--sag S] [--sheets] [--all-solids] [--bodies] [--stl OUT.stl]"); std::process::exit(2); }
+    if files.is_empty() { eprintln!("usage: cgm IR... [--sag S] [--sheets] [--all-solids] [--bodies] [--stl OUT.stl] [--out DIR]"); std::process::exit(2); }
     let mut bad = 0;
     for f in &files {
         let t0 = Instant::now();
@@ -56,10 +67,11 @@ fn main() {
         let shells = if all { solids.clone() } else { shown_shells(&m, sheets) };
         let mesh = tessellate(&m, sag, &shells, WORKERS);
         let s = stats(&mesh);
+        let oc = brep::cgm_mesh::open_causes(&mesh);
         let bb = s.bbox;
         let bb = bb.map(num);
-        println!("{{\"ir\":\"{f}\",\"solids\":{},\"shells\":{},\"faces\":{},\"skipped\":{},\"failed\":{},\"coarse\":{},\"tris\":{},\"area\":{},\"volume\":{},\"open_edges\":{},\"nonmanifold_edges\":{},\"bbox\":[{}],\"ms\":{:.1}}}",
-            solids.len(), shells.len(), m.faces.len(), m.skipped.len(), mesh.failed.len(), mesh.coarse.len(), s.tris, num(s.area), num(s.volume), s.open_edges, s.nonmanifold_edges, bb.join(","), t0.elapsed().as_secs_f64() * 1e3);
+        println!("{{\"ir\":\"{f}\",\"solids\":{},\"shells\":{},\"faces\":{},\"skipped\":{},\"failed\":{},\"coarse\":{},\"tris\":{},\"area\":{},\"volume\":{},\"open_edges\":{},\"nonmanifold_edges\":{},\"brep_edges\":{},\"open_brep_edges\":{},\"open_inside_faces\":{},\"nonmanifold_brep_edges\":{},\"bad_normals\":{},\"flipped_normals\":{},\"bbox\":[{}],\"ms\":{:.1}}}",
+            solids.len(), shells.len(), m.faces.len(), m.skipped.len(), mesh.failed.len(), mesh.coarse.len(), s.tris, num(s.area), num(s.volume), s.open_edges, s.nonmanifold_edges, mesh.edges.len(), oc.lone_edges.len() + oc.joined_edges.len(), oc.inside_faces.len(), oc.nonmanifold_edges.len(), mesh.nrm.iter().flatten().filter(|n| **n == [0.0; 3]).count(), mesh.tris.iter().zip(&mesh.nrm).map(|(t, n)| { let [a, b, c] = t.map(|i| mesh.p[i as usize]); let g = brep::geom::cross(brep::geom::sub(b, a), brep::geom::sub(c, a)); n.iter().filter(|n| brep::geom::dot(g, n.map(|x| x as f64)) < 0.0).count() }).sum::<usize>(), bb.join(","), t0.elapsed().as_secs_f64() * 1e3);
         if brep::debug("orient") {
             match brep::cgm_mesh::orientation_fix(&mesh) {
                 Some(fix) => for (f, x) in mesh.faces.iter().zip(fix) { eprintln!("orient {} {} {} {} {} {}", f.0, f.1, f.2, f.3, f.4, x as i32); },
@@ -74,6 +86,20 @@ fn main() {
         if brep::debug("open") {
             let c = brep::cgm_mesh::open_causes(&mesh);
             eprintln!("open edges: {} on edges whose other face is not meshed ({} edges), {} on edges of two faces ({} edges: {:?}), {} inside faces {:?}", c.lone, c.lone_edges.len(), c.joined, c.joined_edges.len(), &c.joined_edges[..c.joined_edges.len().min(20)], c.inside, c.inside_faces);
+        }
+        if brep::debug("normals") {
+            // corners whose normal is opposite to their triangle's, per face
+            let mut per: std::collections::BTreeMap<u32, (usize, usize)> = Default::default();
+            for ((t, n), &f) in mesh.tris.iter().zip(&mesh.nrm).zip(&mesh.tri_face) {
+                let [a, b, c] = t.map(|i| mesh.p[i as usize]);
+                let g = brep::geom::cross(brep::geom::sub(b, a), brep::geom::sub(c, a));
+                let e = per.entry(mesh.faces[f as usize].0).or_default();
+                if n.iter().any(|n| brep::geom::dot(g, n.map(|x| x as f64)) < 0.0) { let l2 = [brep::geom::sub(b, a), brep::geom::sub(c, b), brep::geom::sub(a, c)].map(|d| brep::geom::dot(d, d)).iter().cloned().fold(0.0, f64::max); if std::env::var("BREP_TRI").is_ok() { eprintln!("  corners {:?} normals {:?} geometric {:?}", [a, b, c], n, brep::geom::unit(g)); } eprintln!("normals: triangle in face {} flat measure {:.2e} twice-area {:.2e} longest edge {:.2} sag", mesh.faces[f as usize].0, brep::geom::norm(g) / l2.max(1e-300), brep::geom::norm(g), l2.sqrt() / sag); }
+                e.0 += n.iter().filter(|n| brep::geom::dot(g, n.map(|x| x as f64)) < 0.0).count();
+                e.1 += 3;
+            }
+            let by_id: std::collections::HashMap<u32, &brep::cgm::Face> = m.faces.iter().map(|f| (f.id, f)).collect();
+            for (id, (bad, all)) in per.iter().filter(|x| x.1 .0 > 0) { eprintln!("normals: face {id} surface kind {} sense {} {bad} of {all} corners opposite", m.surface_kinds[by_id[id].surface], by_id[id].sense); }
         }
         if brep::debug("faces") {
             // largest faces by mesh area, with surface kind and p-curve kinds
@@ -95,7 +121,10 @@ fn main() {
         }
         for (id, why) in &mesh.failed { eprintln!("{f}: face {id}: {why}"); }
         for (id, dev) in &mesh.coarse { eprintln!("{f}: face {id}: coarse (refinement budget ran out, deviation {:.2e} of sag {sag:.2e})", dev); }
-        if let Some(out) = &stl {
+        if let Some(dir) = &out {
+            let name = f.rsplit('/').next().unwrap().trim_end_matches(".cgmir");
+            write_mesh(dir, name, mesh.into_tess(), sag);
+        } else if let Some(out) = &stl {
             let mut w = std::io::BufWriter::new(std::fs::File::create(out).expect("cannot create the STL"));
             w.write_all(&[0u8; 80]).unwrap();
             w.write_all(&(mesh.tris.len() as u32).to_le_bytes()).unwrap();

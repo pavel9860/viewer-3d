@@ -6,11 +6,14 @@ use brep::topo::*;
 
 /// every face of `b` as its own open shell with its own vertices (moved by up to `jitter`) and edges; faces with
 /// odd index reversed (loops and sense)
-fn explode(b: &Body, jitter: f64) -> Body {
+fn explode(b: &Body, jitter: f64) -> Body { explode_copies(b, jitter, 1) }
+
+/// `explode` with every face present `copies` times (duplicated geometry: coincident edges in groups of 2 x copies)
+fn explode_copies(b: &Body, jitter: f64, copies: usize) -> Body {
     let mut o = Body { tol: b.tol, ..Default::default() };
     let mut k = 0u32;
     for (_, sh) in b.shells.iter() {
-        for &f in &sh.faces {
+        for &f in sh.faces.iter().flat_map(|f| std::iter::repeat(f).take(copies)) {
             let fc = b.faces.get(f);
             let mut vmap = std::collections::HashMap::new();
             let mut loops = vec![];
@@ -55,7 +58,10 @@ fn loose_faces_sew_into_a_closed_shell() {
         assert_eq!((st.free_after, st.shells_after, st.closed_after, st.conflicts), (0, 1, 1, 0), "{name}: {st:?}");
         let m = mesh_all(&b);
         assert_eq!(open_edges(&m), (0, 0), "{name}: sewn mesh not closed");
-        assert!((volume(&m) - want).abs() < 1e-6 * want.abs(), "{name}: volume {} vs {want}", volume(&m));
+        // A vertex jitter of any size (1e-14 gives the same) switches the refinement of the cylinder side to another discrete
+        // outcome (1010 instead of 1156 triangles, volumes 5.5e-5 apart; probably tie-breaking on its regular UV grid). The
+        // 128 fixed edge points already leave the mesh 3.5e-4 below the exact volume; interior points lie on the surface.
+        assert!((volume(&m) - want).abs() < 2e-4 * want.abs(), "{name}: volume {} vs {want}", volume(&m));
     }
 }
 
@@ -81,7 +87,7 @@ fn levels_stay_closed_within_tolerance() {
     assert!(!lv.is_empty());
     let mut last = tri.len();
     for l in &lv {
-        let m = Mesh { pos: l.pos.clone(), tri: l.tri.clone(), face: l.tag.clone() };
+        let m = Mesh { pos: l.pos.clone(), tri: l.tri.clone(), face: l.tag.clone(), ..Default::default() };
         assert_eq!(open_edges(&m), (0, 0), "level of {} triangles not closed", l.tri.len());
         assert!(l.tri.len() < last);
         last = l.tri.len();
@@ -89,4 +95,14 @@ fn levels_stay_closed_within_tolerance() {
     }
     // each level's measured deviation is within the largest tolerance it was made with
     for (l, &t) in lv.iter().zip(&tols) { assert!(l.err <= t, "deviation {} over tolerance {t}", l.err); }
+}
+
+/// two copies of a block as loose faces: every edge is shared by four coincident free edges. Whatever pairs the sewing
+/// makes, every edge must end up with two uses and the faces must be oriented consistently
+#[test]
+fn duplicated_loose_faces_sew_without_conflicts() {
+    let solid = brep::make::block([0.1, 0.0, -0.2], [0.3, 0.2, 0.25]);
+    let mut b = explode_copies(&solid, 0.3 * 1e-6, 2);
+    let st = brep::sew::sew(&mut b, 1e-6);
+    assert_eq!((st.free_after, st.conflicts), (0, 0), "{st:?}");
 }

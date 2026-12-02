@@ -7,7 +7,7 @@ type V3 = [f64; 3];
 #[test] fn torus_exact() {
     let (big, r) = (0.6, 0.25);
     let b = brep::make::torus([0.5, 1.0, -1.0], big, r, X, Y, Z).unwrap();
-    assert_ok("torus", &b, 2.0 * PI * PI * big * r * r, 4.0 * PI * PI * big * r, 1e-2);
+    assert_tol("torus", &b, 2.0 * PI * PI * big * r * r, 4.0 * PI * PI * big * r, 1e-2, 1e-8);
 }
 #[test] fn torus_tilted_frame() {
     let (x, y, z) = tilted();

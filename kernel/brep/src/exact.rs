@@ -53,7 +53,7 @@ fn scale(e: &[f64], b: f64, h: &mut [f64]) -> usize {
 }
 /// h = e * f for short f
 fn mul(e: &[f64], f: &[f64], h: &mut [f64]) -> usize {
-    let (mut acc, mut tmp, mut part) = ([0.0; 256], [0.0; 256], [0.0; 128]);
+    let (mut acc, mut tmp, mut part) = ([0.0; 128], [0.0; 128], [0.0; 64]);
     let mut n = 0;
     for &b in f {
         let m = scale(e, b, &mut part);
@@ -149,20 +149,49 @@ pub fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], p: [f64; 3]) -> (i8, u8) 
     (orient3d_exact(a, b, c, p), 3)
 }
 
-/// growable expansion arithmetic (simple and obviously exact; for the rare exact stage of the larger predicates)
-fn grow(e: &[f64], b: f64) -> Vec<f64> { let mut q = b; let mut h = vec![]; for &x in e { let (s, er) = two_sum(q, x); if er != 0.0 { h.push(er); } q = s; } h.push(q); h }
-fn add(e: &[f64], f: &[f64]) -> Vec<f64> { f.iter().fold(e.to_vec(), |r, &x| grow(&r, x)) }
-fn mulv(e: &[f64], f: &[f64]) -> Vec<f64> { let mut r = vec![]; for &b in f { let mut s = vec![]; for &x in e { let (p, er) = two_prod(x, b); s = grow(&s, er); s = grow(&s, p); } r = add(&r, &s); } r }
-fn sgn(e: &[f64]) -> i8 { e.iter().rev().find(|x| **x != 0.0).map_or(0, |x| sg(*x)) }
-
-/// exact sign of the in-circle determinant: > 0 when d lies inside the circle through a, b, c (counter-clockwise)
+/// exact sign of the in-circle determinant: > 0 when d lies inside the circle through a, b, c (counter-clockwise).
+/// On expansions in a per-thread scratch buffer (Shewchuk's bound for the full determinant is 1152 components; the
+/// buffer is not cleared between calls, so a call costs only the components it uses).
 pub fn incircle_exact(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> i8 {
-    let df = |p: [f64; 2]| (two_diff(p[0], d[0]).to_vec(), two_diff(p[1], d[1]).to_vec());
-    let ((ax, ay), (bx, by), (cx, cy)) = (df(a), df(b), df(c));
-    let lift = |x: &[f64], y: &[f64]| add(&mulv(x, x), &mulv(y, y));
-    let minor = |x1: &[f64], y1: &[f64], x2: &[f64], y2: &[f64]| { let r: Vec<f64> = mulv(y1, x2).iter().map(|v| -v).collect(); add(&mulv(x1, y2), &r) };
-    let t = [mulv(&lift(&ax, &ay), &minor(&bx, &by, &cx, &cy)), mulv(&lift(&bx, &by), &minor(&cx, &cy, &ax, &ay)), mulv(&lift(&cx, &cy), &minor(&ax, &ay, &bx, &by))];
-    sgn(&add(&add(&t[0], &t[1]), &t[2]))
+    const N: usize = 1152;
+    thread_local! { static SCRATCH: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    // e * f into h, with the scratch acc and tmp (each N long) and part (128)
+    fn prod(e: &[f64], f: &[f64], h: &mut [f64], acc: &mut [f64], tmp: &mut [f64], part: &mut [f64]) -> usize {
+        let mut n = 0;
+        for &x in f {
+            let m = scale(e, x, part);
+            let k = sum(&acc[..n], &part[..m], tmp);
+            acc[..k].copy_from_slice(&tmp[..k]);
+            n = k;
+        }
+        h[..n].copy_from_slice(&acc[..n]);
+        n
+    }
+    let (ax, ay, bx, by, cx, cy) = (two_diff(a[0], d[0]), two_diff(a[1], d[1]), two_diff(b[0], d[0]), two_diff(b[1], d[1]), two_diff(c[0], d[0]), two_diff(c[1], d[1]));
+    // lift = x^2 + y^2 and minor = x1 y2 - y1 x2 (a few dozen components)
+    let lift = |x: &[f64; 2], y: &[f64; 2], out: &mut [f64; 16]| { let (mut p, mut q) = ([0.0; 8], [0.0; 8]); let (np, nq) = (mul(x, x, &mut p), mul(y, y, &mut q)); sum(&p[..np], &q[..nq], out) };
+    let minor = |x1: &[f64; 2], y1: &[f64; 2], x2: &[f64; 2], y2: &[f64; 2], out: &mut [f64; 16]| { let (mut p, mut q) = ([0.0; 8], [0.0; 8]); let (np, nq) = (mul(x1, y2, &mut p), mul(y1, x2, &mut q)); neg(&mut q[..nq]); sum(&p[..np], &q[..nq], out) };
+    SCRATCH.with(|sc| {
+        let mut sc = sc.borrow_mut();
+        if sc.len() < 8 * N + 128 { sc.resize(8 * N + 128, 0.0); }
+        let (t0, r) = sc.split_at_mut(N);
+        let (t1, r) = r.split_at_mut(N);
+        let (t2, r) = r.split_at_mut(N);
+        let (acc, r) = r.split_at_mut(N);
+        let (tmp, r) = r.split_at_mut(N);
+        let (s01, r) = r.split_at_mut(N);
+        let (all, part) = r.split_at_mut(N);
+        let (mut l, mut m) = ([0.0; 16], [0.0; 16]);
+        let nl = lift(&ax, &ay, &mut l); let nm = minor(&bx, &by, &cx, &cy, &mut m);
+        let n0 = prod(&l[..nl], &m[..nm], t0, acc, tmp, part);
+        let nl = lift(&bx, &by, &mut l); let nm = minor(&cx, &cy, &ax, &ay, &mut m);
+        let n1 = prod(&l[..nl], &m[..nm], t1, acc, tmp, part);
+        let nl = lift(&cx, &cy, &mut l); let nm = minor(&ax, &ay, &bx, &by, &mut m);
+        let n2 = prod(&l[..nl], &m[..nm], t2, acc, tmp, part);
+        let n01 = sum(&t0[..n0], &t1[..n1], s01);
+        let n = sum(&s01[..n01], &t2[..n2], all);
+        sign_of(&all[..n])
+    })
 }
 
 /// adaptive in-circle (Shewchuk's first-stage bound, then exact); returns (sign, stage: 0 filter, 3 exact)
@@ -172,7 +201,32 @@ pub fn incircle(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> (i8, u8) 
     let det = al * (bdx * cdy - cdx * bdy) + bl * (cdx * ady - adx * cdy) + cl * (adx * bdy - bdx * ady);
     let perm = ((bdx * cdy).abs() + (cdx * bdy).abs()) * al + ((cdx * ady).abs() + (adx * cdy).abs()) * bl + ((adx * bdy).abs() + (bdx * ady).abs()) * cl;
     if det.abs() > (10.0 + 96.0 * EPS) * EPS * perm { return (sg(det), 0); }
+    if let Some(s) = incircle_rounded(adx, ady, bdx, bdy, cdx, cdy, perm, [diff_tail(a[0], d[0], adx), diff_tail(a[1], d[1], ady), diff_tail(b[0], d[0], bdx), diff_tail(b[1], d[1], bdy), diff_tail(c[0], d[0], cdx), diff_tail(c[1], d[1], cdy)]) { return (s, 1); }
     (incircle_exact(a, b, c, d), 3)
+}
+
+/// Stage B of Shewchuk's adaptive in-circle: the determinant of the rounded differences, exact on fixed stack
+/// expansions. Its sign is the answer when every difference was exact (`tails` all zero: regular meshes, where the
+/// exact stage is hit constantly) or when it clears the stage's error bound; None sends the caller to the exact stage.
+#[allow(clippy::too_many_arguments)]
+fn incircle_rounded(adx: f64, ady: f64, bdx: f64, bdy: f64, cdx: f64, cdy: f64, perm: f64, tails: [f64; 6]) -> Option<i8> {
+    let minor = |x1: f64, y1: f64, x2: f64, y2: f64| { let ((p1, p0), (q1, q0)) = (two_prod(x1, y2), two_prod(x2, y1)); two_two_diff(p1, p0, q1, q0) };
+    // lift(p) * minor = px (px minor) + py (py minor)
+    let term = |m: &[f64; 4], px: f64, py: f64, out: &mut [f64; 32]| {
+        let (mut t1, mut t2, mut u1, mut u2) = ([0.0; 8], [0.0; 16], [0.0; 8], [0.0; 16]);
+        let n1 = scale(m, px, &mut t1);
+        let n2 = scale(&t1[..n1], px, &mut t2);
+        let m1 = scale(m, py, &mut u1);
+        let m2 = scale(&u1[..m1], py, &mut u2);
+        sum(&t2[..n2], &u2[..m2], out)
+    };
+    let (mut a, mut b, mut c) = ([0.0; 32], [0.0; 32], [0.0; 32]);
+    let (na, nb, nc) = (term(&minor(bdx, bdy, cdx, cdy), adx, ady, &mut a), term(&minor(cdx, cdy, adx, ady), bdx, bdy, &mut b), term(&minor(adx, ady, bdx, bdy), cdx, cdy, &mut c));
+    let (mut ab, mut abc) = ([0.0; 64], [0.0; 96]);
+    let nab = sum(&a[..na], &b[..nb], &mut ab);
+    let n = sum(&ab[..nab], &c[..nc], &mut abc);
+    let det: f64 = abc[..n].iter().sum();
+    if tails.iter().all(|t| *t == 0.0) || det.abs() >= (4.0 + 48.0 * EPS) * EPS * perm { Some(sign_of(&abc[..n])) } else { None }
 }
 
 #[cfg(test)]
@@ -181,6 +235,20 @@ mod tests {
     struct Rng(u64);
     impl Rng { fn f(&mut self) -> f64 { self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15); let mut z = self.0; z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9); z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB); ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64 } }
     // reference: the growable expansion arithmetic (independent of the fixed-buffer stages under test)
+    // growable expansion arithmetic (simple and obviously exact)
+    fn grow(e: &[f64], b: f64) -> Vec<f64> { let mut q = b; let mut h = vec![]; for &x in e { let (s, er) = two_sum(q, x); if er != 0.0 { h.push(er); } q = s; } h.push(q); h }
+    fn add(e: &[f64], f: &[f64]) -> Vec<f64> { f.iter().fold(e.to_vec(), |r, &x| grow(&r, x)) }
+    fn mulv(e: &[f64], f: &[f64]) -> Vec<f64> { let mut r = vec![]; for &b in f { let mut s = vec![]; for &x in e { let (p, er) = two_prod(x, b); s = grow(&s, er); s = grow(&s, p); } r = add(&r, &s); } r }
+    fn sgn(e: &[f64]) -> i8 { e.iter().rev().find(|x| **x != 0.0).map_or(0, |x| sg(*x)) }
+
+    fn incircle_reference(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> i8 {
+        let df = |p: [f64; 2]| (two_diff(p[0], d[0]).to_vec(), two_diff(p[1], d[1]).to_vec());
+        let ((ax, ay), (bx, by), (cx, cy)) = (df(a), df(b), df(c));
+        let lift = |x: &[f64], y: &[f64]| add(&mulv(x, x), &mulv(y, y));
+        let minor = |x1: &[f64], y1: &[f64], x2: &[f64], y2: &[f64]| { let r: Vec<f64> = mulv(y1, x2).iter().map(|v| -v).collect(); add(&mulv(x1, y2), &r) };
+        let t = [mulv(&lift(&ax, &ay), &minor(&bx, &by, &cx, &cy)), mulv(&lift(&bx, &by), &minor(&cx, &cy, &ax, &ay)), mulv(&lift(&cx, &cy), &minor(&ax, &ay, &bx, &by))];
+        sgn(&add(&add(&t[0], &t[1]), &t[2]))
+    }
     fn d(a: f64, b: f64) -> Vec<f64> { two_diff(a, b).to_vec() }
     fn ref2(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> i8 { let r: Vec<f64> = mulv(&d(b[1], a[1]), &d(c[0], a[0])).iter().map(|x| -x).collect(); sgn(&add(&mulv(&d(b[0], a[0]), &d(c[1], a[1])), &r)) }
     #[test]
@@ -214,11 +282,29 @@ mod tests {
             let mut t = [r.f(), r.f(), r.f()];
             t.sort_by(f64::total_cmp);
             let (a, b, c, d) = (p(t[0]), p(t[1]), p(t[2]), p(r.f()));
-            let e = incircle_exact(a, b, c, d);
+            let e = incircle_reference(a, b, c, d);
+            assert_eq!(incircle_exact(a, b, c, d), e);
             assert_eq!(incircle(a, b, c, d).0, e);
             // far inside and far outside agree with the plain determinant
             assert_eq!(incircle(a, b, c, [cx, cy]).0, 1);
             assert_eq!(incircle(a, b, c, [cx + 3.0 * rad, cy]).0, -1);
+        }
+    }
+    /// lattice points (rectangles are cocircular) and their neighbours: the staged answer is the exact one
+    #[test]
+    fn incircle_on_a_lattice_matches_exact() {
+        let mut r = Rng(4);
+        for _ in 0..20_000 {
+            let h = [0.1, 0.3, 1.0 / 3.0, 0.7071067811865476][(r.f() * 4.0) as usize];
+            let (x0, y0) = ((r.f() * 100.0).floor() * h, (r.f() * 100.0).floor() * h);
+            let (w, hh) = (1.0 + (r.f() * 5.0).floor(), 1.0 + (r.f() * 5.0).floor());
+            let p = |i: f64, j: f64| [x0 + i * h, y0 + j * h];
+            // a, b, c counter-clockwise corners of a rectangle; d its fourth corner, or a corner moved by one step
+            let (a, b, c) = (p(0.0, 0.0), p(w, 0.0), p(w, hh));
+            let dj = (r.f() * 3.0).floor() - 1.0;
+            let d = p(0.0, hh + dj);
+            assert_eq!(incircle_exact(a, b, c, d), incircle_reference(a, b, c, d));
+            assert_eq!(incircle(a, b, c, d).0, incircle_reference(a, b, c, d));
         }
     }
 }

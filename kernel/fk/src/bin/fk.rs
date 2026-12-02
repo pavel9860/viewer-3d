@@ -99,24 +99,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// The viewer's mesh file (the base block of `brep mesh --out`): u32 vertex count, u32 triangle count, f32 xyz per
-/// vertex, u32 x3 per triangle, u32 face id per triangle, little-endian; DIR/index.json lists the files.
+/// DIR/NAME for the viewer (`brep::mesh_file`, the mesh without detail levels)
 fn write_mesh(b: &brep::topo::Body, chord: f64, dir: &str, name: &str) -> std::io::Result<()> {
     let faces: Vec<_> = b.shell_faces().collect();
     let (m, _) = brep::tess::tessellate(b, &faces, &brep::tess::Opts { chord, ..Default::default() }, 4);
-    let mut out: Vec<u8> = vec![];
-    out.extend((m.pos.len() as u32).to_le_bytes());
-    out.extend((m.tri.len() as u32).to_le_bytes());
-    for p in &m.pos { for x in p { out.extend((*x as f32).to_le_bytes()); } }
-    for t in &m.tri { for i in t { out.extend(i.to_le_bytes()); } }
-    for f in &m.face { out.extend(f.to_le_bytes()); }
-    std::fs::create_dir_all(dir)?;
-    std::fs::write(format!("{dir}/{name}"), out)?;
-    let idx = format!("{dir}/index.json");
-    let mut list: Vec<String> = std::fs::read_to_string(&idx).ok().map(|s| s.trim().trim_matches(|c| c == '[' || c == ']').split(',').map(|x| x.trim().trim_matches('"').to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
-    if !list.iter().any(|x| x == name) { list.push(name.to_string()); }
-    list.sort();
-    std::fs::write(idx, format!("[{}]", list.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(",")))
+    brep::mesh_file::write(dir, name, &m, None, 1.0, None)
 }
 
 /// One line per binding, then diagnostics and stats.

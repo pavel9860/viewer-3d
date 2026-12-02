@@ -13,11 +13,12 @@ pub fn span(n: usize, p: usize, u: f64, k: &[f64]) -> usize {
 /// largest supported degree
 pub const MAXP: usize = 15;
 /// triangular table of the basis functions of degrees 0..=p at `u` (The NURBS Book, A2.2 / A2.3 `ndu`); the
-/// order-0 basis is its last column
-fn basis_table(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; MAXP + 1] {
-    assert!(p <= MAXP, "B-spline degree {p} > {MAXP}");
-    let mut ndu = [[0.0; MAXP + 1]; MAXP + 1];
-    let (mut left, mut right) = ([0.0; MAXP + 1], [0.0; MAXP + 1]);
+/// order-0 basis is its last column. `N` > p: the table is sized to the degree class (most surfaces are cubic: a
+/// 16 x 16 table cleared per call cost more than the evaluation)
+fn basis_table<const N: usize>(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; N]; N] {
+    assert!(p < N, "B-spline degree {p} > {MAXP}");
+    let mut ndu = [[0.0; N]; N];
+    let (mut left, mut right) = ([0.0; N], [0.0; N]);
     ndu[0][0] = 1.0;
     for j in 1..=p {
         left[j] = u - k[i + 1 - j]; right[j] = k[i + j] - u;
@@ -29,40 +30,81 @@ fn basis_table(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; MAXP 
 }
 /// order-0 basis functions only; entries 0..=p equal `ders(..)[0]`
 pub fn basis(i: usize, u: f64, p: usize, k: &[f64]) -> [f64; MAXP + 1] {
-    let ndu = basis_table(i, u, p, k);
-    std::array::from_fn(|j| if j <= p { ndu[j][p] } else { 0.0 })
-}
-/// basis functions and their derivatives up to order 2 (The NURBS Book, A2.3), allocation-free; entries 0..=p
-pub fn ders(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; 3] {
-    let ndu = basis_table(i, u, p, k);
-    let nd = 2.min(p);
-    let mut out = [[0.0; MAXP + 1]; 3];
-    for j in 0..=p { out[0][j] = ndu[j][p]; }
-    let mut a = [[0.0; MAXP + 1]; 2];
-    for r in 0..=p {
-        let (mut s1, mut s2) = (0, 1);
-        a[0][0] = 1.0;
-        for kk in 1..=nd {
-            let mut d = 0.0;
-            let rk = r as isize - kk as isize;
-            let pk = p - kk;
-            if r >= kk { a[s2][0] = a[s1][0] / ndu[pk + 1][rk as usize]; d = a[s2][0] * ndu[rk as usize][pk]; }
-            let j1 = if rk >= -1 { 1 } else { (-rk) as usize };
-            let j2 = if (r as isize - 1) <= pk as isize { kk - 1 } else { p - r };
-            for j in j1..=j2 { let idx = (rk + j as isize) as usize; a[s2][j] = (a[s1][j] - a[s1][j - 1]) / ndu[pk + 1][idx]; d += a[s2][j] * ndu[idx][pk]; }
-            if r <= pk { a[s2][kk] = -a[s1][kk - 1] / ndu[pk + 1][r]; d += a[s2][kk] * ndu[r][pk]; }
-            out[kk][r] = d;
-            std::mem::swap(&mut s1, &mut s2);
-        }
+    fn go<const N: usize>(i: usize, u: f64, p: usize, k: &[f64]) -> [f64; MAXP + 1] {
+        let ndu = basis_table::<N>(i, u, p, k);
+        std::array::from_fn(|j| if j <= p { ndu[j][p] } else { 0.0 })
     }
-    let mut f = p as f64;
-    for kk in 1..=nd { for j in 0..=p { out[kk][j] *= f; } f *= (p - kk) as f64; }
-    out
+    if p < 4 { go::<4>(i, u, p, k) } else if p < 8 { go::<8>(i, u, p, k) } else { go::<{ MAXP + 1 }>(i, u, p, k) }
 }
+/// basis functions and their derivatives up to order `nd` (<= 2, and <= p), The NURBS Book A2.3, allocation-free;
+/// entries 0..=p of each row
+pub fn ders_to(i: usize, u: f64, p: usize, k: &[f64], nd: usize) -> [[f64; MAXP + 1]; 3] {
+    fn go<const N: usize>(i: usize, u: f64, p: usize, k: &[f64], nd: usize) -> [[f64; MAXP + 1]; 3] {
+        let ndu = basis_table::<N>(i, u, p, k);
+        let nd = nd.min(p);
+        let mut out = [[0.0; MAXP + 1]; 3];
+        for j in 0..=p { out[0][j] = ndu[j][p]; }
+        let mut a = [[0.0; N]; 2];
+        for r in 0..=p {
+            let (mut s1, mut s2) = (0, 1);
+            a[0][0] = 1.0;
+            for kk in 1..=nd {
+                let mut d = 0.0;
+                let rk = r as isize - kk as isize;
+                let pk = p - kk;
+                if r >= kk { a[s2][0] = a[s1][0] / ndu[pk + 1][rk as usize]; d = a[s2][0] * ndu[rk as usize][pk]; }
+                let j1 = if rk >= -1 { 1 } else { (-rk) as usize };
+                let j2 = if (r as isize - 1) <= pk as isize { kk - 1 } else { p - r };
+                for j in j1..=j2 { let idx = (rk + j as isize) as usize; a[s2][j] = (a[s1][j] - a[s1][j - 1]) / ndu[pk + 1][idx]; d += a[s2][j] * ndu[idx][pk]; }
+                if r <= pk { a[s2][kk] = -a[s1][kk - 1] / ndu[pk + 1][r]; d += a[s2][kk] * ndu[r][pk]; }
+                out[kk][r] = d;
+                std::mem::swap(&mut s1, &mut s2);
+            }
+        }
+        let mut f = p as f64;
+        for kk in 1..=nd { for j in 0..=p { out[kk][j] *= f; } f *= (p - kk) as f64; }
+        out
+    }
+    if p < 4 { go::<4>(i, u, p, k, nd) } else if p < 8 { go::<8>(i, u, p, k, nd) } else { go::<{ MAXP + 1 }>(i, u, p, k, nd) }
+}
+/// basis functions and their derivatives up to order 2
+pub fn ders(i: usize, u: f64, p: usize, k: &[f64]) -> [[f64; MAXP + 1]; 3] { ders_to(i, u, p, k, 2) }
 
 /// rational B-spline surface, control points homogeneous (wx, wy, wz, w)
 pub struct BspS { pub pu: usize, pub pv: usize, pub ku: Vec<f64>, pub kv: Vec<f64>, pub cp: Vec<Vec<[f64; 4]>> }
 impl Surf for BspS {
+    fn ev1(&self, u: f64, v: f64) -> D2 {
+        let d = self.dom();
+        let (u, v) = (u.clamp(d[0], d[1]), v.clamp(d[2], d[3]));
+        let (nu, nv) = (self.cp.len() - 1, self.cp[0].len() - 1);
+        let (su, sv) = (span(nu, self.pu, u, &self.ku), span(nv, self.pv, v, &self.kv));
+        let (bu, bv) = (ders_to(su, u, self.pu, &self.ku, 1), ders_to(sv, v, self.pv, &self.kv, 1));
+        let mut a = [[0.0; 4]; 3];
+        for i in 0..=self.pu { for j in 0..=self.pv {
+            let c = self.cp[su - self.pu + i][sv - self.pv + j];
+            let w = [bu[0][i] * bv[0][j], bu[1][i] * bv[0][j], bu[0][i] * bv[1][j]];
+            for q in 0..3 { for k in 0..4 { a[q][k] += w[q] * c[k]; } }
+        } }
+        let g = |x: [f64; 4]| [x[0], x[1], x[2]];
+        let w = a[0][3];
+        let p = mulv(g(a[0]), 1.0 / w);
+        let su_ = mulv(sub(g(a[1]), mulv(p, a[1][3])), 1.0 / w);
+        let sv_ = mulv(sub(g(a[2]), mulv(p, a[2][3])), 1.0 / w);
+        D2 { p, u: su_, v: sv_, uu: [0.0; 3], uv: [0.0; 3], vv: [0.0; 3] }
+    }
+    fn point(&self, u: f64, v: f64) -> V {
+        let d = self.dom();
+        let (u, v) = (u.clamp(d[0], d[1]), v.clamp(d[2], d[3]));
+        let (nu, nv) = (self.cp.len() - 1, self.cp[0].len() - 1);
+        let (su, sv) = (span(nu, self.pu, u, &self.ku), span(nv, self.pv, v, &self.kv));
+        let (bu, bv) = (basis(su, u, self.pu, &self.ku), basis(sv, v, self.pv, &self.kv));
+        let mut a = [0.0; 4];
+        for i in 0..=self.pu { for j in 0..=self.pv {
+            let (w, c) = (bu[i] * bv[j], self.cp[su - self.pu + i][sv - self.pv + j]);
+            for k in 0..4 { a[k] += w * c[k]; }
+        } }
+        [a[0] / a[3], a[1] / a[3], a[2] / a[3]]
+    }
     fn ev(&self, u: f64, v: f64) -> D2 {
         // defined on its knot range only: evaluate at the clamped parameter
         let d = self.dom();
@@ -283,19 +325,57 @@ impl Surf for ExtrS {
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
 }
 /// surface of revolution of profile c about the axis (a, z), v = angle
+/// surface of revolution of the profile curve `c` about the axis (`a`, `z`); u is the angle about the axis (periodic),
+/// v the profile parameter: the same parametrization as the sphere and the cone, whose poles are the ends of v
 pub struct RevS { pub c: Box<dyn Crv>, pub a: V, pub z: V }
 impl Surf for RevS {
     fn ev(&self, u: f64, v: f64) -> D2 {
-        let (p, d1, d2) = self.c.ev(u);
-        let (s, c) = v.sin_cos();
+        let (p, d1, d2) = self.c.ev(v);
+        let (s, c) = u.sin_cos();
         let z = self.z;
         let rot = |q: V| addv(addv(mulv(q, c), mulv(cross(z, q), s)), mulv(z, dot(z, q) * (1.0 - c)));
         let drot = |q: V| addv(mulv(q, -s), addv(mulv(cross(z, q), c), mulv(z, dot(z, q) * s)));
         let ddrot = |q: V| addv(mulv(q, -c), addv(mulv(cross(z, q), -s), mulv(z, dot(z, q) * c)));
         let q = sub(p, self.a);
-        D2 { p: addv(self.a, rot(q)), u: rot(d1), v: drot(q), uu: rot(d2), uv: drot(d1), vv: ddrot(q) }
+        D2 { p: addv(self.a, rot(q)), u: drot(q), v: rot(d1), uu: ddrot(q), uv: drot(d1), vv: rot(d2) }
     }
-    fn dom(&self) -> [f64; 4] { let (a, b) = self.c.range(); [a, b, 0.0, 2.0 * PI] }
-    fn per_v(&self) -> bool { true }
+    fn dom(&self) -> [f64; 4] { let (a, b) = self.c.range(); [0.0, 2.0 * PI, a, b] }
+    fn per_u(&self) -> bool { true }
+    fn periods(&self) -> [f64; 2] { [2.0 * PI, 0.0] }
+    /// an end of the profile on the axis is a pole (the profile's ends are at distance 0 from the axis there)
+    fn poles(&self) -> [bool; 2] {
+        let (t0, t1) = self.c.range();
+        let (p0, p1) = (self.c.ev(t0).0, self.c.ev(t1).0);
+        let tol = 1e-7 * norm(sub(p1, p0));
+        let on_axis = |p: V| norm(cross(sub(p, self.a), unit(self.z))) <= tol;
+        [on_axis(p0), on_axis(p1)]
+    }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// a finite line segment as a profile
+    struct Seg { o: V, d: V }
+    impl Crv for Seg {
+        fn ev(&self, t: f64) -> (V, V, V) { (addv(self.o, mulv(self.d, t)), self.d, [0.0; 3]) }
+        fn range(&self) -> (f64, f64) { (0.0, 1.0) }
+        fn param_of(&self, p: V) -> Option<f64> { Some(dot(sub(p, self.o), self.d) / dot(self.d, self.d)) }
+        fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { Some(vec![t0, t1]) }
+        fn form(&self) -> Option<Form> { None }
+    }
+    /// a profile ending on the axis gives a pole there (u is the angle, v the profile parameter: the sphere's and
+    /// cone's convention); one ending off the axis gives none
+    #[test]
+    fn revolution_poles_are_the_profile_ends_on_the_axis() {
+        let z = [0.0, 0.0, 1.0];
+        let cone = RevS { c: Box::new(Seg { o: [0.0, 0.0, 0.0], d: [1.0, 0.0, 2.0] }), a: [0.0; 3], z };
+        assert_eq!(cone.poles(), [true, false]);
+        assert!(cone.per_u() && !cone.per_v());
+        let d = cone.ev(std::f64::consts::FRAC_PI_2, 0.5);
+        assert!(norm(sub(d.p, [0.0, 0.5, 1.0])) < 1e-12, "{:?}", d.p);
+        let band = RevS { c: Box::new(Seg { o: [1.0, 0.0, 0.0], d: [0.0, 0.0, 1.0] }), a: [0.0; 3], z };
+        assert_eq!(band.poles(), [false, false]);
+    }
 }

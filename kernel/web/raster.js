@@ -9,9 +9,13 @@
 /**
  * parse a `brep mesh --out` file (format in brep/src/bin/brep.rs), scaled so the full mesh's box has diagonal 2 and
  * centre 0. Returns the mesh with `chord` and `levels`: the mesh itself (err 0), then each coarser level with `err`,
- * its measured deviation from the mesh; lengths in the same scaled units.
+ * its measured deviation from the mesh; lengths in the same scaled units. Optional sections after the levels (format
+ * in brep/src/mesh_file.rs) give `NC` on every level (Int16Array, snorm x3 per triangle corner: the exact outward
+ * surface normals) and `m.edges` (`P` Float32Array of scaled points, `E` Uint32Array with six words per edge: first
+ * point, point count, kind (0 sharp, 1 smooth, 2 boundary), face a, face b (0xFFFFFFFF none), B-rep edge id), absent
+ * when the file has none.
  */
-export function prepare(buffer) {
+export function prepare(buffer, { lazy = false } = {}) {
   const dv = new DataView(buffer);
   const block = off => {
     const nv = dv.getUint32(off, true), nt = dv.getUint32(off + 4, true), p = off + 8;
@@ -22,17 +26,45 @@ export function prepare(buffer) {
   const c = [0, 1, 2].map(k => (lo[k] + hi[k]) / 2), s = 2 / (Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1);
   const m = build(b0, c, s);
   m.err = 0; m.levels = [m];
+  // the levels' blocks (offset, error); built at once, or by `m.buildLevels()` when `lazy` (the first frame needs only the mesh)
+  const lv = [];
   let off = b0.end;
   if (off + 12 <= buffer.byteLength && String.fromCharCode(...new Uint8Array(buffer, off, 4)) === 'LODS') {
     m.chord = dv.getFloat32(off + 4, true) * s;
     const n = dv.getUint32(off + 8, true);
     off += 12;
     for (let i = 0; i < n; i++) {
-      const err = dv.getFloat32(off, true) * s, b = block(off + 4);
-      m.levels.push(Object.assign(build(b, c, s), { err }));
-      off = b.end;
+      lv.push({ err: dv.getFloat32(off, true) * s, at: off + 4 });
+      off += 4 + 8 + dv.getUint32(off + 4, true) * 12 + dv.getUint32(off + 8, true) * 16;
     }
   }
+  // sections: tag, byte length, payload; NC of the mesh and each level are consecutive in NRML
+  let nrm = -1;
+  while (off + 8 <= buffer.byteLength) {
+    const tag = String.fromCharCode(...new Uint8Array(buffer, off, 4)), len = dv.getUint32(off + 4, true), p = off + 8;
+    if (tag === 'NRML') nrm = p;
+    else if (tag === 'TREE') m.tree = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, p, len)));
+    else if (tag === 'EDGE') {
+      const np = dv.getUint32(p, true), ne = dv.getUint32(p + 4, true), q = p + 8 + np * 12;
+      const P = new Float32Array(buffer.slice(p + 8, q));
+      for (let i = 0; i < np; i++) for (let k = 0; k < 3; k++) P[3 * i + k] = (P[3 * i + k] - c[k]) * s;
+      m.edges = { np, ne, P, E: new Uint32Array(buffer.slice(q, q + ne * 24)) };
+    }
+    off = p + len;
+  }
+  if (nrm >= 0) m.NC = new Int16Array(buffer.slice(nrm, nrm + m.nt * 18));
+  let built = false;
+  m.buildLevels = () => {
+    if (built) return;
+    built = true;
+    let q = nrm + m.nt * 18;
+    for (const { err, at } of lv) {
+      const l = Object.assign(build(block(at), c, s), { err });
+      if (nrm >= 0) { l.NC = new Int16Array(buffer.slice(q, q + l.nt * 18)); q += l.nt * 18; }
+      m.levels.push(l);
+    }
+  };
+  if (!lazy) m.buildLevels();
   return m;
 }
 
