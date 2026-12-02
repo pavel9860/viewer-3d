@@ -5,3 +5,6 @@ edition = "2021"
 description = "B-rep kernel core: geometry, topology, import, validation"
 
 [dependencies]
+
+[dev-dependencies]
+kcore = { path = "../kcore" }

@@ -13,7 +13,7 @@ use brep::topo::*;
 use brep::{check, make, mesh, step};
 use std::time::Instant;
 
-const WORKERS: usize = 4;
+use brep::par::WORKERS;
 fn ms(t: Instant) -> f64 { t.elapsed().as_secs_f64() * 1e3 }
 fn base(f: &str) -> &str { f.rsplit('/').next().unwrap() }
 fn import(f: &str) -> Option<step::Import> { step::import(f).map_err(|e| println!("{f}: {e}")).ok() }

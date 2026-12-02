@@ -1,7 +1,7 @@
 //! Exact predicate benchmark (agreement with the exact fallback on random and near-degenerate inputs).
 use brep::exact::*;
 /// benchmark + agreement check against the exact predicates on random and near-degenerate inputs
-pub fn bench() -> usize {
+fn bench() -> usize {
     use kcore::Rng;
     use std::hint::black_box;
     use std::time::Instant;
@@ -34,3 +34,5 @@ pub fn bench() -> usize {
     bad
 }
 
+
+fn main() { std::process::exit(bench().min(1) as i32); }
