@@ -11,7 +11,7 @@
 // The canvas backing store is set to the screen's physical size (4K on a 4K panel). The log is POSTed to /result.
 const q = new URLSearchParams(location.search);
 const page = q.get('page') || 'mesh.html', frames = +(q.get('frames') || 120);
-const meshes = (q.get('m') || 'Screw.mesh,3D1.4.0.mesh,1.0.mesh').split(',');
+const meshes = (q.get('m') || 'small.mesh,assembly.mesh,large.mesh').split(',');
 const f = document.getElementById('f'), lines = [];
 const log = s => { lines.push(s); console.log(s); };
 const raf = () => new Promise(r => requestAnimationFrame(r));

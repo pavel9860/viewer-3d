@@ -250,7 +250,7 @@ fn first_string(raw: &[u8], at: usize) -> Option<String> {
     Some(String::from_utf8_lossy(&raw[i..j]).into_owned())
 }
 
-/// The ADVANCED_FACE ids of one product of an assembly, by its PRODUCT id (the first string, e.g. "3D1.4.7"): the
+/// The ADVANCED_FACE ids of one product of an assembly, by its PRODUCT id (the first string, e.g. "P-100"): the
 /// product's definitions up to its SHAPE_DEFINITION_REPRESENTATION, that shape representation, the representations
 /// related to it that are no product's own shape (its B-rep), and every face these reach. Faces are in the part's
 /// own coordinates. An unknown id is an error listing the products in the file.
