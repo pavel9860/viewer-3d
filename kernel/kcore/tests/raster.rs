@@ -327,3 +327,15 @@ fn draw_order_and_renumbering_are_permutations() {
     o2.sort_unstable();
     assert!(o2.iter().enumerate().all(|(i, &p)| p as usize == i), "unused vertices are numbered last, nothing lost");
 }
+
+/// speed budget of a frame (one thread: binning and drawing every tile) of a 9800-triangle sphere at 640 x 480; the
+/// load-aware helper compares it with its calibration workload (see testkit::speed; SPEED_BASE=1 prints the ratio)
+#[test]
+fn frame_speed() {
+    let (v, t, n) = sphere(0.8, 100, 50);
+    assert_eq!(t.len() / 3, 9800);
+    let c = cam(0.4, 0.3, 2.5, 640, 480, 3);
+    let o = render(&v, &t, &n, c, 1, 16);
+    assert!(o.id.iter().filter(|&&i| i >= 0).count() > 100_000, "the sphere covers its disk");
+    testkit::speed::assert_speed("raster frame (9800 triangles, 640x480, one thread)", 2.25, || { std::hint::black_box(render(&v, &t, &n, c, 1, 16).color[0]); });
+}

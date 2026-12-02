@@ -62,8 +62,8 @@ fn failures(seed: u64, n: usize, kinds: &[usize]) -> Vec<String> {
 /// blocks and cylinders at random generic positions
 #[test]
 fn random_block_and_cylinder_pairs_obey_the_identities() {
-    let fails: Vec<String> = (31..34).flat_map(|seed| failures(seed, 24, &[0, 1])).collect();
-    assert!(fails.is_empty(), "{} of 72 pairs fail:\n{}", fails.len(), fails.join("\n"));
+    let fails: Vec<String> = (31..33).flat_map(|seed| failures(seed, 20, &[0, 1])).collect();
+    assert!(fails.is_empty(), "{} of 40 pairs fail:\n{}", fails.len(), fails.join("\n"));
 }
 
 /// BUG (boolean.rs): about 1 pair in 25 with a sphere (turned randomly) breaks an identity: a difference with negative

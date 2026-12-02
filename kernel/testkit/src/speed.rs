@@ -101,8 +101,12 @@ pub fn check_with(cfg: Config, base: f64, mut op: impl FnMut()) -> Outcome {
 }
 
 /// asserts the budget `base * MARGIN` for `op`; prints the ratio (set SPEED_REPORT=1 to see it for passes too) and
-/// the reason when skipped; SPEED_BASE=1 only measures and prints the ratio to take as `base`
-pub fn assert_speed(name: &str, base: f64, op: impl FnMut()) {
+/// the reason when skipped; SPEED_BASE=1 only measures and prints the ratio to take as `base`; SPEED_FAULT=k makes the
+/// operation k times slower
+pub fn assert_speed(name: &str, base: f64, mut op: impl FnMut()) {
+    // SPEED_FAULT=k runs the operation k times per measurement: the budget must then fail (proves it bites)
+    let k: usize = std::env::var("SPEED_FAULT").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let mut op = move || for _ in 0..k { op(); };
     if std::env::var_os("SPEED_BASE").is_some() { eprintln!("speed {name}: ratio {:.3}", ratio(op, 9)); return; }
     match check_with(Config::default(), base, op) {
         Outcome::Pass { ratio } => if std::env::var_os("SPEED_REPORT").is_some() { eprintln!("speed {name}: ratio {ratio:.3} (budget {:.3})", base * MARGIN) },

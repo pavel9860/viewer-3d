@@ -7,6 +7,3 @@ description = "Pure functional modelling layer: text language, op graph, memoise
 [dependencies]
 kcore = { path = "../kcore" }
 brep = { path = "../brep" }
-
-[dev-dependencies]
-testkit = { path = "../testkit" }
