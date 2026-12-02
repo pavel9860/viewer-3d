@@ -25,3 +25,10 @@ dependencies = [
  "brep",
  "kcore",
 ]
+
+[[package]]
+name = "testkit"
+version = "0.1.0"
+dependencies = [
+ "kcore",
+]
