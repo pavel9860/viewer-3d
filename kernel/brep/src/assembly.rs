@@ -19,7 +19,8 @@
 use crate::geom::*;
 use crate::mesh_attr::{Corner, MeshEdge};
 use crate::p21::*;
-use crate::step::{first_string, import_subset, model, Units};
+use crate::step::{first_string, import_subset, model, Units, M};
+use crate::style::Rgba;
 use crate::tess::{tessellate, Mesh, Opts};
 use crate::topo::*;
 use std::collections::{HashMap, HashSet};
@@ -79,20 +80,21 @@ pub struct Structure {
 }
 
 /// who refers to whom, and every product's own shape representation
-struct Ctx<'a> { e: &'a Model, parents: HashMap<u32, Vec<u32>>, shapes: HashSet<u32> }
+struct Ctx<'a> { m: &'a M, e: &'a Model, parents: HashMap<u32, Vec<u32>>, shapes: HashSet<u32> }
 impl<'a> Ctx<'a> {
-    fn new(e: &'a Model) -> Ctx<'a> {
+    fn new(m: &'a M) -> Ctx<'a> {
+        let e = &m.e;
         let mut parents: HashMap<u32, Vec<u32>> = HashMap::new();
         for x in e.ents() { for r in e.refs_of(x) { parents.entry(r).or_default().push(x.id); } }
         let sdr = e.ty("SHAPE_DEFINITION_REPRESENTATION").unwrap_or(u32::MAX - 1);
         let shapes = e.ents().iter().filter(|x| x.ty == sdr).filter_map(|x| e.args_of(x).rf(1).ok()).collect();
-        Ctx { e, parents, shapes }
+        Ctx { m, e, parents, shapes }
     }
     fn up(&self, ids: &[u32], name: &str) -> Vec<u32> {
         // a product definition is also its subtype with associated documents
         let names: &[&str] = if name == "PRODUCT_DEFINITION" { &["PRODUCT_DEFINITION", "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"] } else { &[name] };
         let ts: Vec<u32> = names.iter().filter_map(|n| self.e.ty(n)).collect();
-        ids.iter().flat_map(|i| self.parents.get(i).into_iter().flatten()).copied().filter(|p| self.e.ent(*p).map_or(false, |x| ts.contains(&x.ty))).collect()
+        ids.iter().flat_map(|i| self.parents.get(i).into_iter().flatten()).copied().filter(|p| self.e.peek(*p).map_or(false, |x| ts.contains(&x.ty))).collect()
     }
     /// the representations of a product definition: its own shape representations and those related to them that are
     /// no product's own shape (its B-rep)
@@ -103,10 +105,10 @@ impl<'a> Ctx<'a> {
         let mut reps = own.clone();
         for &r in &own {
             for &rel in self.parents.get(&r).into_iter().flatten() {
-                let Ok(rx) = e.ent(rel) else { continue };
+                let Some(rx) = e.peek(rel) else { continue };
                 if !e.kind(rx).contains("RELATIONSHIP") { continue; }
                 for o in e.refs_of(rx) {
-                    if o != r && !self.shapes.contains(&o) && e.ent(o).map_or(false, |x| e.kind(x).contains("REPRESENTATION")) && !reps.contains(&o) { reps.push(o); }
+                    if o != r && !self.shapes.contains(&o) && e.peek(o).map_or(false, |x| e.kind(x).contains("REPRESENTATION")) && !reps.contains(&o) { reps.push(o); }
                 }
             }
         }
@@ -119,8 +121,8 @@ impl<'a> Ctx<'a> {
         let (mut faces, mut seen, mut todo) = (vec![], HashSet::new(), reps.to_vec());
         while let Some(i) = todo.pop() {
             if !seen.insert(i) { continue; }
-            let Ok(x) = e.ent(i) else { continue };
-            if x.ty == ADVANCED_FACE { faces.push(i); continue; }
+            let Some(x) = e.peek(i) else { continue };
+            if x.ty == ADVANCED_FACE || x.ty == FACE_SURFACE { faces.push(i); continue; }
             if x.ty == mapped { continue; }
             for r in e.refs_of(x) { if !seen.contains(&r) && !self.shapes.contains(&r) { todo.push(r); } }
         }
@@ -131,7 +133,8 @@ impl<'a> Ctx<'a> {
 
 /// The faces of one product (by its PRODUCT id string, e.g. "P-100"), in the part's coordinates. An unknown id
 /// is an error listing the products in the file.
-pub fn product_faces(raw: &[u8], e: &Model, id: &str) -> R<Vec<u32>> {
+pub fn product_faces(raw: &[u8], m: &M, id: &str) -> R<Vec<u32>> {
+    let e = &m.e;
     let product = e.ty("PRODUCT").unwrap_or(u32::MAX - 1);
     let products: Vec<(u32, String)> = e.ents().iter().filter(|x| x.ty == product).filter_map(|x| Some((x.id, first_string(raw, x.at as usize)?))).collect();
     let Some(&(pid, _)) = products.iter().find(|(_, n)| n == id) else {
@@ -139,7 +142,7 @@ pub fn product_faces(raw: &[u8], e: &Model, id: &str) -> R<Vec<u32>> {
         names.sort();
         return Err(Error { at: UNLOCATED, msg: format!("no product `{id}`; the file has {}", names.join(", ")) });
     };
-    let c = Ctx::new(e);
+    let c = Ctx::new(m);
     let pdf = c.up(&[pid], "PRODUCT_DEFINITION_FORMATION");
     let pdf = if pdf.is_empty() { c.up(&[pid], "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE") } else { pdf };
     let reps: Vec<u32> = c.up(&pdf, "PRODUCT_DEFINITION").into_iter().flat_map(|pd| c.pd_reps(pd)).collect();
@@ -147,31 +150,33 @@ pub fn product_faces(raw: &[u8], e: &Model, id: &str) -> R<Vec<u32>> {
 }
 
 // ---------------------------------------------------------------------------------------------------- frames
-fn point(e: &Model, id: u32) -> R<V> { let c = e.args(id)?.list(1)?; Ok([c.num(0)?, c.num(1)?, c.num(2)?]) }
-fn dir(e: &Model, id: u32) -> R<V> { Ok(unit(point(e, id)?)) }
+/// a point in millimetres (the file's length unit of the point's representation applied)
+fn point(m: &M, id: u32) -> R<V> { let c = m.e.args(id)?.list(1)?; let k = m.mm(id); Ok([c.num(0)? * k, c.num(1)? * k, c.num(2)? * k]) }
+fn dir(m: &M, id: u32) -> R<V> { Ok(unit(point(m, id)?)) }
 
 /// the transform of a frame: AXIS2_PLACEMENT_3D (columns x, y, z, origin) or CARTESIAN_TRANSFORMATION_OPERATOR_3D
-/// (scale, possibly mirrored). Lengths in file units.
-fn frame_of(e: &Model, id: u32) -> R<Xf> {
+/// (scale, possibly mirrored). Lengths in millimetres.
+fn frame_of(m: &M, id: u32) -> R<Xf> {
+    let e = &m.e;
     let x = e.ent(id)?;
     let a = e.args_of(x);
     match e.kind(x).as_ref() {
         "AXIS2_PLACEMENT_3D" => {
-            let o = point(e, a.rf(1)?)?;
-            let z = match a.opt_ref(2)? { Some(r) => dir(e, r)?, None => [0.0, 0.0, 1.0] };
-            let xr = match a.opt_ref(3)? { Some(r) => dir(e, r)?, None if z[0].abs() < 0.9 => [1.0, 0.0, 0.0], None => [0.0, 1.0, 0.0] };
+            let o = point(m, a.rf(1)?)?;
+            let z = match a.opt_ref(2)? { Some(r) => dir(m, r)?, None => [0.0, 0.0, 1.0] };
+            let xr = match a.opt_ref(3)? { Some(r) => dir(m, r)?, None if z[0].abs() < 0.9 => [1.0, 0.0, 0.0], None => [0.0, 1.0, 0.0] };
             let xa = unit(sub(xr, mulv(z, dot(xr, z))));
             Ok(Xf { r: frame(xa, cross(z, xa), z), t: o })
         }
         "CARTESIAN_TRANSFORMATION_OPERATOR_3D" if a.len() >= 6 => {
-            let o = point(e, a.rf(3)?)?;
+            let o = point(m, a.rf(3)?)?;
             let s = if a.get(4).map_or(false, |v| matches!(v, Arg::Num(_))) { a.num(4)? } else { 1.0 };
-            let u3 = match a.opt_ref(5)? { Some(r) => dir(e, r)?, None => [0.0, 0.0, 1.0] };
-            let a1 = match a.opt_ref(1)? { Some(r) => dir(e, r)?, None => if u3[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] } };
+            let u3 = match a.opt_ref(5)? { Some(r) => dir(m, r)?, None => [0.0, 0.0, 1.0] };
+            let a1 = match a.opt_ref(1)? { Some(r) => dir(m, r)?, None => if u3[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] } };
             let u1 = unit(sub(a1, mulv(u3, dot(a1, u3))));
             // axis2 fixes the second axis (a mirror when it is the left-handed one); without it u3 x u1
             let u2 = match a.opt_ref(2)? {
-                Some(r) => { let a2 = dir(e, r)?; unit(sub(sub(a2, mulv(u3, dot(a2, u3))), mulv(u1, dot(a2, u1)))) }
+                Some(r) => { let a2 = dir(m, r)?; unit(sub(sub(a2, mulv(u3, dot(a2, u3))), mulv(u1, dot(a2, u1)))) }
                 None => cross(u3, u1),
             };
             Ok(Xf { r: frame(mulv(u1, s), mulv(u2, s), mulv(u3, s)), t: o })
@@ -189,8 +194,8 @@ fn nauo_ends(e: &Model, x: &Ent) -> Option<(u32, u32)> {
 
 /// the placement of a child in its parent from a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION's relationship
 fn relationship_placement(c: &Ctx, rr: u32, parent_reps: &[u32], child_reps: &[u32]) -> R<Xf> {
-    let e = c.e;
-    let err = |m: &str| Error { at: UNLOCATED, msg: format!("#{rr}: {m}") };
+    let (e, m) = (c.e, c.m);
+    let err = |msg: &str| Error { at: UNLOCATED, msg: format!("#{rr}: {msg}") };
     let rel = e.part(rr, "REPRESENTATION_RELATIONSHIP")?.ok_or_else(|| err("no REPRESENTATION_RELATIONSHIP"))?;
     let rep1 = rel.rf(2)?;
     let wt = e.part(rr, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")?.ok_or_else(|| err("no transformation"))?;
@@ -198,7 +203,7 @@ fn relationship_placement(c: &Ctx, rr: u32, parent_reps: &[u32], child_reps: &[u
     let tx = e.ent(tr)?;
     if e.kind(tx) != "ITEM_DEFINED_TRANSFORMATION" { return Err(err(&format!("{} is not an ITEM_DEFINED_TRANSFORMATION", e.kind(tx)))); }
     let ta = e.args_of(tx);
-    let (f1, f2) = (frame_of(e, ta.rf(2)?)?, frame_of(e, ta.rf(3)?)?);
+    let (f1, f2) = (frame_of(m, ta.rf(2)?)?, frame_of(m, ta.rf(3)?)?);
     let t12 = f2.after(&f1.inverse().ok_or_else(|| err("singular source frame"))?);
     // rep_1 -> rep_2; the child's coordinates go to the parent's
     if parent_reps.contains(&rep1) && !child_reps.contains(&rep1) { t12.inverse().ok_or_else(|| err("singular transformation")) } else { Ok(t12) }
@@ -206,8 +211,9 @@ fn relationship_placement(c: &Ctx, rr: u32, parent_reps: &[u32], child_reps: &[u
 
 /// The structure of the file: occurrences with their placements, each node's faces, and the placed instances.
 /// Empty `instances` when the file has no assembly structure.
-pub fn structure(raw: &[u8], e: &Model) -> R<Structure> {
-    let c = Ctx::new(e);
+pub fn structure(raw: &[u8], m: &M) -> R<Structure> {
+    let c = Ctx::new(m);
+    let e = &m.e;
     let mut st = Structure::default();
     let ty = |n: &str| e.ty(n).unwrap_or(u32::MAX - 1);
     // NAUO -> its CDSR's relationship
@@ -216,7 +222,7 @@ pub fn structure(raw: &[u8], e: &Model) -> R<Structure> {
     for x in e.ents().iter().filter(|x| x.ty == cdsr) {
         let a = e.args_of(x);
         let (Ok(rr), Ok(pds)) = (a.rf(0), a.rf(1)) else { continue };
-        let Ok(p) = e.ent(pds) else { continue };
+        let Some(p) = e.peek(pds) else { continue };
         if p.ty != pds_ty { continue; }
         if let Ok(def) = e.args_of(p).rf(2) { rel_of.insert(def, rr); }
     }
@@ -249,16 +255,16 @@ pub fn structure(raw: &[u8], e: &Model) -> R<Structure> {
         let a = e.args_of(x);
         let place = (|| -> R<(u32, u32, Xf)> {
             let map = a.rf(1)?;
-            let m = e.ent(map)?;
-            if m.ty != rmap { return Err(Error { at: x.at as usize, msg: "mapping source is not a REPRESENTATION_MAP".into() }); }
-            let ma = e.args_of(m);
+            let mp = e.ent(map)?;
+            if mp.ty != rmap { return Err(Error { at: x.at as usize, msg: "mapping source is not a REPRESENTATION_MAP".into() }); }
+            let ma = e.args_of(mp);
             // annotations and camera models are mapped too: only a representation with faces is a component
             let child_rep = ma.rf(1)?;
             if c.faces_of(&rep_pd.get(&child_rep).map_or(vec![child_rep], |p| reps[p].clone())).is_empty() { return Err(Error { at: 0, msg: String::new() }); }
-            let origin = frame_of(e, ma.rf(0)?)?;
-            let target = frame_of(e, a.rf(2)?)?;
-            let t = target.after(&origin.inverse().ok_or(Error { at: m.at as usize, msg: "singular map origin".into() })?);
-            let parent_rep = c.parents.get(&x.id).into_iter().flatten().copied().find(|&p| e.ent(p).map_or(false, |q| e.kind(q).contains("REPRESENTATION")));
+            let origin = frame_of(m, ma.rf(0)?)?;
+            let target = frame_of(m, a.rf(2)?)?;
+            let t = target.after(&origin.inverse().ok_or(Error { at: mp.at as usize, msg: "singular map origin".into() })?);
+            let parent_rep = c.parents.get(&x.id).into_iter().flatten().copied().find(|&p| e.peek(p).map_or(false, |q| e.kind(q).contains("REPRESENTATION")));
             Ok((parent_rep.ok_or(Error { at: x.at as usize, msg: "mapped item in no representation".into() })?, child_rep, t))
         })();
         match place {
@@ -306,7 +312,7 @@ pub fn structure(raw: &[u8], e: &Model) -> R<Structure> {
     for r in roots { walk(r, r, Xf::ID, &mut vec![], &kids, &st.nodes, &mut inst, &mut st.notes); }
     // faces no instance reaches stay where they are
     let placed: HashSet<u32> = inst.iter().flat_map(|i| st.nodes[&i.node].iter().copied()).collect();
-    let orphans: Vec<u32> = e.ents().iter().filter(|x| x.ty == ADVANCED_FACE && !placed.contains(&x.id)).map(|x| x.id).collect();
+    let orphans: Vec<u32> = e.ents().iter().filter(|x| (x.ty == ADVANCED_FACE || x.ty == FACE_SURFACE) && !placed.contains(&x.id)).map(|x| x.id).collect();
     if !orphans.is_empty() {
         st.notes.push(format!("{} faces belong to no placed product; kept at the origin", orphans.len()));
         st.nodes.insert(u32::MAX, orphans);
@@ -320,17 +326,17 @@ pub fn structure(raw: &[u8], e: &Model) -> R<Structure> {
 /// the placed mesh of an assembly file, in coordinates centred and scaled to a unit bounding-box diagonal
 /// one detail level of the placed mesh (normalized coordinates): `tag` is the face id of the placed mesh's face column
 pub struct PlacedLevel { pub fell: usize, pub err: f64, pub pos: Vec<V>, pub tri: Vec<[u32; 3]>, pub tag: Vec<u32>, pub nrm: Vec<Corner> }
-pub struct Placed { pub tree: String, pub mesh: Mesh, pub levels: Vec<PlacedLevel>, pub diag: f64, /** model units = normalized * diag + off */ pub off: V, pub structure: Structure, pub parts: usize }
+pub struct Placed { pub tree: String, pub mesh: Mesh, pub levels: Vec<PlacedLevel>, pub diag: f64, /** model units = normalized * diag + off */ pub off: V, pub structure: Structure, pub parts: usize, /** colour per face id of the placed mesh (0: none) */ pub colors: Vec<Rgba> }
 
 /// Tessellate every distinct part once (chord relative to the placed model's diagonal) and bake its instances.
 /// None when the file has no assembly structure.
 pub fn placed_mesh(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R<Option<Placed>> {
     let (mut m, tol) = model(raw, workers)?;
-    let st = structure(raw, &m.e)?;
+    let st = structure(raw, &m)?;
     if st.instances.is_empty() { return Ok(None); }
     let all: HashSet<u32> = st.instances.iter().flat_map(|i| st.nodes[&i.node].iter().copied()).collect();
-    let im = import_subset(&mut m, tol, Units::Model, Some(&all), workers)?;
-    let body = im.body;
+    let im = import_subset(raw, &mut m, tol, Units::Model, Some(&all), workers)?;
+    let body = &im.body;
     let by_src: HashMap<u32, Id<Face>> = body.faces.iter().map(|(id, f)| (f.origin.src, id)).collect();
     // each distinct part as a body of its own (sewn: surface models arrive as loose faces), and the box of its vertices
     let mut nodes: Vec<u32> = st.instances.iter().map(|i| i.node).collect::<HashSet<_>>().into_iter().collect();
@@ -356,6 +362,7 @@ pub fn placed_mesh(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R
         (tessellate(&parts[k], &faces, &o, 1).0, faces.len())
     });
     let mut out = Mesh::default();
+    let mut colors: Vec<Rgba> = vec![];
     let mut face0 = 0u32;
     let mut ranges: Vec<[usize; 6]> = vec![];
     for i in &st.instances {
@@ -364,12 +371,17 @@ pub fn placed_mesh(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R
         // normalized coordinates: (R p + t - off) * sc
         let xf = Xf { r: i.xf.r.map(|r| mulv(r, sc)), t: mulv(sub(i.xf.t, off), sc) };
         bake(&mut out, pm, &xf, i.xf.det() < 0.0, &i.xf.normal_rows(), face0);
+        // an instance's own colour (a styled MAPPED_ITEM on its path, outermost first) overrides the faces'
+        match i.path.iter().find_map(|p| im.styles.mapped.get(p)) {
+            Some(&c) => colors.extend(std::iter::repeat(c).take(*nf)),
+            None => colors.extend(crate::step::colors_of(&parts[index[&i.node]], &parts[index[&i.node]].shell_faces().collect::<Vec<_>>(), &im.styles.leaf)),
+        }
         face0 += *nf as u32;
         ranges.push([t0, out.tri.len() - t0, e0, out.edges.len() - e0, f0, *nf]);
     }
     let tree = tree_json(&st, &ranges);
     let levels = placed_levels(&st, &parts, &meshes, &index, chord, diag, off, workers);
-    Ok(Some(Placed { tree, mesh: out, levels, diag, off, parts: parts.len(), structure: st }))
+    Ok(Some(Placed { tree, mesh: out, levels, diag, off, parts: parts.len(), structure: st, colors }))
 }
 
 /// Detail levels of the placed model: every distinct part is simplified once (tolerances from a quarter of the chord,

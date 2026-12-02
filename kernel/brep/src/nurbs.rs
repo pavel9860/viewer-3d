@@ -236,6 +236,21 @@ impl Crv for PolyC {
         Some(b)
     }
 }
+/// a curve run the other way: p(t) = c(-t), on the negated range
+pub struct RevC(pub Box<dyn Crv>);
+impl Crv for RevC {
+    fn ev(&self, t: f64) -> (V, V, V) { let (p, d, dd) = self.0.ev(-t); (p, mulv(d, -1.0), dd) }
+    fn point(&self, t: f64) -> V { self.0.point(-t) }
+    fn range(&self) -> (f64, f64) { let (a, b) = self.0.range(); (-b, -a) }
+    fn spans(&self) -> usize { self.0.spans() }
+    fn periodic(&self) -> bool { self.0.periodic() }
+    fn param_of(&self, p: V) -> Option<f64> { self.0.param_of(p).map(|t| -t) }
+    fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { self.0.breaks(-t0, -t1).map(|v| v.into_iter().map(|x| -x).collect()) }
+    fn form(&self) -> Option<Form> {
+        self.0.form().map(|f| match f { Form::Line { o, d } => Form::Line { o, d: mulv(d, -1.0) }, Form::Conic { c, x, y, a, b } => Form::Conic { c, x, y: mulv(y, -1.0), a, b } })
+    }
+    fn smooth(&self) -> bool { self.0.smooth() }
+}
 pub struct LineC { pub o: V, pub d: V }
 impl Crv for LineC {
     fn ev(&self, t: f64) -> (V, V, V) { (addv(self.o, mulv(self.d, t)), self.d, [0.0; 3]) }

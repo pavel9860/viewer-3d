@@ -20,6 +20,7 @@ use crate::par;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
 /// `par::map`, run inline when there is too little work to pay for spawning threads
@@ -54,7 +55,7 @@ pub struct Ent { pub id: u32, pub ty: u32, start: u32, len: u32, pub at: u32 }
 pub const COMPLEX: u32 = u32::MAX;
 
 /// names every consumer tests, interned first so their ids are constants
-const SEED: [&str; 9] = ["T", "F", "VERTEX_POINT", "EDGE_CURVE", "ADVANCED_FACE", "CLOSED_SHELL", "OPEN_SHELL", "UNCERTAINTY_MEASURE_WITH_UNIT", "LENGTH_MEASURE"];
+const SEED: [&str; 10] = ["T", "F", "VERTEX_POINT", "EDGE_CURVE", "ADVANCED_FACE", "CLOSED_SHELL", "OPEN_SHELL", "UNCERTAINTY_MEASURE_WITH_UNIT", "LENGTH_MEASURE", "FACE_SURFACE"];
 pub const T: u32 = 0;
 pub const VERTEX_POINT: u32 = 2;
 pub const EDGE_CURVE: u32 = 3;
@@ -63,6 +64,7 @@ pub const CLOSED_SHELL: u32 = 5;
 pub const OPEN_SHELL: u32 = 6;
 pub const UNCERTAINTY: u32 = 7;
 pub const LENGTH_MEASURE: u32 = 8;
+pub const FACE_SURFACE: u32 = 9;
 
 #[derive(Default)]
 struct Fnv(u64);
@@ -269,8 +271,9 @@ fn parse_pieces(b: &[u8], from: usize, workers: usize) -> R<Vec<Chunk<'_>>> {
     err(b.len(), "unexpected end of file: ENDSEC not found")
 }
 
-/// the parsed DATA section
-pub struct Model { ents: Vec<Ent>, args: Vec<Arg>, names: Vec<String>, name_ids: HashMap<String, u32>, dense: Vec<u32> }
+/// the parsed DATA section. `seen` marks the entities a consumer interpreted (`ent`, `args`, `part`, `args_of`);
+/// `peek`, `ents` and `refs_of` do not mark: what is left unmarked is what no reader used (`unconsumed`).
+pub struct Model { ents: Vec<Ent>, args: Vec<Arg>, names: Vec<String>, name_ids: HashMap<String, u32>, dense: Vec<u32>, seen: Vec<AtomicBool> }
 
 /// parse a whole file with up to `workers` threads
 pub fn parse(raw: &[u8], workers: usize) -> R<Model> {
@@ -309,30 +312,56 @@ impl Model {
         let name_ids = names.iter().enumerate().map(|(i, s)| (s.clone(), i as u32)).collect();
         let max = ents.last().map_or(0, |e| e.id as usize);
         let dense = if max < 4 * ents.len() + 1024 { let mut d = vec![u32::MAX; max + 1]; for (i, e) in ents.iter().enumerate() { d[e.id as usize] = i as u32; } d } else { vec![] };
-        Ok(Model { ents, args, names, name_ids, dense })
+        let seen = (0..ents.len()).map(|_| AtomicBool::new(false)).collect();
+        Ok(Model { ents, args, names, name_ids, dense, seen })
     }
     /// entities in ascending id order
     pub fn ents(&self) -> &[Ent] { &self.ents }
     pub fn name(&self, ty: u32) -> &str { &self.names[ty as usize] }
+    pub fn names(&self) -> &[String] { &self.names }
     pub fn ty(&self, name: &str) -> Option<u32> { self.name_ids.get(name).copied() }
     /// index into `ents()` of entity `id`
     pub fn slot(&self, id: u32) -> Option<usize> {
         if self.dense.is_empty() { self.ents.binary_search_by_key(&id, |e| e.id).ok() } else { self.dense.get(id as usize).filter(|&&s| s != u32::MAX).map(|&s| s as usize) }
     }
-    pub fn ent(&self, id: u32) -> R<&Ent> { self.slot(id).map(|s| &self.ents[s]).ok_or_else(|| Error { at: UNLOCATED, msg: format!("reference to missing entity #{id}") }) }
+    /// entity `id`, marked as consumed
+    pub fn ent(&self, id: u32) -> R<&Ent> {
+        let s = self.slot(id).ok_or_else(|| Error { at: UNLOCATED, msg: format!("reference to missing entity #{id}") })?;
+        self.mark(s);
+        Ok(&self.ents[s])
+    }
+    /// entity `id` without marking it (type tests and structure walks)
+    pub fn peek(&self, id: u32) -> Option<&Ent> { self.slot(id).map(|s| &self.ents[s]) }
+    fn mark(&self, slot: usize) { let s = &self.seen[slot]; if !s.load(Relaxed) { s.store(true, Relaxed); } }
+    /// entities no reader interpreted
+    pub fn unconsumed(&self) -> impl Iterator<Item = &Ent> + '_ { self.ents.iter().zip(&self.seen).filter(|(_, s)| !s.load(Relaxed)).map(|(e, _)| e) }
+    /// names of all parts of an entity (one for a simple entity)
+    pub fn part_names(&self, e: &Ent) -> Vec<&str> {
+        if e.ty != COMPLEX { return vec![self.name(e.ty)]; }
+        self.block(e.start, e.len, e.at).s.iter().filter_map(|a| match *a { Arg::Typed { ty, .. } => Some(self.name(ty)), _ => None }).collect()
+    }
     fn block(&self, start: u32, len: u32, at: u32) -> Args<'_> { Args { all: &self.args, s: &self.args[start as usize..(start + len) as usize], at: at as usize } }
     /// arguments of a simple entity, or of the first part of a complex one
     pub fn args_of(&self, e: &Ent) -> Args<'_> {
+        if let Some(s) = self.slot(e.id) { self.mark(s); }
+        self.args_quiet(e)
+    }
+    /// `args_of` without marking the entity
+    pub fn args_quiet(&self, e: &Ent) -> Args<'_> {
         if e.ty != COMPLEX { return self.block(e.start, e.len, e.at); }
         match self.args[e.start as usize] { Arg::Typed { start, len, .. } => self.block(start, len, e.at), _ => unreachable!("complex entity blocks hold typed parts") }
     }
     pub fn args(&self, id: u32) -> R<Args<'_>> { Ok(self.args_of(self.ent(id)?)) }
     /// arguments of the part called `name` (the entity itself when simple with that name)
     pub fn part(&self, id: u32, name: &str) -> R<Option<Args<'_>>> {
-        let e = self.ent(id)?;
+        let s = self.slot(id).ok_or_else(|| Error { at: UNLOCATED, msg: format!("reference to missing entity #{id}") })?;
+        let e = &self.ents[s];
         let Some(ty) = self.ty(name) else { return Ok(None) };
-        if e.ty != COMPLEX { return Ok((e.ty == ty).then(|| self.args_of(e))); }
-        Ok(self.block(e.start, e.len, e.at).s.iter().find_map(|a| match *a { Arg::Typed { ty: t, start, len } if t == ty => Some(self.block(start, len, e.at)), _ => None }))
+        let found = if e.ty != COMPLEX { (e.ty == ty).then(|| self.args_quiet(e)) } else {
+            self.block(e.start, e.len, e.at).s.iter().find_map(|a| match *a { Arg::Typed { ty: t, start, len } if t == ty => Some(self.block(start, len, e.at)), _ => None })
+        };
+        if found.is_some() { self.mark(s); }
+        Ok(found)
     }
     /// every entity the instance refers to, in argument order (through lists and the parts of a complex instance)
     pub fn refs_of(&self, e: &Ent) -> Vec<u32> {
@@ -345,17 +374,23 @@ impl Model {
         }
         out
     }
-    /// type name; for complex entities the first part's, except that a B-spline with knots anywhere in the
-    /// instance is reported as `RATIONAL_<name>` (the rational form is a complex instance)
+    /// type name; for complex entities the first part's, except that a B-spline (with knots, or uniform,
+    /// quasi-uniform, Bezier) anywhere in the instance is reported as `RATIONAL_<name>` (the rational form is a
+    /// complex instance)
     pub fn kind(&self, e: &Ent) -> Cow<'_, str> {
         if e.ty != COMPLEX { return Cow::Borrowed(self.name(e.ty)); }
         let parts = self.block(e.start, e.len, e.at).s;
         let name = |a: &Arg| match *a { Arg::Typed { ty, .. } => self.name(ty), _ => "" };
-        match parts.iter().map(name).find(|n| n.starts_with("B_SPLINE_SURFACE_WITH_KNOTS") || n.starts_with("B_SPLINE_CURVE_WITH_KNOTS")) {
+        match parts.iter().map(name).find(|n| is_knotting(n)) {
             Some(n) => Cow::Owned(format!("RATIONAL_{n}")),
             None => Cow::Borrowed(name(&parts[0])),
         }
     }
+}
+
+/// the parts that give a B-spline its knots: explicit, or derived from the form
+pub fn is_knotting(n: &str) -> bool {
+    matches!(n, "B_SPLINE_CURVE_WITH_KNOTS" | "B_SPLINE_SURFACE_WITH_KNOTS" | "QUASI_UNIFORM_CURVE" | "QUASI_UNIFORM_SURFACE" | "UNIFORM_CURVE" | "UNIFORM_SURFACE" | "BEZIER_CURVE" | "BEZIER_SURFACE")
 }
 
 /// a view of one argument list

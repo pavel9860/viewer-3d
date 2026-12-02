@@ -122,7 +122,7 @@ fn nested() -> String {
 fn nested_assembly_composes_placements_and_repeats_parts() {
     let raw = nested().into_bytes();
     let (m, _) = model(&raw, 1).unwrap();
-    let st = structure(&raw, &m.e).unwrap();
+    let st = structure(&raw, &m).unwrap();
     assert!(st.notes.is_empty(), "{:?}", st.notes);
     assert_eq!(st.occurrences.len(), 4);
     // one part, three instances: in S at (0,0,3) and (4,0,0) under S's placement, and directly at (0,5,0)
@@ -187,7 +187,7 @@ fn mapped() -> String {
 fn mapped_items_place_and_mirror() {
     let raw = mapped().into_bytes();
     let (m, _) = model(&raw, 1).unwrap();
-    let st = structure(&raw, &m.e).unwrap();
+    let st = structure(&raw, &m).unwrap();
     assert!(st.notes.is_empty(), "{:?}", st.notes);
     assert_eq!(st.instances.len(), 2);
     let flat = |x: &Xf| x.t[2] == 0.0;
@@ -212,7 +212,7 @@ fn a_file_without_structure_is_not_an_assembly() {
     let _ = product(&mut f, &b, "ONE", &[tri]);
     let raw = f.text().into_bytes();
     let (m, _) = model(&raw, 1).unwrap();
-    assert!(structure(&raw, &m.e).unwrap().instances.is_empty());
+    assert!(structure(&raw, &m).unwrap().instances.is_empty());
     assert!(placed_mesh(&raw, 1e-3, 0.1, 1).unwrap().is_none());
 }
 
@@ -225,7 +225,7 @@ fn placements_equal_the_ground_truth_tables() {
         let (tab, file) = pair.split_once('=').unwrap();
         let raw = std::fs::read(file).unwrap();
         let (m, _) = model(&raw, 2).unwrap();
-        let st = structure(&raw, &m.e).unwrap();
+        let st = structure(&raw, &m).unwrap();
         let rows: Vec<Vec<f64>> = std::fs::read_to_string(format!("{dir}/{tab}")).unwrap().lines().filter(|l| !l.starts_with('#') && !l.is_empty())
             .map(|l| l.split('\t').nth(3).unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect()).collect();
         assert_eq!(st.occurrences.len(), rows.len(), "{tab}");
