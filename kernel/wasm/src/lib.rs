@@ -15,24 +15,36 @@ fn panic(_: &core::panic::PanicInfo) -> ! { core::arch::wasm32::unreachable() }
 #[no_mangle] pub unsafe extern "C" fn mesh_work(pos: *const f32, nf: usize, scr: *mut u64, ns: usize) -> u64 { kcore::mesh_work(sl(pos, nf), slm(scr, ns)) }
 
 // ---- CPU rasterizer (kcore::raster). Blocks laid out by raster.js:
-// mesh: v f64[3nv], t u32[3nt], n f64[3nt], c f32[3nt], clusters Cluster[nt / CL]; cache: Vtx[nv];
-// chunk descriptor: u32 [rec ptr, head ptr, tail ptr, pool ptr, pool entries, need, record capacity];
-// frame: color u32[w h], depth f32[w h], id i32[w h].
-use kcore::raster::{Bins, Cam, Cluster, Frame, Mesh, Rec, Vtx, CL};
-const MAXCH: usize = 64;
-const DESC: usize = 7;
-unsafe fn frame<'a>(p: *mut u8, n: usize) -> Frame<'a> {
-    Frame { color: slm(p as *mut u32, n), depth: slm(p.add(4 * n) as *mut f32, n), id: slm(p.add(8 * n) as *mut i32, n) }
+// mesh: v f64[3nv], t u32[3nt], n f64[3nt], c f32[3nt], corner normals i16[9nt] (or none), clusters Cluster[nt / CL];
+// cache: Vtx[nv]; edges: points f32[3np], words u32[4ne] (first point, count, kind, packed rgb);
+// chunk descriptor (DESC words): [rec ptr, tile starts ptr, list ptr, list capacity, need, record capacity,
+//   seg ptr, seg tile starts ptr, seg list ptr, seg list capacity, seg need, seg capacity];
+// frame: colour u32[w h], then (with KEEP_DEPTH) depth f32[w h] and triangle id i32[w h].
+use kcore::raster::{Bins, Cam, Cluster, Edges, Frame, Mesh, Rec, Seg, Vtx, CL, KEEP_DEPTH};
+const MAXCH: usize = 32;
+const DESC: usize = 16;
+unsafe fn frame<'a>(p: *mut u8, n: usize, keep: bool) -> Frame<'a> {
+    let m = if keep { n } else { 0 };
+    Frame { color: slm(p as *mut u32, n), depth: slm(p.add(4 * n) as *mut f32, m), id: slm(p.add(8 * n) as *mut i32, m) }
 }
-unsafe fn bins<'a>(d: *mut u32, nb: usize) -> Bins<'a> {
-    let (rec, head, tail, pool, np, nrec) = (*d as *mut Rec, *d.add(1) as *mut u32, *d.add(2) as *mut u32, *d.add(3) as *mut u32, *d.add(4) as usize, *d.add(6) as usize);
-    Bins { rec: slm(rec, nrec), head: slm(head, nb), tail: slm(tail, nb), pool: slm(pool, 2 * np), need: &mut *d.add(5) }
+unsafe fn bins<'a>(d: *mut u32, tiles: usize) -> Bins<'a> {
+    let u = |k: usize| *d.add(k);
+    Bins {
+        rec: slm(u(0) as *mut Rec, u(5) as usize),
+        start: slm(u(1) as *mut u32, tiles + 1),
+        list: slm(u(2) as *mut u32, u(3) as usize),
+        need: &mut *d.add(4),
+        seg: slm(u(6) as *mut Seg, u(11) as usize),
+        sstart: slm(u(7) as *mut u32, tiles + 1),
+        slist: slm(u(8) as *mut u32, u(9) as usize),
+        sneed: &mut *d.add(10),
+    }
 }
-unsafe fn mesh<'a>(v: *const f64, t: *const u32, n: *const f64, c: *const f32, nv: usize, nt: usize) -> Mesh<'a> {
-    Mesh { v: sl(v, 3 * nv), t: sl(t, 3 * nt), n: sl(n, 3 * nt), c: sl(c, 3 * nt) }
+unsafe fn mesh<'a>(v: *const f64, t: *const u32, n: *const f64, c: *const f32, nc: *const i16, nv: usize, nt: usize) -> Mesh<'a> {
+    Mesh { v: sl(v, 3 * nv), t: sl(t, 3 * nt), n: sl(n, 3 * nt), c: sl(c, 3 * nt), nc: if nc.is_null() { &[] } else { sl(nc, 9 * nt) } }
 }
 #[no_mangle] pub extern "C" fn raster_sizes(what: u32) -> usize {
-    match what { 0 => core::mem::size_of::<Vtx>(), 1 => core::mem::size_of::<Rec>(), 2 => core::mem::size_of::<Cluster>(), 3 => CL, _ => kcore::raster::RECS_PER_TRI }
+    match what { 0 => core::mem::size_of::<Vtx>(), 1 => core::mem::size_of::<Rec>(), 2 => core::mem::size_of::<Cluster>(), 3 => CL, 4 => kcore::raster::RECS_PER_TRI, 5 => core::mem::size_of::<Seg>(), 6 => core::mem::size_of::<Cam>(), 8 => kcore::raster::TW, 9 => kcore::raster::TH, _ => DESC }
 }
 /// draw order (new -> old triangle index) into `perm`; `keys` is scratch of 16 nt bytes
 #[no_mangle] pub unsafe extern "C" fn raster_order(v: *const f64, t: *const u32, face: *const u32, nv: usize, nt: usize, keys: *mut u128, perm: *mut u32) {
@@ -42,26 +54,46 @@ unsafe fn mesh<'a>(v: *const f64, t: *const u32, n: *const f64, c: *const f32, n
 #[no_mangle] pub unsafe extern "C" fn raster_renumber(t: *mut u32, nv: usize, nt: usize, new: *mut u32, old: *mut u32) {
     kcore::raster::renumber(slm(t, 3 * nt), slm(new, nv), slm(old, nv))
 }
-#[no_mangle] pub unsafe extern "C" fn raster_clusters(v: *const f64, t: *const u32, n: *const f64, c: *const f32, nv: usize, nt: usize, out: *mut Cluster) {
-    kcore::raster::clusters(&mesh(v, t, n, c, nv, nt), slm(out, nt.div_ceil(CL)))
+/// `closed`: one byte per triangle (1: on a closed shell), or null for all
+#[no_mangle] pub unsafe extern "C" fn raster_clusters(v: *const f64, t: *const u32, n: *const f64, c: *const f32, nv: usize, nt: usize, closed: *const u8, out: *mut Cluster) {
+    kcore::raster::clusters(&mesh(v, t, n, c, core::ptr::null(), nv, nt), if closed.is_null() { &[] } else { sl(closed, nt) }, slm(out, nt.div_ceil(CL)))
 }
-/// phase 1 for triangles [t0, t1) into the chunk described at `desc`
-#[no_mangle] pub unsafe extern "C" fn raster_bin(cam: *const Cam, v: *const f64, t: *const u32, n: *const f64, c: *const f32, nv: usize, nt: usize,
-    cl: *const Cluster, cache: *mut Vtx, desc: *mut u32, t0: usize, t1: usize) {
-    let cam = &*cam;
-    kcore::raster::bin(&mesh(v, t, n, c, nv, nt), sl(cl, nt.div_ceil(CL)), cam, slm(cache, nv), &mut bins(desc, cam.nb as usize), t0, t1);
+/// the frame's argument block (u32 words, built by raster.js): 0 camera, 1 v, 2 t, 3 n, 4 c, 5 nv, 6 nt, 7 clusters,
+/// 8 descriptors, 9 chunk count, 10 frame, 11 corner normals (0: none), 12 edge points, 13 edge words, 14 edge count, 15 point count,
+/// 16.. per chunk: vertex cache; then per chunk the triangle range (2 words) and the edge range (2 words)
+const HEAD: usize = 16;
+/// phase 1 of chunk `i`: its triangles, then its edges, into its bins
+#[no_mangle] pub unsafe extern "C" fn raster_bin(a: *const u32, i: usize) {
+    let u = |k: usize| *a.add(k);
+    let (cam, nw) = (&*(u(0) as *const Cam), u(9) as usize);
+    let nv = u(5) as usize;
+    let m = mesh(u(1) as *const f64, u(2) as *const u32, u(3) as *const f64, u(4) as *const f32, u(11) as *const i16, nv, u(6) as usize);
+    let cache = u(HEAD + i) as *mut Vtx;
+    let tiles = (cam.ntx * cam.nty) as usize;
+    let mut b = bins((u(8) as *mut u32).add(DESC * i), tiles);
+    let (t0, t1) = (u(HEAD + nw + 2 * i) as usize, u(HEAD + nw + 2 * i + 1) as usize);
+    kcore::raster::bin(&m, sl(u(7) as *const Cluster, (u(6) as usize).div_ceil(CL)), cam, slm(cache, nv), &mut b, t0, t1);
+    if u(14) > 0 {
+        let es = Edges { p: sl(u(12) as *const f32, 3 * u(15) as usize), e: sl(u(13) as *const u32, 4 * u(14) as usize) };
+        kcore::raster::bin_edges(&es, cam, &mut b, u(HEAD + 3 * nw + 2 * i) as usize, u(HEAD + 3 * nw + 2 * i + 1) as usize);
+    } else {
+        b.sstart.fill(0);
+        *b.sneed = 0;
+    }
 }
-/// phase 2: bands first, first + step, ... of the frame at `fr`, from `k` chunks (descriptors at `descs`)
-#[no_mangle] pub unsafe extern "C" fn raster_draw(cam: *const Cam, descs: *mut u32, k: usize, fr: *mut u8, first: usize, step: usize) -> f64 {
+/// phase 2: tiles taken from the shared counter `next` (zero at the start of the frame) until none is left, from `k`
+/// chunks (descriptors at `descs`) into the frame at `fr`
+#[no_mangle] pub unsafe extern "C" fn raster_draw(cam: *const Cam, descs: *mut u32, k: usize, fr: *mut u8, next: *const core::sync::atomic::AtomicU32) {
     let cam = &*cam;
-    let nb = cam.nb as usize;
+    let tiles = (cam.ntx * cam.nty) as usize;
     let k = k.min(MAXCH);
     let mut ch: [core::mem::MaybeUninit<Bins>; MAXCH] = core::mem::MaybeUninit::uninit().assume_init();
-    for i in 0..k { ch[i].write(bins(descs.add(DESC * i), nb)); }
+    for i in 0..k { ch[i].write(bins(descs.add(DESC * i), tiles)); }
     let ch = core::slice::from_raw_parts(ch.as_ptr() as *const Bins, k);
-    let mut fr = frame(fr, cam.w as usize * cam.h as usize);
-    let mut drawn = 0u64;
-    let mut b = first;
-    while b < nb { drawn += kcore::raster::raster(cam, ch, &mut fr, b); b += step.max(1); }
-    drawn as f64
+    let mut fr = frame(fr, cam.w as usize * cam.h as usize, cam.flags & KEEP_DEPTH != 0);
+    loop {
+        let t = (*next).fetch_add(1, core::sync::atomic::Ordering::Relaxed) as usize;
+        if t >= tiles { break; }
+        kcore::raster::draw_tile(cam, ch, &mut fr, t);
+    }
 }

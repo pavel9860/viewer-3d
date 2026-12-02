@@ -133,3 +133,40 @@ pub fn transfer_normals(full: &Mesh, pos: &[V], tri: &[[u32; 3]], tag: &[u32], w
     for (f, r) in res.iter().enumerate() { for (&(t, k), n) in corners[f].iter().zip(r) { out[t as usize][k as usize] = *n; } }
     out
 }
+
+/// Exact surface normals for the corners of a coarser triangulation: each corner's vertex is taken to the nearest point
+/// of its face's surface (`Surf::uv_of`) and the surface normal there is evaluated (outward: the face sense applied).
+/// `faces[tag]` is the face of a triangle's tag. Where that fails (no finite normal, a pole; or the nearest point is
+/// farther from the vertex than `max_off`, as for a surface whose parameter search did not converge) the corner keeps
+/// the normal in `fallback` (e.g. the nearest-vertex transfer). Returns the corners and how many took the fallback.
+pub fn exact_normals(b: &crate::topo::Body, faces: &[crate::topo::Id<crate::topo::Face>], pos: &[V], tri: &[[u32; 3]], tag: &[u32], max_off: f64, fallback: &[Corner], workers: usize) -> (Vec<Corner>, usize) {
+    let mut corners: Vec<Vec<(u32, u8)>> = vec![vec![]; faces.len()];
+    for (i, &f) in tag.iter().enumerate() { for k in 0..3 { corners[f as usize].push((i as u32, k)); } }
+    let res: Vec<Vec<Option<[f32; 3]>>> = par::map(faces.len(), workers, |f| {
+        let fc = b.faces.get(faces[f]);
+        let s = fc.surface.as_ref();
+        let sg = if fc.sense { 1.0 } else { -1.0 };
+        let mut memo: HashMap<u32, Option<[f32; 3]>> = HashMap::new();
+        corners[f].iter().map(|&(t, k)| {
+            let v = tri[t as usize][k as usize];
+            *memo.entry(v).or_insert_with(|| {
+                let p = pos[v as usize];
+                let uv = s.uv_of(p);
+                if !uv[0].is_finite() || !uv[1].is_finite() { return None; }
+                let d = s.ev(uv[0], uv[1]);
+                if !(norm(sub(d.p, p)) <= max_off) { return None; }
+                let n = mulv(cross(d.u, d.v), sg);
+                let (l, sc) = (norm(n), norm(d.u) * norm(d.v));
+                (l.is_finite() && l > 1e-9 * sc && l > 0.0).then(|| mulv(n, 1.0 / l).map(|x| x as f32))
+            })
+        }).collect()
+    });
+    let mut out = fallback.to_vec();
+    let mut fell = 0;
+    for (f, r) in res.iter().enumerate() {
+        for (&(t, k), n) in corners[f].iter().zip(r) {
+            match n { Some(n) => out[t as usize][k as usize] = *n, None => fell += 1 }
+        }
+    }
+    (out, fell)
+}

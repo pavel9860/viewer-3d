@@ -1,5 +1,6 @@
-//! kcore::raster: the frame does not depend on how triangles are split into chunks or rows into bands, and a closed
-//! mesh leaves no crack.
+//! kcore::raster: the frame does not depend on how triangles are split into chunks or rows into bands, a closed mesh
+//! leaves no crack, the shading is the WebGL fragment shader's (checked against an f64 evaluation of it), and edges
+//! are depth-tested.
 use kcore::raster::*;
 
 /// UV sphere of radius r, outward counter-clockwise triangles; positions, triangles, unit normals
@@ -38,37 +39,48 @@ fn sphere(r: f64, nu: usize, nv: usize) -> (Vec<f64>, Vec<u32>, Vec<f64>) {
 
 struct Out { color: Vec<u32>, depth: Vec<f32>, id: Vec<i32> }
 
-/// render with the triangles split into `nch` chunks and rows into bands of `bh`
-fn render(v: &[f64], t: &[u32], n: &[f64], cam: Cam, nch: usize, bh: u32) -> Out {
+fn render(v: &[f64], t: &[u32], n: &[f64], cam: Cam, nch: usize, bh: u32) -> Out { render_with(v, t, n, &[], None, cam, nch, bh) }
+
+/// render with the triangles split into `nch` chunks and rows into bands of `bh`; `nc`: corner normals (snorm), `ed`:
+/// edge polylines (points, four words per edge)
+#[allow(clippy::too_many_arguments)]
+fn render_with(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], &[u32])>, cam: Cam, nch: usize, bh: u32) -> Out {
     let (nv, nt) = (v.len() / 3, t.len() / 3);
     let c = vec![0.6f32; 3 * nt];
-    let m = Mesh { v, t, n, c: &c };
+    let m = Mesh { v, t, n, c: &c, nc };
+    let edges = Edges { p: ed.map_or(&[], |e| e.0), e: ed.map_or(&[], |e| e.1) };
+    let ne = edges.e.len() / 4;
     let mut cl = vec![Cluster::default(); nt.div_ceil(CL)];
-    clusters(&m, &mut cl);
-    let nb = cam.h.div_ceil(bh) as usize;
-    let cam = Cam { bh, nb: nb as u32, ..cam };
+    clusters(&m, &[], &mut cl);
+    let (ntx, nty) = ((cam.w as usize).div_ceil(TW), (cam.h as usize).div_ceil(TH));
+    let cam = Cam { ntx: ntx as u32, nty: nty as u32, flags: cam.flags | KEEP_DEPTH, ..cam };
     let ncl = nt.div_ceil(CL);
     let ranges: Vec<(usize, usize)> = (0..nch).map(|i| ((CL * (ncl * i / nch)).min(nt), (CL * (ncl * (i + 1) / nch)).min(nt))).collect();
-    let mut store: Vec<(Vec<Rec>, Vec<u32>, Vec<u32>, Vec<u32>, u32)> =
-        ranges.iter().map(|&(a, b)| (vec![Rec::default(); RECS_PER_TRI * (b - a)], vec![0; nb], vec![0; nb], vec![0; 2 * (8 * (b - a) * nb + 64)], 0)).collect();
+    let nseg: usize = (0..ne).map(|e| edges.e[4 * e + 1] as usize).sum::<usize>() + 64;
+    // per chunk: records, tile starts, list, need, segments, tile starts, list, need
+    type Store = (Vec<Rec>, Vec<u32>, Vec<u32>, u32, Vec<Seg>, Vec<u32>, Vec<u32>, u32);
+    let nt_ = ntx * nty;
+    let mut store: Vec<Store> = ranges.iter().map(|&(a, b)| (vec![Rec::default(); RECS_PER_TRI * (b - a)], vec![0; nt_ + 1], vec![0; 8 * (b - a) * nt_ + 64], 0, vec![Seg::default(); nseg], vec![0; nt_ + 1], vec![0; nseg * nt_ + 64], 0)).collect();
     let mut chunks = vec![];
-    for (s, &(a, b)) in store.iter_mut().zip(&ranges) {
+    for (i, (s, &(a, b))) in store.iter_mut().zip(&ranges).enumerate() {
         let mut cache = vec![Vtx::default(); nv];
-        let mut bins = Bins { rec: &mut s.0, head: &mut s.1, tail: &mut s.2, pool: &mut s.3, need: &mut s.4 };
+        let mut bins = Bins { rec: &mut s.0, start: &mut s.1, list: &mut s.2, need: &mut s.3, seg: &mut s.4, sstart: &mut s.5, slist: &mut s.6, sneed: &mut s.7 };
         bin(&m, &cl, &cam, &mut cache, &mut bins, a, b);
-        assert!(*bins.need as usize <= bins.pool.len() / 2, "pool too small in the test");
+        assert!(*bins.need as usize <= bins.list.len(), "list too small in the test");
+        bin_edges(&edges, &cam, &mut bins, ne * i / nch, ne * (i + 1) / nch);
+        assert!(*bins.sneed as usize <= bins.slist.len(), "segment list too small in the test");
         chunks.push(bins);
     }
     let npx = (cam.w * cam.h) as usize;
     let mut o = Out { color: vec![0; npx], depth: vec![0.0; npx], id: vec![0; npx] };
     let mut fr = Frame { color: &mut o.color, depth: &mut o.depth, id: &mut o.id };
-    for band in 0..nb { raster(&cam, &chunks, &mut fr, band); }
+    for tile in 0..ntx * nty { draw_tile(&cam, &chunks, &mut fr, tile); }
     o
 }
 
 fn cam(ax: f64, ay: f64, dist: f64, w: u32, h: u32, flags: u32) -> Cam {
     let (cx, sx, cy, sy) = (ax.cos(), ax.sin(), ay.cos(), ay.sin());
-    Cam { r: [cy, 0.0, sy, sx * sy, cx, -sx * cy, -cx * sy, sx, cx * cy], t: [0.0, 0.0, -dist], f: (h as f64 / 2.0) / 0.4f64.tan(), w, h, flags, frame: 1, bh: 16, nb: 0 }
+    Cam { r: [cy, 0.0, sy, sx * sy, cx, -sx * cy, -cx * sy, sx, cx * cy], t: [0.0, 0.0, -dist], f: (h as f64 / 2.0) / 0.4f64.tan(), w, h, flags, frame: 1, ntx: 0, nty: 0, look: Look::default() }
 }
 
 #[test]
@@ -104,4 +116,135 @@ fn closed_sphere_has_no_crack() {
             }
         }
     }
+}
+
+/// snorm corner normals of a sphere (the unit direction of every corner)
+fn sphere_nc(v: &[f64], t: &[u32]) -> Vec<i16> {
+    let mut nc = vec![];
+    for &i in t {
+        let p = &v[3 * i as usize..3 * i as usize + 3];
+        let l = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        nc.extend(p.iter().map(|x| (x / l * 32767.0).round() as i16));
+    }
+    nc
+}
+
+/// the WebGL fragment shader (gl.js FS) in f64: normal n (view space, any length), fragment position vp (view space)
+fn gl_shade(look: &Look, n: [f64; 3], vp: [f64; 3], base: [f64; 3]) -> [f64; 3] {
+    let norm = |a: [f64; 3]| { let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt(); [a[0] / l, a[1] / l, a[2] / l] };
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut n = norm(n);
+    let v = norm([-vp[0], -vp[1], -vp[2]]);
+    if dot(n, v) < 0.0 { n = [-n[0], -n[1], -n[2]]; }
+    let l = norm(look.light.map(|x| x as f64));
+    let d = look.ambient as f64 + (1.0 - look.ambient as f64) * dot(n, l).max(0.0);
+    let h = norm([l[0] + v[0], l[1] + v[1], l[2] + v[2]]);
+    let s = look.spec as f64 * dot(n, h).max(0.0).powi(look.shine as i32);
+    base.map(|b| (b * d + s).clamp(0.0, 1.0))
+}
+
+#[test]
+fn smooth_shading_matches_the_gl_shader() {
+    // a coarse sphere seen from several views: the interpolated corner normals vary strongly across each triangle
+    let (sv, st, sn) = sphere(0.8, 24, 13);
+    // and a tilted plane (flat normals: the planar-face fast path), normal (1, 2, 3) / |.|
+    let pn = [1.0 / 14f64.sqrt(), 2.0 / 14f64.sqrt(), 3.0 / 14f64.sqrt()];
+    let pv = vec![-0.9, -0.9, -(pn[0] * -0.9 + pn[1] * -0.9) / pn[2], 0.9, -0.9, -(pn[0] * 0.9 + pn[1] * -0.9) / pn[2], 0.9, 0.9, -(pn[0] * 0.9 + pn[1] * 0.9) / pn[2], -0.9, 0.9, -(pn[0] * -0.9 + pn[1] * 0.9) / pn[2]];
+    let pt = vec![0u32, 1, 2, 0, 2, 3];
+    let pnn: Vec<f64> = (0..2).flat_map(|_| pn).collect();
+    let pnc: Vec<i16> = (0..6).flat_map(|_| pn.map(|x| (x * 32767.0).round() as i16)).collect();
+    for (v, t, n, nc) in [(sv.clone(), st.clone(), sn.clone(), sphere_nc(&sv, &st)), (pv, pt, pnn, pnc)] {
+    let look = Look::default();
+    let (w, h) = (160u32, 120u32);
+    let mut worst = 0.0f64;
+    let (mut total, mut over) = (0usize, 0usize);
+    for &(ax, ay, dist) in &[(0.3, 0.2, 2.5), (1.1, -0.7, 1.6), (-0.5, 2.5, 3.0)] {
+        let c = cam(ax, ay, dist, w, h, 1);
+        let o = render_with(&v, &t, &n, &nc, None, c, 3, 16);
+        let r = c.r;
+        let rt = |p: [f64; 3]| [r[0] * p[0] + r[3] * p[1] + r[6] * p[2], r[1] * p[0] + r[4] * p[1] + r[7] * p[2], r[2] * p[0] + r[5] * p[1] + r[8] * p[2]];
+        let eye = rt([-c.t[0], -c.t[1], -c.t[2]]);
+        for y in 0..h {
+            for x in 0..w {
+                let id = o.id[(y * w + x) as usize];
+                if id < 0 { continue; }
+                let tr = id as usize;
+                // ray through the pixel centre in world space
+                let dc = [(x as f64 + 0.5 - w as f64 / 2.0) / c.f, -(y as f64 + 0.5 - h as f64 / 2.0) / c.f, -1.0];
+                let dw = rt(dc);
+                let p = |k: usize| { let i = 3 * t[3 * tr + k] as usize; [v[i], v[i + 1], v[i + 2]] };
+                let (a, b, cc) = (p(0), p(1), p(2));
+                let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+                let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                let (e1, e2) = (sub(b, a), sub(cc, a));
+                let pv = cross(dw, e2);
+                let det = dot(e1, pv);
+                let tv = sub(eye, a);
+                let (u, vv) = (dot(tv, pv) / det, dot(dw, cross(tv, e1)) / det);
+                let tt = dot(e2, cross(tv, e1)) / det;
+                let wts = [1.0 - u - vv, u, vv];
+                let mut nw = [0.0; 3];
+                for k in 0..3 { for q in 0..3 { nw[q] += wts[k] * nc[9 * tr + 3 * k + q] as f64 / 32767.0; } }
+                let nv = [r[0] * nw[0] + r[1] * nw[1] + r[2] * nw[2], r[3] * nw[0] + r[4] * nw[1] + r[5] * nw[2], r[6] * nw[0] + r[7] * nw[1] + r[8] * nw[2]];
+                let vp = [dc[0] * tt, dc[1] * tt, dc[2] * tt];
+                let want = gl_shade(&look, nv, vp, [0.6, 0.6, 0.6]);
+                let got = o.color[(y * w + x) as usize];
+                for q in 0..3 {
+                    let g = ((got >> (8 * q)) & 255) as f64 / 255.0;
+                    let e = (g - want[q]).abs();
+                    worst = worst.max(e);
+                    total += 1;
+                    if e > 2.0 / 255.0 { over += 1; }
+                }
+            }
+        }
+    }
+    eprintln!("shading: {over} of {total} channels over 2/255, worst {worst:.4}");
+    // the reference's hit point and weights differ from the rasterizer's snapped coverage only at triangle borders
+    assert!(over * 1000 <= total, "{over} of {total} channels differ by more than 2/255 (worst {worst})");
+    }
+}
+
+#[test]
+fn smooth_and_edges_do_not_depend_on_the_split() {
+    let (v, t, n) = sphere(0.8, 30, 17);
+    let nc = sphere_nc(&v, &t);
+    // two circles as edges: the equator (visible and hidden halves) and a meridian
+    let circle = |f: &dyn Fn(f64) -> [f32; 3]| (0..=64).flat_map(|i| f(2.0 * std::f64::consts::PI * i as f64 / 64.0)).collect::<Vec<f32>>();
+    let mut p = circle(&|a| [0.8 * a.cos() as f32, 0.8 * a.sin() as f32, 0.0]);
+    p.extend(circle(&|a| [0.8 * a.cos() as f32, 0.0, 0.8 * a.sin() as f32]));
+    let e = [0u32, 65, 0, 0x00ff_00ff, 65, 65, 1, 0x00ff_ffff];
+    for (k, &(ax, ay, dist)) in [(0.3, 0.2, 2.5), (1.1, -0.7, 1.6), (0.0, 1.0, 2.0)].iter().enumerate() {
+        let mut c = cam(ax, ay, dist, 171, 133, 3);
+        c.look.bias = 0.02;
+        let a = render_with(&v, &t, &n, &nc, Some((&p, &e)), c, 1, 16);
+        // edges are drawn: some pixels have the edge colour or its mix with the face colour
+        let drawn = a.color.iter().filter(|&&q| q == 0xff00_0000 || q == 0xff7f_007f).count();
+        assert!(drawn > 20, "view {k}: only {drawn} edge pixels");
+        for (nch, bh) in [(3, 16), (4, 5), (2, 200)] {
+            let b = render_with(&v, &t, &n, &nc, Some((&p, &e)), c, nch, bh);
+            assert!(a.color == b.color && a.id == b.id && a.depth == b.depth, "view {k}: {nch} chunks, bands of {bh} rows differ");
+        }
+    }
+}
+
+#[test]
+fn hidden_edges_are_not_drawn() {
+    // a square at z = 0 (two triangles, facing +z) seen from the front
+    let v = vec![-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0];
+    let t = vec![0u32, 1, 2, 0, 2, 3];
+    let n = vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    // edge 0 on the surface (y = 0), edge 1 behind it (z = -0.5, y = 0.25), edge 2 in front of it (z = 0.5, y = -0.25)
+    let p = vec![-0.5f32, 0.0, 0.0, 0.5, 0.0, 0.0, -0.5, 0.25, -0.5, 0.5, 0.25, -0.5, -0.5, -0.25, 0.5, 0.5, -0.25, 0.5];
+    let mut c = cam(0.0, 0.0, 3.0, 128, 128, 2);
+    c.look.bias = 0.01;
+    let black = |q: u32| q == 0xff00_0000;
+    let rows = |ey: f64| ((c.h as f64 / 2.0) - c.f * ey / 3.0) as usize;
+    let count = |o: &Out, ey: f64| (rows(ey) - 3..=rows(ey) + 3).map(|r| (0..128).filter(|&x| black(o.color[r * 128 + x])).count()).sum::<usize>();
+    let e = [0u32, 2, 0, 0, 2, 2, 0, 0, 4, 2, 0, 0];
+    let o = render_with(&v, &t, &n, &[], Some((&p, &e)), c, 1, 16);
+    assert!(count(&o, 0.0) > 30, "the edge on the surface is missing");
+    assert_eq!(count(&o, 0.25), 0, "the edge behind the surface is drawn");
+    assert!(count(&o, -0.25) > 30, "the edge in front of the surface is missing");
 }

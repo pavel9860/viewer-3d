@@ -1,3 +1,5 @@
+import { LOOK, SMOOTH_EDGES } from './look.js';
+
 // CPU renderer for kernel meshes (used when WebGL is unavailable, and as the tested reference path).
 //
 // The rasterizer is kcore::raster (Rust, compiled into k.wasm): exact 1/16-pixel coverage with a top-left rule, 1/z
@@ -59,7 +61,7 @@ export function prepare(buffer, { lazy = false } = {}) {
     built = true;
     let q = nrm + m.nt * 18;
     for (const { err, at } of lv) {
-      const l = Object.assign(build(block(at), c, s), { err });
+      const l = Object.assign(build(block(at), c, s), { err, chord: m.chord });
       if (nrm >= 0) { l.NC = new Int16Array(buffer.slice(q, q + l.nt * 18)); q += l.nt * 18; }
       m.levels.push(l);
     }
@@ -86,14 +88,23 @@ function build({ nv, nt, P, T, F }, c, s) {
     N[3 * t] = nx / l; N[3 * t + 1] = ny / l; N[3 * t + 2] = nz / l;
     C.set(hue(F[t]), 3 * t);
   }
-  // closed (every directed edge has its reverse): back faces can be skipped
-  const half = new Map();
+  // closed shells (every directed edge has its reverse, within the shell): back faces of their triangles can be skipped
+  const parent = new Int32Array(nt);
+  for (let t = 0; t < nt; t++) parent[t] = t;
+  const find = t => { while (parent[t] !== t) { parent[t] = parent[parent[t]]; t = parent[t]; } return t; };
+  const dir = new Map(), bad = new Uint8Array(nt);
   for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
-    const a = T[3 * t + k], b = T[3 * t + (k + 1) % 3], key = a * nv + b, rev = b * nv + a;
-    if (half.has(rev)) { const n = half.get(rev) - 1; if (n) half.set(rev, n); else half.delete(rev); } else half.set(key, (half.get(key) || 0) + 1);
+    const a = T[3 * t + k], b = T[3 * t + (k + 1) % 3], key = a * nv + b, rev = b * nv + a, o = dir.get(rev);
+    if (o !== undefined) { dir.delete(rev); parent[find(t)] = find(o); }
+    else if (dir.has(key)) { bad[t] = 1; bad[dir.get(key)] = 1; } else dir.set(key, t);
   }
+  for (const t of dir.values()) bad[t] = 1;
+  const openRoot = new Uint8Array(nt), triClosed = new Uint8Array(nt);
+  for (let t = 0; t < nt; t++) if (bad[t]) openRoot[find(t)] = 1;
+  let allClosed = true;
+  for (let t = 0; t < nt; t++) { triClosed[t] = openRoot[find(t)] ? 0 : 1; if (!triClosed[t]) allClosed = false; }
   const [lo, hi] = bbox(V, nv);
-  return { nv, nt, V, T, F, N, C, closed: half.size === 0, lo, hi };
+  return { nv, nt, V, T, F, N, C, closed: allClosed, triClosed, anyClosed: triClosed.some(x => x), lo, hi };
 }
 
 /**
@@ -127,11 +138,12 @@ export const NEAR = 1e-3;
 /** test and benchmark view directions (rotation about x, y) */
 export const DIRS = [[0, 0], [Math.PI / 2, 0], [-Math.PI / 2, 0], [0, Math.PI / 2], [0, Math.PI], [0, -Math.PI / 2],
   [0.6, -0.5], [-0.6, 0.5], [0.6, 2.6], [-0.6, -2.6], [1.2, 0.8], [-1.2, 2.2], [0.3, 1.7], [-0.9, -1.1]];
-const MB = 1 << 20, HEAP = 16 * MB, CAM_BYTES = 128;
+const MB = 1 << 20, HEAP = 16 * MB, CAM_BYTES = 256, HEAD = 16;
+// control block: [generation, argument block, bin done, draw done, (pad), next tile at byte 16]
 
 // Threads: the calling thread is thread 0, workers are threads 1..3. A frame is started through a control block in
 // shared memory (no message round trips): CTL = [generation, argument block, bin done, draw done]. Each thread bins
-// its triangle range, waits until every range is binned, then draws its bands.
+// its triangle and edge ranges, waits until every range is binned, then draws its bands.
 const workerSrc = `
   onmessage = async ({ data: m }) => {
     const X = (await WebAssembly.instantiate(m.mod, { env: { memory: m.mem } })).exports;
@@ -139,18 +151,20 @@ const workerSrc = `
     const ctl = new Int32Array(m.mem.buffer, m.ctl, 8);
     postMessage(0);
     let seen = Atomics.load(ctl, 0);
+    const DESC = ${16};
     for (;;) {
       Atomics.wait(ctl, 0, seen);
       seen = Atomics.load(ctl, 0);
       const U = new Uint32Array(m.mem.buffer), a = Atomics.load(ctl, 1) >>> 2, nw = U[a + 9], i = m.index;
       if (i >= nw) continue;
-      X.raster_bin(U[a], U[a + 1], U[a + 2], U[a + 3], U[a + 4], U[a + 5], U[a + 6], U[a + 7], U[a + 11 + i], U[a + 8] + 28 * i, U[a + 11 + nw + 2 * i], U[a + 12 + nw + 2 * i]);
+      X.raster_bin(a << 2, i);
       Atomics.add(ctl, 2, 1); Atomics.notify(ctl, 2);
       for (let v; (v = Atomics.load(ctl, 2)) < nw;) Atomics.wait(ctl, 2, v);
-      // a band list pool overflowed: the calling thread grows it and starts the frame again
+      // a list overflowed: the calling thread grows it and starts the frame again
       let ok = 1;
-      for (let k = 0; k < nw; k++) if (U[(U[a + 8] >>> 2) + 7 * k + 5] > U[(U[a + 8] >>> 2) + 7 * k + 4]) ok = 0;
-      if (ok) X.raster_draw(U[a], U[a + 8], nw, U[a + 10], i, nw);
+      const d = U[a + 8] >>> 2;
+      for (let k = 0; k < nw; k++) if (U[d + DESC * k + 4] > U[d + DESC * k + 3] || U[d + DESC * k + 10] > U[d + DESC * k + 9]) ok = 0;
+      if (ok) X.raster_draw(U[a], U[a + 8], nw, U[a + 10], m.ctl + 16);
       Atomics.add(ctl, 3, 1); Atomics.notify(ctl, 3);
     }
   };`;
@@ -177,53 +191,93 @@ function alloc(rt, bytes) {
   if (rt.top > rt.mem.buffer.byteLength) rt.mem.grow(Math.ceil((rt.top - rt.mem.buffer.byteLength) / 65536));
   return p;
 }
+const u8 = rt => new Uint8Array(rt.mem.buffer), u32 = rt => new Uint32Array(rt.mem.buffer);
+const put = (rt, arr) => { const p = alloc(rt, arr.byteLength); u8(rt).set(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength), p); return p; };
+const pack = c => Math.round(c[0] * 255) | Math.round(c[1] * 255) << 8 | Math.round(c[2] * 255) << 16;
+
+/** the B-rep edges of a prepared mesh in the renderer's memory: points, and four words per edge (first point, count, kind, colour) */
+function loadEdges(rt, ed) {
+  const ne = ed.ne, face = new Uint32Array(ne), plain = new Uint32Array(ne), words = new Uint32Array(4 * ne);
+  const part = pack(LOOK.part.map(x => x / 255));
+  for (let e = 0; e < ne; e++) { face[e] = pack(hue(ed.E[6 * e + 3])); plain[e] = part; words[4 * e] = ed.E[6 * e]; words[4 * e + 1] = ed.E[6 * e + 1]; words[4 * e + 2] = ed.E[6 * e + 2]; }
+  const o = { ne, np: ed.np, p: put(rt, ed.P), w: put(rt, words), words, face, plain, faces: null, E: ed.E };
+  return o;
+}
+/** the edge colours for per-face colours or the plain part colour (the words' fourth entry) */
+function edgeColours(rt, o, faces) {
+  if (o.faces === faces) return;
+  o.faces = faces;
+  const src = faces ? o.face : o.plain, U = u32(rt), at = o.w >>> 2;
+  for (let e = 0; e < o.ne; e++) U[at + 4 * e + 3] = src[e];
+}
 
 /**
  * a renderer for one mesh: `await createRenderer(m)`, then `await r.render(cam, w, h, opts)`.
- * Reorders m in place: triangles (T, N, C, F) into the culling-friendly draw order (m.perm: new -> old index) and
- * vertices (V) by first use (m.vperm: new -> old index).
+ * Reorders m in place: triangles (T, N, C, F, NC) into the culling-friendly draw order (m.perm: new -> old index) and
+ * vertices (V) by first use (m.vperm: new -> old index). `edges`: the mesh's B-rep edges as loaded by `loadEdges`
+ * (shared between detail levels), or null.
+ *
+ * opts: `edges` draw the B-rep edges, `smooth` tangent edges ('hidden' | 'half' | 'full'), `faces` per-face colours
+ * (else the part colour), `twoSided` no back-face culling, `bias` how far behind the surface (view-space depth) an
+ * edge still shows (default: twice the mesh's chord).
  */
-export async function createRenderer(m, nthreads = 4) {
+export async function createRenderer(m, nthreads = 4, edges = null) {
   const rt = await runtime(4);
   const nw = Math.max(1, Math.min(nthreads, rt.workers.length + 1));
   const X = rt.X, { nv, nt } = m;
-  const VTX = X.raster_sizes(0), REC = X.raster_sizes(1), CLB = X.raster_sizes(2), CL = X.raster_sizes(3), RPT = X.raster_sizes(4);
-  const BH = 16, DESC = 7;
-  const u8 = () => new Uint8Array(rt.mem.buffer), u32 = () => new Uint32Array(rt.mem.buffer);
-  const put = arr => { const p = alloc(rt, arr.byteLength); u8().set(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength), p); return p; };
+  const VTX = X.raster_sizes(0), REC = X.raster_sizes(1), CLB = X.raster_sizes(2), CL = X.raster_sizes(3), RPT = X.raster_sizes(4), SEG = X.raster_sizes(5), DESC = X.raster_sizes(7);
+  const TW = X.raster_sizes(8), TH = X.raster_sizes(9);
   if (!m.perm) {
-    const pv0 = put(m.V), pt0 = put(m.T), pf0 = put(m.F), pk = alloc(rt, 16 * nt), pp = alloc(rt, 4 * nt);
+    const pv0 = put(rt, m.V), pt0 = put(rt, m.T), pf0 = put(rt, m.F), pk = alloc(rt, 16 * nt), pp = alloc(rt, 4 * nt);
     X.raster_order(pv0, pt0, pf0, nv, nt, pk, pp);
     const perm = new Uint32Array(rt.mem.buffer, pp, nt).slice();
-    const T = new Uint32Array(3 * nt), F = new Uint32Array(nt), N = new Float64Array(3 * nt), C = new Float32Array(3 * nt);
+    const T = new Uint32Array(3 * nt), F = new Uint32Array(nt), N = new Float64Array(3 * nt), C = new Float32Array(3 * nt), NC = m.NC ? new Int16Array(9 * nt) : null, TC = new Uint8Array(nt);
     for (let k = 0; k < nt; k++) {
       const o = perm[k];
-      F[k] = m.F[o];
+      F[k] = m.F[o]; TC[k] = m.triClosed[o];
       for (let j = 0; j < 3; j++) { T[3 * k + j] = m.T[3 * o + j]; N[3 * k + j] = m.N[3 * o + j]; C[3 * k + j] = m.C[3 * o + j]; }
+      if (NC) for (let j = 0; j < 9; j++) NC[9 * k + j] = m.NC[9 * o + j];
     }
     // vertices in first-use order: the per-frame vertex cache is then read nearly sequentially
-    const ptn = put(T), pnew = alloc(rt, 4 * nv), pold = alloc(rt, 4 * nv);
+    const ptn = put(rt, T), pnew = alloc(rt, 4 * nv), pold = alloc(rt, 4 * nv);
     X.raster_renumber(ptn, nv, nt, pnew, pold);
     const old = new Uint32Array(rt.mem.buffer, pold, nv), V = new Float64Array(3 * nv);
     for (let i = 0; i < nv; i++) for (let j = 0; j < 3; j++) V[3 * i + j] = m.V[3 * old[i] + j];
     T.set(new Uint32Array(rt.mem.buffer, ptn, 3 * nt));
-    Object.assign(m, { T, F, N, C, V, perm, vperm: old.slice() });
+    Object.assign(m, { T, F, N, C, V, NC, triClosed: TC, perm, vperm: old.slice() });
   }
-  const pv = put(m.V);
-  const pt = put(m.T), pn = put(m.N), pc = put(m.C);
+  const pv = put(rt, m.V);
+  const pt = put(rt, m.T), pn = put(rt, m.N), pc = put(rt, m.C), pnc = m.NC ? put(rt, m.NC) : 0;
+  const plain = new Float32Array(3 * nt);
+  for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) plain[3 * t + k] = LOOK.part[k] / 255;
+  const pcPlain = put(rt, plain);
   const pcl = alloc(rt, CLB * Math.ceil(nt / CL));
-  X.raster_clusters(pv, pt, pn, pc, nv, nt, pcl);
+  X.raster_clusters(pv, pt, pn, pc, nv, nt, put(rt, m.triClosed), pcl);
   // contiguous triangle ranges (whole clusters), one per thread; their order is the draw order
   const ncl = Math.ceil(nt / CL);
   const ranges = [...Array(nw)].map((_, i) => [Math.min(nt, CL * Math.floor(ncl * i / nw)), Math.min(nt, CL * Math.floor(ncl * (i + 1) / nw))]);
-  const caches = ranges.map(() => { const p = alloc(rt, VTX * nv); u8().fill(0, p, p + VTX * nv); return p; });
-  const pcam = alloc(rt, CAM_BYTES), pdesc = alloc(rt, 4 * DESC * nw), parg = alloc(rt, 4 * (11 + 3 * nw));
+  // contiguous edge ranges with about the same number of segments each
+  const ed = edges, ne = ed ? ed.ne : 0;
+  const eranges = [...Array(nw)].map(() => [0, 0]), esegs = Array(nw).fill(0);
+  if (ed) {
+    const total = ed.words.reduce((s, _, i) => i % 4 === 1 ? s + Math.max(0, ed.words[i] - 1) : s, 0);
+    let e = 0;
+    for (let i = 0; i < nw; i++) {
+      eranges[i][0] = e;
+      for (let acc = 0; e < ne && (i === nw - 1 || acc < total / nw); e++) { const s = Math.max(0, ed.words[4 * e + 1] - 1); acc += s; esegs[i] += s; }
+      eranges[i][1] = e;
+    }
+  }
+  const caches = ranges.map(() => { const p = alloc(rt, VTX * nv); u8(rt).fill(0, p, p + VTX * nv); return p; });
+  const pcam = alloc(rt, CAM_BYTES), pdesc = alloc(rt, 4 * DESC * nw), parg = alloc(rt, 4 * (HEAD + 5 * nw));
   const recs = ranges.map(([a, b]) => RPT * (b - a) + 1);
-  const chunk = recs.map(n => ({ rec: alloc(rt, REC * n), head: 0, tail: 0, pool: 0, np: 0 }));
-  let nbCap = 0, frame = 0, cap = 0, frameNo = 0;
-  const setDesc = () => { const U = u32(); chunk.forEach((c, i) => U.set([c.rec, c.head, c.tail, c.pool, c.np, 0, recs[i]], pdesc / 4 + DESC * i)); };
-  const growPool = (c, n) => { c.np = n; c.pool = alloc(rt, 8 * n); };
-  chunk.forEach((c, i) => growPool(c, recs[i] + 1024));
+  // per chunk: triangle records, tile starts and list; segments, tile starts and list (the lists grow when a frame needs more)
+  const chunk = recs.map((n, i) => ({ rec: alloc(rt, REC * n), start: 0, list: 0, np: 0, seg: alloc(rt, SEG * (esegs[i] + 1)), nseg: esegs[i] + 1, sstart: 0, slist: 0, snp: 0 }));
+  let ntiles = 0, frame = 0, cap = 0, frameNo = 0, keep = false;
+  const setDesc = () => { const U = u32(rt); chunk.forEach((c, i) => U.set([c.rec, c.start, c.list, c.np, 0, recs[i], c.seg, c.sstart, c.slist, c.snp, 0, c.nseg], pdesc / 4 + DESC * i)); };
+  const growList = (c, n) => { c.np = n; c.list = alloc(rt, 4 * n); };
+  const growSegList = (c, n) => { c.snp = n; c.slist = alloc(rt, 4 * n); };
+  chunk.forEach((c, i) => { growList(c, 4 * recs[i] + 1024); growSegList(c, 2 * c.nseg + 1024); });
   const ctl = () => new Int32Array(rt.mem.buffer, rt.ctl, 8);
 
   // wait without spinning (a spinning thread competes with the workers for cores)
@@ -233,64 +287,127 @@ export async function createRenderer(m, nthreads = 4) {
       if (r.async) await r.value;
     }
   }
-  // one frame on all threads; false when a band list pool overflowed (grown here: the caller renders again)
-  async function run() {
+  const argBlock = (colours, hasEdges) => [pcam, pv, pt, pn, colours, nv, nt, pcl, pdesc, nw, frame, pnc, hasEdges ? ed.p : 0, hasEdges ? ed.w : 0, hasEdges ? ne : 0, hasEdges ? ed.np : 0, ...caches, ...ranges.flat(), ...eranges.flat()];
+  // the lists a frame outgrew (their needs are in the descriptors after binning): grown here
+  function overflow() {
+    const D = u32(rt);
+    let any = false;
+    chunk.forEach((c, i) => {
+      const need = D[pdesc / 4 + DESC * i + 4], sneed = D[pdesc / 4 + DESC * i + 10];
+      if (need > c.np) { growList(c, need + (need >> 2)); any = true; }
+      if (sneed > c.snp) { growSegList(c, sneed + (sneed >> 2)); any = true; }
+    });
+    return any;
+  }
+  // one frame on all threads; false when a list overflowed (grown here: the caller renders again)
+  async function run(colours, hasEdges) {
     setDesc();
-    u32().set([pcam, pv, pt, pn, pc, nv, nt, pcl, pdesc, nw, frame, ...caches, ...ranges.flat()], parg / 4);
+    u32(rt).set(argBlock(colours, hasEdges), parg / 4);
     const c = ctl();
+    Atomics.store(c, 4, 0); // next tile
     if (nw > 1) {
       Atomics.store(c, 1, parg); Atomics.store(c, 2, 0); Atomics.store(c, 3, 0);
       Atomics.add(c, 0, 1); Atomics.notify(c, 0);
     }
-    X.raster_bin(pcam, pv, pt, pn, pc, nv, nt, pcl, caches[0], pdesc, ranges[0][0], ranges[0][1]);
+    X.raster_bin(parg, 0);
     if (nw > 1) {
       Atomics.add(c, 2, 1); Atomics.notify(c, 2);
       await until(c, 2, nw);
     }
-    const D = u32();
-    const over = chunk.map((_, i) => D[pdesc / 4 + DESC * i + 5]).map((need, i) => need > chunk[i].np ? need : 0);
-    if (!over.some(Boolean)) X.raster_draw(pcam, pdesc, nw, frame, 0, nw);
+    const bad = overflow();
+    if (!bad) X.raster_draw(pcam, pdesc, nw, frame, rt.ctl + 16);
     if (nw > 1) await until(c, 3, nw - 1);
-    over.forEach((need, i) => { if (need) growPool(chunk[i], need + (need >> 2)); });
-    return !over.some(Boolean);
+    return !bad;
   }
 
-  async function render(cam, w, h, opts = {}) {
-    const nb = Math.ceil(h / BH);
-    if (nb > nbCap) { nbCap = nb; for (const c of chunk) { c.head = alloc(rt, 4 * nb); c.tail = alloc(rt, 4 * nb); } }
-    if (w * h > cap) { cap = w * h; frame = alloc(rt, 12 * cap); } // grows only
+  function setCam(cam, w, h, opts) {
     const r = cam.r, tr = cam.t;
     // back faces are hidden by front faces only when the eye is outside the (closed) model's bounding box
     const e = [-(r[0] * tr[0] + r[3] * tr[1] + r[6] * tr[2]), -(r[1] * tr[0] + r[4] * tr[1] + r[7] * tr[2]), -(r[2] * tr[0] + r[5] * tr[1] + r[8] * tr[2])];
     const inside = [0, 1, 2].every(k => e[k] >= m.lo[k] && e[k] <= m.hi[k]);
-    const cull = m.closed && !opts.twoSided && !inside;
+    const cull = m.anyClosed && !opts.twoSided && !inside;
+    const dv = new DataView(rt.mem.buffer, pcam, CAM_BYTES);
+    for (let i = 0; i < 9; i++) dv.setFloat64(8 * i, r[i], true);
+    for (let i = 0; i < 3; i++) dv.setFloat64(72 + 8 * i, tr[i], true);
+    dv.setFloat64(96, (h / 2) / cam.tanHalf, true);
+    dv.setUint32(104, w, true); dv.setUint32(108, h, true);
+    // flags: 1 cull, 2 edges, 8 keep depth and ids; 16, 32, 64 skip triangles, shading, edges (profiling)
+    dv.setUint32(112, (cull ? 1 : 0) | (opts.edges && ed ? 2 : 0) | (opts.keepDepth ? 8 : 0) | (opts.skip || 0), true);
+    dv.setUint32(116, frameNo, true); dv.setUint32(120, Math.ceil(w / TW), true); dv.setUint32(124, Math.ceil(h / TH), true);
+    // the look (kcore::raster::Look)
+    const f = (o, ...x) => x.forEach((v, i) => dv.setFloat32(128 + o + 4 * i, v, true));
+    const l = LOOK.light, ln = Math.hypot(...l);
+    f(0, l[0] / ln, l[1] / ln, l[2] / ln, LOOK.ambient, LOOK.specular);
+    dv.setUint32(148, LOOK.shininess, true);
+    f(24, opts.bias ?? 2 * (m.chord || 0.002), SMOOTH_EDGES[opts.smooth ?? 'half']);
+    f(32, ...LOOK.bgTop.map(x => x / 255), 0, ...LOOK.bgBottom.map(x => x / 255), 0, ...LOOK.edge.map(x => x / 255), 0);
+    return opts.edges && ed;
+  }
+  function prepareFrame(w, h, opts) {
+    const nt2 = Math.ceil(w / TW) * Math.ceil(h / TH);
+    if (nt2 > ntiles) { ntiles = nt2; for (const c of chunk) { c.start = alloc(rt, 4 * (nt2 + 1)); c.sstart = alloc(rt, 4 * (nt2 + 1)); } }
+    keep = !!opts.keepDepth;
+    const need = keep ? 12 * w * h : 4 * w * h;
+    if (need > cap) { cap = need; frame = alloc(rt, cap); }
+    if (ed) edgeColours(rt, ed, opts.faces !== false && opts.faces !== 0);
+  }
+
+  async function render(cam, w, h, opts = {}) {
+    prepareFrame(w, h, opts);
+    const faces = opts.faces !== false && opts.faces !== 0;
     const t0 = performance.now();
     for (;;) {
       // a new frame number per attempt: every vertex cache entry is recomputed
       frameNo = (frameNo + 1) >>> 0 || 1;
-      const dv = new DataView(rt.mem.buffer, pcam, CAM_BYTES);
-      for (let i = 0; i < 9; i++) dv.setFloat64(8 * i, r[i], true);
-      for (let i = 0; i < 3; i++) dv.setFloat64(72 + 8 * i, tr[i], true);
-      dv.setFloat64(96, (h / 2) / cam.tanHalf, true);
-      dv.setUint32(104, w, true); dv.setUint32(108, h, true);
-      dv.setUint32(112, (cull ? 1 : 0) | (opts.edges ? 2 : 0) | (opts.faces !== false ? 4 : 0), true);
-      dv.setUint32(116, frameNo, true); dv.setUint32(120, BH, true); dv.setUint32(124, nb, true);
-      if (await run()) break;
+      const hasEdges = setCam(cam, w, h, opts);
+      if (await run(faces ? pc : pcPlain, hasEdges)) break;
     }
     const ms = performance.now() - t0;
     const n = w * h, buf = rt.mem.buffer;
-    return { w, h, ms, color: new Uint32Array(buf, frame, n), depth: new Float32Array(buf, frame + 4 * n, n), id: new Int32Array(buf, frame + 8 * n, n) };
+    return { w, h, ms, color: new Uint32Array(buf, frame, n), depth: keep ? new Float32Array(buf, frame + 4 * n, n) : null, id: keep ? new Int32Array(buf, frame + 8 * n, n) : null };
   }
-  return { render, threads: nw };
+
+  /** the phases of a frame on this thread (ms): binning, triangles, shading, edges (by running with stages skipped) */
+  async function profile(cam, w, h, opts = {}) {
+    prepareFrame(w, h, opts);
+    const faces = opts.faces !== false && opts.faces !== 0;
+    const draw = async skip => {
+      const t = performance.now();
+      Atomics.store(ctl(), 4, 0);
+      setCam(cam, w, h, { ...opts, skip });
+      X.raster_draw(pcam, pdesc, nw, frame, rt.ctl + 16);
+      return performance.now() - t;
+    };
+    for (;;) {
+      frameNo = (frameNo + 1) >>> 0 || 1;
+      const hasEdges = setCam(cam, w, h, opts);
+      setDesc();
+      u32(rt).set(argBlock(faces ? pc : pcPlain, hasEdges), parg / 4);
+      const t0 = performance.now();
+      for (let i = 0; i < nw; i++) X.raster_bin(parg, i);
+      const bin = performance.now() - t0;
+      if (overflow()) continue;
+      const all = await draw(0), noEdges = await draw(64), tris = await draw(64 | 32);
+      return { bin, tris, shade: Math.max(0, noEdges - tris), edges: Math.max(0, all - noEdges) };
+    }
+  }
+  return { render, profile, threads: nw };
 }
 
 /**
  * a renderer over a mesh's detail levels: each frame draws the level `pickLevel` chooses (renderers per level are
- * made on first use); the frame reports the level drawn
+ * made on first use); the frame reports the level drawn. Every level draws the full mesh's B-rep edges.
  */
 export async function createLodRenderer(m, nthreads = 4, px = 1) {
   const rs = new Map();
-  const get = async k => { if (!rs.has(k)) rs.set(k, await createRenderer(m.levels[k], nthreads)); return rs.get(k); };
+  let edges = null;
+  const get = async k => {
+    if (!rs.has(k)) {
+      if (!edges && m.edges) edges = loadEdges(await runtime(4), m.edges);
+      rs.set(k, await createRenderer(m.levels[k], nthreads, edges));
+    }
+    return rs.get(k);
+  };
   const r0 = await get(0);
   return {
     threads: r0.threads,
@@ -298,6 +415,10 @@ export async function createLodRenderer(m, nthreads = 4, px = 1) {
       const k = opts.level ?? pickLevel(m, cam, h, opts.px ?? px);
       const fr = await (await get(k)).render(cam, w, h, opts);
       return { ...fr, level: k, nt: m.levels[k].nt };
+    },
+    async profile(cam, w, h, opts = {}) {
+      const k = opts.level ?? pickLevel(m, cam, h, opts.px ?? px);
+      return { ...(await (await get(k)).profile(cam, w, h, opts)), level: k, nt: m.levels[k].nt };
     },
   };
 }

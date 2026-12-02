@@ -1,5 +1,6 @@
 //! native timing of kcore::raster on a `brep mesh --out` file: raster_bench FILE.mesh [W H]
-//! Reports, per phase, the sum over 6 views of the fastest of 9 repetitions (robust to a busy machine).
+//! Reports, per phase (bin triangles, bin edges, triangles, shading, edges), the mean over 6 views of the fastest of 9
+//! repetitions (robust to a busy machine), on one thread.
 use kcore::raster::*;
 use std::time::Instant;
 
@@ -72,80 +73,76 @@ fn main() {
         if l > 0.0 { n[3 * k..3 * k + 3].copy_from_slice(&[x[0] / l, x[1] / l, x[2] / l]); }
     }
     let c = vec![0.7f32; 3 * nt];
-    let m = Mesh { v: &v, t: &t, n: &n, c: &c };
+    // corner normals (the file's NRML section, triangles in file order: renumbered with the draw order) and edges
+    let mut off = 8 + 16 * nt + 12 * nv;
+    let (mut nc, mut ep, mut ee): (Vec<i16>, Vec<f32>, Vec<u32>) = (vec![], vec![], vec![]);
+    if off + 4 <= b.len() && &b[off..off + 4] == b"LODS" {
+        let nl = u(off + 8) as usize;
+        off += 12;
+        for _ in 0..nl { off += 4 + 8 + u(off + 4) as usize * 12 + u(off + 8) as usize * 16; }
+    }
+    let mut nrm_at = None;
+    while off + 8 <= b.len() {
+        let (tag, len) = (&b[off..off + 4], u(off + 4) as usize);
+        if tag == b"NRML" { nrm_at = Some(off + 8); }
+        if tag == b"EDGE" {
+            let (np, ne) = (u(off + 8) as usize, u(off + 12) as usize);
+            ep = (0..3 * np).map(|i| f32::from_le_bytes(b[off + 16 + 4 * i..off + 20 + 4 * i].try_into().unwrap())).collect();
+            for k in 0..3 * np { ep[k] = ((ep[k] as f64 - (lo[k % 3] + hi[k % 3]) / 2.0) * s) as f32; }
+            let q = off + 16 + 12 * np;
+            for e in 0..ne { ee.extend([u(q + 24 * e), u(q + 24 * e + 4), u(q + 24 * e + 8), 0x00d2_d2ff]); }
+        }
+        off += 8 + len;
+    }
+    if let Some(at) = nrm_at {
+        let raw: Vec<i16> = (0..9 * nt).map(|i| i16::from_le_bytes(b[at + 2 * i..at + 2 * i + 2].try_into().unwrap())).collect();
+        nc = (0..9 * nt).map(|i| raw[9 * perm[i / 9] as usize + i % 9]).collect();
+    }
+    let m = Mesh { v: &v, t: &t, n: &n, c: &c, nc: &nc };
+    let es = Edges { p: &ep, e: &ee };
     let mut vc = vec![Vtx::default(); nv];
     let mut cls = vec![Cluster::default(); nt.div_ceil(CL)];
-    clusters(&m, &mut cls);
-    let bh = 16u32;
-    let nb = h.div_ceil(bh) as usize;
+    clusters(&m, &[], &mut cls);
+    let (ntx, nty) = ((w as usize).div_ceil(TW), (h as usize).div_ceil(TH));
+    let ntl = ntx * nty;
+    let nseg: usize = (0..ee.len() / 4).map(|e| ee[4 * e + 1] as usize).sum::<usize>() + 64;
     let mut rec = vec![Rec::default(); RECS_PER_TRI * nt];
-    let (mut head, mut tail, mut pool, mut need) = (vec![0u32; nb], vec![0u32; nb], vec![0u32; 2 * (4 * nt + 1024)], 0u32);
+    let (mut start, mut list, mut need) = (vec![0u32; ntl + 1], vec![0u32; 40 * nt + 1024], 0u32);
+    let (mut seg, mut sstart, mut slist, mut sneed) = (vec![Seg::default(); nseg], vec![0u32; ntl + 1], vec![0u32; 8 * nseg], 0u32);
     let npx = (w * h) as usize;
-    let (mut col, mut dep, mut id) = (vec![0u32; npx], vec![0f32; npx], vec![0i32; npx]);
-    let (mut tb, mut td, mut px) = (0.0, 0.0, 0u64);
+    let (mut col, mut dep, mut id) = (vec![0u32; npx], vec![0f32; 0], vec![0i32; 0]);
+    let mut tt = [0.0f64; 5];
     let mut frame = 0;
+    let mut pairs = 0u32;
     if std::env::var("PROF").is_ok() { prof::start(); }
     for &(ax, ay) in &[(0.0f64, 0.0f64), (0.6, -0.5), (-0.6, 0.5), (1.2, 0.8), (0.3, 1.7), (-0.9, -1.1)] {
-        let (mut bb, mut dd) = (f64::MAX, f64::MAX);
+        let mut best = [f64::MAX; 5];
         for _ in 0..9 {
             frame += 1;
             let (cx, sx, cy, sy) = (ax.cos(), ax.sin(), ay.cos(), ay.sin());
-            let cam = Cam { r: [cy, 0.0, sy, sx * sy, cx, -sx * cy, -cx * sy, sx, cx * cy], t: [0.0, 0.0, -2.5], f: (h as f64 / 2.0) / 0.4f64.tan(), w, h, flags: 1 | 2 | 4, frame, bh, nb: nb as u32 };
+            let mut cam = Cam { r: [cy, 0.0, sy, sx * sy, cx, -sx * cy, -cx * sy, sx, cx * cy], t: [0.0, 0.0, -2.5], f: (h as f64 / 2.0) / 0.4f64.tan(), w, h, flags: 1 | 2, frame, ntx: ntx as u32, nty: nty as u32, look: Look::default() };
+            cam.look.bias = 0.004;
             let t0 = Instant::now();
-            let mut bi = Bins { rec: &mut rec, head: &mut head, tail: &mut tail, pool: &mut pool, need: &mut need };
+            let mut bi = Bins { rec: &mut rec, start: &mut start, list: &mut list, need: &mut need, seg: &mut seg, sstart: &mut sstart, slist: &mut slist, sneed: &mut sneed };
             bin(&m, &cls, &cam, &mut vc, &mut bi, 0, nt);
+            assert!(*bi.need as usize <= bi.list.len(), "list too small: {}", *bi.need);
             let t1 = Instant::now();
+            bin_edges(&es, &cam, &mut bi, 0, ee.len() / 4);
+            let t2 = Instant::now();
+            pairs = *bi.need;
             let ch = [bi];
             let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
-            let mut p = 0;
-            for band in 0..nb { p += raster(&cam, &ch, &mut fr, band); }
-            let t2 = Instant::now();
-            bb = bb.min((t1 - t0).as_secs_f64());
-            dd = dd.min((t2 - t1).as_secs_f64());
-            px = p;
+            // all, without edges, triangles only (the rest is the background fill)
+            let mut run = |flags: u32| { let c = Cam { flags: cam.flags | flags, ..cam }; let t = Instant::now(); for tile in 0..ntl { draw_tile(&c, &ch, &mut fr, tile); } t.elapsed().as_secs_f64() };
+            let (all, noedge, tris) = (run(0), run(NO_EDGES), run(NO_EDGES | NO_SHADE));
+            best[0] = best[0].min((t1 - t0).as_secs_f64());
+            best[1] = best[1].min((t2 - t1).as_secs_f64());
+            best[2] = best[2].min(tris);
+            best[3] = best[3].min((noedge - tris).max(0.0));
+            best[4] = best[4].min((all - noedge).max(0.0));
         }
-        tb += bb / 6.0;
-        td += dd / 6.0;
-    }
-    if std::env::var("ALL").is_ok() {
-        // every band drawn twice in a row, the second timed: draw cost with the band hot in cache
-        let cam = Cam { r: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], t: [0.0; 3], f: 1.0, w, h, flags: 6, frame: 1, bh, nb: nb as u32 };
-        let ch = [Bins { rec: &mut rec, head: &mut head, tail: &mut tail, pool: &mut pool, need: &mut need }];
-        let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
-        let (mut cold, mut hot) = (0.0, 0.0);
-        for band in 0..nb {
-            let (mut c, mut hh) = (f64::MAX, f64::MAX);
-            for _ in 0..20 {
-                let t0 = Instant::now(); raster(&cam, &ch, &mut fr, band); let t1 = Instant::now(); raster(&cam, &ch, &mut fr, band);
-                c = c.min((t1 - t0).as_secs_f64()); hh = hh.min(t1.elapsed().as_secs_f64());
-            }
-            cold += c; hot += hh;
-        }
-        println!("last view, per band best of 20: first draw {:.2} ms, repeated {:.2} ms", cold * 1e3, hot * 1e3);
-        return;
-    }
-    if let Ok(ri) = std::env::var("RI") {
-        // one record drawn alone into its band, fastest of many: tri cost without noise (minus the band clear)
-        let rr = rec[ri.parse::<usize>().unwrap()];
-        let cam = Cam { r: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], t: [0.0; 3], f: 1.0, w, h, flags: 6, frame: 1, bh, nb: nb as u32 };
-        let band = (rr.y.iter().cloned().fold(f64::MAX, f64::min) / 16.0 - 0.5).ceil().max(0.0) as usize / bh as usize;
-        let (mut best, mut best0) = (f64::MAX, f64::MAX);
-        for with in [true, false] {
-            let mut rec1 = vec![rr; 1];
-            let (mut hd, mut tl, mut pl, mut nd) = (vec![u32::MAX; nb], vec![0u32; nb], vec![0u32, u32::MAX], 0u32);
-            if with { hd[band] = 0; }
-            let ch = [Bins { rec: &mut rec1, head: &mut hd, tail: &mut tl, pool: &mut pl, need: &mut nd }];
-            let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
-            for _ in 0..3000 {
-                let t0 = Instant::now();
-                let p = raster(&cam, &ch, &mut fr, band);
-                let e = t0.elapsed().as_secs_f64();
-                if with { px = p; }
-                if with { best = best.min(e) } else { best0 = best0.min(e) }
-            }
-        }
-        println!("record {ri}: x {:?} y {:?}: {:.0} ns, {px} px", rr.x, rr.y, (best - best0) * 1e9);
+        for k in 0..5 { tt[k] += best[k] / 6.0; }
     }
     if let Ok(p) = std::env::var("PROF") { prof::dump(&p); }
-    println!("{nt} tris {w}x{h}: bin {:.2} ms, draw {:.2} ms per frame (one thread, best of 9), {px} px written (last view)", tb * 1e3, td * 1e3);
+    println!("{nt} tris, {} edge segments, {w}x{h}, one thread, ms per frame (best of 9, mean of 6 views): bin tris {:.2}, bin edges {:.2}, tris {:.2}, shade {:.2}, edges {:.2}; {pairs} triangle-tile pairs (last view)", nseg - 64, tt[0] * 1e3, tt[1] * 1e3, tt[2] * 1e3, tt[3] * 1e3, tt[4] * 1e3);
 }

@@ -318,7 +318,9 @@ pub fn structure(raw: &[u8], e: &Model) -> R<Structure> {
 
 // ---------------------------------------------------------------------------------------------------- placed mesh
 /// the placed mesh of an assembly file, in coordinates centred and scaled to a unit bounding-box diagonal
-pub struct Placed { pub tree: String, pub mesh: Mesh, pub diag: f64, /** model units = normalized * diag + off */ pub off: V, pub structure: Structure, pub parts: usize }
+/// one detail level of the placed mesh (normalized coordinates): `tag` is the face id of the placed mesh's face column
+pub struct PlacedLevel { pub fell: usize, pub err: f64, pub pos: Vec<V>, pub tri: Vec<[u32; 3]>, pub tag: Vec<u32>, pub nrm: Vec<Corner> }
+pub struct Placed { pub tree: String, pub mesh: Mesh, pub levels: Vec<PlacedLevel>, pub diag: f64, /** model units = normalized * diag + off */ pub off: V, pub structure: Structure, pub parts: usize }
 
 /// Tessellate every distinct part once (chord relative to the placed model's diagonal) and bake its instances.
 /// None when the file has no assembly structure.
@@ -366,7 +368,61 @@ pub fn placed_mesh(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R
         ranges.push([t0, out.tri.len() - t0, e0, out.edges.len() - e0, f0, *nf]);
     }
     let tree = tree_json(&st, &ranges);
-    Ok(Some(Placed { tree, mesh: out, diag, off, parts: parts.len(), structure: st }))
+    let levels = placed_levels(&st, &parts, &meshes, &index, chord, diag, off, workers);
+    Ok(Some(Placed { tree, mesh: out, levels, diag, off, parts: parts.len(), structure: st }))
+}
+
+/// Detail levels of the placed model: every distinct part is simplified once (tolerances from a quarter of the chord,
+/// doubling, in normalized units; parts are in model units, so times `diag`), its corner normals are evaluated on the
+/// surface at the simplified vertices (the nearest-vertex normal where that fails), and each instance bakes the part's
+/// level k. A level is kept when it has fewer triangles than the one before; its error is the largest of the parts'.
+#[allow(clippy::too_many_arguments)]
+fn placed_levels(st: &Structure, parts: &[Body], meshes: &[(Mesh, usize)], index: &HashMap<u32, usize>, chord: f64, diag: f64, off: V, workers: usize) -> Vec<PlacedLevel> {
+    use crate::simplify::levels_each;
+    const N: usize = 10;
+    let sc = 1.0 / diag;
+    let tols: Vec<f64> = (0..N).map(|k| 0.25 * chord * (1u64 << k) as f64 * diag).collect();
+    // per part: its levels with normals
+    let per: Vec<Vec<(crate::simplify::Level, Vec<Corner>, usize)>> = crate::par::map(parts.len(), workers.min(parts.len()).max(1), |k| {
+        let (pm, _) = &meshes[k];
+        if pm.tri.is_empty() { return (0..N).map(|_| (crate::simplify::Level::default(), vec![], 0)).collect(); }
+        let faces: Vec<Id<Face>> = parts[k].shell_faces().collect();
+        let lv = levels_each(&pm.pos, &pm.tri, &pm.face, &tols, 1);
+        lv.into_iter().map(|l| {
+            let fb = crate::mesh_attr::transfer_normals(pm, &l.pos, &l.tri, &l.tag, 1);
+            let (n, fell) = crate::mesh_attr::exact_normals(&parts[k], &faces, &l.pos, &l.tri, &l.tag, 2.0 * (l.err + chord * diag), &fb, 1);
+            (l, n, fell)
+        }).collect()
+    });
+    let mut out: Vec<PlacedLevel> = vec![];
+    let mut last = usize::MAX;
+    for k in 0..N {
+        let mut lv = PlacedLevel { fell: 0, err: 0.0, pos: vec![], tri: vec![], tag: vec![], nrm: vec![] };
+        let mut face0 = 0u32;
+        for i in &st.instances {
+            let pi = index[&i.node];
+            let (l, nrm, fell) = &per[pi][k];
+            lv.fell += fell;
+            let xf = Xf { r: i.xf.r.map(|r| mulv(r, sc)), t: mulv(sub(i.xf.t, off), sc) };
+            let mirror = i.xf.det() < 0.0;
+            let nrows = i.xf.normal_rows();
+            let v0 = lv.pos.len() as u32;
+            lv.pos.extend(l.pos.iter().map(|&p| xf.apply(p)));
+            for (t, &f) in l.tri.iter().zip(&l.tag) {
+                let t = t.map(|x| x + v0);
+                lv.tri.push(if mirror { [t[0], t[2], t[1]] } else { t });
+                lv.tag.push(f + face0);
+            }
+            for c in nrm {
+                let c: Corner = c.map(|n| unit(rot(&nrows, n.map(|x| x as f64))).map(|x| x as f32));
+                lv.nrm.push(if mirror { [c[0], c[2], c[1]] } else { c });
+            }
+            lv.err = lv.err.max(l.err * sc);
+            face0 += meshes[pi].1 as u32;
+        }
+        if lv.tri.len() < last { last = lv.tri.len(); out.push(lv); }
+    }
+    out
 }
 
 /// append the instance `xf` of `pm` to `out`; `mirror`: reverse the winding; `nrows`: the normal transform

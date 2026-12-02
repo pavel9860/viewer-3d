@@ -213,3 +213,30 @@ fn normal_at_a_pole_is_the_limit_whichever_side_rounding_puts_it() {
         assert!(dot(n, Z) > 0.999999, "v = {v}: {n:?}");
     }
 }
+
+#[test]
+fn level_normals_are_exact_on_the_surface() {
+    // the nearest-vertex transfer is a facet step off the radial direction; the surface evaluated at the simplified vertex is exact
+    let b = cylinder([0.0; 3], 0.5, 2.0, X, Y, Z);
+    let faces: Vec<_> = b.faces.ids().collect();
+    let m = mesh(&b, 1e-4);
+    let lv = brep::simplify::levels(&m.pos, &m.tri, &m.face, &[4e-3, 1e-2], 2);
+    assert!(!lv.is_empty());
+    for l in &lv {
+        let fb = transfer_normals(&m, &l.pos, &l.tri, &l.tag, 2);
+        let (n, fell) = brep::mesh_attr::exact_normals(&b, &faces, &l.pos, &l.tri, &l.tag, 0.05, &fb, 2);
+        assert_eq!(n.len(), l.tri.len());
+        let mut sides = 0;
+        for t in 0..l.tri.len() { for k in 0..3 {
+            let (p, nn) = (l.pos[l.tri[t][k] as usize], v3(n[t][k]));
+            assert!((norm(nn) - 1.0).abs() < 1e-5);
+            if nn[2].abs() < 0.5 {
+                // the side: radial at the vertex's nearest surface point (within the level's error of the vertex)
+                let r = unit([p[0], p[1], 0.0]);
+                assert!(dot(nn, r) > 0.999 || fell > 0, "{nn:?} at {p:?}");
+                sides += 1;
+            }
+        } }
+        assert!(sides > 0);
+    }
+}

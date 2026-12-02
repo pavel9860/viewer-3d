@@ -6,18 +6,8 @@
 //   line draw. Sharp and boundary edges come first, tangent (smooth) edges after them, so hiding them is a shorter draw.
 import { camera, hue } from './raster.js';
 
-// CATIA V5 look: every colour and light constant is here (RGB 0-255).
-export const LOOK = {
-  part: [210, 210, 255],        // default solid colour
-  edge: [0, 0, 0],              // sharp and boundary edges
-  bgTop: [50, 70, 110],         // graduated background, top
-  bgBottom: [200, 210, 225],    // and bottom
-  light: [0.4, 0.6, 1.0],       // direction toward the light, view space (a headlight from the upper right)
-  ambient: 0.35,                // diffuse = ambient + (1 - ambient) * max(n.l, 0)
-  specular: 0.3, shininess: 40, // Blinn-Phong highlight (strength, exponent)
-  select: [255, 150, 30],       // selected instances (mixed into the part colour)
-  selectMix: 0.7,
-};
+import { LOOK, SMOOTH_EDGES } from './look.js';
+export { LOOK, SMOOTH_EDGES };
 const rgb = c => c.map(x => x / 255);
 
 const VS = `#version 300 es
@@ -42,9 +32,6 @@ const BGVS = `#version 300 es
 out float t; void main() { vec2 q = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); t = q.y; gl_Position = vec4(q * 2.0 - 1.0, 1.0, 1.0); }`;
 const BGFS = `#version 300 es
 precision highp float; in float t; uniform vec3 top, bottom; out vec4 o; void main() { o = vec4(mix(bottom, top, t), 1.0); }`;
-
-/** how tangent edges are drawn */
-export const SMOOTH_EDGES = { hidden: 0, half: 0.5, full: 1 };
 
 export function createGlRenderer(cv, { desynchronized = false } = {}) {
   const gl = cv.getContext('webgl2', { antialias: true, powerPreference: 'high-performance', desynchronized });
