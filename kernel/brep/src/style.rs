@@ -39,7 +39,16 @@ fn named(n: &str) -> Option<(f64, f64, f64)> {
     })
 }
 
-struct Reader<'a> { raw: &'a [u8], e: &'a Model, memo: HashMap<u32, Option<Rgba>>, warnings: Vec<String>, back_only: usize }
+/// what a style says about a surface: its colour and its transparency (0 opaque .. 1 invisible)
+#[derive(Clone, Copy, Default)]
+struct Look { rgb: Option<(f64, f64, f64)>, transparency: Option<f64> }
+impl Look {
+    /// the first statement of each kind wins
+    fn merge(&mut self, o: Look) { self.rgb = self.rgb.or(o.rgb); self.transparency = self.transparency.or(o.transparency); }
+    fn rgba(&self) -> Option<Rgba> { self.rgb.map(|(r, g, b)| rgba(r, g, b, 1.0 - self.transparency.unwrap_or(0.0))) }
+}
+
+struct Reader<'a> { raw: &'a [u8], e: &'a Model, memo: HashMap<u32, Look>, warnings: Vec<String>, back_only: usize }
 
 impl<'a> Reader<'a> {
     fn colour(&mut self, id: u32) -> Option<(f64, f64, f64)> {
@@ -55,42 +64,42 @@ impl<'a> Reader<'a> {
             k => { self.warnings.push(format!("colour kind {k} not interpreted")); None }
         }
     }
-    /// colour and opacity found below a style entity of the surface-style chain
-    fn fill(&mut self, id: u32, depth: u32) -> Option<Rgba> {
-        if depth > 8 { return None; }
-        let x = self.e.ent(id).ok()?;
+    /// every style in the list `l`, merged (a side style lists a fill area and a rendering with its transparency)
+    fn all(&mut self, l: Args, depth: u32) -> Look {
+        let mut look = Look::default();
+        for v in l.iter() { if let Arg::Ref(r) = v { look.merge(self.look(r, depth + 1)); } }
+        look
+    }
+    /// colour and transparency below a style entity of the surface-style chain
+    fn look(&mut self, id: u32, depth: u32) -> Look {
+        if depth > 8 { return Look::default(); }
+        let Ok(x) = self.e.ent(id) else { return Look::default() };
         let a = self.e.args_of(x);
-        let each = |s: &mut Self, l: Args| l.iter().find_map(|v| match v { Arg::Ref(r) => s.fill(r, depth + 1), _ => None });
         match self.e.kind(x).as_ref() {
             "SURFACE_STYLE_USAGE" => {
-                if a.is_enum(0, self.e.ty("NEGATIVE").unwrap_or(u32::MAX)) { self.back_only += 1; return None; }
-                self.fill(a.rf(1).ok()?, depth + 1)
+                if a.is_enum(0, self.e.ty("NEGATIVE").unwrap_or(u32::MAX)) { self.back_only += 1; return Look::default(); }
+                a.rf(1).map_or(Look::default(), |r| self.look(r, depth + 1))
             }
-            "SURFACE_SIDE_STYLE" => each(self, a.list(1).ok()?),
-            "SURFACE_STYLE_FILL_AREA" => self.fill(a.rf(0).ok()?, depth + 1),
-            "FILL_AREA_STYLE" => each(self, a.list(1).ok()?),
-            "FILL_AREA_STYLE_COLOUR" => { let (r, g, b) = self.colour(a.rf(1).ok()?)?; Some(rgba(r, g, b, 1.0)) }
+            "SURFACE_SIDE_STYLE" | "FILL_AREA_STYLE" => a.list(1).map_or(Look::default(), |l| self.all(l, depth)),
+            "SURFACE_STYLE_FILL_AREA" => a.rf(0).map_or(Look::default(), |r| self.look(r, depth + 1)),
+            "FILL_AREA_STYLE_COLOUR" => Look { rgb: a.rf(1).ok().and_then(|c| self.colour(c)), transparency: None },
             "SURFACE_STYLE_RENDERING" | "SURFACE_STYLE_RENDERING_WITH_PROPERTIES" => {
-                let (r, g, b) = self.colour(a.rf(1).ok()?)?;
-                let t = a.try_list(2).ok().flatten().and_then(|l| l.iter().find_map(|v| match v {
+                let rgb = a.rf(1).ok().and_then(|c| self.colour(c));
+                let transparency = a.try_list(2).ok().flatten().and_then(|l| l.iter().find_map(|v| match v {
                     Arg::Ref(r) => { let p = self.e.ent(r).ok()?; if self.e.kind(p) == "SURFACE_STYLE_TRANSPARENT" { self.e.args_of(p).num(0).ok() } else { None } }
                     _ => None,
                 }));
-                Some(rgba(r, g, b, 1.0 - t.unwrap_or(0.0)))
+                Look { rgb, transparency }
             }
-            _ => None,
+            _ => Look::default(),
         }
     }
-    /// the colour of a styled item's presentation style assignments (memoized: styles are shared by many items)
-    fn style(&mut self, id: u32) -> Option<Rgba> {
+    /// the look of a presentation style assignment (memoized: styles are shared by many items)
+    fn style(&mut self, id: u32) -> Look {
         if let Some(c) = self.memo.get(&id) { return *c; }
-        let c = (|| {
-            let x = self.e.ent(id).ok()?;
-            let styles = self.e.args_of(x).list(0).ok()?;
-            styles.iter().find_map(|v| match v { Arg::Ref(r) => self.fill(r, 0), _ => None })
-        })();
-        self.memo.insert(id, c);
-        c
+        let look = match self.e.ent(id).ok().map(|x| self.e.args_of(x)).and_then(|a| a.list(0).ok()) { Some(l) => self.all(l, 0), None => Look::default() };
+        self.memo.insert(id, look);
+        look
     }
 }
 
@@ -112,7 +121,9 @@ pub fn read(raw: &[u8], e: &Model) -> Styles {
     for x in e.ents().iter().filter(|x| tys.contains(&x.ty)) {
         let Ok(a) = e.ent(x.id).map(|x| e.args_of(x)) else { continue };
         let (Ok(styles), Ok(target)) = (a.list(1), a.rf(2)) else { continue };
-        let Some(c) = styles.iter().find_map(|v| match v { Arg::Ref(r) => rd.style(r), _ => None }) else { continue };
+        let mut look = Look::default();
+        for v in styles.iter() { if let Arg::Ref(r) = v { look.merge(rd.style(r)); } }
+        let Some(c) = look.rgba() else { continue };
         let Some(t) = e.peek(target) else { continue };
         let name = e.kind(t);
         let r = if name == "MAPPED_ITEM" { 0 } else { rank(&name) };

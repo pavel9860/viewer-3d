@@ -321,3 +321,26 @@ fn the_mesh_file_carries_colours_and_added_triangles() {
     assert!(!std::fs::read(dir.join("d.mesh")).unwrap().windows(4).any(|w| w == b"COLR"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn transparency_stated_beside_the_fill_area_applies_to_its_colour() {
+    let mut f = File::new();
+    let ctx = mm_file(&mut f);
+    let (shell, faces) = f.cube([0.0; 3], 1.0);
+    let solid = f.add(&format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    f.rep(&[solid], ctx);
+    let red = f.rgb(1.0, 0.0, 0.0);
+    let fac = f.add(&format!("FILL_AREA_STYLE_COLOUR('',#{red})"));
+    let fas = f.add(&format!("FILL_AREA_STYLE('',(#{fac}))"));
+    let sfa = f.add(&format!("SURFACE_STYLE_FILL_AREA(#{fas})"));
+    let (tr, grey) = (f.add("SURFACE_STYLE_TRANSPARENT(0.75)"), f.rgb(0.5, 0.5, 0.5));
+    let rend = f.add(&format!("SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#{grey},(#{tr}))"));
+    let sss = f.add(&format!("SURFACE_SIDE_STYLE('',(#{sfa},#{rend}))"));
+    let ssu = f.add(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{sss})"));
+    let psa = f.add(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{ssu}))"));
+    f.add(&format!("STYLED_ITEM('',(#{psa}),#{})", faces[0]));
+    let im = from_bytes_in(&f.bytes(), 1, Units::Model).unwrap();
+    let c = im.styles.leaf[&faces[0]];
+    assert_eq!([c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24], [255, 0, 0, 64], "the fill area's colour, a quarter opaque");
+    assert!(im.report.unconsumed.get("SURFACE_STYLE_TRANSPARENT").is_none() && im.report.unconsumed.get("SURFACE_STYLE_RENDERING_WITH_PROPERTIES").is_none());
+}
