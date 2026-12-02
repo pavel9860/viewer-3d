@@ -59,7 +59,7 @@ pub(super) fn merge_vertices(w: &mut Body, starts: &[u32], tol: f64) {
     let near_other = |v: usize, p: V| (0..boxes.len()).any(|k| k != body_of(v) && (0..3).all(|a| p[a] >= boxes[k][2 * a] && p[a] <= boxes[k][2 * a + 1]));
     let mut grid = Weld { tol, grid: HashMap::new() };
     let mut rep: Vec<Id<Vertex>> = w.vertices.ids().collect();
-    for v in w.vertices.ids() {
+    for v in w.vertices.ids().collect::<Vec<_>>() {
         let p = w.vertices.get(v).p;
         if !near_other(v.ix(), p) { continue; }
         let k = grid.key(p);

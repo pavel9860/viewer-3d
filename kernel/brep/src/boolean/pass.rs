@@ -294,7 +294,7 @@ pub(super) fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: boo
         let first = (op == Op::Difference) as usize;
         let bb: Vec<[f64; 6]> = (first..nb).map(|k| {
             let mut x = [f64::MAX, f64::MIN, f64::MAX, f64::MIN, f64::MAX, f64::MIN];
-            for b in boxes.iter().zip(&body).filter(|(_, &bk)| bk == k).map(|(b, _)| b) { for c in 0..3 { x[2 * c] = x[2 * c].min(b[2 * c]); x[2 * c + 1] = x[2 * c + 1].max(b[2 * c + 1]); } }
+            for b in boxes.iter().zip(&body).filter(|(_, bk)| **bk == k).map(|(b, _)| b) { for c in 0..3 { x[2 * c] = x[2 * c].min(b[2 * c]); x[2 * c + 1] = x[2 * c + 1].max(b[2 * c + 1]); } }
             x
         }).collect();
         let mut dsu = Dsu::new(bb.len());

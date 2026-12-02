@@ -14,7 +14,7 @@ mod prof {
     struct SigAction { handler: usize, mask: [u64; 16], flags: i32, restorer: usize }
     #[repr(C)]
     struct ITimer { iv_s: i64, iv_us: i64, v_s: i64, v_us: i64 }
-    extern "C" {
+    unsafe extern "C" {
         fn sigaction(sig: i32, act: *const SigAction, old: *mut SigAction) -> i32;
         fn setitimer(which: i32, new: *const ITimer, old: *mut ITimer) -> i32;
     }
