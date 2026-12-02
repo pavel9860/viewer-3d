@@ -95,17 +95,31 @@ Color triangle_color(const Mesh& m, std::size_t t) {
     return m.color;
 }
 
+std::vector<Color> triangle_colors(const Mesh& m) {
+    const std::size_t n = m.triangle_count();
+    std::vector<Color> out(n, m.color);
+    if (!m.colors.empty())
+        for (std::size_t t = 0; t < n; ++t) {
+            const std::size_t v = m.indices[3 * t];
+            if (4 * v + 3 < m.colors.size()) out[t] = {m.colors[4 * v], m.colors[4 * v + 1], m.colors[4 * v + 2], m.colors[4 * v + 3]};
+        }
+    for (std::size_t g = m.groups.size(); g-- > 0;)  // the first group that holds a triangle wins
+        for (std::size_t t = m.groups[g].first; t < std::min<std::size_t>(n, std::size_t(m.groups[g].first) + m.groups[g].count); ++t) out[t] = m.groups[g].color;
+    return out;
+}
+
 namespace {
 
 std::map<std::uint32_t, std::vector<WorldTriangle>> triangles_by_color(const Mesh& m, bool colors) {
     std::map<std::uint32_t, std::vector<WorldTriangle>> out;
+    const std::vector<Color> tc = colors ? triangle_colors(m) : std::vector<Color>();
     for (std::size_t t = 0; t < m.triangle_count(); ++t) {
         WorldTriangle w;
         for (int c = 0; c < 3; ++c) {
             const std::size_t v = m.indices[3 * t + std::size_t(c)];
             for (int k = 0; k < 3; ++k) w[std::size_t(3 * c + k)] = v * 3 + std::size_t(k) < m.positions.size() ? m.positions[v * 3 + std::size_t(k)] : 0.0;
         }
-        out[colors ? pack(triangle_color(m, t)) : 0].push_back(w);
+        out[colors ? pack(tc[t]) : 0].push_back(w);
     }
     return out;
 }
@@ -349,8 +363,9 @@ Scene flatten(const Scene& scene) {
                 for (double c : p) dst.positions.push_back(float(c));
             }
             if (m.topology == Topology::Points) continue;
+            const std::vector<Color> tc = triangle_colors(m);
             for (std::size_t t = 0; t < m.triangle_count(); ++t) {
-                const Color c = triangle_color(m, t);
+                const Color c = tc[t];
                 if (dst.groups.empty() || !(dst.groups.back().color == c)) dst.groups.push_back({std::uint32_t(dst.indices.size() / 3), 0, c});
                 ++dst.groups.back().count;
                 for (int k = 0; k < 3; ++k) dst.indices.push_back(base + m.indices[3 * t + std::size_t(k)]);

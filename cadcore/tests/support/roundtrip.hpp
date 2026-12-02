@@ -48,6 +48,7 @@ struct Outcome {
     std::string error;                  // exception text for encode/decode
     std::vector<cadcore::compare::Difference> diffs;      // for preserved/stable
     std::vector<std::string> losses;    // as reported by the encoder (also when ok)
+    double encode_ms = 0, decode_ms = 0, compare_ms = 0;  // of the first cycle (profiling)
     bool ok() const { return stage.empty(); }
     std::string describe() const;       // one line: stage, error or first difference
 };

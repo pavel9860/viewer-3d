@@ -77,6 +77,8 @@ std::string to_string(const Difference& d);
 // The colour triangle `t` of the mesh has as its format stored it: its group, else the first
 // vertex's colour, else the mesh colour.
 cadcore::Color triangle_color(const cadcore::Mesh& mesh, std::size_t t);
+// triangle_color of every triangle, in one pass over the groups (triangle_color alone scans them per call).
+std::vector<cadcore::Color> triangle_colors(const cadcore::Mesh& mesh);
 
 
 // What a target format can hold, and the comparison that follows from it: the one source of the

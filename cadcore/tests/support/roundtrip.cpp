@@ -1,5 +1,7 @@
 #include "support/roundtrip.hpp"
 
+#include <chrono>
+
 #include "cadcore/decode.hpp"
 #include "harness.hpp"
 #include "support/fixtures.hpp"
@@ -25,6 +27,13 @@ CompareOptions exact_options() {
     return o;
 }
 
+double since(std::chrono::steady_clock::time_point& t) {
+    const auto now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - t).count();
+    t = now;
+    return ms;
+}
+
 bool same_bytes(const testgen::Files& a, const testgen::Files& b) { return a == b; }
 
 }  // namespace
@@ -38,11 +47,13 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
         return out;
     };
     Encoded enc;
+    auto clock = std::chrono::steady_clock::now();
     try {
         enc = pair.encode(input, threads);
     } catch (const std::exception& e) {
         return fail("encode", e.what());
     }
+    out.encode_ms = since(clock);
     out.losses = enc.losses;
     for (const std::string& loss : enc.losses) {
         bool allowed = false;
@@ -56,8 +67,10 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
     } catch (const std::exception& e) {
         return fail("decode", e.what());
     }
+    out.decode_ms = since(clock);
     {
         auto d = pair.project ? differences(pair.project(input), pair.project(first), pair.expect) : differences(input, first, pair.expect);
+        out.compare_ms = since(clock);
         if (!d.empty()) return fail("preserved", {}, std::move(d));
     }
     if (pair.check_repeat) {
