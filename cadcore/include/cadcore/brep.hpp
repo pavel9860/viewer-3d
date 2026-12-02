@@ -76,7 +76,9 @@ struct Model {
 std::vector<std::uint8_t> encode(const Model& model);
 Model decode_binary(ByteView bytes);  // v2 and v3; throws DecodeError
 
-// Exact geometry of a file: CATIA CATPart (CGMGeom), STEP, IGES, OCCT BREP, SAT, Parasolid, 3DM.
+// NOT IMPLEMENTED YET (nor encode / decode_binary above): declarations only, a caller does not link.
+// Exact geometry of a file: CATIA CATPart (CGMGeom), IGES, OCCT BREP, SAT, Parasolid, 3DM. STEP is not
+// here: the kernel reads it (kernel/brep).
 // A file with no B-rep content returns an empty model. Throws DecodeError for unreadable files.
 Model decode_brep(ByteView data, std::string_view filename, const DecodeOptions& options = {});
 
