@@ -95,7 +95,7 @@ public:
             const bool points = m.topology == Topology::Points || m.indices.empty();
             if (points && m.topology == Topology::Triangles && nv > 0) losses.add("topology", "a mesh without triangles is written as points and reads back as a point cloud");
             const bool normals = !m.normals.empty() && !points;
-            if (!m.normals.empty() && points) losses.add("normals", "the normals of point clouds are not stored (OBJ's p statement has no normal index)");
+            if (!m.normals.empty() && points) losses.add("point-normals", "the normals of point clouds are not stored (OBJ's p statement has no normal index)");
             if (normals) {
                 const auto& nrm = p.normals();
                 file.add(format_ranges(nv, 64, options.threads, [&](std::size_t b, std::size_t e, TextBuf& out) {

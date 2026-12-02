@@ -12,7 +12,7 @@ option(CADCORE_REQUIRE_SAMPLES "Corpus cases fail instead of skipping when sampl
 
 # Shared fixtures, Scene comparator and round-trip runner. The encode -> decode cycle tests are
 # built when the encoder API exists (include/cadcore/encode.hpp).
-set(SUPPORT_SOURCES support/roundtrip.cpp support/cgm_ir.cpp assembly_gt.cpp)
+set(SUPPORT_SOURCES support/roundtrip.cpp support/loss_model.cpp support/cgm_ir.cpp assembly_gt.cpp)
 set(HAS_ENCODE OFF)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../include/cadcore/encode.hpp")
   set(HAS_ENCODE ON)

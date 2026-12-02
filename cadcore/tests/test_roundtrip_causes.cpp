@@ -75,9 +75,8 @@ TEST_CASE("cause: flatten reverses the winding of a mirrored instance, as the en
     const EncodeResult e = encode(s, "ply");
     DecodeOptions opt;
     const Scene back = decode(ByteView(e.files[0].bytes.data(), e.files[0].bytes.size()), "m.ply", opt);
-    std::vector<std::string> features;
-    for (const Loss& l : e.losses) features.push_back(l.feature);
-    CHECK(compare::differences(f, compare::flatten(back), compare::options_for(compare::capability_of("ply", "ascii"), features)).empty());
+    CHECK(e.losses.size() >= 1);  // the transform is reported; the winding is not a loss
+    CHECK(compare::differences(f, compare::flatten(back), compare::options_for(compare::capability_of("ply", "ascii"))).empty());
 }
 
 TEST_CASE("cause: flatten under the identity keeps non-finite coordinates (0 * inf is not 0)") {
@@ -121,31 +120,44 @@ TEST_CASE("cause: exact triangle matching counts duplicates, ignores the start c
     CHECK(pts.unmatched_b == 0);
 }
 
-TEST_CASE("cause: the comparison covers everything the encoder did not report as lost") {
-    // an encoder that drops normals without saying so fails; the same encoder reporting it passes
-    Mesh m = triangle();
-    m.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1};
-    const Scene s = flat({m});
+TEST_CASE("cause: a reported loss exempts exactly what it names, and only a loss the source really has") {
     const std::vector<Pair> pairs = encoder_pairs();
-    Pair ply = pair_named(pairs, "ply/ascii");
-    auto without_normals = [&](const Pair& base, std::vector<std::string> losses) {
+    const Pair& ply = pair_named(pairs, "ply/ascii");
+    const Pair& stl = pair_named(pairs, "stl/binary");
+    // a wrapped encoder: the scene the real encoder sees is changed by `edit`, and `losses` are what it reports
+    auto tampered = [](const Pair& base, std::function<void(Scene&)> edit, std::vector<std::string> losses) {
         Pair p = base;
-        p.encode = [base, losses](const Scene& in, unsigned threads) {
+        p.encode = [base, edit, losses](const Scene& in, unsigned threads) {
             Scene copy = in;
-            for (Mesh& mesh : copy.meshes) mesh.normals.clear();
+            edit(copy);
             Encoded e = base.encode(copy, threads);
             e.losses = losses;
             return e;
         };
         return p;
     };
-    const Outcome unreported = run_pair(without_normals(ply, {}), s, 1);
-    CHECK(unreported.stage == "preserved");
-    const Outcome reported = run_pair(without_normals(ply, {"normals: dropped"}), s, 1);
-    CHECK(reported.ok());
-    // a loss the format may not report is an error of its own, whatever its text says
-    const Outcome undeclared = run_pair(without_normals(ply, {"bogus-feature: normals"}), s, 1);
-    CHECK(undeclared.stage == "losses");
+    // one mesh with normals and vertex colours, one without either: PLY gives the second ones of 0 0 0 and its mesh colour
+    Mesh a = triangle(), b = triangle(1.0f);
+    a.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1};
+    a.colors = {9, 9, 9, 255, 8, 8, 8, 255, 7, 7, 7, 255};
+    const Scene mixed = flat({a, b});
+    CHECK(run_pair(ply, mixed, 1).ok());  // the real encoder reports normals and vertex colours, and the model accounts for both
+    // reporting "normals" while also dropping the colours: only the normals are exempt
+    const Outcome both = run_pair(tampered(ply, [](Scene& s) { s.meshes[0].colors.clear(); }, {"normals: x"}), mixed, 1);
+    CHECK(both.stage == "preserved");
+    // a loss the source does not have
+    const Outcome unreal = run_pair(tampered(ply, [](Scene&) {}, {"units: x"}), flat({triangle()}), 1);
+    CHECK(unreal.stage == "losses");
+    // the quantisation of binary STL colours is the format's: other colours fail although "color-precision" is reported
+    Mesh c = triangle();
+    c.color = {10, 20, 30, 255};
+    c.groups = {{0, 1, {13, 100, 200, 255}}};
+    const Scene coloured = flat({c});
+    CHECK(run_pair(stl, coloured, 1).ok());
+    const Outcome coarse = run_pair(tampered(stl, [](Scene& s) { s.meshes[0].groups[0].color = {255, 0, 0, 255}; }, {"color-precision: x"}), coloured, 1);
+    CHECK(coarse.stage == "preserved");
+    // a loss no model knows
+    CHECK(run_pair(tampered(ply, [](Scene&) {}, {"bogus-feature: x"}), coloured, 1).stage == "losses");
 }
 
 // --- decoders ------------------------------------------------------------------------------------------
@@ -300,7 +312,7 @@ TEST_CASE("cause: OBJ stores no normals for points, writes a mesh without triang
     Mesh bare;
     bare.positions = {4, 5, 6};
     const EncodeResult r = encode(flat({p, bare}), "obj");
-    CHECK(has_feature(r, "normals"));
+    CHECK(has_feature(r, "point-normals"));
     CHECK(has_feature(r, "topology"));
     const EncodeResult none = encode(flat({}), "obj");
     CHECK(!none.files[0].bytes.empty());

@@ -312,12 +312,19 @@ std::string to_string(const Difference& d) { return d.path + ": " + d.detail; }
 
 Capability capability_of(std::string_view encoder, std::string_view variant) {
     struct Row { const char* key; Capability c; };
-    // What each format can store. A false entry is something the encoder may report as lost, never something it may
-    // lose silently: the comparison covers everything that is not reported.
+    // What each format can store, from the format's own rules. A false entry is something the format cannot hold, so its
+    // encoder may report the loss; the loss is then applied to the source (tests/support/loss_model.hpp) and everything
+    // else is still compared.
+    //  - STL: one normal per facet (not per vertex), colour only in the binary form (Materialise: 5 bits per channel, alpha
+    //    only as the object colour), no tree, no names beyond the one header/solid name, no points, edges or units.
+    //  - OBJ: vn per face corner, o/g names, usemtl per run (every group boundary, any colour with alpha as Kd/d) also for
+    //    l statements, v-colour extension without alpha; a p statement has no normal index.
+    //  - PLY / OFF: one vertex list with optional normals and colours for the whole file (meshes cannot differ in what they
+    //    carry), face colours as runs of faces; PLY has edges, OFF has none.
     static const Row table[] = {
         {"stl", {.colors = false, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .points = false, .per_mesh = false}},
         {"stl/binary", {.colors = true, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .color_exact = false, .points = false, .per_mesh = false}},
-        {"obj", {.colors = true, .tree = false, .names = true, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .color_exact = false}},
+        {"obj", {.colors = true, .tree = false, .names = true, .normals = true, .properties = false, .polylines = false, .groups = true, .unit = false, .color_exact = false, .point_normals = false}},
         {"ply", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false}},
         {"off", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false}},
         {"gltf", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false}},
@@ -332,7 +339,7 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
     return best ? best->c : Capability{};
 }
 
-CompareOptions options_for(const Capability& cap, const std::vector<std::string>& reported) {
+CompareOptions options_for(const Capability& cap) {
     CompareOptions o;  // everything, exact, corner by corner
     o.position = cap.position;
     o.expand_vertices = true;
@@ -340,29 +347,14 @@ CompareOptions options_for(const Capability& cap, const std::vector<std::string>
     o.tree = cap.tree;
     o.names = cap.names;
     o.properties = cap.properties;
-    for (const std::string& f : reported) {
-        if (f == "mesh-names") o.names = false;
-        else if (f == "colors" || f == "vertex-colors" || f == "color-precision") o.vertex_colors = o.mesh_color = o.groups = false;
-        else if (f == "alpha") o.alpha = false;
-        else if (f == "groups" || f == "group-boundaries") o.groups = false;
-        else if (f == "normals") o.normals = false;
-        else if (f == "polylines" || f == "polyline-vertices") o.polylines = false;
-        else if (f == "line-color") o.line_colors = false;
-        else if (f == "units") o.unit_check = false;
-        else if (f == "node-properties") o.properties = false;
-        else if (f == "body-kind") o.body_kind = false;
-        else if (f == "topology") o.kinds = false;
-        else if (f == "point-clouds") o.points = false;
-        else if (f == "warnings") o.warnings = MessageRule::NoneInB;
-        else if (f == "node-tree" || f == "transforms" || f == "unreferenced-meshes" || f == "unreferenced-polylines" || f == "mesh-boundaries") o.tree = false;
-    }
     return o;
 }
 
 std::vector<std::string> allowed_losses(const Capability& cap) {
     // Always possible: the messages of the source's decode are not content of the format; solid / surface is a CATIA
     // notion no mesh format stores; point clouds and triangle meshes may be told apart by no flat format.
-    std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes"};
+    // (overlapping groups: a face has one colour in every format)
+    std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes", "groups"};
     auto allow = [&](bool held, std::initializer_list<const char*> features) {
         if (!held) out.insert(out.end(), features.begin(), features.end());
     };
@@ -370,7 +362,8 @@ std::vector<std::string> allowed_losses(const Capability& cap) {
     allow(cap.color_exact, {"alpha", "color-precision"});
     allow(cap.per_mesh, {"normals", "vertex-colors"});
     allow(cap.points, {"point-clouds"});
-    allow(cap.groups, {"groups", "group-boundaries"});
+    allow(cap.groups, {"group-boundaries"});
+    allow(cap.point_normals, {"point-normals"});
     allow(cap.tree, {"node-tree", "transforms", "unreferenced-meshes", "unreferenced-polylines", "mesh-boundaries"});
     allow(cap.unit, {"units"});
     allow(cap.names, {"mesh-names"});
@@ -392,6 +385,8 @@ Scene flatten(const Scene& scene, bool unreferenced_as_points) {
         (m.topology == Topology::Points ? pt_normals : tri_normals) |= !m.normals.empty();
         (m.topology == Topology::Points ? pt_colors : tri_colors) |= !m.colors.empty();
     }
+    // The point list also takes the unreferenced vertices of triangle meshes then: its arrays must stay parallel.
+    const bool pts_normals = pt_normals || (unreferenced_as_points && tri_normals), pts_colors = pt_colors || (unreferenced_as_points && tri_colors);
     Mesh tris, pts;
     pts.topology = Topology::Points;
     for_each_node(scene, [&](const Node& n, const Matrix4& world) {
@@ -399,7 +394,8 @@ Scene flatten(const Scene& scene, bool unreferenced_as_points) {
         const bool flip = mirrors(world), identity = world == kIdentity;  // a mirrored instance keeps its outward side with the winding reversed
         // Vertex v of `m` in world space, with its normal and colour, appended to dst.
         auto emit = [&](const Mesh& m, std::size_t v, Mesh& dst) {
-            const bool normals = dst.topology == Topology::Points ? pt_normals : tri_normals, colors = dst.topology == Topology::Points ? pt_colors : tri_colors;
+            const bool to_points = dst.topology == Topology::Points;
+            const bool normals = to_points ? pts_normals : tri_normals, colors = to_points ? pts_colors : tri_colors;
             if (identity) dst.positions.insert(dst.positions.end(), &m.positions[v * 3], &m.positions[v * 3] + 3);  // as the encoders: the identity must not touch non-finite values (0 * inf)
             else
                 for (double c : apply(world, &m.positions[v * 3])) dst.positions.push_back(float(c));

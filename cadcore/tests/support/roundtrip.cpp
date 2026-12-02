@@ -61,6 +61,14 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
         if (!allowed) return fail("losses", "undeclared loss reported: " + loss);
     }
     if (enc.files.empty()) return fail("encode", "no files written");
+    std::vector<std::string> features;
+    for (const std::string& loss : enc.losses) features.push_back(loss.substr(0, loss.find(':')));
+    Scene want = input;
+    if (pair.expected) {
+        std::string problem;
+        want = pair.expected(input, features, problem);
+        if (!problem.empty()) return fail("losses", problem);
+    }
     Scene first;
     try {
         first = decode_files(enc.files, threads);
@@ -69,10 +77,7 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
     }
     out.decode_ms = since(clock);
     {
-        std::vector<std::string> features;
-        for (const std::string& loss : enc.losses) features.push_back(loss.substr(0, loss.find(':')));
-        const CompareOptions expect = pair.expect_for ? pair.expect_for(features) : pair.expect;
-        auto d = pair.project ? differences(pair.project(input, features), pair.project(first, features), expect) : differences(input, first, expect);
+        auto d = pair.project ? differences(pair.project(want, features), pair.project(first, features), pair.expect) : differences(want, first, pair.expect);
         out.compare_ms = since(clock);
         if (!d.empty()) return fail("preserved", {}, std::move(d));
     }

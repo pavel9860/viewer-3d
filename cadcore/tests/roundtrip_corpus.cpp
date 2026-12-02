@@ -48,7 +48,13 @@ struct Row {
 // Digits and colours removed: "meshes[3].triangles[colour #0000ffff]: ..." -> "meshes[#].triangles[colour]".
 std::string cause_of(const Outcome& o) {
     std::string s = o.stage;
-    if (o.stage == "losses") return s + ": " + o.error.substr(o.error.find(": ") + 2, o.error.find(':', o.error.find(": ") + 2) - o.error.find(": ") - 2);
+    if (o.stage == "losses") {  // "undeclared loss reported: <feature>: <detail>" or a problem of the loss model
+        const std::string key = "undeclared loss reported: ";
+        if (o.error.rfind(key, 0) == 0) return s + ": " + o.error.substr(key.size(), o.error.find(':', key.size()) - key.size());
+        std::string text;
+        for (char ch : o.error) text += ch == '\'' ? '\'' : ch;
+        return s + ": " + text.substr(0, text.find('\'', text.find('\'') + 1) + 1);
+    }
     std::string what = o.diffs.empty() ? o.error : o.diffs.front().path;
     if (const auto c = what.find("[colour"); c != std::string::npos) what.erase(c + 7, what.find(']', c) - c - 7);
     std::string out;

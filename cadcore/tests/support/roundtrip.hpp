@@ -6,8 +6,8 @@
 //   encode     the encoder throws nothing
 //   losses     every loss the encoder reports matches one of the pair's declared losses
 //   decode     decoding the written files throws nothing
-//   preserved  decode(encode(x)) equals x under Pair::expect, or Pair::expect_for(reported losses): only what the
-//              encoder reported as lost may differ
+//   preserved  decode(encode(x)) equals x with the reported losses applied (Pair::expected) under Pair::expect: what
+//              the encoder reported as lost is exactly what may differ
 //   stable     decode(encode(decode(encode(x)))) equals decode(encode(x)) exactly (no drift)
 //   repeat     encoding the same scene twice gives identical bytes (no hidden state / timestamps)
 //   threads    encoding with 1 thread and with 6 gives identical bytes
@@ -34,9 +34,10 @@ struct Pair {
     std::string name;                         // "ply-le", "gltf/embedded", ...
     EncodeFn encode;
     cadcore::compare::CompareOptions expect;                    // decode(encode(x)) vs x
-    // When set, replaces `expect`: the comparison for the losses the encoder reported (their Loss::feature keys), so
-    // everything the encoder did not report as lost is compared.
-    std::function<cadcore::compare::CompareOptions(const std::vector<std::string>& reported)> expect_for;
+    // The scene the decode must equal: the input with the losses the encoder reported (their Loss::feature keys) applied the
+    // way the format forces them (loss_model.hpp); `problem` is set when a reported loss is not in the input or not known.
+    // Empty = the input itself. `expect` then has no exemptions.
+    std::function<cadcore::Scene(const cadcore::Scene& input, const std::vector<std::string>& features, std::string& problem)> expected;
     // Applied to both scenes before the `preserved` comparison (given the Loss::feature keys the encoder reported) (e.g. flatten: compare in world space
     // when the format may restructure the tree); empty = compare as decoded.
     std::function<cadcore::Scene(const cadcore::Scene&, const std::vector<std::string>& reported)> project;

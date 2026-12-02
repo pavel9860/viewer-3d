@@ -15,6 +15,7 @@
 #include "cadcore/decode.hpp"
 #include "encode/round_trip.hpp"
 #include "harness.hpp"
+#include "support/loss_model.hpp"
 
 using namespace cadcore;
 namespace fs = std::filesystem;
@@ -76,14 +77,18 @@ TEST_CASE("encode corpus: decode(encode(decode(F))) == decode(F) for STL, OBJ, P
             RoundTrip r;
             REQUIRE_NOTHROW(r = round_trip(scene, e->info().id, opt));
             if (r.diff.empty()) { ++t.exact; continue; }
-            // explained: the same comparison as the corpus tool, in world space, without what the encoder reported
+            // explained: the source with the reported losses applied equals the decode, with no exemption left (as the corpus tool)
             std::vector<std::string> features;
             for (const Loss& l : r.encoded.losses) features.push_back(l.feature);
             CAPTURE(r.diff.front());
             CHECK(!features.empty());
             const compare::Capability cap = compare::capability_of(e->info().id, v);
             const bool topology = std::find(features.begin(), features.end(), "topology") != features.end();
-            const auto diffs = compare::differences(compare::flatten(scene, topology), compare::flatten(r.decoded, topology), compare::options_for(cap, features));
+            std::string problem;
+            const Scene want = testsupport::rt::apply_losses(scene, std::string(e->info().id), std::string(v), features, problem);
+            CAPTURE(problem);
+            CHECK(problem.empty());
+            const auto diffs = compare::differences(compare::flatten(want, topology), compare::flatten(r.decoded, topology), compare::options_for(cap));
             CHECK(diffs.empty());
             ++t.explained;
         }

@@ -10,7 +10,7 @@
 // per triangle. There is no edge or point marker: polylines are not stored, a point cloud is vertices
 // without faces.
 // Not storable, returned as losses: tree and transforms (applied), mesh boundaries and names, face-group ranges
-// between equal colours, polylines, the point-cloud marker.
+// between equal colours, polylines.
 #include "core/parallel.hpp"
 #include "encode/common.hpp"
 #include "encode/encoders.hpp"
@@ -35,7 +35,6 @@ public:
         const Parts parts = collect(scene, losses);
         const Merged m = merge(parts, losses);
         if (!m.lines.empty()) losses.add("polylines", std::to_string(m.lines.size()) + " polylines not stored (OFF has no edge list)");
-        if (m.points_only) losses.add("topology", "a point cloud is written as vertices without faces; OFF has no point marker");
 
         const std::size_t nv = m.xyz.size() / 3, nf = m.indices.size() / 3;
         if (nv > 0x7FFFFFFFull || nf > 0x7FFFFFFFull) fail(EncodeErrorCode::Unsupported, "more than 2^31 - 1 vertices or faces");

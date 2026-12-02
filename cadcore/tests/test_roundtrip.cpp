@@ -311,6 +311,5 @@ TEST_CASE("format capabilities: the presets follow the table, unknown formats ar
     CHECK(has(allowed_losses(ply), "group-boundaries"));
     CHECK(options_for(unknown).tree);
     CHECK(!options_for(stl).tree);
-    CHECK(!options_for(stl, {"colors"}).vertex_colors);
-    CHECK(options_for(stl).vertex_colors);  // compared unless the encoder reported the loss
+    CHECK(options_for(stl).vertex_colors);  // no exemption in the options: reported losses are applied to the source instead
 }

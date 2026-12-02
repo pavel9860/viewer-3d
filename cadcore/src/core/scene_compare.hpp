@@ -95,6 +95,7 @@ struct Capability {
     bool unit = true;    // Scene::unit_to_mm
     bool color_exact = true;  // every colour (all four channels, 8 bits each) comes back as written
     bool points = true;       // point clouds (meshes of topology Points)
+    bool point_normals = true;  // normals of point clouds
     bool per_mesh = true;     // meshes keep their own normals / vertex colours (false: one vertex list for the file)
     double position = 0;  // absolute tolerance of coordinates (0 = exact float32)
 };
@@ -102,11 +103,11 @@ struct Capability {
 // By encoder id and variant id ("ply", "binary-le"), longest matching table key wins; strict for unknown ids.
 Capability capability_of(std::string_view encoder, std::string_view variant);
 
-// Comparison of decode(encode(x)) with x for a format of this capability. Everything is compared (corner by
-// corner in triangle order, so encoders may re-index but not reorder) except what the encoder reported as
-// lost: `reported` are the Loss::feature keys of the encode. Compare flatten(x) with flatten(decoded) when
-// !capability.tree (world-space triangles).
-CompareOptions options_for(const Capability& capability, const std::vector<std::string>& reported = {});
+// Comparison of decode(encode(x)) with x for a format of this capability, with no exemptions: everything is compared
+// (corner by corner in triangle order, so encoders may re-index but not reorder). What an encoder reports as lost is
+// applied to x first (tests/support/loss_model.hpp). Compare flatten(x) with flatten(decoded) when !capability.tree
+// (world-space triangles).
+CompareOptions options_for(const Capability& capability);
 
 // The Loss::feature keys an encoder may report for what the format does not hold. "body-kind"
 // (solid/surface) is a CATIA notion no mesh format stores; "topology": a mesh without triangles is
