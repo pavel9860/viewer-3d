@@ -187,6 +187,7 @@ impl Surf for CgmPlane {
     fn ev(&self, u: f64, v: f64) -> D2 { D2 { p: lin(self.o, &[(self.u, u), (self.v, v)]), u: self.u, v: self.v, uu: ZERO, uv: ZERO, vv: ZERO } }
     fn dom(&self) -> [f64; 4] { [-1e9, 1e9, -1e9, 1e9] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { if norm(cross(self.u, self.v)) > 0.0 { SurfKind::Plane { o: self.o, a: self.u, b: self.v } } else { SurfKind::Opaque } }
 }
 impl Surf for CgmCyl {
     fn ev(&self, u: f64, v: f64) -> D2 {
@@ -198,6 +199,8 @@ impl Surf for CgmCyl {
     fn dom(&self) -> [f64; 4] { [-1e9, 1e9, -1e9, 1e9] }
     fn periods(&self) -> [f64; 2] { [std::f64::consts::TAU * self.su, 0.0] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    /// the elementary form holds while the normal points away from the axis (u runs with the angle)
+    fn kind(&self) -> SurfKind<'_> { if self.su > 0.0 && self.r > 0.0 { SurfKind::Cylinder { o: self.o, x: self.x, y: self.y, z: self.z, r: self.r } } else { SurfKind::Opaque } }
 }
 impl Surf for CgmSphere {
     fn ev(&self, u: f64, v: f64) -> D2 {
@@ -212,6 +215,12 @@ impl Surf for CgmSphere {
     fn dom(&self) -> [f64; 4] { [-1e9, 1e9, -1e9, 1e9] }
     fn periods(&self) -> [f64; 2] { [std::f64::consts::TAU * self.k, 0.0] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> {
+        let r = norm(self.a);
+        let ortho = |p: V, q: V| dot(p, q).abs() <= 1e-12 * norm(p) * norm(q);
+        let round = [norm(self.b), norm(self.c)].iter().all(|x| (x - r).abs() <= 1e-12 * r) && ortho(self.a, self.b) && ortho(self.a, self.c) && ortho(self.b, self.c);
+        if round && self.k > 0.0 && dot(cross(self.a, self.b), self.c) > 0.0 { SurfKind::Sphere { c: self.o, x: unit(self.a), y: unit(self.b), z: unit(self.c), r } } else { SurfKind::Opaque }
+    }
 }
 impl Surf for CgmCone {
     fn ev(&self, u: f64, v: f64) -> D2 {
@@ -227,6 +236,14 @@ impl Surf for CgmCone {
     fn dom(&self) -> [f64; 4] { [-1e9, 1e9, -1e9, 1e9] }
     fn periods(&self) -> [f64; 2] { [std::f64::consts::TAU * self.su, 0.0] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    /// rho = r0 + v cos a, z = v sin a: the cone rho = r0 + t z with t = cot a; a cylinder where cos a = 0
+    fn kind(&self) -> SurfKind<'_> {
+        let (sa, ca) = self.a.sin_cos();
+        if !(sa > 0.0 && self.su > 0.0) { return SurfKind::Opaque; }
+        if ca.abs() < 1e-12 { return if self.r0 > 0.0 { SurfKind::Cylinder { o: self.o, x: self.x, y: self.y, z: self.z, r: self.r0 } } else { SurfKind::Opaque }; }
+        let t = ca / sa;
+        SurfKind::Cone { apex: addv(self.o, mulv(self.z, -self.r0 / t)), x: self.x, y: self.y, z: self.z, t }
+    }
 }
 impl Surf for CgmTorus {
     fn ev(&self, u: f64, v: f64) -> D2 {
@@ -241,6 +258,7 @@ impl Surf for CgmTorus {
     fn dom(&self) -> [f64; 4] { [-1e9, 1e9, -1e9, 1e9] }
     fn periods(&self) -> [f64; 2] { [std::f64::consts::TAU * self.big, std::f64::consts::TAU * self.r] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { if self.big > self.r && self.r > 0.0 { SurfKind::Torus { c: self.o, x: self.x, y: self.y, z: self.z, big: self.big, r: self.r } } else { SurfKind::Opaque } }
 }
 
 /// p = C(u) + v d
@@ -249,6 +267,7 @@ impl Surf for CgmExtrusion {
     fn ev(&self, u: f64, v: f64) -> D2 { let mut e = diff(|u, v| addv(self.c.at(u), mulv(self.d, v)), u, v); e.v = self.d; e.uv = ZERO; e.vv = ZERO; e }
     fn dom(&self) -> [f64; 4] { self.c.dom_u() }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
 }
 
 /// p = o + Rot_Z(v / k) (C(u) - o), turning X toward Y
@@ -265,6 +284,7 @@ impl Surf for CgmRevolution {
     fn dom(&self) -> [f64; 4] { self.c.dom_u() }
     fn periods(&self) -> [f64; 2] { [0.0, std::f64::consts::TAU * self.k] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
 }
 
 /// rolling-ball fillet: section(u) = contact points p1, p2, centre c, arc angle th;
@@ -285,6 +305,7 @@ impl Surf for CgmFillet {
     }
     fn dom(&self) -> [f64; 4] { let (a, b) = self.h.range(); [a, b, self.v0.min(self.v1), self.v0.max(self.v1)] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
 }
 
 /// p = A(u) + v (B(u) - A(u))
@@ -300,6 +321,7 @@ impl Surf for CgmRuled {
     }
     fn dom(&self) -> [f64; 4] { let (a, b) = self.h.range(); [a, b, -1e9, 1e9] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
 }
 
 /// p = base(u, v) + d unit(Su x Sv)
@@ -320,6 +342,7 @@ impl Surf for CgmOffset {
     fn dom(&self) -> [f64; 4] { self.base.dom() }
     fn periods(&self) -> [f64; 2] { self.base.periods() }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
 }
 
 pub struct Coedge { pub pcurve: usize, pub edge: usize, pub sense: i32, pub t: [f64; 2] }

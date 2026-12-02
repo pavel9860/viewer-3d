@@ -60,6 +60,52 @@ pub trait Surf: Send + Sync {
     fn uv_of(&self, p: V) -> [f64; 2];
     /// closed form of elementary surfaces (lets intersections skip the general tracer)
     fn analytic(&self) -> Option<Analytic> { None }
+    /// what the surface is, for writers (no default: a new surface states its form, or `Opaque`)
+    fn kind(&self) -> SurfKind<'_>;
+}
+
+/// Closed form of a surface for the writers. Every form but `Opaque` and `Placed` describes the point set exactly;
+/// the orientation is the surface's own `Su x Sv`: the elementary forms (a plane: `a x b`; the others: away from the
+/// axis or centre) and the spline, extrusion and revolution forms carry it with their parametrizations as documented,
+/// so a writer keeps a face's `sense` unless it has to reorder the parameters (a mirrored revolution).
+pub enum SurfKind<'a> {
+    /// o + u a + v b
+    Plane { o: V, a: V, b: V },
+    /// o + r (cos u x + sin u y) + v z, (x, y, z) orthonormal
+    Cylinder { o: V, x: V, y: V, z: V, r: f64 },
+    /// apex + v (t (cos u x + sin u y) + z): both nappes, t != 0
+    Cone { apex: V, x: V, y: V, z: V, t: f64 },
+    /// c + r (cos v (cos u x + sin u y) + sin v z)
+    Sphere { c: V, x: V, y: V, z: V, r: f64 },
+    /// c + (big + r cos v) (cos u x + sin u y) + r sin v z
+    Torus { c: V, x: V, y: V, z: V, big: f64, r: f64 },
+    Bezier(&'a Bez),
+    Bspline(&'a crate::nurbs::BspS),
+    /// c(u) + v d
+    Extrusion { c: &'a dyn crate::nurbs::Crv, d: V },
+    /// the profile `c` turned by u about the axis through `a` along the unit vector `z`
+    Revolution { c: &'a dyn crate::nurbs::Crv, a: V, z: V },
+    /// `s` after the rigid motion p -> R p + t
+    Placed { s: &'a dyn Surf, r: &'a [V; 3], t: V },
+    /// no closed form: a writer fits a spline and reports the deviation
+    Opaque,
+}
+
+/// rigid motion p -> R p + t (R by rows, orthonormal)
+#[derive(Clone, Copy, Debug)]
+pub struct Rigid { pub r: [V; 3], pub t: V }
+impl Rigid {
+    pub const ID: Rigid = Rigid { r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] };
+    pub fn pt(&self, p: V) -> V { addv(rot(&self.r, p), self.t) }
+    pub fn dir(&self, d: V) -> V { rot(&self.r, d) }
+    /// the motion applying `inner` first, then `self`
+    pub fn after(&self, inner: &Rigid) -> Rigid {
+        let cols = |j: usize| [inner.r[0][j], inner.r[1][j], inner.r[2][j]];
+        let c = [self.dir(cols(0)), self.dir(cols(1)), self.dir(cols(2))];
+        Rigid { r: [[c[0][0], c[1][0], c[2][0]], [c[0][1], c[1][1], c[2][1]], [c[0][2], c[1][2], c[2][2]]], t: self.pt(inner.t) }
+    }
+    /// +1 for a rotation, -1 for a reflection
+    pub fn handed(&self) -> f64 { dot(self.r[0], cross(self.r[1], self.r[2])).signum() }
 }
 
 pub struct Plane { pub o: V, pub a: V, pub b: V, pub ext: f64 }
@@ -68,6 +114,7 @@ impl Surf for Plane {
     fn dom(&self) -> [f64; 4] { [-self.ext, self.ext, -self.ext, self.ext] }
     fn implicit(&self, p: V) -> Option<f64> { let n = unit(cross(self.a, self.b)); Some(dot(sub(p, self.o), n).abs()) }
     fn analytic(&self) -> Option<Analytic> { Some(Analytic::Plane { o: self.o, n: unit(cross(self.a, self.b)) }) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Plane { o: self.o, a: self.a, b: self.b } }
     fn uv_of(&self, p: V) -> [f64; 2] {
         let d = sub(p, self.o);
         let (aa, ab, bb) = (dot(self.a, self.a), dot(self.a, self.b), dot(self.b, self.b));
@@ -89,6 +136,7 @@ impl Surf for Cyl {
     fn per_u(&self) -> bool { true }
     fn implicit(&self, p: V) -> Option<f64> { let q = [dot(p, self.x), dot(p, self.y)]; Some(((q[0] * q[0] + q[1] * q[1]).sqrt() - self.r).abs()) }
     fn analytic(&self) -> Option<Analytic> { Some(Analytic::Cylinder { o: [0.0; 3], axis: unit(self.z), r: self.r }) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Cylinder { o: [0.0; 3], x: self.x, y: self.y, z: self.z, r: self.r } }
     fn uv_of(&self, p: V) -> [f64; 2] { [dot(p, self.y).atan2(dot(p, self.x)).rem_euclid(2.0 * PI), dot(p, self.z)] }
 }
 
@@ -104,6 +152,7 @@ impl Surf for Sphere {
     fn poles(&self) -> [bool; 2] { [true, true] }
     fn implicit(&self, p: V) -> Option<f64> { Some((norm(p) - self.r).abs()) }
     fn analytic(&self) -> Option<Analytic> { Some(Analytic::Sphere { c: [0.0; 3], r: self.r }) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Sphere { c: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], r: self.r } }
     fn uv_of(&self, p: V) -> [f64; 2] { [p[1].atan2(p[0]).rem_euclid(2.0 * PI), (p[2] / norm(p).max(1e-300)).clamp(-1.0, 1.0).asin()] }
 }
 
@@ -120,6 +169,7 @@ impl Surf for Torus {
     fn per_v(&self) -> bool { true }
     fn implicit(&self, p: V) -> Option<f64> { let w = (p[0] * p[0] + p[1] * p[1]).sqrt() - self.big; Some(((w * w + p[2] * p[2]).sqrt() - self.r).abs()) }
     fn analytic(&self) -> Option<Analytic> { Some(Analytic::Torus { c: [0.0; 3], axis: [0.0, 0.0, 1.0], big: self.big, r: self.r }) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Torus { c: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], big: self.big, r: self.r } }
     fn uv_of(&self, p: V) -> [f64; 2] { let w = (p[0] * p[0] + p[1] * p[1]).sqrt() - self.big; [p[1].atan2(p[0]).rem_euclid(2.0 * PI), p[2].atan2(w).rem_euclid(2.0 * PI)] }
 }
 
@@ -138,6 +188,7 @@ impl Surf for Cone {
     fn uv_of(&self, p: V) -> [f64; 2] { [p[1].atan2(p[0]).rem_euclid(2.0 * PI), p[2]] }
     /// the apex (v = 0) is a pole when it is an end of the range
     fn poles(&self) -> [bool; 2] { [self.v0 == 0.0 && self.v1 > 0.0, self.v1 == 0.0 && self.v0 < 0.0] }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Cone { apex: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], t: self.t } }
 }
 
 /// bicubic Bezier patch on [0,1]^2
@@ -160,6 +211,7 @@ impl Surf for Bez {
     }
     fn dom(&self) -> [f64; 4] { [0.0, 1.0, 0.0, 1.0] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Bezier(self) }
 }
 
 /// rigid placement of any surface: p' = R p + t (R given by rows)
@@ -185,6 +237,7 @@ impl Surf for std::sync::Arc<dyn Surf> {
     fn implicit(&self, p: V) -> Option<f64> { (**self).implicit(p) }
     fn uv_of(&self, p: V) -> [f64; 2] { (**self).uv_of(p) }
     fn analytic(&self) -> Option<Analytic> { (**self).analytic() }
+    fn kind(&self) -> SurfKind<'_> { (**self).kind() }
 }
 impl Surf for Moved {
     fn ev1(&self, u: f64, v: f64) -> D2 { let d = self.s.ev1(u, v); D2 { p: addv(self.rot(d.p), self.t), u: self.rot(d.u), v: self.rot(d.v), uu: [0.0; 3], uv: [0.0; 3], vv: [0.0; 3] } }
@@ -201,6 +254,7 @@ impl Surf for Moved {
     fn implicit(&self, p: V) -> Option<f64> { self.s.implicit(self.inv(p)) }
     fn analytic(&self) -> Option<Analytic> { self.s.analytic().map(|a| a.moved(|d| self.rot(d), self.t)) }
     fn uv_of(&self, p: V) -> [f64; 2] { self.s.uv_of(self.inv(p)) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Placed { s: self.s.as_ref(), r: &self.r, t: self.t } }
 }
 /// a surface restricted to a parameter window (e.g. the box of a face): a periodic direction stays periodic only
 /// when the window spans the whole period; poles stay poles only when the window reaches them
@@ -230,6 +284,7 @@ impl Surf for Window<'_> {
     fn periods(&self) -> [f64; 2] { let p = self.s.periods(); [if self.per_u() { p[0] } else { 0.0 }, if self.per_v() { p[1] } else { 0.0 }] }
     fn implicit(&self, p: V) -> Option<f64> { self.s.implicit(p) }
     fn analytic(&self) -> Option<Analytic> { self.s.analytic() }
+    fn kind(&self) -> SurfKind<'_> { self.s.kind() }
     /// the global inverse, moved by whole periods to the copy nearest the window
     fn uv_of(&self, p: V) -> [f64; 2] {
         let mut q = self.s.uv_of(p);
