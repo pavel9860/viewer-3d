@@ -11,8 +11,8 @@ commits, code and docs. Find cases by symptom, or by the neutral keys in the loc
   - `cadcore_tests`: 113 cases, 119,968 assertions, all pass.
   - `ctest -L "fast|smell"` passes.
   - No names or local paths appear in its diff or commit messages.
-- **Branch `wip/step-part21`**: an ISO 10303-21 lexer/parser, `src/formats/step/part21.{hpp,cpp}`, about 660
-  lines. It is not in the build and has no tests yet. Continue from it; it is not merged.
+- **Branch `wip/step-part21`**: an ISO 10303-21 lexer/parser, about 660 lines, untested. Superseded: STEP is
+  read in the kernel (see "Next work" 2).
 - **Branch `wip/mesh-decoders-lossless`**: OBJ and PLY decoder fixes in progress (normals, per-mesh vertex
   colours, PLY edge colours). They are not verified on the corpus yet, and not merged.
 - **Git history:** it was rewritten on 2026-11-28 to remove the user's names, and `origin/main` was
@@ -147,12 +147,13 @@ What this means:
    4. 101 faces with NURBS weight <= 0, 24 faces with non-finite parameters, 6 faces outside the domain.
    5. 2,661 faces skipped by the decoder. 64 parts have no IR: 29 are the fixed-width dialect, and 28 have no
       error message (give them one).
-2. **STEP:** continue `wip/step-part21`.
-   - Grammar tests for every Part 21 token form.
-   - AP203/214/242 B-rep -> `brep::Model` v3, after a census of every entity type over the 555 files.
-   - The Scene: assembly (NAUO, CDSR, MAPPED_ITEM), colours (STYLED_ITEM) and AP242 tessellation.
-   - Units and orientation rules, and a perf case.
-   - Then IFC on the same lexer, Parasolid X_T (519 samples), OCCT BREP and FCStd, and IGES.
+2. **Exact-geometry formats.** Decided by the user on 2026-12-02: **STEP is read in the kernel**
+   (`kernel/brep`: `p21.rs`, `step.rs`), not in cadcore. `wip/step-part21` is superseded; do not continue it.
+   - `decode_brep`, `brep::encode` and `brep::decode_binary` are declared in `brep.hpp` but **not
+     implemented** (a caller does not link). Implement them for CATPart first; the CATPart warning already
+     names `decode_brep`.
+   - IR v3 is a proposal only: nothing writes or reads it. Build it only if IGES, SAT or Parasolid need it.
+   - Then OCCT BREP and FCStd, IGES, Parasolid X_T (519 samples), IFC.
 3. **Lossless mesh decoders:** finish `wip/mesh-decoders-lossless`, then:
    - the OFF colour-run form;
    - OBJ points;
