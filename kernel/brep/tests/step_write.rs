@@ -21,8 +21,8 @@ fn round(name: &str, b: &Body, schema: Schema, strict: bool) {
     let opts = Options { schema, ..Default::default() };
     let w = write(b, &opts).unwrap();
     assert!(w.losses.is_empty(), "{name}: losses {}", w.losses);
-    let again = write(b, &opts).unwrap();
-    assert!(again.bytes == w.bytes, "{name}: the same body gave other bytes");
+    let again = write(b, &Options { workers: 1, ..opts.clone() }).unwrap();
+    assert!(again.bytes == w.bytes, "{name}: one worker gave other bytes than four");
     let im = from_bytes_in(&w.bytes, 1, Units::Model).unwrap_or_else(|e| panic!("{name}: read back: {e}"));
     assert!(im.unsupported.is_empty(), "{name}: unsupported {:?}", im.unsupported);
     let c = compare(b, &im.body, 1);
@@ -80,4 +80,44 @@ fn round(name: &str, b: &Body, schema: Schema, strict: bool) {
     let w = write(&block([1e-9, 0.0, 0.1], [1e18, 1e18, 1e18]), &Options::default()).unwrap();
     let t = String::from_utf8(w.bytes).unwrap();
     assert!(t.contains("1.E-9") && t.contains("1.E18") && !t.contains("e-") && !t.contains("1e"), "{}", &t[..600]);
+}
+/// `b` added to `a` as one more shell, its faces turned over when `flip` (every loop reversed, every sense inverted)
+fn with_shell(a: &Body, b: &Body, flip: bool) -> Body {
+    let mut r = a.clone();
+    let (nv, ne, nc, nl, nf) = (r.vertices.len(), r.edges.len(), r.coedges.len(), r.loops.len(), r.faces.len());
+    for (_, v) in b.vertices.iter() { r.vertices.push(v.clone()); }
+    for (_, e) in b.edges.iter() { let mut e = e.clone(); e.v = e.v.map(|v| Id::new(v.ix() + nv)); r.edges.push(e); }
+    for (_, c) in b.coedges.iter() { r.coedges.push(Coedge { edge: Id::new(c.edge.ix() + ne), sense: c.sense }); }
+    for (_, l) in b.loops.iter() {
+        let mut cs: Vec<Id<Coedge>> = l.coedges.iter().map(|c| Id::new(c.ix() + nc)).collect();
+        if flip { cs.reverse(); for c in &cs { let ce = r.coedges.get_mut(*c); ce.sense = !ce.sense; } }
+        r.loops.push(Loop { coedges: cs });
+    }
+    for (_, f) in b.faces.iter() { let mut f = f.clone(); f.loops = f.loops.iter().map(|l| Id::new(l.ix() + nl)).collect(); if flip { f.sense = !f.sense; } r.faces.push(f); }
+    for (_, s) in b.shells.iter() { r.shells.push(Shell { faces: s.faces.iter().map(|f| Id::new(f.ix() + nf)).collect(), closed: s.closed }); }
+    r
+}
+#[test] fn a_cavity_is_a_void_of_its_solid() {
+    let b = with_shell(&block([0.0; 3], [3.0; 3]), &block([0.0; 3], [1.0; 3]), true);
+    let w = write(&b, &Options::default()).unwrap();
+    let t = String::from_utf8(w.bytes).unwrap();
+    assert_eq!(t.matches("BREP_WITH_VOIDS(").count(), 1, "{t}");
+    assert_eq!(t.matches("ORIENTED_CLOSED_SHELL(").count(), 1);
+    assert_eq!(t.matches("MANIFOLD_SOLID_BREP(").count(), 0);
+    assert_eq!(t.matches("=CLOSED_SHELL(").count(), 2);
+    // two solids side by side are two solids
+    let two = with_shell(&block([0.0; 3], [1.0; 3]), &block([5.0, 0.0, 0.0], [1.0; 3]), false);
+    let t = String::from_utf8(write(&two, &Options::default()).unwrap().bytes).unwrap();
+    assert_eq!((t.matches("BREP_WITH_VOIDS(").count(), t.matches("MANIFOLD_SOLID_BREP(").count()), (0, 2));
+    // a turned-over shell with nothing around it is written as a solid and listed
+    let w = write(&with_shell(&block([0.0; 3], [1.0; 3]), &block([5.0, 0.0, 0.0], [1.0; 3]), true), &Options::default()).unwrap();
+    assert_eq!(w.losses.0.keys().copied().collect::<Vec<_>>(), ["void shell without an enclosing shell written as a solid"]);
+}
+#[test] fn many_workers_write_the_same_bytes() {
+    let n = 900;
+    let pts: Vec<[f64; 2]> = (0..n).map(|i| { let a = 2.0 * std::f64::consts::PI * i as f64 / n as f64; [10.0 * a.cos(), 10.0 * a.sin()] }).collect();
+    let b = extrude(&Profile { o: [0.0; 3], x: X, y: Y, outer: Ring::polygon(&pts), holes: vec![] }, [0.0, 0.0, 2.0]).unwrap();
+    let one = write(&b, &Options { workers: 1, ..Default::default() }).unwrap();
+    assert!(one.entities > 3 * 2048, "{} instances: several render chunks", one.entities);
+    for workers in [2, 4] { assert!(write(&b, &Options { workers, ..Default::default() }).unwrap().bytes == one.bytes, "{workers} workers"); }
 }

@@ -476,36 +476,7 @@ impl Model {
         m.surface_kinds = raw.iter().map(|x| x.0).collect();
         // surfaces in order; an extrusion's profile lies on an earlier surface
         for (kind, p) in &raw {
-            let s = valid(p).and_then(|_| Ok(match kind {
-                7 => {
-                    if p.len() != 4 { return Err("extrusion parameters".into()); }
-                    Arc::new(CgmExtrusion { c: m.curve3(&[1.0, p[0]])?.0, d: v3(p, 1) }) as Arc<dyn Surf>
-                }
-                8 => {
-                    if p.len() != 2 { return Err("offset parameters".into()); }
-                    let base = m.surfaces.get(p[0] as usize).ok_or("offset base not before it")?.clone();
-                    Arc::new(CgmOffset { base, d: p[1] })
-                }
-                9 => {
-                    if p.len() < 14 { return Err("revolution parameters".into()); }
-                    let (c, n) = m.curve3(&p[13..])?;
-                    if 13 + n != p.len() { return Err("revolution parameters".into()); }
-                    Arc::new(CgmRevolution { o: v3(p, 0), x: v3(p, 3), y: v3(p, 6), z: v3(p, 9), k: p[12], c })
-                }
-                10 | 11 => {
-                    let dim = if *kind == 10 { 10 } else { 6 };
-                    let (h, n) = Hermite::read(p, dim).ok_or(format!("surface kind {kind} parameters"))?;
-                    if n + 4 != p.len() { return Err(format!("surface kind {kind} parameters")); }
-                    if *kind == 10 { Arc::new(CgmFillet { h, v0: p[n + 2], v1: p[n + 3] }) as Arc<dyn Surf> } else { Arc::new(CgmRuled { h }) }
-                }
-                12 => {
-                    if p.len() < 4 { return Err("extrusion parameters".into()); }
-                    let (c, n) = m.curve3(&p[3..])?;
-                    if 3 + n != p.len() { return Err("extrusion parameters".into()); }
-                    Arc::new(CgmExtrusion { c, d: v3(p, 0) })
-                }
-                _ => surface(*kind, p)?,
-            }));
+            let s = valid(p).and_then(|_| m.surface_from(*kind, p));
             m.bad_surface.push(s.as_ref().err().cloned());
             m.surfaces.push(s.unwrap_or_else(|_| Arc::new(CgmPlane { o: ZERO, u: ZERO, v: ZERO })));
         }
@@ -535,6 +506,40 @@ impl Model {
         for _ in 0..c[9] { let (id, kind, n) = (r.u32()?, r.u32()?, r.n()?); let why = String::from_utf8_lossy(r.take(n)?).into_owned(); m.skipped.push(Skip { id, kind, why }); }
         if r.k != b.len() { return Err(format!("{} bytes after the IR", b.len() - r.k)); }
         Ok(m)
+    }
+    /// the surface of IR kind `kind` with parameters `p`; a profile curve refers to what is already in the model
+    pub fn surface_from(&self, kind: u32, p: &[f64]) -> Result<Arc<dyn Surf>, String> {
+        let m = self;
+        Ok(match kind {
+            7 => {
+                if p.len() != 4 { return Err("extrusion parameters".into()); }
+                Arc::new(CgmExtrusion { c: m.curve3(&[1.0, p[0]])?.0, d: v3(p, 1) }) as Arc<dyn Surf>
+            }
+            8 => {
+                if p.len() != 2 { return Err("offset parameters".into()); }
+                let base = m.surfaces.get(p[0] as usize).ok_or("offset base not before it")?.clone();
+                Arc::new(CgmOffset { base, d: p[1] })
+            }
+            9 => {
+                if p.len() < 14 { return Err("revolution parameters".into()); }
+                let (c, n) = m.curve3(&p[13..])?;
+                if 13 + n != p.len() { return Err("revolution parameters".into()); }
+                Arc::new(CgmRevolution { o: v3(p, 0), x: v3(p, 3), y: v3(p, 6), z: v3(p, 9), k: p[12], c })
+            }
+            10 | 11 => {
+                let dim = if kind == 10 { 10 } else { 6 };
+                let (h, n) = Hermite::read(p, dim).ok_or(format!("surface kind {kind} parameters"))?;
+                if n + 4 != p.len() { return Err(format!("surface kind {kind} parameters")); }
+                if kind == 10 { Arc::new(CgmFillet { h, v0: p[n + 2], v1: p[n + 3] }) as Arc<dyn Surf> } else { Arc::new(CgmRuled { h }) }
+            }
+            12 => {
+                if p.len() < 4 { return Err("extrusion parameters".into()); }
+                let (c, n) = m.curve3(&p[3..])?;
+                if 3 + n != p.len() { return Err("extrusion parameters".into()); }
+                Arc::new(CgmExtrusion { c, d: v3(p, 0) })
+            }
+            _ => surface(kind, p)?,
+        })
     }
     /// a 3D curve `form | data` (1: p-curve index on an earlier surface, 2: line o d, 3: B-spline); returns it and
     /// the values used

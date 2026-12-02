@@ -35,6 +35,7 @@ pub mod roundtrip;
 pub mod ssi;
 pub mod ssi_analytic;
 pub mod step;
+pub mod step_ent;
 pub mod step_write;
 pub mod tess;
 pub mod topo;

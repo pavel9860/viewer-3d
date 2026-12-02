@@ -3,6 +3,12 @@
 //!   brep bool FILE.stp|LIST.tsv [SHELLS]  booleans of the largest closed shells with a cylinder through them
 //!   brep assembly FILE.stp [GT.tsv]       product structure, placements and instances; with a ground-truth occurrence table
 //!                                         (cadcore/tools/step_assembly_gt.py) the deviation of every placement
+//!   brep write IN.stp OUT.stp [--ap214] [--name NAME] [--fit-tol MM]
+//!       import in the file's own units and write the exact B-rep as STEP (AP242, or AP214); prints what was
+//!       approximated (the loss list)
+//!   brep roundtrip FILE.stp|LIST.tsv [--ap214]
+//!       write each file to memory and read it back: topology counts, geometry deviation, volume, area, validator,
+//!       a second write; read and write times
 //!   brep mesh FILE.stp|LIST.tsv [CHORD] [--out DIR]
 //!       sew open shells, tessellate (chord relative to the model diagonal, default 1e-3; edges at 0.1 x chord, or
 //!       --edge-ratio R x chord); --out writes DIR/<name>.mesh (triangles, detail levels, corner normals, edge
@@ -25,6 +31,8 @@ fn main() {
     let bad = match args[1].as_str() {
         "check" => files.iter().map(|f| check_file(f)).sum::<usize>(),
         "bool" => { let n = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2); files.iter().map(|f| bool_file(f, n)).sum() }
+        "write" => write_file(&args),
+        "roundtrip" => { let ap214 = args.iter().any(|a| a == "--ap214"); files.iter().map(|f| roundtrip_file(f, ap214)).sum() }
         "assembly" => files.iter().map(|f| assembly_file(f, args.get(3).map(|s| s.as_str()))).sum(),
         "mesh" => {
             let out = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).cloned();
@@ -47,6 +55,61 @@ fn check_file(f: &str) -> usize {
     println!("{:<26} {} | import {ti:.0} ms, check {:.0} ms | violations {} (open loops {}, edge use {}, orientation {}, vertex off curve {}, edge off surface {}) | non-manifold {} | max dev vertex {:.1e} mm edge {:.1e} mm | no curve {} | unsupported {:?}",
         base(f), im.body.stats(), ms(t1), r.violations(), r.loops_open, r.edge_use, r.orientation, r.vertex_off_curve, r.edge_off_surface, r.nonmanifold, mm(r.max_vertex_dev), mm(r.max_edge_dev), r.edges_without_curve, im.unsupported);
     r.violations()
+}
+
+fn write_opts(args: &[String]) -> brep::step_write::Options {
+    let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1));
+    let mut o = brep::step_write::Options::default();
+    if args.iter().any(|a| a == "--ap214") { o.schema = brep::step_write::Schema::Ap214; }
+    if let Some(n) = arg("--name") { o.name = n.clone(); }
+    if let Some(t) = arg("--fit-tol").and_then(|t| t.parse().ok()) { o.fit_tol = t; }
+    o
+}
+fn import_model(f: &str) -> std::io::Result<step::Import> {
+    let raw = std::fs::read(f)?;
+    step::from_bytes_in(&raw, WORKERS, step::Units::Model).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+fn write_file(args: &[String]) -> usize {
+    let (Some(inp), Some(out)) = (args.get(2), args.get(3)) else { eprintln!("usage: brep write IN.stp OUT.stp [--ap214] [--name NAME] [--fit-tol MM]"); return 2 };
+    let im = match import_model(inp) { Ok(i) => i, Err(e) => { println!("{inp}: {e}"); return 1 } };
+    let mut o = write_opts(args);
+    if !args.iter().any(|a| a == "--name") { o.name = out.rsplit('/').next().unwrap().trim_end_matches(".stp").trim_end_matches(".step").to_string(); }
+    let t = Instant::now();
+    match brep::step_write::write(&im.body, &o) {
+        Ok(w) => {
+            let ms = ms(t);
+            if let Err(e) = std::fs::write(out, &w.bytes) { println!("{out}: {e}"); return 1; }
+            println!("{out}: {} | {} entities, {:.2} MB in {ms:.0} ms | loss list: {}", im.body.stats(), w.entities, w.bytes.len() as f64 / 1e6, if w.losses.is_empty() { "empty".to_string() } else { w.losses.to_string() });
+            0
+        }
+        Err(e) => { println!("{out}: {e}"); 1 }
+    }
+}
+
+/// import (the file's own units), write, read back, compare
+fn roundtrip_file(f: &str, ap214: bool) -> usize {
+    use brep::step_write::{write, Options, Schema};
+    let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+    let t0 = Instant::now();
+    let im = match import_model(f) { Ok(i) => i, Err(e) => { println!("{f}: {e}"); return 1 } };
+    let read = ms(t0);
+    let o = Options { schema: if ap214 { Schema::Ap214 } else { Schema::Ap242 }, name: base(f).to_string(), ..Default::default() };
+    let t1 = Instant::now();
+    let w = match write(&im.body, &o) { Ok(w) => w, Err(e) => { println!("{:<26} write failed: {e}", base(f)); return 1 } };
+    let wr = ms(t1);
+    let t2 = Instant::now();
+    let back = match step::from_bytes_in(&w.bytes, WORKERS, step::Units::Model) { Ok(i) => i, Err(e) => { println!("{:<26} read back failed: {e}", base(f)); return 1 } };
+    let rb = ms(t2);
+    let c = brep::roundtrip::compare(&im.body, &back.body, WORKERS);
+    let again = write(&back.body, &o).ok().map(|x| x.bytes == w.bytes);
+    let mb = |b: usize| b as f64 / 1e6;
+    let bad = (!c.counts_equal()) as usize + (c.topology > 0) as usize + (c.violations[1] > c.violations[0]) as usize + (c.volume_err() > 1e-9) as usize + (c.area_err() > 1e-9) as usize;
+    println!("{:<26} {:.2} MB {} faces | read {read:.0} ms ({:.0} MB/s) | write {wr:.0} ms ({:.0} MB/s, {:.2} MB) | read back {rb:.0} ms | counts {} | topology diffs {} | dev vertex {:.1e} edge {:.1e} face {:.1e} | volume {:.3e} err {:.1e} | area err {:.1e} | violations {} -> {} | second write identical {} | losses: {}",
+        base(f), mb(size as usize), c.counts[0].1, mb(size as usize) / (read / 1e3), mb(w.bytes.len()) / (wr / 1e3), mb(w.bytes.len()),
+        if c.counts_equal() { "equal".to_string() } else { format!("{:?} vs {:?}", c.counts[0], c.counts[1]) }, c.topology, c.vertex_dev, c.edge_dev, c.face_dev, c.volume[0], c.volume_err(), c.area_err(), c.violations[0], c.violations[1],
+        again.map_or("n/a".to_string(), |x| x.to_string()), if w.losses.is_empty() { "none".to_string() } else { w.losses.to_string() });
+    bad
 }
 
 /// A (op) B for the `n` largest closed shells A of the file and a z-cylinder B through A's box centre.
