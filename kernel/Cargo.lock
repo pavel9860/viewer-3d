@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "brep"
 version = "0.1.0"
+dependencies = [
+ "testkit",
+]
 
 [[package]]
 name = "fk"
@@ -12,11 +15,15 @@ version = "0.1.0"
 dependencies = [
  "brep",
  "kcore",
+ "testkit",
 ]
 
 [[package]]
 name = "kcore"
 version = "0.1.0"
+dependencies = [
+ "testkit",
+]
 
 [[package]]
 name = "spike"

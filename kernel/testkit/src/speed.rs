@@ -7,7 +7,6 @@
 //! stays over, it fails if the load average is normal and is reported as SKIP if the machine is overloaded.
 //!
 //! Budget = `base` (the ratio measured on a quiet machine, written next to the test) times `MARGIN`.
-use std::time::Instant;
 
 /// the one margin over the measured ratio; large enough for the noise of a min-of-N ratio, below 3 so that an
 /// operation made three times slower fails (checked in tests/speed.rs)
