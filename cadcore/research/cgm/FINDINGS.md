@@ -334,3 +334,19 @@ runs unchanged on canonical records. Reference transcoder: `spike/c11.py`.
   [newer kinds, now always emitted]: 478,815 -> 484,640 faces, and 1,047 -> 1,062 complete parts.
 - With [newer kinds, now always emitted]: the 108 parts that have 211/216/251 decode 57,211 faces instead of 55,686, and 36 of
   them become complete. The default mode is unchanged across the corpus (477,290 faces).
+
+- Full-period edge curves (2026-12-02). A point's parameter on a circle p-curve is read through the edge curve's map (a0 a1 | b0 b1,
+  b = (a - off) / s). When the map is a map 3 whose a-range and b-range both span one whole period of the circle (2 pi r s) the map
+  carries no information about the edge's extent, and the mapped end values of the two points are the range ends a0 / a1 (a full
+  turn between two distinct vertices, which no edge is). The circle record's own range (its two f64 after the radius, t0 and t1 of
+  the arc the edge covers) is then the coedge's interval; which end is which follows from the edge record's one payload byte (bit 0:
+  the edge runs along its first curve, bit 1: against it) and the sign of the map's s: the ends keep their order when
+  (s > 0) == (bit 0 set). Evidence: 443 coedges (circle p-curves, 35 parts) whose own range gives the right pair; all 443 follow the
+  ordering rule (byte 0x21 or 0x01: straight iff s > 0; byte 0x22: straight iff s < 0), measured against the vertices the other
+  coedges agree on. Applied only when the decoded interval is a whole turn between two distinct vertices: on the 135 parts with
+  disagreeing points 273 coedge ends went from missing their vertex to meeting it, none the other way.
+  Generalised (same day): the period of a line p-curve is that of the periodic parameter direction of its surface it runs along
+  (cylinder/cone u, sphere u, torus u or v, revolution v), the line records carry their own range too, and the edge curve's first
+  curve (its own parameter, extent = first record's a-range) follows the same rule with 'along' = bit 0 of the payload byte.
+  Corpus (kernel, failed faces): 874 -> 788, open B-rep edges 4,679 -> 4,497, no part worse; winding faces 440 -> 363.
+  The remaining bad coedges (no own-range pair) are open.
