@@ -139,3 +139,43 @@ pub fn exact_va(b: &Body) -> (f64, f64) {
     assert_eq!((lv, la), (0, 0), "faces whose boundary could not be integrated");
     (v, a)
 }
+
+/// STEP text of axis-aligned boxes (centre, half sizes) as MANIFOLD_SOLID_BREPs with planes and lines: a file the
+/// importer must read back as closed shells of 6 faces each
+pub fn step_boxes(boxes: &[(V, V)]) -> String {
+    let mut e: Vec<String> = vec![];
+    let mut add = |s: String| { e.push(format!("#{}={s};", e.len() + 1)); e.len() };
+    let (mut solids, mut all_axes) = (vec![], std::collections::HashMap::new());
+    for &(c, h) in boxes {
+        let pts: Vec<usize> = (0..8).map(|i| { let p = [0, 1, 2].map(|k| c[k] + if i >> k & 1 == 1 { h[k] } else { -h[k] }); add(format!("CARTESIAN_POINT('',({:?},{:?},{:?}))", p[0], p[1], p[2])) }).collect();
+        let vs: Vec<usize> = pts.iter().map(|&p| add(format!("VERTEX_POINT('',#{p})"))).collect();
+        let mut edge = std::collections::HashMap::new();
+        for a in 0..8usize { for k in 0..3 { if a >> k & 1 == 0 {
+            let b = a | 1 << k;
+            let dir = add(format!("DIRECTION('',({:?},{:?},{:?}))", (k == 0) as u8 as f64, (k == 1) as u8 as f64, (k == 2) as u8 as f64));
+            let vec = add(format!("VECTOR('',#{dir},{:?})", 2.0 * h[k]));
+            let line = add(format!("LINE('',#{},#{vec})", pts[a]));
+            edge.insert((a, b), add(format!("EDGE_CURVE('',#{},#{},#{line},.T.)", vs[a], vs[b])));
+        } } }
+        let mut faces = vec![];
+        for k in 0..3 { for s in [0usize, 1] {
+            let (a, b) = ((k + 1) % 3, (k + 2) % 3);
+            // corners counter-clockwise about +e_k (a, b, k right-handed); reversed for the low face
+            let corner = |i: usize, j: usize| i << a | j << b | s << k;
+            let mut ring = vec![corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
+            if s == 0 { ring.reverse(); }
+            let oes: Vec<String> = (0..4).map(|i| { let (p, q) = (ring[i], ring[(i + 1) % 4]); let fwd = p < q; format!("#{}", add(format!("ORIENTED_EDGE('',*,*,#{},{})", edge[&(p.min(q), p.max(q))], if fwd { ".T." } else { ".F." }))) }).collect();
+            let lp = add(format!("EDGE_LOOP('',({}))", oes.join(",")));
+            let bound = add(format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
+            let (o, zd, xd) = (pts[corner(0, 0)], [(k == 0) as u8 as f64, (k == 1) as u8 as f64, (k == 2) as u8 as f64].map(|x| x * if s == 1 { 1.0 } else { -1.0 }), [(a == 0) as u8 as f64, (a == 1) as u8 as f64, (a == 2) as u8 as f64]);
+            let key = format!("{zd:?}{xd:?}");
+            let (zd_id, xd_id) = (*all_axes.entry(format!("z{key}")).or_insert_with(|| add(format!("DIRECTION('',({:?},{:?},{:?}))", zd[0], zd[1], zd[2]))), *all_axes.entry(format!("x{key}")).or_insert_with(|| add(format!("DIRECTION('',({:?},{:?},{:?}))", xd[0], xd[1], xd[2]))));
+            let ax = add(format!("AXIS2_PLACEMENT_3D('',#{o},#{zd_id},#{xd_id})"));
+            let pl = add(format!("PLANE('',#{ax})"));
+            faces.push(format!("#{}", add(format!("ADVANCED_FACE('',(#{bound}),#{pl},.T.)"))));
+        } }
+        let sh = add(format!("CLOSED_SHELL('',({}))", faces.join(",")));
+        solids.push(add(format!("MANIFOLD_SOLID_BREP('',#{sh})")));
+    }
+    format!("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('t','',(''),(''),'','','');\nFILE_SCHEMA(('AP214'));\nENDSEC;\nDATA;\n{}\nENDSEC;\nEND-ISO-10303-21;\n", e.join("\n"))
+}
