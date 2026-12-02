@@ -2,9 +2,15 @@
 // (see roundtrip_corpus.cpp): each case fails without its fix. Built when the encoder API exists.
 #ifdef CADCORE_HAS_ENCODE
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#ifdef __linux__
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include "cadcore/compare.hpp"
 #include "cadcore/decode.hpp"
@@ -115,6 +121,11 @@ TEST_CASE("cause: exact triangle matching counts duplicates, ignores the start c
     const MatchReport r = match_triangles({nan}, {nan}, 0);
     CHECK(r.unmatched_a == 1);
     CHECK(r.unmatched_b == 1);
+    // many identical triangles (instances of one part): linear, not quadratic, in their count
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<WorldTriangle> many(60000, t);
+    CHECK(match_triangles(many, many, 0).identical());
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
     const MatchReport pts = match_points({{1, 2, 3}, {1, 2, 3}, {4, 5, 6}}, {{4, 5, 6}, {1, 2, 3}}, 0);
     CHECK(pts.unmatched_a == 1);
     CHECK(pts.unmatched_b == 0);
@@ -156,8 +167,8 @@ TEST_CASE("cause: a reported loss exempts exactly what it names, and only a loss
     CHECK(run_pair(stl, coloured, 1).ok());
     const Outcome coarse = run_pair(tampered(stl, [](Scene& s) { s.meshes[0].groups[0].color = {255, 0, 0, 255}; }, {"color-precision: x"}), coloured, 1);
     CHECK(coarse.stage == "preserved");
-    // a loss no model knows
-    CHECK(run_pair(tampered(ply, [](Scene&) {}, {"bogus-feature: x"}), coloured, 1).stage == "losses");
+    // a loss the format may report but no model knows (the report cannot be checked)
+    CHECK(run_pair(tampered(ply, [](Scene&) {}, {"line-color: x"}), coloured, 1).stage == "losses");
 }
 
 // --- decoders ------------------------------------------------------------------------------------------
@@ -243,14 +254,44 @@ TEST_CASE("cause: OBJ polyline colours are the material of the l statements; a f
     CHECK(e.polylines.empty());
 }
 
-TEST_CASE("cause: an ASCII STL of very many solids decodes (no reservation per solid of the size of the whole text)") {
+TEST_CASE("cause: an ASCII STL of very many solids decodes in little memory (no reservation per solid of the size of the whole text)") {
+#ifdef __linux__
+    // In a child with 1 GiB of address space: a reservation of (text size / 200) facets for each of the 40000 solids would need ~30 GiB.
     std::string text;
-    for (int i = 0; i < 20000; ++i) {
-        text += "solid s\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid s\n";
+    for (int i = 0; i < 40000; ++i) text += "solid s\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid s\n";
+    const pid_t child = fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        const rlimit lim{1u << 30, 1u << 30};
+        int code = 2;
+        if (setrlimit(RLIMIT_AS, &lim) == 0) {
+            try {
+                const Scene s = decode_text(text, "many.stl");
+                code = s.meshes.size() == 40000 && s.meshes[39999].triangle_count() == 1 ? 0 : 1;
+            } catch (...) {
+                code = 3;
+            }
+        }
+        _exit(code);
     }
-    const Scene s = decode_text(text, "many.stl");
-    CHECK(s.meshes.size() == 20000);
-    CHECK(s.meshes[19999].triangle_count() == 1);
+    int status = 0;
+    waitpid(child, &status, 0);
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+#endif
+}
+
+TEST_CASE("cause: a DXF without drawable entities says so; a block that is never inserted draws nothing") {
+    const Scene a = decode_text("0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n", "a.dxf");
+    CHECK(a.meshes.empty());
+    CHECK(a.warnings.empty());
+    REQUIRE(!a.notes.empty());
+    CHECK(a.notes.back().find("no drawable entity") != std::string::npos);
+    // a block definition holding a line, without an INSERT of it
+    const Scene b = decode_text("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n10\n0\n20\n0\n30\n0\n0\nLINE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n1\n21\n1\n31\n0\n0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n", "b.dxf");
+    CHECK(b.polylines.empty());
+    const Scene c = decode_text("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n10\n0\n20\n0\n30\n0\n0\nLINE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n1\n21\n1\n31\n0\n0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nINSERT\n2\nB\n8\n0\n10\n0\n20\n0\n30\n0\n0\nENDSEC\n0\nEOF\n", "c.dxf");
+    CHECK(c.polylines.size() == 1);  // inserted: drawn
 }
 
 TEST_CASE("cause: binary STL facet colours are face groups") {

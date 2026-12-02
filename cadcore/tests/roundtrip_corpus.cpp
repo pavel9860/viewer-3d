@@ -131,7 +131,8 @@ int main(int argc, char** argv) {
             row.format = scene.format;
             if (scene.meshes.empty() && scene.polylines.empty()) {
                 row.fate = Fate::NoGeometry;
-                row.reason = scene.warnings.empty() ? "no meshes, no polylines, no warning" : scene.warnings.front();
+                row.reason = !scene.warnings.empty() ? scene.warnings.front() : !scene.notes.empty() ? "note: " + scene.notes.front() : "no meshes, no polylines, no warning, no note";
+                row.reason += " [" + std::to_string(scene.nodes.size()) + " nodes]";
                 continue;
             }
             if (scene.triangle_count() > max_triangles) {
