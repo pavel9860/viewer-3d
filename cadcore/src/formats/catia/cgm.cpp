@@ -134,20 +134,30 @@ const char* dialect_name(Dialect d) {
     return "?";
 }
 
-std::optional<std::vector<std::uint8_t>> find_stream(ByteView file) {
+StreamLookup locate_stream(ByteView file) {
+    if (file.size < 8 || std::memcmp(file.data, "V5_CFV", 6) != 0) return {std::nullopt, "not a V5 store (no V5_CFV header)"};
     const auto data = read_data_stream(file);
-    if (!data) return std::nullopt;
+    if (!data) return {std::nullopt, "the store has no Data stream"};
+    bool section = false, named = false;
+    std::string missing;
     for (const DataSection& sec : data->sections) {
         if (sec.cls != "CGMGeom") continue;
+        section = true;
         for (const DataItem& it : sec.items) {
             if (it.tag != 3 || it.body.size < 16) continue;
+            named = true;
             const std::string name = hex_name(it.body.data);
             const Store store = read_store(file);
-            if (const StreamInfo* st = store.find(name)) return read_stream(file, store, *st);
+            if (const StreamInfo* st = store.find(name)) return {read_stream(file, store, *st), {}};
+            missing = name;
         }
     }
-    return std::nullopt;
+    if (!section) return {std::nullopt, "the Data stream has no CGMGeom section (no exact B-rep stored)"};
+    if (!named) return {std::nullopt, "the CGMGeom section names no stream"};
+    return {std::nullopt, "the CGMGeom stream " + missing + " is not in the store"};
 }
+
+std::optional<std::vector<std::uint8_t>> find_stream(ByteView file) { return locate_stream(file).data; }
 
 std::vector<std::vector<std::uint32_t>> see_body_lists(ByteView file) {
     std::vector<std::vector<std::uint32_t>> out;

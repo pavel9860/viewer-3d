@@ -13,6 +13,7 @@
 #include "formats/catia/cgm_model.hpp"
 #include "harness.hpp"
 #include "support/cgm_ir.hpp"
+#include "testgen/testgen.hpp"
 #include "support/fixtures.hpp"
 
 using namespace cadcore;
@@ -274,4 +275,21 @@ TEST_CASE("CGM p-curves: a circle between two distinct vertices is never a whole
     }
     CHECK(circles > 0);
     CHECK(turns == 0);
+}
+
+TEST_CASE("CGM stream lookup: a document without exact geometry says why") {
+    const std::vector<std::uint8_t> junk(64, 0x5a);
+    const auto a = cgm::locate_stream(ByteView(junk.data(), junk.size()));
+    CHECK(!a.data);
+    CHECK(a.why == "not a V5 store (no V5_CFV header)");
+    // a generated part holds a stored tessellation and no CGMGeom stream
+    const auto models = testgen::canonical_models();
+    REQUIRE(!models.empty());
+    const auto files = testgen::write_catpart(models[0], {});
+    REQUIRE(!files.empty());
+    const auto& f = files[0].second;
+    const auto b = cgm::locate_stream(ByteView(f.data(), f.size()));
+    CHECK(!b.data);
+    CHECK(!b.why.empty());
+    CHECK(!cgm::find_stream(ByteView(f.data(), f.size())));
 }

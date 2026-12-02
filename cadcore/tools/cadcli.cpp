@@ -832,8 +832,9 @@ static int cmd_cgm(int argc, char** argv) {
     const char* out = nullptr;
     if (argc > 3) out = argv[3];
     try {
-        const auto st = cgm::find_stream(ByteView(bytes.data(), bytes.size()));
-        if (!st) { std::printf("{\"file\":\"%s\",\"cgm\":false}\n", argv[2]); return 0; }
+        const auto found = cgm::locate_stream(ByteView(bytes.data(), bytes.size()));
+        const auto& st = found.data;
+        if (!st) { std::printf("{\"file\":\"%s\",\"cgm\":false,\"error\":\"no exact B-rep: %s\"}\n", argv[2], json_text(found.why).c_str()); return 0; }
         const cgm::Stream s = cgm::frame(ByteView(st->data(), st->size()));
         std::vector<std::vector<std::uint32_t>> shown;
         std::string shown_error;

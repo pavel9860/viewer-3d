@@ -62,7 +62,13 @@ struct Stream {
     std::size_t end = 0;         // first byte after the records (start of the trailer)
 };
 
-// The CGMGeom stream of a V5 store; nullopt when the document has none.
+// The CGMGeom stream of a V5 store, or why the document has none (`why` is never empty when `data` is).
+struct StreamLookup {
+    std::optional<std::vector<std::uint8_t>> data;
+    std::string why;
+};
+StreamLookup locate_stream(ByteView file);
+// The CGMGeom stream of a V5 store; nullopt when the document has none (locate_stream says why).
 std::optional<std::vector<std::uint8_t>> find_stream(ByteView file);
 
 // The id lists of the part's CATSeeBodyCont container (body records of the CGM stream): a sequence of
