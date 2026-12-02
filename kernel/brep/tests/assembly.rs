@@ -238,3 +238,63 @@ fn placements_equal_the_ground_truth_tables() {
         }
     }
 }
+
+/// a unit context in centimetres for the base of a test file
+fn base_cm(f: &mut File) -> Base {
+    let cm = f.add("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.))");
+    let ctx = f.add(&format!("(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{cm})) REPRESENTATION_CONTEXT('',''))"));
+    let app = f.add("APPLICATION_CONTEXT('')");
+    let pdctx = f.add(&format!("PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"));
+    Base { ctx, app, pdctx }
+}
+
+#[test]
+fn placements_are_in_millimetres_whatever_the_file_unit() {
+    let mut f = File::new();
+    let b = base_cm(&mut f);
+    let p = part(&mut f, &b);
+    let t = f.axis([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let a = product(&mut f, &b, "A", &[t]);
+    place(&mut f, &a, &p, t, false);
+    let raw = f.text().into_bytes();
+    let (m, _) = model(&raw, 1).unwrap();
+    let st = structure(&raw, &m).unwrap();
+    assert_eq!(st.occurrences.len(), 1);
+    assert_eq!(st.occurrences[0].local.t, [10.0, 20.0, 0.0], "1 cm, 2 cm");
+    // the part's own vertices too: the placed mesh is in millimetres (the triangle's legs are 2 cm)
+    let pl = placed_mesh(&raw, 1e-3, 0.1, 1).unwrap().unwrap();
+    let xs: Vec<f64> = pl.mesh.pos.iter().map(|p| p[0] * pl.diag + pl.off[0]).collect();
+    let (lo, hi) = (xs.iter().cloned().fold(f64::MAX, f64::min), xs.iter().cloned().fold(f64::MIN, f64::max));
+    assert!((hi - lo - 20.0).abs() < 1e-6, "{lo} {hi}");
+}
+
+#[test]
+fn an_instance_colour_overrides_and_the_face_colour_carries_into_the_placed_mesh() {
+    let mut f = File::new();
+    let b = base(&mut f);
+    let p = part(&mut f, &b);
+    let origin = f.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let map = f.add(&format!("REPRESENTATION_MAP(#{origin},#{})", p.rep));
+    let (t1, t2) = (f.axis([0.0, 0.0, 7.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), f.axis([5.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    let (m1, m2) = (f.add(&format!("MAPPED_ITEM('',#{map},#{t1})")), f.add(&format!("MAPPED_ITEM('',#{map},#{t2})")));
+    let _ = product(&mut f, &b, "ASM", &[m1, m2]);
+    let (m0, _) = model(&f.text().into_bytes(), 1).unwrap();
+    let face = m0.e.ents().iter().find(|x| m0.e.kind(x) == "ADVANCED_FACE").unwrap().id;
+    let style = |f: &mut File, c: V| {
+        let col = f.add(&format!("COLOUR_RGB('',{:?},{:?},{:?})", c[0], c[1], c[2]));
+        let fac = f.add(&format!("FILL_AREA_STYLE_COLOUR('',#{col})"));
+        let fas = f.add(&format!("FILL_AREA_STYLE('',(#{fac}))"));
+        let sfa = f.add(&format!("SURFACE_STYLE_FILL_AREA(#{fas})"));
+        let sss = f.add(&format!("SURFACE_SIDE_STYLE('',(#{sfa}))"));
+        let ssu = f.add(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{sss})"));
+        f.add(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{ssu}))"))
+    };
+    let (green, red) = (style(&mut f, [0.0, 1.0, 0.0]), style(&mut f, [1.0, 0.0, 0.0]));
+    f.add(&format!("STYLED_ITEM('',(#{green}),#{face})"));
+    f.add(&format!("STYLED_ITEM('',(#{red}),#{m2})"));
+    let pl = placed_mesh(&f.text().into_bytes(), 1e-3, 0.1, 1).unwrap().unwrap();
+    assert_eq!(pl.colors.len(), 2);
+    let mut got = pl.colors.clone();
+    got.sort_unstable();
+    assert_eq!(got, vec![0xFF0000FF, 0xFF00FF00], "the instance without a style keeps the face's green, the styled one is red");
+}

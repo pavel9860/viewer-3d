@@ -50,6 +50,8 @@ pub struct FileReport {
     pub tess_loose: usize,
     pub unsupported: BTreeMap<String, usize>,
     pub import_ms: f64,
+    /// the diagonal of the vertex box in millimetres
+    pub diag_mm: f64,
 }
 
 /// Read a file the way the viewer does (product structure, then every face in millimetres, colours, triangulated
@@ -67,6 +69,6 @@ pub fn analyze(raw: &[u8], workers: usize) -> R<FileReport> {
         coloured_faces: im.body.faces.iter().filter(|(_, f)| im.styles.leaf.contains_key(&f.origin.src)).count(),
         tess_sets: im.tess.len(), tess_loose: im.loose_tess().count(),
         unsupported: im.unsupported.iter().map(|(k, v)| (k.clone(), *v)).collect(),
-        report, import_ms,
+        report, import_ms, diag_mm: im.diag,
     })
 }

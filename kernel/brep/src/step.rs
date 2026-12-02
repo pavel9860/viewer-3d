@@ -363,13 +363,23 @@ fn face_edges(e: &Model, faces: &Ids) -> Ids {
 /// A face with the opposite orientation: normal and loop directions reversed. `copy`: leave the face in place and
 /// return a new one (sharing the edges) instead.
 fn reverse_face(b: &mut Body, f: Id<Face>, copy: bool) -> Id<Face> {
-    let mut face = b.faces.get(f).clone();
+    if copy {
+        let mut face = b.faces.get(f).clone();
+        face.sense = !face.sense;
+        face.loops = face.loops.iter().map(|&l| {
+            let coedges = b.loops.get(l).coedges.iter().rev().map(|&c| { let ce = b.coedges.get(c); b.coedges.push(Coedge { edge: ce.edge, sense: !ce.sense }) }).collect();
+            b.loops.push(Loop { coedges })
+        }).collect();
+        return b.faces.push(face);
+    }
+    let loops = b.faces.get(f).loops.clone();
+    for l in loops {
+        b.loops.get_mut(l).coedges.reverse();
+        for c in b.loops.get(l).coedges.clone() { let ce = b.coedges.get_mut(c); ce.sense = !ce.sense; }
+    }
+    let face = b.faces.get_mut(f);
     face.sense = !face.sense;
-    face.loops = face.loops.iter().map(|&l| {
-        let coedges = b.loops.get(l).coedges.iter().rev().map(|&c| { let ce = b.coedges.get(c); b.coedges.push(Coedge { edge: ce.edge, sense: !ce.sense }) }).collect();
-        b.loops.push(Loop { coedges })
-    }).collect();
-    if copy { b.faces.push(face) } else { *b.faces.get_mut(f) = face; f }
+    f
 }
 
 /// ORIENTED_CLOSED_SHELL / ORIENTED_OPEN_SHELL: (wrapper id, shell id, orientation, closed)

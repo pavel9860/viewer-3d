@@ -327,8 +327,8 @@ fn step_report(files: &[String], limit: f64) -> usize {
                 ok += 1;
                 faces += r.faces; colored += r.coloured_faces; solids += r.solids; voids += r.voids; tess += r.tess_sets; loose += r.tess_loose; ms_sum += r.import_ms;
                 with_unconsumed += (r.report.unconsumed_total() > 0) as usize;
-                println!("{:<30} {} entities, {} unused | {} faces ({} coloured), {} shells, {} solids ({} cavities), {} triangulated sets ({} without exact geometry) | {:.0} ms{}",
-                    base(f), r.report.entities, r.report.unconsumed_total(), r.faces, r.coloured_faces, r.shells, r.solids, r.voids, r.tess_sets, r.tess_loose, r.import_ms,
+                println!("{:<30} {} entities, {} unused | {} faces ({} coloured), {} shells, {} solids ({} cavities), {} triangulated sets ({} without exact geometry) | diagonal {:.4e} mm | {:.0} ms{}",
+                    base(f), r.report.entities, r.report.unconsumed_total(), r.faces, r.coloured_faces, r.shells, r.solids, r.voids, r.tess_sets, r.tess_loose, r.diag_mm, r.import_ms,
                     if r.unsupported.is_empty() { String::new() } else { format!(" | not built {:?}", r.unsupported) });
                 let mut un: Vec<_> = r.report.unconsumed.iter().collect();
                 un.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
