@@ -1,5 +1,5 @@
-mod make_util;
-use make_util::*;
+mod common;
+use common::*;
 
 fn tilted() -> (V3, V3, V3) { let (s, c) = 0.6f64.sin_cos(); ([1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]) }
 type V3 = [f64; 3];

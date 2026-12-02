@@ -1,8 +1,8 @@
 //! Bench cases fillet_box, chamfer_box, fillet_plate_holes (CASES.md): build time of the blends (minimum of 5, one
 //! thread), validity, watertightness, and volume against the closed form and OCCT's measured one.
 //! cargo test --release -j2 -p brep --test blend_speed -- --ignored --nocapture
-mod blend_util;
-use blend_util::*;
+mod common;
+use common::*;
 use brep::blend::*;
 use brep::boolean::*;
 use brep::make::*;

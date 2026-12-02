@@ -1,4 +1,6 @@
-//! Shared checks for the `make_*` suites: validator, exact volume and area, tessellation.
+//! The shared test kit of the brep suites (one module, `mod common;` in each test file): constants, the validator +
+//! exact volume/area + tessellation checks (`assert_ok`, `assert_tol`), the blend suites' watertight checks
+//! (`assert_valid`), fingerprints of bodies, and small shared helpers.
 #![allow(dead_code)]
 use brep::geom::*;
 use brep::tess::{mesh_volume, open_edges, tessellate, Opts};
@@ -9,6 +11,7 @@ pub const PI: f64 = std::f64::consts::PI;
 pub const X: V = [1.0, 0.0, 0.0];
 pub const Y: V = [0.0, 1.0, 0.0];
 pub const Z: V = [0.0, 0.0, 1.0];
+pub const O: V = [0.0; 3];
 
 /// surface area: ∫∫ |Su × Sv| over every face's parameter-space triangulation (degree-5 rule, 3 levels of 4-fold splits)
 pub fn surface_area(b: &Body) -> f64 {
@@ -74,3 +77,48 @@ pub fn assert_tol(name: &str, b: &Body, vol: f64, area: f64, chord: f64, tol: f6
     assert!((r.mesh_vol - vol).abs() <= area * chord, "{name}: mesh volume {} vs {vol}", r.mesh_vol);
     assert!(r.tris < 12000, "{name}: {} triangles at chord {chord} (runaway refinement)", r.tris);
 }
+
+/// the edges whose two end points are both on the given side of a plane test
+pub fn edges_where(b: &Body, f: impl Fn(V, V) -> bool) -> Vec<Id<Edge>> {
+    b.edges.iter().filter(|(_, e)| f(b.vertices.get(e.v[0]).p, b.vertices.get(e.v[1]).p)).map(|(i, _)| i).collect()
+}
+
+#[derive(Debug)]
+pub struct ClosedRow { pub violations: usize, pub open: (usize, usize), pub volume: f64, pub exact: f64, pub lost: usize, pub empty: usize, pub coarse: usize }
+
+/// validates the body, tessellates it at `chord` (all faces, 1 thread) and returns the mesh volume
+pub fn verify_closed(name: &str, b: &Body, chord: f64) -> ClosedRow {
+    let r = brep::check::check(b, 9, 1);
+    let faces: Vec<Id<Face>> = b.shell_faces().collect();
+    let (m, st) = tessellate(b, &faces, &Opts { chord, ..Default::default() }, 1);
+    let t = std::time::Instant::now();
+    let (exact, lost) = brep::mesh::volume(b, &faces);
+    let row = ClosedRow { violations: r.violations(), open: open_edges(&m), volume: mesh_volume(&m), exact, lost, empty: st.empty, coarse: st.coarse };
+    eprintln!("{name}: {} faces, check {r:?}\n  exact volume {exact:.12} (lost {lost}, {:?}) mesh volume {:.9} open {:?} tris {} empty {} coarse {}", faces.len(), t.elapsed(), row.volume, row.open, m.tri.len(), st.empty, st.coarse);
+    row
+}
+
+/// the body is valid and watertight and its mesh meets the chord; returns the exact volume
+pub fn assert_valid(name: &str, b: &Body, chord: f64) -> f64 { assert_valid_with(name, b, chord, true) }
+/// as `assert_valid`; `fine = false` accepts faces the mesher reports as not converged to the chord (the mesh
+/// is still closed and its volume is compared with the exact one)
+pub fn assert_valid_with(name: &str, b: &Body, chord: f64, fine: bool) -> f64 {
+    let mut r = verify_closed(name, b, chord);
+    if !fine { r.coarse = 0; }
+    assert_eq!(r.violations, 0, "{name}: check violations");
+    assert_eq!(r.open, (0, 0), "{name}: open or non-manifold mesh edges");
+    assert_eq!((r.empty, r.coarse, r.lost), (0, 0, 0), "{name}: faces without triangles, too coarse, or losing area");
+    assert!((r.volume - r.exact).abs() <= 1e-3 * r.exact.abs(), "{name}: mesh volume {} far from exact {}", r.volume, r.exact);
+    r.exact
+}
+
+/// everything about a result that decides equality of two runs (different worker counts must give the same)
+pub fn fingerprint(b: &Body) -> Vec<u64> {
+    let mut h = vec![b.faces.len() as u64, b.edges.len() as u64, b.vertices.len() as u64];
+    for (_, v) in b.vertices.iter() { h.extend(v.p.iter().map(|x| x.to_bits())); }
+    for (_, e) in b.edges.iter() { h.extend([e.v[0].0 as u64, e.v[1].0 as u64, e.t[0].to_bits(), e.t[1].to_bits()]); }
+    for (_, f) in b.faces.iter() { h.extend([f.sense as u64, f.origin.src as u64]); }
+    h
+}
+pub fn cyl(c: V, r: f64, h: f64) -> Body { brep::make::cylinder(c, r, h, X, Y, Z) }
+pub fn close(got: f64, want: f64, rel: f64, what: &str) { assert!((got - want).abs() <= rel * want.abs(), "{what}: got {got:.12} want {want:.12}"); }

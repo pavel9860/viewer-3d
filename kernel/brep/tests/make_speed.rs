@@ -1,9 +1,9 @@
 //! Build time of the primitives (bench cases prim_*): 1000 bodies, minimum of 5 runs, one thread.
 //! cargo test --release -j2 -p brep --test make_speed -- --ignored --nocapture
-mod make_util;
+mod common;
 use brep::make::*;
 use brep::topo::Body;
-use make_util::*;
+use common::*;
 
 fn time(name: &str, mut f: impl FnMut() -> Body) {
     let best = (0..5).map(|_| { let t = std::time::Instant::now(); let mut n = 0; for _ in 0..1000 { n += std::hint::black_box(f()).faces.len(); } std::hint::black_box(n); t.elapsed() }).min().unwrap();

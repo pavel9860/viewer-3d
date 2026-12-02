@@ -1,5 +1,5 @@
-mod make_util;
-use make_util::*;
+mod common;
+use common::*;
 #[test] fn sphere_exact() {
     let r = 1.25;
     let b = brep::make::sphere([1.0, -2.0, 3.0], r).unwrap();
