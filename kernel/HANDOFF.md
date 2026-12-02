@@ -21,9 +21,11 @@ by the neutral keys in the local sample manifest.
 | `kernel/cgm-step` | 4e79cf4 | from integrate: CGM path writes the same mesh file (normals, edges); vertex consensus, thin-face refinement, slit/pinched-ring triangulation, sewing pairing by orientation parity; STEP sewn model: 0 conflicts, 0 open edges, 1 non-manifold edge left |
 | `cadcore/cgm-faces` | 323b9ef | CGM decoder: whole-period coedge rule (circles, lines on periodic surfaces, first curves), ordering by edge payload bit 0 and map scale sign |
 
-Uncommitted work-in-progress was interrupted in the `kernel/integrate` worktree (raster.rs, wasm lib.rs)
-and the `cadcore/cgm-faces` worktree (diagnostic code in cgm_model.cpp); it is saved as patches in the
-session scratchpad, not committed, and is unverified.
+Interrupted, unverified work-in-progress is committed on `wip/cpu-raster` (6c29749, on top of
+`kernel/integrate`: raster.rs, wasm lib.rs) and `wip/cgm-faces-diag` (91e3793, on top of
+`cadcore/cgm-faces`: diagnostic code in cgm_model.cpp). Review before building on them. Generated meshes,
+screenshots and corpus run outputs were in a temporary folder that is gone; regenerate them (`brep mesh
+--out`, `tools/cpu_bench.py`, the CGM corpus run) when needed.
 
 ## State
 ### CPU renderer, 4K, 4 threads, quiet machine (before culling and per-part LODs)
