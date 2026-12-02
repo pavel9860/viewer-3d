@@ -48,7 +48,7 @@ struct Element {
 enum class Enc { Ascii, LE, BE };
 
 int sniff(ByteView d, std::string_view ext) {
-    if (d.starts_with("ply\n") || d.starts_with("ply\r\n")) return 2;
+    if (d.starts_with("ply\n") || d.starts_with("ply\r")) return 2;
     return ext == "ply" ? 1 : 0;
 }
 
@@ -208,20 +208,16 @@ void parse_records(const Element& e, const Layout& L, ValueReader& vr, std::uint
                 if (o.nrm_at) std::memcpy(o.nrm_at + 3 * i, nxyz, 12);
                 else o.nrm.insert(o.nrm.end(), nxyz, nxyz + 3);
             }
-            if (L.vcolor && o.col_at) {
-                std::uint8_t* c = o.col_at + 4 * i;
-                c[0] = to_u8(vals[L.ir], e.props[std::size_t(L.ir)].type);
-                c[1] = to_u8(vals[L.ig], e.props[std::size_t(L.ig)].type);
-                c[2] = to_u8(vals[L.ib], e.props[std::size_t(L.ib)].type);
-                c[3] = L.ia >= 0 ? to_u8(vals[L.ia], e.props[std::size_t(L.ia)].type) : std::uint8_t(255);
-            } else if (L.vcolor)
-                o.col.insert(o.col.end(), {to_u8(vals[L.ir], e.props[std::size_t(L.ir)].type), to_u8(vals[L.ig], e.props[std::size_t(L.ig)].type),
-                                           to_u8(vals[L.ib], e.props[std::size_t(L.ib)].type),
-                                           L.ia >= 0 ? to_u8(vals[L.ia], e.props[std::size_t(L.ia)].type) : std::uint8_t(255)});
+            if (L.vcolor) {
+                std::uint8_t c[4];
+                rgba(vals, c);
+                if (o.col_at) std::memcpy(o.col_at + 4 * i, c, 4);
+                else o.col.insert(o.col.end(), c, c + 4);
+            }
         } else if (L.fcolor) {
-            const Color fc{to_u8(vals[L.ir], e.props[std::size_t(L.ir)].type), to_u8(vals[L.ig], e.props[std::size_t(L.ig)].type),
-                           to_u8(vals[L.ib], e.props[std::size_t(L.ib)].type), L.ia >= 0 ? to_u8(vals[L.ia], e.props[std::size_t(L.ia)].type) : std::uint8_t(255)};
-            o.faces.push_back({std::uint32_t(((o.idx_at ? tris * 3 : o.idx.size()) - before) / 3), fc});
+            std::uint8_t c[4];
+            rgba(vals, c);
+            o.faces.push_back({std::uint32_t(((o.idx_at ? tris * 3 : o.idx.size()) - before) / 3), Color{c[0], c[1], c[2], c[3]}});
         } else if (L.is_edge && L.ie1 >= 0 && L.ie2 >= 0) {
             auto index = [](double v) { return v >= 0 && v < 4294967295.0 ? std::uint32_t(v) : 0xFFFFFFFFu; };
             o.edges.insert(o.edges.end(), {index(e1), index(e2)});
@@ -238,13 +234,18 @@ void parse_records(const Element& e, const Layout& L, ValueReader& vr, std::uint
 Scene decode(ByteView d, const DecodeOptions& options) {
     const std::size_t hdr_end_kw = d.find("end_header", 0, std::min<std::size_t>(d.size, 1 << 20));
     if (!d.starts_with("ply") || hdr_end_kw == ByteView::npos) fail(ErrorCode::Malformed, "missing PLY header");
-    std::size_t body = d.find("\n", hdr_end_kw);
-    if (body == ByteView::npos) fail(ErrorCode::Truncated, "header without body");
-    ++body;
+    // The header ends with the line "end_header": its terminator is LF, CR LF or (files of old Mac software) a lone CR.
+    std::size_t body = hdr_end_kw + 10;
+    while (body < d.size && (d[body] == ' ' || d[body] == '\t')) ++body;
+    if (body >= d.size || (d[body] != '\n' && d[body] != '\r')) fail(ErrorCode::Truncated, "header without body");
+    body += d[body] == '\r' && body + 1 < d.size && d[body + 1] == '\n' ? 2 : 1;
 
     Enc enc = Enc::Ascii;
     std::vector<Element> elements;
-    text::Cursor h(d.text().substr(0, hdr_end_kw));
+    std::string header(d.text().substr(0, hdr_end_kw));
+    for (std::size_t i = 0; i < header.size(); ++i)
+        if (header[i] == '\r' && (i + 1 == header.size() || header[i + 1] != '\n')) header[i] = '\n';  // a lone CR ends a line too
+    text::Cursor h(header);
     h.next_line();
     while (!h.eof()) {
         std::string_view kw = h.token();

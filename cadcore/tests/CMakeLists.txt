@@ -56,13 +56,16 @@ if(CADCORE_REQUIRE_SAMPLES)
 endif()
 
 # Corpus round trip (encode -> decode over the sample files), needs the encoder API:
-#   cadcore_roundtrip DIR... [--encoder ID] [--limit N] [--full]
+#   cadcore_roundtrip DIR... [--encoder ID] [--only NAME] [--max-bytes N] [--max-triangles N] [--full] [--profile] [--verbose]
 if(HAS_ENCODE)
   add_executable(cadcore_roundtrip roundtrip_corpus.cpp)
   target_link_libraries(cadcore_roundtrip PRIVATE cadcore_testkit)
   target_compile_options(cadcore_roundtrip PRIVATE ${CADCORE_WARNINGS})
-  add_test(NAME roundtrip_corpus COMMAND cadcore_roundtrip ${CADCORE_SAMPLES_DIR} --limit 300)
-  set_tests_properties(roundtrip_corpus PROPERTIES LABELS "corpus;roundtrip" TIMEOUT 1800)
+  # default selection (files up to 256 KiB, scenes up to 30000 triangles: seconds); the second runs every decodable file with all stages
+  add_test(NAME roundtrip_corpus COMMAND cadcore_roundtrip ${CADCORE_SAMPLES_DIR})
+  set_tests_properties(roundtrip_corpus PROPERTIES LABELS "corpus;roundtrip" TIMEOUT 300)
+  add_test(NAME roundtrip_corpus_full COMMAND cadcore_roundtrip ${CADCORE_SAMPLES_DIR} --full)
+  set_tests_properties(roundtrip_corpus_full PROPERTIES LABELS "corpus;roundtrip_full" TIMEOUT 1800)
 endif()
 
 # Speed goal: every format at least 10x faster than the recorded baseline (per machine, untracked, keyed
