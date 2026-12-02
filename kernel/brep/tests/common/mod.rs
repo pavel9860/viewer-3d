@@ -122,3 +122,20 @@ pub fn fingerprint(b: &Body) -> Vec<u64> {
 }
 pub fn cyl(c: V, r: f64, h: f64) -> Body { brep::make::cylinder(c, r, h, X, Y, Z) }
 pub fn close(got: f64, want: f64, rel: f64, what: &str) { assert!((got - want).abs() <= rel * want.abs(), "{what}: got {got:.12} want {want:.12}"); }
+
+/// seeded random placements for the property tests
+pub fn rand_vec(r: &mut testkit::Rng, lo: f64, hi: f64) -> V { [testkit::range(r, lo, hi), testkit::range(r, lo, hi), testkit::range(r, lo, hi)] }
+/// rows of a random proper rotation
+pub fn rand_rot(r: &mut testkit::Rng) -> [V; 3] {
+    let axis = loop { let a = rand_vec(r, -1.0, 1.0); if norm(a) > 0.2 { break a; } };
+    brep::xform::axis_angle(axis, testkit::range(r, 0.0, 2.0 * PI))
+}
+/// the body moved by a random rigid motion (identity for `None`)
+pub fn moved(b: &Body, r: &mut testkit::Rng) -> Body { let rt = rand_rot(r); brep::xform::transform(b, rt, rand_vec(r, -3.0, 3.0)).unwrap() }
+/// exact volume and area of all faces (the kernel's own integrals), asserting that no face was lost
+pub fn exact_va(b: &Body) -> (f64, f64) {
+    let f: Vec<Id<Face>> = b.shell_faces().collect();
+    let ((v, lv), (a, la)) = (brep::mesh::volume(b, &f), brep::mesh::area_of(b, &f));
+    assert_eq!((lv, la), (0, 0), "faces whose boundary could not be integrated");
+    (v, a)
+}
