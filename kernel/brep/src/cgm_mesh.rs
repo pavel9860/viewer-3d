@@ -880,6 +880,42 @@ mod tests {
         }
     }
 
+    /// the unit square (counter-clockwise) with a coedge of zero length after its first corner: the edge's two ends are
+    /// one vertex and its range is empty (a real collapsed edge, not bad data). `kind`: 0 an empty range on a line,
+    /// 1 a full range on a line of no extent (a constant p-curve)
+    fn square_with_a_point(kind: u32) -> Model {
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        let (z, t) = if kind == 0 { (line([1.0, 0.0], [0.0, 1.0]), [0.0, 0.0]) } else { (line([1.0, 0.0], [0.0, 0.0]), [0.0, 1.0]) };
+        model(vec![line([0.0, 0.0], [1.0, 0.0]), z, line([1.0, 0.0], [0.0, 1.0]), line([1.0, 1.0], [-1.0, 0.0]), line([0.0, 1.0], [0.0, -1.0])],
+            vec![[0, 1], [1, 1], [1, 2], [2, 3], [3, 0]],
+            vec![(0, 0, 1, [0.0, 1.0]), (1, 1, 1, t), (2, 2, 1, [0.0, 1.0]), (3, 3, 1, [0.0, 1.0]), (4, 4, 1, [0.0, 1.0])], Some(0..5))
+    }
+
+    #[test]
+    fn a_coedge_of_zero_length_is_a_point_of_the_loop_not_a_failure() {
+        for kind in [0, 1] {
+            let mesh = tessellate(&square_with_a_point(kind), 1e-3, &[0], 1);
+            assert!(mesh.failed.is_empty(), "kind {kind}: {:?}", mesh.failed);
+            let s = stats(&mesh);
+            assert!((s.area - 1.0).abs() < 1e-9, "kind {kind}: area {}", s.area);
+        }
+    }
+
+    /// the northern cap of the unit sphere (v from 0 to pi/2) with its pole as a collapsed edge (both ends one vertex,
+    /// zero 3D length, a full turn in u): equator, seam up, the pole edge, seam down
+    #[test]
+    fn a_collapsed_edge_at_a_pole_meshes() {
+        let (tau, hp) = (std::f64::consts::TAU, std::f64::consts::FRAC_PI_2);
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        let mut m = model(vec![line([0.0, 0.0], [1.0, 0.0]), line([tau, 0.0], [0.0, 1.0]), line([tau, hp], [-1.0, 0.0]), line([0.0, 0.0], [0.0, 1.0])],
+            vec![[0, 0], [0, 1], [1, 1], [0, 1]], vec![(0, 0, 1, [0.0, tau]), (1, 1, 1, [0.0, hp]), (2, 2, 1, [0.0, tau]), (3, 3, -1, [0.0, hp])], Some(0..4));
+        m.surfaces[0] = Arc::new(CgmSphere { o: [0.0; 3], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], c: [0.0, 0.0, 1.0], k: 1.0 });
+        let mesh = tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
+        let area = stats(&mesh).area;
+        assert!((area - 2.0 * std::f64::consts::PI).abs() < 5e-3 * area, "{area}");
+    }
+
     /// the boundary's UV is moved to where a shared point lies on the face's surface: the p-curve's UV is off by 2e-4
     #[test]
     fn projection_moves_uv_to_the_shared_point_and_leaves_poles_alone() {
