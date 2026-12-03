@@ -52,6 +52,7 @@ enum SurfaceKind : std::uint32_t {
     SurfRuled = 11,           // n | knots[n] | S[n][6] | S'[n][6] | S''[n][6] | u0 u1 v0 v1
                               //   S = (A, B), quintic Hermite in u; p = A + v (B - A)
     SurfExtrusionCurve = 12,  // d[3] | profile                     p = C(u) + v d
+    SurfAffine = 13,          // base M[9] d[3]                     p = M base(u, v) + d (M row by row)
     // profile C: 1 pcurve | 2 o[3] d[3] (line) | 3 degree nk knots[nk] np rational poles[np][3] [weights]
 };
 enum PCurveKind : std::uint32_t {

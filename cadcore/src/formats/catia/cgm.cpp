@@ -58,7 +58,7 @@ std::uint16_t compact_class(std::uint8_t code) {
         case 29: return 155;
         case 39: return 200;  case 40: return 201;  case 41: return 202;  case 42: return 203;  case 43: return 204;
         case 44: return 210;  case 45: return 211;  case 46: return 212;  case 48: return 214;  case 50: return 216;
-        case 56: return 242;  case 57: return 243;  case 59: return 244;  case 64: return 251;
+        case 56: return 242;  case 57: return 243;  case 59: return 244;  case 61: return 245;  case 64: return 251;
         case 52: return 231;  case 55: return 241;
         case 91: return 500;  case 92: return 502;  case 93: return 510;  case 94: return 511;
         case 95: return 512;  case 96: return 513;  case 97: return 520;  case 98: return 521;

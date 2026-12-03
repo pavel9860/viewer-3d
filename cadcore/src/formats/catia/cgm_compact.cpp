@@ -631,6 +631,12 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             expr_item(in, o, 0);
             expr_item(in, o, 0);
             break;
+        case 245:  // affine copy (code 61; its class number is not known): base, its box, 4 ints, matrix[3][3], translation
+            c.refs = in.refs(1);
+            f64s(in, o, 4);
+            for (int i = 0; i < 4; ++i) o.i32(in.i32());
+            f64s(in, o, 12);
+            break;
         case 12: case 210: case 212: c.refs = in.refs(1); o.raw(in.raw(in.left())); break;
         case 214: c.refs = in.refs(2); o.raw(in.raw(in.left())); break;
         case 241: case 242: case 244: case 251: c.refs = in.refs(); o.raw(in.raw(in.left())); break;

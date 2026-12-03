@@ -45,7 +45,7 @@ struct Rd {
     std::uint32_t var() { return fixed ? std::uint32_t(i32()) : varint(b, k); }
     // A count: a varint, or a raw u32 in streams of the oldest releases (low byte < 0x80, then 00 00 00).
     std::uint32_t count() {
-        if (fixed || (k + 4 <= b.size && b[k] < 0x80 && b[k + 1] == 0 && b[k + 2] == 0 && b[k + 3] == 0)) return std::uint32_t(i32());
+        if (fixed || (k + 4 <= b.size && b[k + 1] == 0 && b[k + 2] == 0 && b[big ? 0 : 3] == 0 && b[big ? 3 : 0] < 0x80)) return std::uint32_t(i32());
         return var();
     }
     std::size_t left() const { return b.size - k; }
@@ -223,12 +223,51 @@ private:
         for (int i = 0; i < kids; ++i) expr(r, p, depth + 1, linear);
     }
 
-    // A revolution's profile (cgm_model.hpp SurfRevolution): edge curves stand for their first curve.
-    void profile(std::uint32_t c, std::vector<double>& p) {
+    // The curve an edge curve stands for: its first one (edge curves nest).
+    std::uint32_t curve_of(std::uint32_t c) const {
         for (int depth = 0; is_edge_curve(obj(c).type); ++depth) {
             if (depth > 8) bad("edge curves nest too deep", obj(c).at);
             c = first(obj(c));
         }
+        return c;
+    }
+
+    // A 3D quintic Hermite curve (120: knot vector, i16 n, P D1 [3][n], i16 has2, D2[3][n], t0 t1) as the same curve in B-spline
+    // form: one Bezier arc per interval, sharing their end points (interior knots of multiplicity 5).
+    static void hermite3(Rd& r, std::size_t at, std::vector<double>& p) {
+        const KnotVector kv = knot_vector(r);
+        const auto n = std::size_t(r.i16());
+        if (kv.degree != 5 || n != kv.knots.size()) bad("3D Hermite knot vector", at);
+        std::vector<double> v[3];
+        for (int d = 0; d < 3; ++d) {
+            if (d == 2 && r.i16() == 0) throw DecodeError(ErrorCode::Unsupported, "3D Hermite curve without second derivatives not decoded", at);
+            for (std::size_t i = 0; i < 3 * n; ++i) v[d].push_back(r.f64());
+        }
+        r.k += 16;
+        if (r.left() != 0) bad("3D Hermite payload length", at);
+        const auto point = [&](std::size_t i, double h, double h1, double h2) {
+            for (std::size_t c = 0; c < 3; ++c) p.push_back(h * v[0][c * n + i] + h1 * v[1][c * n + i] + h2 * v[2][c * n + i]);
+        };
+        p.push_back(5);
+        p.push_back(double(5 * n + 2));
+        for (std::size_t i = 0; i < n; ++i)
+            for (int m = 0; m < (i == 0 || i + 1 == n ? 6 : 5); ++m) p.push_back(kv.knots[i]);
+        p.push_back(double(5 * n - 4));
+        p.push_back(0);
+        point(0, 1, 0, 0);
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+            const double h = kv.knots[i + 1] - kv.knots[i];
+            point(i, 1, h / 5, 0);
+            point(i, 1, 2 * h / 5, h * h / 20);
+            point(i + 1, 1, -2 * h / 5, h * h / 20);
+            point(i + 1, 1, -h / 5, 0);
+            point(i + 1, 1, 0, 0);
+        }
+    }
+
+    // A revolution's profile (cgm_model.hpp SurfRevolution): edge curves stand for their first curve.
+    void profile(std::uint32_t c, std::vector<double>& p) {
+        c = curve_of(c);
         const Obj& o = obj(c);
         Rd r = rd(o);
         switch (o.type) {
@@ -243,6 +282,10 @@ private:
             case 100:
                 p.push_back(2);
                 for (int i = 0; i < 6; ++i) p.push_back(r.f64());
+                return;
+            case 120:
+                p.push_back(3);
+                hermite3(r, o.at, p);
                 return;
             case 130: {
                 const KnotVector kv = knot_vector(r);
@@ -309,9 +352,9 @@ private:
             case 210: {
                 // profile: a p-curve, or an edge curve whose first curve is one (same parameter)
                 std::uint32_t prof = first(o);
-                if (is_edge_curve(obj(prof).type)) prof = first(obj(prof));
+                prof = curve_of(prof);
                 const std::uint16_t t = obj(prof).type;
-                if (t == 100 || t == 130) {
+                if (t == 100 || t == 120 || t == 130) {
                     // a 3D curve profile (the revolution's profile forms 2, 3)
                     sf.kind = SurfExtrusionCurve;
                     vec(3);
@@ -331,6 +374,14 @@ private:
                 sf.p = {base, r.f64()};
                 break;
             }
+            case 245: {
+                const double base = double(surface(first(o)));
+                r.k += 4 * 8 + 4 * 4;  // the base's box, 4 ints
+                sf.kind = SurfAffine;
+                sf.p = {base};
+                vec(12);
+                break;
+            }
             case 203: sf.kind = SurfSphere; vec(12); sf.p.push_back(r.f64()); break;
             case 204: sf.kind = SurfTorus; vec(14); break;
             case 211: {
@@ -347,11 +398,25 @@ private:
                 break;
             case 243: case 251: {
                 // 251: its 243's surface and parameters (its other reference, a guide p-curve, is not needed)
-                const Obj& g = o.type == 251 ? obj(first(o)) : o;
+                const Obj& f = o.type == 251 ? obj(first(o)) : o;
+                const bool affine = f.type == 245;  // an affine copy of the sections: the same surface as that of the moved sections
+                const Obj& g = affine ? obj(first(f)) : f;
                 if (g.type != 243) bad("ruled surface without its two-curve section record", o.at);
                 Rd q = rd(g);
                 sf.kind = SurfRuled;
                 sections(q, 6, g.at, sf.p);
+                if (affine) {
+                    Rd a = rd(f);
+                    a.k += 4 * 8 + 4 * 4;
+                    double m[12];
+                    for (double& x : m) x = a.f64();
+                    const std::size_t n = std::size_t(sf.p[0]);
+                    for (std::size_t i = 0; i < 6 * n; ++i) {  // S, S', S'': n x (A, B) each
+                        double* v = sf.p.data() + 1 + n + 3 * i;
+                        const double w[3] = {v[0], v[1], v[2]};
+                        for (int c = 0; c < 3; ++c) v[c] = m[3 * c] * w[0] + m[3 * c + 1] * w[1] + m[3 * c + 2] * w[2] + (i < 2 * n ? m[9 + c] : 0.0);
+                    }
+                }
                 break;
             }
             case 231: {
@@ -458,7 +523,7 @@ private:
                 r.i32();
                 const double ea = r.f64(), eb = r.f64(), angle = r.f64(), t0 = r.f64(), t1 = r.f64();
                 const double scale = r.f64();
-                r.f64();  // offset: not part of the curve
+                if (r.left() == 8) r.f64();  // offset (absent in the oldest releases): not part of the curve
                 if (r.left() != 0) bad("ellipse payload length", o.at);
                 if (!(ea > 0 && eb > 0 && std::isfinite(ea * eb * angle * c0 * c1 * t0 * t1))) bad("ellipse axes or range", o.at);
                 if (scale != 1) throw DecodeError(ErrorCode::Unsupported, "ellipse p-curve with a parameter scale not decoded", o.at);
@@ -468,7 +533,8 @@ private:
             case 160: {
                 pc.kind = PcHermite;
                 const KnotVector kv = knot_vector(r);
-                const auto n = std::size_t(r.i32());
+                const auto n = std::size_t(r.i16());
+                r.i16();
                 if (n != kv.knots.size()) bad("Hermite value count differs from the knot count", r.at + r.k);
                 pc.p.push_back(double(n));
                 pc.p.insert(pc.p.end(), kv.knots.begin(), kv.knots.end());
@@ -616,7 +682,8 @@ private:
             Rd r = rd(o);
             if (o.type == 170) r.i16();
             const KnotVector kv = knot_vector(r);
-            const std::int32_t j = span + kv.first;  // segment numbers are shifted by the knot vector's offset field (<= 0)
+            // segment numbers are shifted by the knot vector's offset field (by a positive one on Hermite curves only)
+            const std::int32_t j = span + (o.type == 160 ? kv.first : std::min(kv.first, 0));
             if (j < 1 || std::size_t(j) >= kv.knots.size()) bad("point segment " + std::to_string(span) + " outside curve " + std::to_string(c) + " (first " + std::to_string(kv.first) + ", " + std::to_string(kv.knots.size()) + " knots)", at);
             return kv.knots[std::size_t(j) - 1];
         }

@@ -238,6 +238,19 @@ TEST_CASE("CGM compact 2012+: lines on a surface without a stored box imply zero
     CHECK(out[2].c.payload == raw().f64s({4, 0, 0, 1, 0, 8}).b);
 }
 
+TEST_CASE("CGM compact 2012+: affine copy of a surface (code 61); a four-byte reference") {
+    Recs t;
+    // the reference 0x01001ff9 ids back is written as 10 and four bytes
+    W b = compact().u8(0x10).u8(0xf9).u8(0x1f).u8(0x00).u8(0x01);
+    b.f64s({0, 1, 0, 2}).sint(1).sint(1).sint(18).sint(1).f64s({1, 0, 0, 0, 1.02, 0, 0, 0, 1, 5, 6, 7});
+    t.add(245, 16785500, b);
+    const auto out = cgm::canonical_records(t.s, cgm::CompactLayout{true, true, true});
+    CAPTURE(out[0].error);
+    REQUIRE(out[0].error.empty());
+    CHECK((out[0].c.refs == std::vector<std::uint32_t>{16785500u - 0x01001ff9u}));
+    CHECK(out[0].c.payload == raw().f64s({0, 1, 0, 2}).i32(1).i32(1).i32(18).i32(1).f64s({1, 0, 0, 0, 1.02, 0, 0, 0, 1, 5, 6, 7}).b);
+}
+
 TEST_CASE("CGM compact 2015+: NURBS weights stored row by row") {
     // 3 x 3 poles (degree 2, two knots each), rational, the block after the weights
     auto surface = [](const W& rows) {
