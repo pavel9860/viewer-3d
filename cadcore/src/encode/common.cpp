@@ -135,24 +135,11 @@ void bake(const Matrix4& t, Part& p) {
         for (int k = 0; k < 3; ++k) p.baked_positions[i + std::size_t(k)] = float(r[std::size_t(k)]);
     }
     if (m.normals.empty()) return;
-    // Normals follow the inverse transpose of the linear part: the cofactor matrix over the determinant's sign.
-    double a[3][3];
-    for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 3; ++c) a[r][c] = t[std::size_t(c * 4 + r)];
-    double cof[3][3];
-    for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 3; ++c) {
-            const int r1 = (r + 1) % 3, r2 = (r + 2) % 3, c1 = (c + 1) % 3, c2 = (c + 2) % 3;
-            cof[r][c] = a[r1][c1] * a[r2][c2] - a[r1][c2] * a[r2][c1];
-        }
-    const double det = a[0][0] * cof[0][0] + a[0][1] * cof[0][1] + a[0][2] * cof[0][2];
-    const double sign = det < 0 ? -1.0 : 1.0;
+    const NormalMap map(t);
     p.baked_normals.resize(m.normals.size());
     for (std::size_t i = 0; i + 2 < m.normals.size(); i += 3) {
-        double v[3];
-        for (int r = 0; r < 3; ++r) v[r] = sign * (cof[r][0] * m.normals[i] + cof[r][1] * m.normals[i + 1] + cof[r][2] * m.normals[i + 2]);
-        const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-        for (int r = 0; r < 3; ++r) p.baked_normals[i + std::size_t(r)] = float(len > 0 ? v[r] / len : v[r]);
+        const auto v = map(&m.normals[i]);
+        for (int r = 0; r < 3; ++r) p.baked_normals[i + std::size_t(r)] = v[std::size_t(r)];
     }
 }
 
@@ -214,6 +201,11 @@ Parts collect(const Scene& scene, Losses& losses) {
     if (!scene.nodes.empty() && lines_unused)
         losses.add("unreferenced-polylines", std::to_string(lines_unused) + " polylines are not reachable from the root node and were not written");
     if (scene.unit_to_mm != 1.0) losses.add("units", "coordinates are in units of " + std::to_string(scene.unit_to_mm) + " mm; the format has no unit field");
+    if (!scene.warnings.empty())
+        losses.add("warnings", std::to_string(scene.warnings.size()) + " warnings of the scene (content its source could not give) are not stored; first: " + scene.warnings.front());
+    std::size_t empty = 0;
+    for (const Part& p : out.meshes) empty += p.mesh->positions.empty();
+    if (empty) losses.add("empty-meshes", std::to_string(empty) + " meshes without vertices carry nothing a file could hold, not even their names");
     std::size_t kinds = 0;
     for (const Part& p : out.meshes) kinds += p.mesh->kind != BodyKind::Unknown;
     if (kinds) losses.add("body-kind", std::to_string(kinds) + " meshes are marked solid or surface, not stored");
@@ -250,6 +242,16 @@ std::vector<Run> colour_runs(const Mesh& m, bool& exact) {
     return runs;
 }
 
+GroupLoss group_loss(const Mesh& m) {
+    GroupLoss out;
+    if (m.groups.empty()) return out;
+    bool exact;
+    const std::vector<Run> runs = colour_runs(m, exact);
+    out.inexact = !exact;
+    for (std::size_t r = 1; r < runs.size(); ++r) out.boundaries |= runs[r].color == runs[r - 1].color;
+    return out;
+}
+
 std::vector<Color> triangle_colors(const Mesh& m, bool& varying) {
     const std::size_t tris = m.triangle_count();
     std::vector<Color> out(tris, m.color);
@@ -284,8 +286,12 @@ Merged merge(const Parts& parts, Losses& losses) {
     if (parts.meshes.size() > 1) losses.add("mesh-boundaries", std::to_string(parts.meshes.size()) + " meshes merged into one vertex and face list");
     if (named) losses.add("mesh-names", std::to_string(named) + " mesh names not stored");
     if (point_parts && triangle_parts) losses.add("topology", "point clouds and triangle meshes share one vertex list; the points become unreferenced vertices");
+    std::size_t bare = 0;
+    for (const Part& p : parts.meshes) bare += p.mesh->topology == Topology::Triangles && p.mesh->indices.empty() && !p.mesh->positions.empty();
+    if (bare) losses.add("topology", std::to_string(bare) + " meshes without triangles are read back as point clouds (or as unreferenced vertices of another mesh)");
     out.points_only = point_parts > 0 && triangle_parts == 0;
     if (with_normals && with_normals < parts.meshes.size()) losses.add("normals", "meshes without normals get 0 0 0 normals");
+    if (with_colors && with_colors < parts.meshes.size()) losses.add("vertex-colors", "meshes without vertex colours get their mesh colour as vertex colours");
     const bool face_colors = face_colored > 0;
     bool groups_inexact = false, boundaries_lost = false;
     for (const Part& p : parts.meshes) {
@@ -307,12 +313,10 @@ Merged merge(const Parts& parts, Losses& losses) {
                 for (std::size_t k = 0; k < 3; ++k) out.indices.push_back(base + p.index(t, k));
             if (face_colors) {
                 bool exact;
-                const auto runs = colour_runs(m, exact);
-                groups_inexact |= !exact;
-                for (std::size_t r = 0; r < runs.size(); ++r) {
-                    if (r > 0 && runs[r].color == runs[r - 1].color && !m.groups.empty()) boundaries_lost = true;
-                    out.face_colors.insert(out.face_colors.end(), runs[r].count, runs[r].color);
-                }
+                const GroupLoss gl = group_loss(m);
+                groups_inexact |= gl.inexact;
+                boundaries_lost |= gl.boundaries;
+                for (const Run& run : colour_runs(m, exact)) out.face_colors.insert(out.face_colors.end(), run.count, run.color);
             }
         }
     }

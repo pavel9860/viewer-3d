@@ -2,10 +2,12 @@
 //
 // Supported statements: v (x y z [w] or x y z r g b), f (v, v/t, v//n, v/t/n,
 // negative indices, polygons fan-triangulated), l (polylines), o / g (new mesh),
-// usemtl (face group colour), mtllib (Kd, d, Tr via the resource loader),
-// backslash line continuation. vt / vn / s and unknown statements are ignored.
-// Each object becomes one Mesh whose vertices are the positions it references,
-// renumbered locally.
+// usemtl (colour of the faces and polylines that follow), mtllib (Kd, d, Tr via the resource loader),
+// backslash line continuation. vt / s and unknown statements are ignored.
+// Each object becomes one Mesh whose vertices are the (position, normal) pairs it references,
+// renumbered locally in order of first use. "vn" normals are kept per vertex (0 0 0 where a corner has none);
+// the "v x y z r g b" colour extension colours the vertices of the meshes that reference such a v (white
+// elsewhere in that mesh). A "p" statement adds a point-cloud mesh named after the current object.
 #include <string>
 #include <unordered_map>
 
@@ -52,15 +54,22 @@ struct Builder {
     Scene& scene;
     const std::vector<float>& pos;      // global positions
     const std::vector<std::uint8_t>& vcol;  // global vertex colours (may be empty)
-    std::vector<std::uint32_t> remap;   // global index -> local index + 1 (0 = unmapped) for the current mesh
+    const std::vector<char>& vhas;      // global: the v statement carried a colour
+    const std::vector<float>& nrm;      // global normals
+    std::vector<std::uint32_t> remap;   // global index -> local index + 1 (0 = unmapped) for the current mesh, no normal
+    std::unordered_map<std::uint64_t, std::uint32_t> with_normal;  // (global index, normal) -> local index + 1
     std::vector<std::uint32_t> touched;
     Mesh* mesh = nullptr;
+    std::size_t cur = 0;                // index of `mesh` in scene.meshes (the vector may reallocate)
     Color group_color{200, 200, 200, 255};
 
     void begin(std::string name) {
         for (auto g : touched) remap[g] = 0;
         touched.clear();
+        with_normal.clear();
+        finish_mesh();
         scene.meshes.emplace_back();
+        cur = scene.meshes.size() - 1;
         mesh = &scene.meshes.back();
         mesh->name = std::move(name);
         start_group();
@@ -72,15 +81,37 @@ struct Builder {
         }
         mesh->groups.push_back({std::uint32_t(mesh->triangle_count()), 0, group_color});
     }
-    std::uint32_t local(std::uint32_t g) {
-        if (remap.size() < pos.size() / 3) remap.resize(pos.size() / 3, 0);
-        if (remap[g] == 0) {
-            mesh->positions.insert(mesh->positions.end(), &pos[g * 3], &pos[g * 3] + 3);
-            if (!vcol.empty()) mesh->colors.insert(mesh->colors.end(), &vcol[g * 4], &vcol[g * 4] + 4);
-            remap[g] = std::uint32_t(mesh->vertex_count());
-            touched.push_back(g);
+    // Appends vertex g (with normal n, 1-based, 0 = none) to `m`: position, then colour and normal arrays kept parallel.
+    void add_vertex(Mesh& m, std::uint32_t g, std::uint32_t n) const {
+        m.positions.insert(m.positions.end(), &pos[g * 3], &pos[g * 3] + 3);
+        const std::size_t nv = m.vertex_count();
+        const bool colored = !vcol.empty() && vhas[g];
+        if (colored || !m.colors.empty()) {
+            m.colors.resize((nv - 1) * 4, 255);
+            if (colored) m.colors.insert(m.colors.end(), &vcol[g * 4], &vcol[g * 4] + 4);
+            else m.colors.insert(m.colors.end(), {255, 255, 255, 255});
         }
-        return remap[g] - 1;
+        if (n || !m.normals.empty()) {
+            m.normals.resize((nv - 1) * 3, 0.0f);
+            if (n) m.normals.insert(m.normals.end(), &nrm[(n - 1) * 3], &nrm[(n - 1) * 3] + 3);
+            else m.normals.insert(m.normals.end(), {0.0f, 0.0f, 0.0f});
+        }
+    }
+    // Pads the colour and normal arrays of the current mesh to its vertex count.
+    void finish_mesh() const {
+        if (!mesh) return;
+        if (!mesh->colors.empty()) mesh->colors.resize(mesh->vertex_count() * 4, 255);
+        if (!mesh->normals.empty()) mesh->normals.resize(mesh->vertex_count() * 3, 0.0f);
+    }
+    std::uint32_t local(std::uint32_t g, std::uint32_t n) {
+        if (remap.size() < pos.size() / 3) remap.resize(pos.size() / 3, 0);
+        std::uint32_t& slot = n ? with_normal[std::uint64_t(g) << 32 | n] : remap[g];
+        if (slot == 0) {
+            add_vertex(*mesh, g, n);
+            slot = std::uint32_t(mesh->vertex_count());
+            if (!n) touched.push_back(g);
+        }
+        return slot - 1;
     }
 };
 
@@ -103,18 +134,20 @@ Scene decode(ByteView d, const DecodeOptions& opt) {
         src = joined;
     }
 
-    std::vector<float> pos;
+    std::vector<float> pos, nrm;
     std::vector<std::uint8_t> vcol;
+    std::vector<char> vhas;
     std::unordered_map<std::string, Material> materials;
-    Builder b{scene, pos, vcol, {}, {}};
+    Builder b{scene, pos, vcol, vhas, nrm, {}, {}, {}};
+    std::vector<std::uint32_t> poly_normals;
+    std::ptrdiff_t points_mesh = -1;  // scene.meshes index of the point-cloud mesh of the current object
     std::vector<std::uint32_t> poly;
     std::string pending_name = "default";
     bool have_mesh = false;
-    std::size_t texcoords = 0, normals = 0;
+    Color line_color{0, 0, 0, 255};  // Polyline::color until a usemtl names a material
 
     text::Cursor c(src);
     c.set_hash_comments(true);
-    std::vector<std::uint32_t> point_refs;
     while (!c.eof()) {
         std::string_view kw = c.token();
         if (kw.empty()) {
@@ -132,45 +165,53 @@ Scene decode(ByteView d, const DecodeOptions& opt) {
                 if (vcol.empty()) vcol.assign((pos.size() / 3 - 1) * 4, 255);
                 for (int k = 0; k < 3; ++k) vcol.push_back(std::uint8_t(extra[k] <= 0 ? 0 : extra[k] >= 1 ? 255 : extra[k] * 255 + 0.5f));
                 vcol.push_back(255);
-            } else if (!vcol.empty()) {
-                vcol.insert(vcol.end(), {255, 255, 255, 255});
+                vhas.push_back(1);
+            } else {
+                if (!vcol.empty()) vcol.insert(vcol.end(), {255, 255, 255, 255});
+                vhas.push_back(0);
             }
-        } else if (kw == "vt") {
-            ++texcoords;
         } else if (kw == "vn") {
-            ++normals;
+            float n[3] = {0, 0, 0};
+            for (float& v : n)
+                if (!c.try_number(v)) break;
+            nrm.insert(nrm.end(), n, n + 3);
         } else if (kw == "f" || kw == "l") {
             if (!have_mesh) {
                 b.begin(pending_name);
                 have_mesh = true;
             }
             poly.clear();
+            poly_normals.clear();
             const long long nverts = static_cast<long long>(pos.size() / 3);
+            const long long nnormals = static_cast<long long>(nrm.size() / 3);
             while (!c.at_eol()) {
                 long long i = c.integer("face index");
                 if (i < 0) i += nverts + 1;
                 if (i < 1 || i > nverts) fail(ErrorCode::Malformed, "face index " + std::to_string(i) + " out of range", c.offset());
                 poly.push_back(std::uint32_t(i - 1));
-                while (c.peek() == '/') {  // skip /vt and /vn parts
+                long long vn = 0;
+                for (int slash = 0; c.peek() == '/'; ++slash) {  // v/vt/vn: the texture part is skipped
                     c.consume('/');
-                    long long ignored;
-                    c.try_int(ignored);
+                    long long part;
+                    if (c.try_int(part) && slash == 1) vn = part < 0 ? part + nnormals + 1 : part;
                 }
+                poly_normals.push_back(vn >= 1 && vn <= nnormals ? std::uint32_t(vn) : 0);
             }
             if (kw == "f") {
                 if (poly.size() < 3) {
                     scene.warnings.push_back("face with fewer than 3 vertices skipped");
                 } else {
-                    std::uint32_t a = b.local(poly[0]);
+                    std::uint32_t a = b.local(poly[0], poly_normals[0]);
                     for (std::size_t k = 1; k + 1 < poly.size(); ++k) {
                         b.mesh->indices.push_back(a);
-                        b.mesh->indices.push_back(b.local(poly[k]));
-                        b.mesh->indices.push_back(b.local(poly[k + 1]));
+                        b.mesh->indices.push_back(b.local(poly[k], poly_normals[k]));
+                        b.mesh->indices.push_back(b.local(poly[k + 1], poly_normals[k + 1]));
                         b.mesh->groups.back().count++;
                     }
                 }
             } else if (poly.size() >= 2) {
                 Polyline pl;
+                pl.color = line_color;
                 for (auto g : poly) pl.points.insert(pl.points.end(), &pos[g * 3], &pos[g * 3] + 3);
                 scene.polylines.push_back(std::move(pl));
             }
@@ -180,10 +221,18 @@ Scene decode(ByteView d, const DecodeOptions& opt) {
                 long long i = c.integer("point index");
                 if (i < 0) i += nverts + 1;
                 if (i < 1 || i > nverts) fail(ErrorCode::Malformed, "point index out of range", c.offset());
-                point_refs.push_back(std::uint32_t(i - 1));
+                if (points_mesh < 0) {  // the first p of this object: a point cloud mesh of its own, in file order
+                    scene.meshes.emplace_back();
+                    scene.meshes.back().name = pending_name;
+                    scene.meshes.back().topology = Topology::Points;
+                    points_mesh = std::ptrdiff_t(scene.meshes.size() - 1);
+                    if (b.mesh) b.mesh = &scene.meshes[b.cur];  // emplace_back may have moved the meshes
+                }
+                b.add_vertex(scene.meshes[std::size_t(points_mesh)], std::uint32_t(i - 1), 0);
             }
         } else if (kw == "o" || kw == "g") {
             pending_name = std::string(c.rest_of_line());
+            points_mesh = -1;
             if (have_mesh && b.mesh->triangle_count() == 0) {
                 b.mesh->name = pending_name;
             } else {
@@ -192,7 +241,7 @@ Scene decode(ByteView d, const DecodeOptions& opt) {
             continue;
         } else if (kw == "usemtl") {
             auto it = materials.find(std::string(c.rest_of_line()));
-            b.group_color = it != materials.end() ? it->second.color : Color{200, 200, 200, 255};
+            b.group_color = line_color = it != materials.end() ? it->second.color : Color{200, 200, 200, 255};
             if (have_mesh) b.start_group();
             continue;
         } else if (kw == "mtllib") {
@@ -213,6 +262,9 @@ Scene decode(ByteView d, const DecodeOptions& opt) {
         }
         c.next_line();
     }
+    b.finish_mesh();
+    for (Mesh& m : scene.meshes)  // point clouds: their colour array may be shorter than their positions
+        if (m.topology == Topology::Points && !m.colors.empty()) m.colors.resize(m.vertex_count() * 4, 255);
     // Drop meshes that ended up empty (e.g. only "o" statements) and empty groups.
     std::vector<Mesh> kept;
     for (auto& m : scene.meshes) {
@@ -224,24 +276,20 @@ Scene decode(ByteView d, const DecodeOptions& opt) {
             m.color = m.groups[0].color;
             m.groups.clear();
         }
-        if (!m.indices.empty()) kept.push_back(std::move(m));
+        if (m.topology == Topology::Points ? !m.positions.empty() : !m.indices.empty()) kept.push_back(std::move(m));
     }
     scene.meshes = std::move(kept);
     if (scene.meshes.empty() && scene.polylines.empty()) {
-        // Point cloud: the 'p' statements, or every vertex when there are none.
-        if (pos.empty()) fail(ErrorCode::Malformed, "OBJ without vertices");
+        // A file of vertices only is a point cloud; a file without vertices is an empty scene.
+        if (pos.empty()) {
+            scene.notes.push_back("no vertices: an empty scene");
+            return scene;
+        }
         Mesh pts;
         pts.name = "points";
         pts.topology = Topology::Points;
-        if (point_refs.empty()) {
-            pts.positions = pos;
-            pts.colors = vcol;
-        } else {
-            for (auto g : point_refs) {
-                pts.positions.insert(pts.positions.end(), &pos[g * 3], &pos[g * 3] + 3);
-                if (!vcol.empty()) pts.colors.insert(pts.colors.end(), &vcol[g * 4], &vcol[g * 4] + 4);
-            }
-        }
+        pts.positions = pos;
+        pts.colors = vcol;
         scene.meshes.push_back(std::move(pts));
     }
     return scene;

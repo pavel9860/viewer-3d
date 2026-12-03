@@ -191,11 +191,9 @@ TEST_CASE("encode stl: object colour and per-facet colours round-trip exactly") 
     Scene s = flat_scene({m});
     check_exact(s, trip(s, "stl").scene);
 
+    // a facet colour is a face group (the decoder reads facet colours as groups)
     Mesh p = soup(12, 5, "facets");
-    for (std::uint32_t t = 0; t < 12; ++t) {
-        const Color c = color555(t * 977 + 3);
-        for (int k = 0; k < 3; ++k) p.colors.insert(p.colors.end(), {c.r, c.g, c.b, c.a});
-    }
+    for (std::uint32_t t = 0; t < 12; ++t) p.groups.push_back({t, 1, color555(t * 977 + 3)});
     s = flat_scene({p});
     const Round r = trip(s, "stl");
     check_exact(s, r.scene);
@@ -229,7 +227,7 @@ TEST_CASE("encode stl: losses are reported, never silent") {
     Mesh m = soup(4, 2, "solid thing");
     m.color = {250, 3, 9, 100};
     for (std::size_t i = 0; i < m.positions.size(); ++i) m.normals.push_back(float(i) * 0.1f);  // differs between the corners
-    m.groups = {{0, 2, {1, 1, 1, 255}}, {2, 2, {9, 9, 9, 100}}};
+    m.groups = {{0, 2, {9, 9, 9, 100}}, {2, 2, {9, 9, 9, 100}}};  // one colour in two groups: the boundary is not stored
     m.kind = BodyKind::Solid;
     Polyline pl;
     pl.points = {0, 0, 0, 1, 1, 1};
@@ -332,7 +330,7 @@ TEST_CASE("encode obj: point clouds, normals text, losses") {
     const std::string text = text_of(r.encoded.files[0]);
     CHECK(text.find("vn 0 0 1") != std::string::npos);
     CHECK(text.find("f 1//1 2//2 3//3") != std::string::npos);
-    check_exact(flat_scene({strip(1, 1, "n")}), r.scene, [] { compare::CompareOptions o = exact_round_trip(); o.normals = false; return o; }());
+    check_exact(flat_scene({n}), r.scene);
 
     Mesh a = strip(1, 1, "a");
     a.colors.assign(a.vertex_count() * 4, 255);
@@ -343,8 +341,26 @@ TEST_CASE("encode obj: point clouds, normals text, losses") {
     pl.color = {5, 5, 5, 255};
     const EncodeResult e = encode(flat_scene({a, b}, {pl}), "obj");
     CHECK(has_loss(e, "alpha"));
-    CHECK(has_loss(e, "vertex-colors"));
-    CHECK(has_loss(e, "line-color"));
+    CHECK(!has_loss(e, "vertex-colors"));
+    // meshes with and without vertex colours, and points next to triangles, read back as written
+    Mesh pts2;
+    pts2.name = "cloud";
+    pts2.topology = Topology::Points;
+    pts2.positions = {1, 2, 3, 4, 5, 6};
+    Mesh colored = strip(1, 3, "colored");
+    for (std::size_t i = 0; i < colored.vertex_count(); ++i) colored.colors.insert(colored.colors.end(), {std::uint8_t(i), 9, 9, 255});
+    const Scene mixed = flat_scene({colored, strip(1, 4, "plain"), pts2});
+    check_exact(mixed, trip(mixed, "obj").scene);
+    // polyline colours are materials of the l statements
+    Polyline red = pl, none = pl;
+    red.color = {200, 0, 0, 255};
+    none.color = {0, 0, 0, 255};  // the colour of a polyline no usemtl applies to
+    Polyline faint = pl;
+    faint.color = {1, 2, 3, 100};
+    const Scene lines = flat_scene({strip(1, 5, "tri")}, {none, red, red, faint, none});
+    const Round rl = trip(lines, "obj");
+    check_exact(lines, rl.scene);
+    CHECK(!has_loss(rl.encoded, "line-color"));
 }
 
 // --- PLY ----------------------------------------------------------------------------------------
@@ -356,14 +372,13 @@ TEST_CASE("encode ply: every variant round-trips a coloured mesh with polylines 
     m.groups = {{0, 4, {9, 8, 7, 255}}, {4, 6, {1, 2, 3, 200}}};
     Polyline a, b;
     a.points = {m.positions[0], m.positions[1], m.positions[2], m.positions[6], m.positions[7], m.positions[8]};  // two mesh vertices
+    a.color = {9, 8, 7, 255};
     b.points = {m.positions[3], m.positions[4], m.positions[5], m.positions[9], m.positions[10], m.positions[11]};
     const Scene s = flat_scene({m}, {a, b});
-    compare::CompareOptions o = exact_round_trip();
-    o.normals = false;  // the PLY decoder does not read normals (a gap, see the audit)
     for (const char* v : {"ascii", "binary-le", "binary-be"}) {
         CAPTURE(v);
         const Round r = trip(s, "ply", v);
-        check_exact(s, r.scene, o);
+        check_exact(s, r.scene);
         CHECK(r.encoded.losses.empty());
     }
     const auto le = encode(s, "ply", {"binary-le", "m"}).files[0].bytes, be = encode(s, "ply", {"binary-be", "m"}).files[0].bytes;
@@ -397,10 +412,10 @@ TEST_CASE("encode ply: polylines that are not mesh vertices are appended and rep
     l.points = {50, 50, 50, 60, 60, 60, 70, 70, 70};
     const Scene s = flat_scene({strip(1, 1, "")}, {l});
     const Round r = trip(s, "ply");
-    CHECK(has_loss(r.encoded, "polyline-vertices"));
     CHECK(has_loss(r.encoded, "polylines"));  // split into two edges
     CHECK(r.scene.polylines.size() == 2);
-    CHECK(r.scene.meshes[0].vertex_count() == 4 + 3);
+    CHECK(r.scene.meshes[0].vertex_count() == 4);  // the appended vertices only end edges: they belong to the polylines
+    CHECK(r.scene.polylines[1].points == std::vector<float>({60, 60, 60, 70, 70, 70}));
 }
 
 // --- OFF ----------------------------------------------------------------------------------------
@@ -410,25 +425,28 @@ TEST_CASE("encode off: ascii and binary round-trip exactly") {
     m.color = {5, 6, 7, 255};
     const Scene s0 = flat_scene({m});
     check_exact(s0, trip(s0, "off", "ascii").scene);
-    // the binary decoder keeps a single coloured run as one group, the ASCII decoder as the mesh colour
+    check_exact(s0, trip(s0, "off", "binary").scene);
+    // one coloured run is the mesh colour, in both variants
     Mesh bm = strip(5, 21, "");
-    bm.groups = {{0, 10, {5, 6, 7, 255}}};
-    const Scene sb = flat_scene({bm});
-    const Round rb = trip(sb, "off", "binary");
-    check_exact(sb, rb.scene);
-    CHECK(rb.encoded.losses.empty());
-    CHECK(trip(s0, "off", "binary").encoded.losses.empty());
+    bm.groups = {{0, bm.triangle_count(), {5, 6, 7, 255}}};
+    Mesh expect = bm;
+    expect.groups.clear();
+    expect.color = {5, 6, 7, 255};
+    for (const char* v : {"ascii", "binary"}) {
+        const Round rb = trip(flat_scene({bm}), "off", v);
+        check_exact(flat_scene({expect}), rb.scene);
+        CHECK(rb.encoded.losses.empty());
+    }
     Mesh g = strip(4, 22, "");
     g.groups = {{0, 3, {255, 0, 0, 255}}, {3, 5, {0, 0, 255, 77}}};
     for (const char* v : {"ascii", "binary"}) {
         const Scene s = flat_scene({g});
         check_exact(s, trip(s, "off", v).scene);
     }
-    // vertex colours (ASCII only: the binary decoder skips them)
     Mesh vc = strip(3, 23, "");
     for (std::size_t i = 0; i < vc.vertex_count(); ++i) vc.colors.insert(vc.colors.end(), {std::uint8_t(i * 20), 1, std::uint8_t(255 - i), std::uint8_t(100 + i)});
     const Scene s = flat_scene({vc});
-    check_exact(s, trip(s, "off", "ascii").scene);
+    for (const char* v : {"ascii", "binary"}) check_exact(s, trip(s, "off", v).scene);
 }
 
 TEST_CASE("encode off: normals keyword and losses") {
