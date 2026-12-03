@@ -8,8 +8,11 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-/// background threads of the pool (callers add themselves: 4 workers in all)
-const MAX_HELPERS: usize = 3;
+/// the kernel's thread budget: workers per operation, callers included (the pool has one helper fewer)
+pub const WORKERS: usize = 4;
+
+/// background threads of the pool (callers add themselves)
+const MAX_HELPERS: usize = WORKERS - 1;
 
 type Job = Box<dyn FnOnce() + Send>;
 struct Pool { q: Mutex<VecDeque<Job>>, cv: Condvar }

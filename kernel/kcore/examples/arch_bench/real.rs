@@ -1,8 +1,8 @@
 //! Real-data workloads on CATIA parts and an assembly exported by tools/export_parts.py:
 //! per-part mesh processing (scaling + determinism vs the browser), hashing, transfer sizes, assembly picking.
 //! Also packs the parts into DIR/parts.bin + parts.idx for the browser test.
-use crate::bench::{as_bytes, par_for, slab, Bvh, WORKERS};
-use crate::ms;
+use super::bench::{as_bytes, par_for, slab, Bvh, WORKERS};
+use super::ms;
 use kcore::{hash_bytes, mesh_scratch_len, mesh_work, Rng};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
