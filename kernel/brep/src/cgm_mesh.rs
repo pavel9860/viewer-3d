@@ -614,7 +614,9 @@ fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashM
                 t
             };
             let mut pts: Vec<P2> = order.iter().map(|&k| pc.uv(if k == 0 { ce.t[0] } else if k + 1 == n { ce.t[1] } else { t_of(f[k]) })).collect();
-            if let Some(e) = last {
+            // across a singular vertex the jump in u is free (it is no step of the boundary), so it keeps the stored
+            // parameter: a jump of half a period would round to a whole one
+            if let Some(e) = last.filter(|&e| !pole(e, pts[0])) {
                 for a in 0..2 {
                     if per[a] <= 0.0 { continue; }
                     let k = ((e[a] - pts[0][a]) / per[a]).round();
@@ -836,6 +838,45 @@ mod tests {
         let mesh = tessellate(&m, 1e-3, &[0], 1);
         assert!(mesh.failed.iter().any(|f| f.1.contains("wind around the surface")), "{:?}", mesh.failed);
         assert!(mesh.tris.is_empty());
+    }
+
+    /// a face on the cone (half angle 45 degrees, apex at v = 0) over u in 0..th: the meridian u = 0 down to the apex,
+    /// the meridian u = th up from it and the base line v = 1 back. The apex is one vertex with two parameter points
+    /// th apart, and the jump is free there: it must not be unwrapped by a period, whatever th is (half a period
+    /// rounds to a whole one)
+    fn cone_sector(th: f64) -> Model {
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        let mut m = model(vec![line([0.0, 1.0], [0.0, -1.0]), line([th, 0.0], [0.0, 1.0]), line([0.0, 1.0], [1.0, 0.0])],
+            vec![[0, 1], [1, 2], [0, 2]], vec![(0, 0, 1, [0.0, 1.0]), (1, 1, 1, [0.0, 1.0]), (2, 2, -1, [0.0, th])], Some(0..3));
+        m.surfaces[0] = Arc::new(CgmCone { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], a: std::f64::consts::FRAC_PI_4, r0: 0.0, su: 1.0 });
+        m
+    }
+
+    #[test]
+    fn a_cone_sector_through_the_apex_meshes_for_any_angle() {
+        for th in [0.5 * std::f64::consts::PI, std::f64::consts::PI, 1.5 * std::f64::consts::PI] {
+            let mesh = tessellate(&cone_sector(th), 1e-3, &[0], 1);
+            assert!(mesh.failed.is_empty(), "angle {th}: {:?}", mesh.failed);
+            let want = th * std::f64::consts::FRAC_PI_4.cos() / 2.0;
+            let area = stats(&mesh).area;
+            assert!((area - want).abs() < 2e-3 * want, "angle {th}: area {area} vs {want}");
+        }
+    }
+
+    /// a lune of the unit sphere between two meridians th apart: both poles are vertices of the two edges
+    #[test]
+    fn a_sphere_lune_through_both_poles_meshes_for_any_angle() {
+        let hp = std::f64::consts::FRAC_PI_2;
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        for th in [0.5 * std::f64::consts::PI, std::f64::consts::PI, 1.5 * std::f64::consts::PI] {
+            let mut m = model(vec![line([0.0, -hp], [0.0, 1.0]), line([th, hp], [0.0, -1.0])], vec![[0, 1], [1, 0]],
+                vec![(0, 0, 1, [0.0, 2.0 * hp]), (1, 1, 1, [0.0, 2.0 * hp])], Some(0..2));
+            m.surfaces[0] = Arc::new(CgmSphere { o: [0.0; 3], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], c: [0.0, 0.0, 1.0], k: 1.0 });
+            let mesh = tessellate(&m, 1e-3, &[0], 1);
+            assert!(mesh.failed.is_empty(), "angle {th}: {:?}", mesh.failed);
+            let area = stats(&mesh).area;
+            assert!((area - 2.0 * th).abs() < 2e-3 * 2.0 * th, "angle {th}: area {area} vs {}", 2.0 * th);
+        }
     }
 
     /// the boundary's UV is moved to where a shared point lies on the face's surface: the p-curve's UV is off by 2e-4
