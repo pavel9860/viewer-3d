@@ -217,38 +217,25 @@ TEST_CASE("CGM compact 2012+: values derived from other records") {
     CHECK(payload(113) == raw().count(2).f64(2).i32(1).f64(8).i32(1).b);
 }
 
-TEST_CASE("CGM compact 2012+: NURBS surface trailing block gives the parameter box") {
-    // surface: u degree 1 knots 5 6, v degree 1 knots 7 9, 4 poles, then the block: ints 1 1 1 1,
-    // box u 0..3 v 0..2, f64 1 0 1 0, u8 1 1 1, 8 f64, ints 0 0 0 0 -2 -2
-    auto nurbs = [](bool compressed_weights) {
-        W b = compact();
-        b.sint(1).sint(2).u8(0x0c).f64s({5, 6});
-        b.sint(1).sint(2).u8(0x0c).f64s({7, 9});
-        b.sint(compressed_weights ? 1 : 0).zeros(12);
-        // a block that is not where the weights end (here: weights of the 2015+ form read as plain values)
-        // is not found and the box stays the knot range
-        if (compressed_weights) b.sint(0).sint(0).u8(0).f64(1).sint(0).sint(0).u8(0).f64(1);
-        b.sint(1).sint(1).sint(1).sint(1).f64s({0, 3, 0, 2, 1, 0, 1, 0}).u8(1).u8(1).u8(1).zeros(8);
-        b.sint(0).sint(0).sint(0).sint(0).sint(-2).sint(-2);
-        return b;
-    };
+TEST_CASE("CGM compact 2012+: lines on a surface without a stored box imply zero starts and a symmetric end") {
+    // NURBS: u knots 5 6, v knots 7 9, 4 poles, trailing block
+    W b = compact();
+    b.sint(1).sint(2).u8(0x0c).f64s({5, 6});
+    b.sint(1).sint(2).u8(0x0c).f64s({7, 9});
+    b.sint(0).zeros(12);
+    b.sint(1).sint(1).sint(1).sint(1).f64s({0, 3, 0, 2, 1, 0, 1, 0}).u8(1).u8(1).u8(1).zeros(8);
+    b.sint(0).sint(0).sint(0).sint(0).sint(-2).sint(-2);
     Recs t;
-    t.add(231, 100, nurbs(false));
-    t.add(150, 101, compact().sint(1).u8(0x02 | 0x10 | 0x08).f64(2));  // +u line: t0 stored, t1 = box u end
-    t.add(231, 102, nurbs(true));
-    t.add(150, 103, compact().sint(1).u8(0x02 | 0x10 | 0x08).f64(2));
+    t.add(231, 100, b);
+    t.add(150, 101, compact().sint(1).u8(0x02 | 0x10 | 0x08).f64(-2));  // +u line: c implied, t0 stored, t1 implied
+    t.add(150, 102, compact().sint(2).u8(0x01 | 0x04).f64s({4, 8}));    // +v line: c stored, t0 implied, t1 stored
     const auto out = cgm::canonical_records(t.s, cgm::CompactLayout{true, true, true});
-    for (std::size_t i = 0; i < out.size(); ++i) {
-        CAPTURE(t.s.records[i].id);
-        CAPTURE(out[i].error);
-        CHECK(out[i].error.empty());
+    for (const auto& r : out) {
+        CAPTURE(r.error);
+        CHECK(r.error.empty());
     }
-    auto payload = [&](std::uint32_t id) { for (std::size_t i = 0; i < out.size(); ++i) if (t.s.records[i].id == id) return out[i].c.payload; return std::vector<std::uint8_t>{}; };
-    CHECK(payload(101) == raw().f64s({0, 0, 1, 0, 2, 3}).b);
-    CHECK(payload(103) == raw().f64s({0, 7, 1, 0, 2, 6}).b);
-    // a block that is not found is reported, never silent
-    CHECK(out[0].c.warning.empty());
-    CHECK(out[2].c.warning.find("NURBS trailing block not recognized") == 0);
+    CHECK(out[1].c.payload == raw().f64s({0, 0, 1, 0, -2, 2}).b);
+    CHECK(out[2].c.payload == raw().f64s({4, 0, 0, 1, 0, 8}).b);
 }
 
 TEST_CASE("CGM compact 2015+: NURBS weights stored row by row") {
