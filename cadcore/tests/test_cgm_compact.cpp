@@ -217,7 +217,7 @@ TEST_CASE("CGM compact 2012+: values derived from other records") {
     CHECK(payload(113) == raw().count(2).f64(8).i32(1).f64(8).i32(1).b);
 }
 
-TEST_CASE("CGM compact 2012+: lines on a surface without a stored box imply zero starts and a symmetric end") {
+TEST_CASE("CGM compact 2012+: lines on a surface without a stored box imply zeros") {
     // NURBS: u knots 5 6, v knots 7 9, 4 poles, trailing block
     W b = compact();
     b.sint(1).sint(2).u8(0x0c).f64s({5, 6});
@@ -234,7 +234,7 @@ TEST_CASE("CGM compact 2012+: lines on a surface without a stored box imply zero
         CAPTURE(r.error);
         CHECK(r.error.empty());
     }
-    CHECK(out[1].c.payload == raw().f64s({0, 0, 1, 0, -2, 2}).b);
+    CHECK(out[1].c.payload == raw().f64s({0, 0, 1, 0, -2, 0}).b);
     CHECK(out[2].c.payload == raw().f64s({4, 0, 0, 1, 0, 8}).b);
 }
 

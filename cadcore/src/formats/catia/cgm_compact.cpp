@@ -31,8 +31,8 @@ struct Ctx {
         auto t = type.find(id);
         throw DecodeError(ErrorCode::Unsupported, std::string(what) + std::to_string(t == type.end() ? 0 : t->second) + missing, at);
     }
-    // The box that lines on a surface refer to: stored by planes and cylinders, no values (zeros) on every other class.
-    const Box* stored_box(std::uint32_t id) const { auto it = box.find(id); return it == box.end() ? nullptr : &it->second; }
+    // The box that lines on a surface refer to: stored by planes and cylinders, zeros on every other class.
+    Box line_box(std::uint32_t surface) const { auto it = box.find(surface); return it == box.end() ? Box{} : it->second; }
     const Range& curve_range(std::uint32_t id, std::size_t at) const { return get(range, id, "range of curve class ", " not available", at); }
 };
 
@@ -327,20 +327,19 @@ void point_derived(In& in, Out& o, Canonical& c, Ctx& cx, std::size_t at) {
 
 // 150 (2012+): ref, u8 f. Directions: bit 0 (0, 1), bit 1 (1, 0), bit 6 (0, -1), bit 7 (-1, 0), else
 // stored. +v / +u: [c, t0, t1], o = (c, 0) / (0, c); bit 4: c = box start of the other parameter;
-// bit 2: t0 = box start; bit 3: t1 = box end (-t0 where the class has no box). -v / -u: [t0, t1, o]; bit 2: t =
+// bit 2: t0 = box start; bit 3: t1 = box end. -v / -u: [t0, t1, o]; bit 2: t =
 // minus the box range; bit 3: t1 = -t0; bits 4 / 5: o = box start / end. General: [t0, t1, o, d];
 // bit 2: no range (the infinite default); bit 3: t1 = -t0.
 void line_derived(In& in, Out& o, std::uint32_t surface, Ctx& cx, std::uint32_t self, std::size_t at) {
     const std::uint8_t f = in.u8();
-    const Box* stored = cx.stored_box(surface);
-    const Box box = stored ? *stored : Box{};
+    const Box box = cx.line_box(surface);
     double o0, o1, d0, d1, t0, t1;
     if (f & 3) {
         const bool vert = f & 1;
         if (f & 0x20) throw DecodeError(ErrorCode::Unsupported, "line form " + std::to_string(f) + " not decoded", at);
         const double cc = f & 16 ? box[vert ? 0 : 2] : in.f64();
         t0 = f & 4 ? box[vert ? 2 : 0] : in.f64();
-        t1 = !(f & 8) ? in.f64() : stored ? box[vert ? 3 : 1] : -t0;
+        t1 = f & 8 ? box[vert ? 3 : 1] : in.f64();
         o0 = vert ? cc : 0; o1 = vert ? 0 : cc; d0 = vert ? 0 : 1; d1 = vert ? 1 : 0;
     } else if (f & 0xc0) {
         const bool vert = f & 64;
