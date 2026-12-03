@@ -127,11 +127,9 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
         if let Some(fm) = tiny_face(tr, &rkeys, fi, o.chord) { return fm; }
         if cw { rkeys[0].reverse(); }
     }
-    if std::env::var("BREP_RINGDUMP").ok().and_then(|x| x.parse::<u32>().ok()) == Some(b.faces.get(f).origin.src) {
+    if crate::debug_face() == Some(b.faces.get(f).origin.src) {
         for l in &tr.loops { for it in l { eprintln!("item edge #{} sense {} uv {:?} p {:?}", b.edges.get(it.e).origin.src, it.sense, it.uv, it.p); } }
-    }
-    if let Some(id) = std::env::var("BREP_RINGDUMP").ok().and_then(|x| x.parse::<u32>().ok()) {
-        if b.faces.get(f).origin.src == id { let t: Vec<String> = rings.iter().map(|r| r.iter().map(|q| format!("{:e} {:e}", q[0], q[1])).collect::<Vec<_>>().join(";")).collect(); let _ = std::fs::write(format!("ring_{id}.txt"), t.join("\n")); }
+        for r in &rings { eprintln!("ring {}", r.iter().map(|q| format!("{:e} {:e}", q[0], q[1])).collect::<Vec<_>>().join(";")); }
     }
     if crate::debug("lost") {
         // ring segments that are not triangle edges (the triangulation skipped a ring point or cut across it)
