@@ -141,6 +141,7 @@ pub fn orientation_fix(m: &Mesh) -> Option<Vec<bool>> {
         let ((f, d), (g, e)) = (uses[0], uses[1]);
         if f == g { if d == e { return None; } continue; }
         adj[f as usize].push((g as usize, d != e));
+        adj[g as usize].push((f as usize, d != e));
     }
     let mut flip: Vec<Option<bool>> = vec![None; nf];
     for s in 0..nf {
@@ -402,7 +403,32 @@ struct FaceOut {
 /// an edge its normals along the edge's samples
 struct FaceMeshOut { rec: (u32, i32, i32, i32, i32), index: Vec<u32>, new: Vec<V>, tri: Vec<[usize; 3]>, flip: bool, nrm: Vec<V>, uses: Vec<(usize, Vec<V>)> }
 
+/// A coedge of no length (a collapsed edge) is a point of the loop. One whose neighbours do not both reach that point
+/// is an edge that lost its range (both ends of its p-curve at one parameter): the loop is open in 3D. Its edge.
+fn empty_range_edge(m: &Model, face: &Face, sag: f64) -> Option<usize> {
+    for l in face.loops.iter().filter(|l| l.len() >= 3) {
+        let cs: Vec<usize> = l.clone().collect();
+        let ends = |c: usize| { let ce = &m.coedges[c]; [m.point(ce, ce.t[0]), m.point(ce, ce.t[1])] };
+        for (i, &c) in cs.iter().enumerate() {
+            let z = ends(c);
+            if norm(sub(z[0], z[1])) > 1e-9 * sag { continue; }
+            let reach = |n: usize| ends(n).iter().any(|&q| norm(sub(q, z[0])) <= sag);
+            if !(reach(cs[(i + cs.len() - 1) % cs.len()]) && reach(cs[(i + 1) % cs.len()])) { return Some(m.coedges[c].edge); }
+        }
+    }
+    None
+}
+
+/// a face that fails and has such an edge fails for that reason first
 fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
+    let mut fo = mesh_face_inner(cx, fi, shell_sense);
+    if !fo.failed.is_empty() {
+        if let Some(e) = empty_range_edge(cx.m, &cx.m.faces[fi], cx.sag) { fo.failed = vec![format!("edge {e} has an empty p-curve range but its neighbours do not meet at its point ({})", fo.failed.join("; "))]; }
+    }
+    fo
+}
+
+fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let (m, sag) = (cx.m, cx.sag);
     let face = &m.faces[fi];
     let mut fo = FaceOut { id: face.id, failed: vec![], coarse: None, t: [0.0; 3], mesh: None };
@@ -614,7 +640,9 @@ fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashM
                 t
             };
             let mut pts: Vec<P2> = order.iter().map(|&k| pc.uv(if k == 0 { ce.t[0] } else if k + 1 == n { ce.t[1] } else { t_of(f[k]) })).collect();
-            if let Some(e) = last {
+            // across a singular vertex the jump in u is free (it is no step of the boundary), so it keeps the stored
+            // parameter: a jump of half a period would round to a whole one
+            if let Some(e) = last.filter(|&e| !pole(e, pts[0])) {
                 for a in 0..2 {
                     if per[a] <= 0.0 { continue; }
                     let k = ((e[a] - pts[0][a]) / per[a]).round();
@@ -836,6 +864,91 @@ mod tests {
         let mesh = tessellate(&m, 1e-3, &[0], 1);
         assert!(mesh.failed.iter().any(|f| f.1.contains("wind around the surface")), "{:?}", mesh.failed);
         assert!(mesh.tris.is_empty());
+    }
+
+    /// a face on the cone (half angle 45 degrees, apex at v = 0) over u in 0..th: the meridian u = 0 down to the apex,
+    /// the meridian u = th up from it and the base line v = 1 back. The apex is one vertex with two parameter points
+    /// th apart, and the jump is free there: it must not be unwrapped by a period, whatever th is (half a period
+    /// rounds to a whole one)
+    fn cone_sector(th: f64) -> Model {
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        let mut m = model(vec![line([0.0, 1.0], [0.0, -1.0]), line([th, 0.0], [0.0, 1.0]), line([0.0, 1.0], [1.0, 0.0])],
+            vec![[0, 1], [1, 2], [0, 2]], vec![(0, 0, 1, [0.0, 1.0]), (1, 1, 1, [0.0, 1.0]), (2, 2, -1, [0.0, th])], Some(0..3));
+        m.surfaces[0] = Arc::new(CgmCone { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], a: std::f64::consts::FRAC_PI_4, r0: 0.0, su: 1.0 });
+        m
+    }
+
+    #[test]
+    fn a_cone_sector_through_the_apex_meshes_for_any_angle() {
+        for th in [0.5 * std::f64::consts::PI, std::f64::consts::PI, 1.5 * std::f64::consts::PI] {
+            let mesh = tessellate(&cone_sector(th), 1e-3, &[0], 1);
+            assert!(mesh.failed.is_empty(), "angle {th}: {:?}", mesh.failed);
+            let want = th * std::f64::consts::FRAC_PI_4.cos() / 2.0;
+            let area = stats(&mesh).area;
+            assert!((area - want).abs() < 2e-3 * want, "angle {th}: area {area} vs {want}");
+        }
+    }
+
+    /// a lune of the unit sphere between two meridians th apart: both poles are vertices of the two edges
+    #[test]
+    fn a_sphere_lune_through_both_poles_meshes_for_any_angle() {
+        let hp = std::f64::consts::FRAC_PI_2;
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        for th in [0.5 * std::f64::consts::PI, std::f64::consts::PI, 1.5 * std::f64::consts::PI] {
+            let mut m = model(vec![line([0.0, -hp], [0.0, 1.0]), line([th, hp], [0.0, -1.0])], vec![[0, 1], [1, 0]],
+                vec![(0, 0, 1, [0.0, 2.0 * hp]), (1, 1, 1, [0.0, 2.0 * hp])], Some(0..2));
+            m.surfaces[0] = Arc::new(CgmSphere { o: [0.0; 3], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], c: [0.0, 0.0, 1.0], k: 1.0 });
+            let mesh = tessellate(&m, 1e-3, &[0], 1);
+            assert!(mesh.failed.is_empty(), "angle {th}: {:?}", mesh.failed);
+            let area = stats(&mesh).area;
+            assert!((area - 2.0 * th).abs() < 2e-3 * 2.0 * th, "angle {th}: area {area} vs {}", 2.0 * th);
+        }
+    }
+
+    /// the unit square (counter-clockwise) with a coedge of zero length after its first corner: the edge's two ends are
+    /// one vertex and its range is empty (a real collapsed edge, not bad data). `kind`: 0 an empty range on a line,
+    /// 1 a full range on a line of no extent (a constant p-curve)
+    fn square_with_a_point(kind: u32) -> Model {
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        let (z, t) = if kind == 0 { (line([1.0, 0.0], [0.0, 1.0]), [0.0, 0.0]) } else { (line([1.0, 0.0], [0.0, 0.0]), [0.0, 1.0]) };
+        model(vec![line([0.0, 0.0], [1.0, 0.0]), z, line([1.0, 0.0], [0.0, 1.0]), line([1.0, 1.0], [-1.0, 0.0]), line([0.0, 1.0], [0.0, -1.0])],
+            vec![[0, 1], [1, 1], [1, 2], [2, 3], [3, 0]],
+            vec![(0, 0, 1, [0.0, 1.0]), (1, 1, 1, t), (2, 2, 1, [0.0, 1.0]), (3, 3, 1, [0.0, 1.0]), (4, 4, 1, [0.0, 1.0])], Some(0..5))
+    }
+
+    #[test]
+    fn a_coedge_of_zero_length_is_a_point_of_the_loop_not_a_failure() {
+        for kind in [0, 1] {
+            let mesh = tessellate(&square_with_a_point(kind), 1e-3, &[0], 1);
+            assert!(mesh.failed.is_empty(), "kind {kind}: {:?}", mesh.failed);
+            let s = stats(&mesh);
+            assert!((s.area - 1.0).abs() < 1e-9, "kind {kind}: area {}", s.area);
+        }
+    }
+
+    /// the northern cap of the unit sphere (v from 0 to pi/2) with its pole as a collapsed edge (both ends one vertex,
+    /// zero 3D length, a full turn in u): equator, seam up, the pole edge, seam down
+    #[test]
+    fn a_collapsed_edge_at_a_pole_meshes() {
+        let (tau, hp) = (std::f64::consts::TAU, std::f64::consts::FRAC_PI_2);
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        let mut m = model(vec![line([0.0, 0.0], [1.0, 0.0]), line([tau, 0.0], [0.0, 1.0]), line([tau, hp], [-1.0, 0.0]), line([0.0, 0.0], [0.0, 1.0])],
+            vec![[0, 0], [0, 1], [1, 1], [0, 1]], vec![(0, 0, 1, [0.0, tau]), (1, 1, 1, [0.0, hp]), (2, 2, 1, [0.0, tau]), (3, 3, -1, [0.0, hp])], Some(0..4));
+        m.surfaces[0] = Arc::new(CgmSphere { o: [0.0; 3], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], c: [0.0, 0.0, 1.0], k: 1.0 });
+        let mesh = tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
+        let area = stats(&mesh).area;
+        assert!((area - 2.0 * std::f64::consts::PI).abs() < 5e-3 * area, "{area}");
+    }
+
+    /// an edge between two vertices a unit apart whose p-curve range is empty: the loop is open in 3D, named as such
+    #[test]
+    fn a_coedge_with_an_empty_range_between_distant_vertices_is_reported() {
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        let m = model(vec![line([0.0, 0.0], [1.0, 0.0]), line([1.0, 0.0], [0.0, 1.0]), line([1.0, 1.0], [-1.0, 0.0]), line([0.0, 1.0], [0.0, -1.0])],
+            vec![[0, 1], [1, 2], [2, 3], [3, 0]], vec![(0, 0, 1, [0.0, 1.0]), (1, 1, 1, [0.0, 0.0]), (2, 2, 1, [0.0, 1.0]), (3, 3, 1, [0.0, 1.0])], Some(0..4));
+        let mesh = tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.iter().any(|f| f.1.contains("empty p-curve range")), "{:?}", mesh.failed);
     }
 
     /// the boundary's UV is moved to where a shared point lies on the face's surface: the p-curve's UV is off by 2e-4

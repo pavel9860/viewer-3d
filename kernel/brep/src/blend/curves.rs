@@ -1,7 +1,7 @@
 //! Curves and surfaces that only blends need: the section of a cylinder by a plane, a torus whose parameter window
 //! is moved, the nearest crossing of two curves, parameters next to a known one.
 use crate::geom::*;
-use crate::nurbs::{t_of, Crv};
+use crate::nurbs::{t_of, Crv, CrvKind, Form};
 use std::f64::consts::PI;
 
 /// section of the circular cylinder (axis point `c`, orthonormal frame x, y, z, radius r) by the plane (`po`, `pn`),
@@ -22,6 +22,13 @@ impl Crv for CylSec {
     fn range(&self) -> (f64, f64) { (0.0, 2.0 * PI) }
     fn periodic(&self) -> bool { true }
     fn param_of(&self, p: V) -> Option<f64> { let q = sub(p, self.c); Some(dot(q, self.y).atan2(dot(q, self.x)).rem_euclid(2.0 * PI)) }
+    /// c + h0 z + r cos t (x - (n.x / k) z) + r sin t (y - (n.y / k) z): an ellipse with conjugate semi-diameters
+    fn kind(&self) -> CrvKind<'_> {
+        let k = dot(self.pn, self.z);
+        let h0 = dot(self.pn, sub(self.po, self.c)) / k;
+        let (ex, ey) = (sub(self.x, mulv(self.z, dot(self.pn, self.x) / k)), sub(self.y, mulv(self.z, dot(self.pn, self.y) / k)));
+        CrvKind::Form(Form::Conic { c: addv(self.c, mulv(self.z, h0)), x: unit(ex), y: unit(ey), a: self.r * norm(ex), b: self.r * norm(ey) })
+    }
 }
 
 /// torus with its tube angle measured from `shift`: lets a face that spans the outer equator sit inside one period
@@ -34,6 +41,7 @@ impl Surf for TorusV {
     fn per_v(&self) -> bool { true }
     fn implicit(&self, p: V) -> Option<f64> { self.t().implicit(p) }
     fn analytic(&self) -> Option<Analytic> { self.t().analytic() }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Torus { c: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], big: self.big, r: self.r } }
     fn uv_of(&self, p: V) -> [f64; 2] { let q = self.t().uv_of(p); [q[0], (q[1] - self.shift).rem_euclid(2.0 * PI)] }
 }
 

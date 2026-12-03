@@ -129,6 +129,7 @@ impl Surf for BspS {
     }
     fn dom(&self) -> [f64; 4] { [self.ku[self.pu], self.ku[self.ku.len() - 1 - self.pu], self.kv[self.pv], self.kv[self.kv.len() - 1 - self.pv]] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Bspline(self) }
 }
 
 /// curve with first and second derivative
@@ -148,6 +149,20 @@ pub trait Crv: Send + Sync {
     fn form(&self) -> Option<Form> { None }
     /// the tangent is continuous along the whole curve (false for a polyline: its tangent jumps at every vertex)
     fn smooth(&self) -> bool { true }
+    /// what the curve is, for writers (no default: a new curve states its form, or `Opaque`)
+    fn kind(&self) -> CrvKind<'_>;
+}
+/// closed form of a curve for the writers; parameters are the curve's own
+pub enum CrvKind<'a> {
+    /// a line or a conic
+    Form(Form),
+    Bspline(&'a BspC),
+    /// the polyline's points, `t` the arc length
+    Polyline(&'a PolyC),
+    /// `c` after the rigid motion p -> R p + t
+    Placed { c: &'a dyn Crv, r: &'a [V; 3], t: V },
+    /// no closed form: a writer fits a spline and reports the deviation
+    Opaque,
 }
 /// closed form of a curve: `Line` p = o + t d, `Conic` p = c + a cos t x + b sin t y (x, y unit, as in `ConicC`)
 #[derive(Clone, Copy, Debug)]
@@ -164,6 +179,7 @@ impl<C: Crv> Crv for MovedC<C> {
     fn param_of(&self, p: V) -> Option<f64> { self.c.param_of(rot_inv(&self.r, self.t, p)) }
     fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { self.c.breaks(t0, t1) }
     fn smooth(&self) -> bool { self.c.smooth() }
+    fn kind(&self) -> CrvKind<'_> { CrvKind::Placed { c: &self.c, r: &self.r, t: self.t } }
     fn form(&self) -> Option<Form> {
         let (p, v) = (|q: V| addv(rot(&self.r, q), self.t), |q: V| rot(&self.r, q));
         Some(match self.c.form()? { Form::Line { o, d } => Form::Line { o: p(o), d: v(d) }, Form::Conic { c, x, y, a, b } => Form::Conic { c: p(c), x: v(x), y: v(y), a, b } })
@@ -180,6 +196,7 @@ impl Crv for std::sync::Arc<dyn Crv> {
     fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { (**self).breaks(t0, t1) }
     fn form(&self) -> Option<Form> { (**self).form() }
     fn smooth(&self) -> bool { (**self).smooth() }
+    fn kind(&self) -> CrvKind<'_> { (**self).kind() }
 }
 
 /// tessellation parameters of [t0, t1] (either direction): the curve's own breakpoints, else bisection of
@@ -229,6 +246,7 @@ impl Crv for PolyC {
         }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
     }
     fn smooth(&self) -> bool { false }
+    fn kind(&self) -> CrvKind<'_> { CrvKind::Polyline(self) }
     fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> {
         let (lo, hi) = (t0.min(t1), t0.max(t1));
         let mut b: Vec<f64> = std::iter::once(lo).chain(self.s.iter().copied().filter(|&x| x > lo && x < hi)).chain(std::iter::once(hi)).collect();
@@ -243,6 +261,7 @@ impl Crv for LineC {
     fn param_of(&self, p: V) -> Option<f64> { Some(dot(sub(p, self.o), self.d) / dot(self.d, self.d)) }
     fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { Some(vec![t0, t1]) }
     fn form(&self) -> Option<Form> { Some(Form::Line { o: self.o, d: self.d }) }
+    fn kind(&self) -> CrvKind<'_> { CrvKind::Form(Form::Line { o: self.o, d: self.d }) }
 }
 /// circle (a = b) or ellipse: c + a cos t x + b sin t y, with x, y unit vectors (conjugate directions, not
 /// necessarily orthogonal)
@@ -261,6 +280,7 @@ impl Crv for ConicC {
         Some((be / self.b).atan2(al / self.a).rem_euclid(2.0 * PI))
     }
     fn form(&self) -> Option<Form> { Some(Form::Conic { c: self.c, x: self.x, y: self.y, a: self.a, b: self.b }) }
+    fn kind(&self) -> CrvKind<'_> { CrvKind::Form(Form::Conic { c: self.c, x: self.x, y: self.y, a: self.a, b: self.b }) }
 }
 pub struct BspC { pub p: usize, pub k: Vec<f64>, pub cp: Vec<[f64; 4]> }
 impl Crv for BspC {
@@ -295,6 +315,7 @@ impl Crv for BspC {
     }
     fn range(&self) -> (f64, f64) { (self.k[self.p], self.k[self.k.len() - 1 - self.p]) }
     fn spans(&self) -> usize { self.cp.len() - self.p }
+    fn kind(&self) -> CrvKind<'_> { CrvKind::Bspline(self) }
 }
 /// closest curve parameter on the curve's range (closed form where the curve provides one). Coarse-to-fine:
 /// the distance is sampled 8 times per span (16..=200 samples), every sampled local minimum is refined by Newton
@@ -338,6 +359,7 @@ impl Surf for ExtrS {
     fn dom(&self) -> [f64; 4] { [self.u0, self.u1, self.v0, self.v1] }
     fn per_u(&self) -> bool { self.c.periodic() }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Extrusion { c: self.c.as_ref(), d: self.d } }
 }
 /// surface of revolution of profile c about the axis (a, z), v = angle
 /// surface of revolution of the profile curve `c` about the axis (`a`, `z`); u is the angle about the axis (periodic),
@@ -366,6 +388,7 @@ impl Surf for RevS {
         [on_axis(p0), on_axis(p1)]
     }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Revolution { c: self.c.as_ref(), a: self.a, z: unit(self.z) } }
 }
 
 #[cfg(test)]
@@ -379,6 +402,7 @@ mod tests {
         fn param_of(&self, p: V) -> Option<f64> { Some(dot(sub(p, self.o), self.d) / dot(self.d, self.d)) }
         fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { Some(vec![t0, t1]) }
         fn form(&self) -> Option<Form> { None }
+        fn kind(&self) -> CrvKind<'_> { CrvKind::Opaque }
     }
     /// a profile ending on the axis gives a pole there (u is the angle, v the profile parameter: the sphere's and
     /// cone's convention); one ending off the axis gives none
