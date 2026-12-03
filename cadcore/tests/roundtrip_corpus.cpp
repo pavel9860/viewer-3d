@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -73,14 +74,14 @@ int main(int argc, char** argv) {
     std::vector<fs::path> dirs;
     std::string only, name;
     std::uintmax_t max_bytes = 256u << 10, max_triangles = 30000;
-    int jobs = 2;
+    int jobs = 4;
     bool full = false, profile = false, verbose = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--encoder" && i + 1 < argc) only = argv[++i];
         else if (a == "--only" && i + 1 < argc) name = argv[++i];
         else if (a == "--max-bytes" && i + 1 < argc) max_bytes = std::uintmax_t(std::atoll(argv[++i]));
-        else if (a == "--jobs" && i + 1 < argc) jobs = std::min(2, std::max(1, std::atoi(argv[++i])));
+        else if (a == "--jobs" && i + 1 < argc) jobs = std::min(4, std::max(1, std::atoi(argv[++i])));
         else if (a == "--max-triangles" && i + 1 < argc) max_triangles = std::uintmax_t(std::atoll(argv[++i]));
         else if (a == "--full") { full = true; max_bytes = max_triangles = UINTMAX_MAX; }
         else if (a == "--profile") profile = true;
@@ -111,10 +112,23 @@ int main(int argc, char** argv) {
     pairs.erase(std::remove_if(pairs.begin(), pairs.end(), [&](const Pair& p) { return !only.empty() && p.name.rfind(only, 0) != 0; }), pairs.end());
     for (Pair& p : pairs) p.check_stable = p.check_repeat = p.check_threads = full;
 
+    // Largest files first; scenes under test hold at most kTriangles triangles together (one larger scene runs alone), which
+    // bounds the memory whatever the number of workers.
+    constexpr std::uint64_t kTriangles = 8000000;
+    std::vector<std::size_t> order(rows.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return rows[a].bytes > rows[b].bytes; });
+    std::mutex gate;
+    std::condition_variable freed;
+    std::uint64_t held = 0;
+    struct Hold {
+        std::mutex& m; std::condition_variable& cv; std::uint64_t& held; std::uint64_t n;
+        ~Hold() { { std::lock_guard<std::mutex> l(m); held -= n; } cv.notify_all(); }
+    };
     std::atomic<std::size_t> next{0};
     auto worker = [&] {
-        for (std::size_t i; (i = next++) < rows.size();) {
-            Row& row = rows[i];
+        for (std::size_t k; (k = next++) < rows.size();) {
+            Row& row = rows[order[k]];
             if (row.bytes > max_bytes) continue;
             cadcore::Scene scene;
             const auto t0 = std::chrono::steady_clock::now();
@@ -141,6 +155,13 @@ int main(int argc, char** argv) {
                 continue;
             }
             row.fate = Fate::Tested;
+            const std::uint64_t size = std::min<std::uint64_t>(scene.triangle_count() + 1, kTriangles);
+            {
+                std::unique_lock<std::mutex> l(gate);
+                freed.wait(l, [&] { return held + size <= kTriangles; });
+                held += size;
+            }
+            const Hold hold{gate, freed, held, size};
             for (const Pair& p : pairs) row.outcomes.push_back(run_pair(p, scene, 1));
         }
     };

@@ -356,8 +356,9 @@ std::optional<FaceList> find_face_list(Span s, std::size_t start, std::size_t li
 // 512; bodies: class 500), which only decode_brep (cadcore/brep.hpp) turns into geometry.
 std::string exact_brep_only(ByteView file) {
     namespace cgm = formats::catia::cgm;
-    const auto st = cgm::find_stream(file);
-    if (!st) return "no stored tessellation and no exact B-rep stream found";
+    auto found = cgm::locate_stream(file);
+    const auto& st = found.data;
+    if (!st) return "no stored tessellation and no exact B-rep: " + found.why;
     std::size_t faces = 0, bodies = 0;
     try {
         for (const auto& r : cgm::frame(ByteView(st->data(), st->size())).records) {

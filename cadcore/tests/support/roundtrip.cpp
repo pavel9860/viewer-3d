@@ -63,12 +63,13 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
     if (enc.files.empty()) return fail("encode", "no files written");
     std::vector<std::string> features;
     for (const std::string& loss : enc.losses) features.push_back(loss.substr(0, loss.find(':')));
-    Scene want = input;
+    Scene modelled;
     if (pair.expected) {
         std::string problem;
-        want = pair.expected(input, features, problem);
+        modelled = pair.expected(input, features, problem);
         if (!problem.empty()) return fail("losses", problem);
     }
+    const Scene& want = pair.expected ? modelled : input;
     Scene first;
     try {
         first = decode_files(enc.files, threads);
@@ -81,6 +82,7 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
         out.compare_ms = since(clock);
         if (!d.empty()) return fail("preserved", {}, std::move(d));
     }
+    modelled = Scene{};
     if (pair.check_repeat) {
         Encoded again;
         try {
@@ -92,11 +94,14 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
     }
     if (pair.check_threads) {
         try {
-            if (!same_bytes(pair.encode(input, 1).files, pair.encode(input, 6).files)) return fail("threads", "1 thread and 6 threads gave different bytes");
+            // the repeat above has already compared two encodes with this thread count
+            if (threads != 1 && !same_bytes(enc.files, pair.encode(input, 1).files)) return fail("threads", "1 thread and the default gave different bytes");
+            if (!same_bytes(enc.files, pair.encode(input, 6).files)) return fail("threads", "1 thread and 6 threads gave different bytes");
         } catch (const std::exception& e) {
             return fail("threads", e.what());
         }
     }
+    enc.files.clear();
     if (pair.check_stable) {
         Scene second;
         try {

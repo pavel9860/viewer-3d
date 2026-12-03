@@ -8,11 +8,13 @@
 #include <iterator>
 #include <vector>
 
+#include "cadcore/error.hpp"
 #include "formats/catia/cgm.hpp"
 #include "formats/catia/cgm_compact.hpp"
 #include "formats/catia/cgm_model.hpp"
 #include "harness.hpp"
 #include "support/cgm_ir.hpp"
+#include "testgen/testgen.hpp"
 #include "support/fixtures.hpp"
 
 using namespace cadcore;
@@ -43,6 +45,42 @@ TEST_CASE("CGM varint: small values and byte-presence tags") {
     CHECK(var({0x18, 0x01, 0x01}) == 0x101);
     CHECK(var({0x30, 0x84, 0x02}) == 0x028400);  // bytes 1 and 2
     CHECK(var({0x38, 0x93, 0x9f, 0x01}) == 0x019f93);
+}
+
+TEST_CASE("CGM fixed-width dialect: header, records, u32 reference counts, rejection of a broken record") {
+    auto u16 = [](std::vector<std::uint8_t>& b, unsigned v) { b.push_back(std::uint8_t(v)); b.push_back(std::uint8_t(v >> 8)); };
+    auto u32 = [&](std::vector<std::uint8_t>& b, std::uint32_t v) { u16(b, v & 0xffff); u16(b, v >> 16); };
+    std::vector<std::uint8_t> records;
+    auto record = [&](std::uint32_t id, unsigned type, const std::vector<std::uint32_t>& body) {
+        u32(records, id); u16(records, type); u16(records, 0xb3); u32(records, 0); u32(records, std::uint32_t(4 * body.size())); u32(records, 0);
+        records.push_back(0);
+        for (std::uint32_t v : body) u32(records, v);
+    };
+    record(1, 513, {1, 2});  // a volume of shell 2
+    record(2, 520, {0, 0, 1});  // a shell without faces: refs 0, count 0, i16 kind, i16
+    std::vector<std::uint8_t> s{1};
+    u32(s, 0);
+    const std::string version = "CGM-CXR5/test";
+    u32(s, std::uint32_t(version.size()));
+    s.insert(s.end(), version.begin(), version.end());
+    s.resize(s.size() + 29);
+    u16(s, 1); u16(s, 0xb3); u32(s, std::uint32_t(records.size())); u32(s, 68); u32(s, 0);
+    s.push_back(0);
+    const std::size_t first = s.size();
+    s.insert(s.end(), records.begin(), records.end());
+    const cgm::Stream st = cgm::frame(ByteView(s.data(), s.size()));
+    CHECK(st.dialect == cgm::Dialect::Fixed);
+    CHECK(st.level == 68);
+    REQUIRE(st.records.size() == 2);
+    CHECK(st.records[1].id == 2);
+    const cgm::Ir ir = cgm::decode(st);
+    REQUIRE(ir.shells.size() == 1);
+    CHECK(ir.shells[0].solid);
+    std::vector<std::uint8_t> broken = s;
+    broken[first + 6] = 0;  // the record marker
+    bool rejected = false;
+    try { cgm::frame(ByteView(broken.data(), broken.size())); } catch (const DecodeError&) { rejected = true; }
+    CHECK(rejected);
 }
 
 TEST_CASE("CGM corpus parts: framing and B-rep decode") {
@@ -172,7 +210,7 @@ TEST_CASE("CGM surfaces: fillets (216), revolutions (211), ruled (243, 251), ext
         CHECK(p[2 + 19 * k] > p[1 + 19 * k]);
     };
     for (const KindPart& pt : {KindPart{"cgm.part.9", 39, 39},
-                                  KindPart{"cgm.part.10", 717, 716},
+                                  KindPart{"cgm.part.10", 717, 717},
                                   KindPart{"cgm.part.11", 20, 20}})
         kind_part(pt, true, cgm::SurfRuled, ruled);
     // extrusion of a 3D curve: d, then a profile of form 2 (line) or 3 (B-spline: degree nk knots np rational poles)
@@ -274,4 +312,21 @@ TEST_CASE("CGM p-curves: a circle between two distinct vertices is never a whole
     }
     CHECK(circles > 0);
     CHECK(turns == 0);
+}
+
+TEST_CASE("CGM stream lookup: a document without exact geometry says why") {
+    const std::vector<std::uint8_t> junk(64, 0x5a);
+    const auto a = cgm::locate_stream(ByteView(junk.data(), junk.size()));
+    CHECK(!a.data);
+    CHECK(a.why == "not a V5 store (no V5_CFV header)");
+    // a generated part holds a stored tessellation and no CGMGeom stream
+    const auto models = testgen::canonical_models();
+    REQUIRE(!models.empty());
+    const auto files = testgen::write_catpart(models[0], {});
+    REQUIRE(!files.empty());
+    const auto& f = files[0].second;
+    const auto b = cgm::locate_stream(ByteView(f.data(), f.size()));
+    CHECK(!b.data);
+    CHECK(!b.why.empty());
+    CHECK(!cgm::find_stream(ByteView(f.data(), f.size())));
 }
