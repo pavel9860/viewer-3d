@@ -43,7 +43,7 @@ python3 -I tools/export_parts.py ...          # see the script; then wasm/build.
 BREP_DEBUG=sew,tess ./target/release/brep mesh FILE.stp   # diagnostics: 1/all or topics (check, bool, time, mesh, tess, sew, ...); BREP_FACE=ID prints one face's details
 ```
 
-The corpus list (`spike/catia_steps.tsv`, git-ignored, local) is read by the tests that use real files; they skip without it.
+The corpus list (a TSV whose last column is a STEP path) is named by `BREP_STEP_LIST` or sits at `kernel/data/catia_steps.tsv` (git-ignored, local); the tests that use real files read it through `testkit::step_files()` and skip without it.
 
 Verified on this tree (2026-12): the boolean results of 15 CATIA STEP files (A-B, A^B, AuB of the largest shell with a cylinder)
 and the imports of the same files have the same hashes before and after the module split and the speed changes; `ssi_cases`

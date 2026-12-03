@@ -4,7 +4,7 @@
 <style>body{font:13px monospace;background:#111;color:#ddd;padding:16px}pre{white-space:pre-wrap}</style>
 <pre id="o"></pre>
 <script type="module">
-// Browser side of the kernel tests: thread scaling, bit-exact determinism vs native (`spike bench` / `spike real`),
+// Browser side of the kernel tests: thread scaling, bit-exact determinism vs native (`arch_bench` / `arch_bench real`, kcore example),
 // memory limits, worker transfer. The log is also POSTed to /result for headless runs.
 const WORKERS = 4, MB = 1 << 20;
 const CTR = 16 * MB, RES = 16 * MB + 64, PART = 17 * MB, DATA = 32 * MB;

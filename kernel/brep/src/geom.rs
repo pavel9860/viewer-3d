@@ -1,4 +1,4 @@
-//! Vectors, the parametric surface interface and the analytic surfaces used by the spikes.
+//! Vectors, the parametric surface interface and the analytic surfaces of the kernel.
 use std::f64::consts::PI;
 
 pub type V = [f64; 3];
