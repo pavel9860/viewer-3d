@@ -13,6 +13,7 @@ pub mod blend;
 pub mod boolean;
 pub mod cgm;
 pub mod cgm_mesh;
+pub mod cgm_write;
 pub mod check;
 pub mod classify;
 pub mod convert;

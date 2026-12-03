@@ -372,6 +372,7 @@ pub struct Body { pub id: u32, pub flags: u32, pub shells: Vec<usize> }
 pub struct Skip { pub id: u32, pub kind: u32, pub why: String }
 
 /// the B-rep of one part
+#[derive(Default)]
 pub struct Model {
     pub surfaces: Vec<Arc<dyn Surf>>,
     /// IR kind per surface and per p-curve
@@ -447,7 +448,7 @@ fn surface(kind: u32, p: &[f64]) -> Result<Arc<dyn Surf>, String> {
     })
 }
 
-fn pcurve(kind: u32, p: &[f64]) -> Result<PCurve, String> {
+pub(crate) fn pcurve(kind: u32, p: &[f64]) -> Result<PCurve, String> {
     let bad = || format!("p-curve kind {kind}: {} parameters", p.len());
     Ok(match kind {
         1 if p.len() == 4 => PCurve::Line { o: [p[0], p[1]], d: [p[2], p[3]] },
