@@ -408,6 +408,19 @@ private:
                 Rd q = rd(g);
                 sf.kind = SurfRuled;
                 sections(q, 6, g.at, sf.p);
+                if (q.left() >= 16) {  // the values of v at A and at B (the IR's are 0 and 1)
+                    const double wa = q.f64(), wb = q.f64();
+                    if (!(std::isfinite(wa * wb) && wa != wb)) bad("ruled surface parameters of its two curves", g.at);
+                    const std::size_t n = std::size_t(sf.p[0]);
+                    for (std::size_t i = 0; i < 3 * n; ++i) {
+                        double* v = sf.p.data() + 1 + n + 6 * i;
+                        for (int c = 0; c < 3; ++c) {
+                            const double d = (v[c + 3] - v[c]) / (wb - wa);
+                            v[c] -= wa * d;
+                            v[c + 3] = v[c] + d;
+                        }
+                    }
+                }
                 if (affine) {
                     Rd a = rd(f);
                     a.k += 4 * 8 + 4 * 4;
