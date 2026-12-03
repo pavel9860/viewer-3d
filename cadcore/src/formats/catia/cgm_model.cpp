@@ -406,7 +406,6 @@ private:
         out_.surfaces.push_back(std::move(plane));
         pc.kind = PcExpr;
         pc.p = ellipse(0, 0, a, b, 0, t0, t1, circle ? 1 / (a * s) : 1 / std::hypot(a, b));
-        circle_range_[id] = {t0, t1};
         const auto i = std::uint32_t(out_.pcurves.size());
         out_.pcurves.push_back(std::move(pc));
         pcurve_[id] = i;
@@ -425,17 +424,15 @@ private:
                 pc.kind = PcLine;
                 if (o.p.size == 48) {
                     for (int i = 0; i < 4; ++i) pc.p.push_back(r.f64());
-                    const double t0 = r.f64(), t1 = r.f64();
-                    circle_range_[id] = {t0, t1};
-                } else if (o.p.size == 64) {
+                    r.k += 16;  // t0 t1
+                    } else if (o.p.size == 64) {
                     pc.p.push_back(r.f64());
                     pc.p.push_back(r.f64());
                     r.f64();
                     pc.p.push_back(r.f64());
                     pc.p.push_back(r.f64());
-                    const double t0 = r.f64(), t1 = r.f64();
-                    circle_range_[id] = {t0, t1};
-                } else {
+                    r.k += 16;  // t0 t1
+                    } else {
                     bad("line p-curve payload length", o.at);
                 }
                 break;
@@ -446,8 +443,7 @@ private:
                 r.i32();
                 r.i32();
                 const double rad = r.f64();
-                const double c0 = r.f64(), c1 = r.f64();
-                circle_range_[id] = {c0, c1};
+                r.k += 16;  // t0 t1
                 pc.p.push_back(rad);
                 pc.p.push_back(r.f64());
                 break;
@@ -465,7 +461,6 @@ private:
                 if (r.left() != 0) bad("ellipse payload length", o.at);
                 if (!(ea > 0 && eb > 0 && std::isfinite(ea * eb * angle * c0 * c1 * t0 * t1))) bad("ellipse axes or range", o.at);
                 if (scale != 1) throw DecodeError(ErrorCode::Unsupported, "ellipse p-curve with a parameter scale not decoded", o.at);
-                circle_range_[id] = {t0, t1};
                 pc.p = ellipse(c0, c1, ea, eb, angle, t0, t1, 1 / std::hypot(ea, eb));
                 break;
             }
@@ -503,8 +498,6 @@ private:
         pcurve_[id] = i;
         return i;
     }
-
-    FlatMap<std::pair<double, double>> circle_range_;
 
     // One record of an edge curve's maps: the edge's range a0..a1 on the first curve, b0..b1 on the mapped one. at(q) is the
     // parameter on the mapped curve for q on the first: 1 identity, 2 affine, 3 scale (b = (a - off) / s), 5 table.
@@ -641,64 +634,6 @@ private:
         return i;
     }
 
-    // Parameter period of a p-curve: a circle's 2 pi r s, a line's along a periodic parameter direction of its surface; 0 if none.
-    double pcurve_period(const Ir::PCurve& pc) const {
-        constexpr double tau = 6.283185307179586;
-        if (pc.kind == PcCircle && pc.p.size() >= 4) return tau * pc.p[2] * pc.p[3];
-        if (pc.kind != PcLine || pc.p.size() < 4 || pc.surface >= out_.surfaces.size()) return 0;
-        const Ir::Surface& sf = out_.surfaces[pc.surface];
-        double pu = 0, pv = 0;
-        switch (sf.kind) {
-            case SurfCylinder: case SurfCone: if (!sf.p.empty()) pu = tau * sf.p.back(); break;
-            case SurfSphere: if (sf.p.size() >= 13) pu = tau * sf.p[12]; break;
-            case SurfTorus: if (sf.p.size() >= 14) { pu = tau * sf.p[12]; pv = tau * sf.p[13]; } break;
-            case SurfRevolution: if (sf.p.size() >= 13) pv = tau * sf.p[12]; break;
-            default: break;
-        }
-        const double du = std::abs(pc.p[2]), dv = std::abs(pc.p[3]);
-        if (dv <= 1e-12 * du && pu > 0) return pu / du;
-        if (du <= 1e-12 * dv && pv > 0) return pv / dv;
-        return 0;
-    }
-
-    // An edge curve whose map to a p-curve spans one whole period of both curves says nothing about the edge's extent on
-    // the circle (the edge curve is the full circle): the coedge then covers the circle record's own range [t0, t1]. Which of
-    // its two ends starts the edge follows from the edge's orientation byte (bit 0: along its first curve, bit 1: against it)
-    // and the sign of the map's scale: the ends keep their order when (s > 0) equals "along".
-    void full_period_range(const Obj& e, std::uint32_t pcid, const Ir::PCurve& pc, Ir::Coedge& c) {
-        if ((pc.kind != PcCircle && pc.kind != PcLine) || e.refs.size() < 5) return;
-        const auto own = circle_range_.find(pcid);
-        if (own == circle_range_.end() || !(std::abs(own->second.second - own->second.first) > 1e-9 * std::max(1.0, std::abs(own->second.first)))) return;
-        const Obj& ec = obj(e.refs[0]);
-        if (!is_edge_curve(ec.type)) return;
-        std::size_t k = ec.refs.size();
-        for (std::size_t j = 0; j < ec.refs.size(); ++j) if (ec.refs[j] == pcid) { k = j; break; }
-        if (k == ec.refs.size()) return;
-        const auto recs = edge_maps(ec).records;
-        const double period = pcurve_period(pc);
-        if (!(period > 0)) return;
-        const auto near = [&](double x, double y) { return std::abs(x - y) <= 1e-6 * std::max(1.0, std::abs(y)); };
-        // the first curve of an edge curve is the edge curve's own parameter: its extent is the first record's a-range
-        bool along;
-        Rd rr = rd(e);
-        if (rr.left() != 1) return;
-        const int flag = rr.u8() & 3;
-        if (flag != 1 && flag != 2) return;
-        if (k == 0) {
-            if (recs.empty() || !near(std::abs(recs[0].a1 - recs[0].a0), period)) return;
-            along = flag == 1;
-        } else {
-            if (k - 1 >= recs.size()) return;
-            const EdgeMap& m = recs[k - 1];
-            if (m.map != 3 || !near(std::abs(m.a1 - m.a0), period) || !near(std::abs(m.b1 - m.b0), period)) return;
-            along = (m.s > 0) == (flag == 1);
-        }
-        // only where the decoded interval is a whole turn between two distinct vertices (a closed edge would have one)
-        if (out_.edges[c.edge].v0 == out_.edges[c.edge].v1 || !near(std::abs(c.t1 - c.t0), period)) return;
-        c.t0 = along ? own->second.first : own->second.second;
-        c.t1 = along ? own->second.second : own->second.first;
-    }
-
     // Appends the loop's coedges (throws when the loop cannot be decoded).
     void loop(std::uint32_t id) {
         const Obj& l = obj(id);
@@ -729,7 +664,6 @@ private:
             if (e.refs.size() < 4) bad("edge without its points", e.at);
             c.t0 = point_param(e.refs[e.refs.size() - 2], pcid);
             c.t1 = point_param(e.refs[e.refs.size() - 1], pcid);
-            full_period_range(e, pcid, out_.pcurves[c.pcurve], c);
             // equal parameters at two distinct vertices: a degenerate edge (zero length in 3D in every case
             // checked), or a point that resolves to the same end twice (FINDINGS, open item 3)
             if (const auto& ed = out_.edges[c.edge]; ed.v0 != ed.v1 && std::abs(c.t1 - c.t0) <= 1e-9 * std::max({1.0, std::abs(c.t0), std::abs(c.t1)}))

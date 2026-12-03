@@ -214,7 +214,7 @@ TEST_CASE("CGM compact 2012+: values derived from other records") {
     CHECK(payload(107) == raw().count(1).f64(0.5).i32(2).b);
     CHECK(payload(109) == raw().count(2).f64(2).i32(1).f64(2).i32(1).b);
     CHECK(payload(111) == raw().f64s({0, 0, 0, 1, 0, 8}).b);
-    CHECK(payload(113) == raw().count(2).f64(2).i32(1).f64(8).i32(1).b);
+    CHECK(payload(113) == raw().count(2).f64(8).i32(1).f64(8).i32(1).b);
 }
 
 TEST_CASE("CGM compact 2012+: lines on a surface without a stored box imply zero starts and a symmetric end") {

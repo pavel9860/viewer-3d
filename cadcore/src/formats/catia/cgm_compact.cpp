@@ -16,78 +16,15 @@ using namespace compact_io;
 
 using Box = std::array<double, 4>;    // u0 u1 v0 v1
 using Range = std::array<double, 2>;  // t0 t1
-// The model space box (+-1e6, research/cgm/NOTES.md): a stored parameter at or past it is the infinite
-// default (+-1e7), not a position.
-constexpr double kModelBox = 1e6;
 
 int pm(int bit) { return bit ? 1 : -1; }
 bool is_edge_curve(std::uint16_t t) { return t >= 191 && t <= 193; }
 
-// An edge curve's parameter map onto one of its curves (cgm_model.hpp grammar), inverted: the edge
-// curve's parameter for parameter v on that curve.
-struct Map {
-    int m = 0;
-    double a0 = 0, a1 = 0, b0 = 0, b1 = 0, s = 1, off = 0;
-    std::vector<double> A, B;
-    double inverse(double v) const {
-        switch (m) {
-            case 2: return b1 != b0 ? a0 + (v - b0) * (a1 - a0) / (b1 - b0) : a0;
-            case 3: return v * s + off;
-            case 5: {
-                for (std::size_t i = 0; i + 1 < B.size(); ++i)
-                    if ((v - B[i]) * (v - B[i + 1]) <= 0 && B[i + 1] != B[i]) return A[i] + (v - B[i]) / (B[i + 1] - B[i]) * (A[i + 1] - A[i]);
-                return v;
-            }
-            default: return v;  // identity
-        }
-    }
-};
-struct EdgeCurve { Refs refs; ByteView maps; };  // maps: the canonical payload, read by edge_maps
-
-// Canonical edge-curve payload -> maps per curve (refs[0]: identity, then one per non-zero map).
-std::vector<Map> edge_maps(ByteView p) {
-    std::size_t k = 0;
-    auto f = [&] { const double d = load_f64_le(p.data + k); k += 8; return d; };
-    const std::uint32_t n = varint(p, k);
-    std::vector<Map> maps(1);
-    for (std::uint32_t j = 0; j < n; ++j) {
-        Map mp;
-        mp.m = std::int16_t(load_u16(p.data + k, false));
-        k += 2;
-        mp.a0 = f(); mp.a1 = f(); f();
-        if (mp.m == 0) continue;
-        mp.b0 = f(); mp.b1 = f();
-        if (mp.m == 1) f();
-        if (mp.m == 3) { mp.s = f(); mp.off = f(); }
-        if (mp.m == 5) {
-            const std::uint32_t N = varint(p, k);
-            for (std::uint32_t i = 0; i < N; ++i) mp.A.push_back(f());
-            for (std::uint32_t i = 0; i < N; ++i) mp.B.push_back(f());
-        }
-        maps.push_back(std::move(mp));
-    }
-    return maps;
-}
-
 // Values 2012+ records take from others: surface parameter boxes, curve ranges, edge-curve maps.
 struct Ctx {
-    FlatMap<int> edge_uses;  // edge curve -> edges referencing it
     FlatMap<std::uint16_t> type;
     FlatMap<Box> box;
     FlatMap<Range> range;
-    FlatMap<EdgeCurve> edge_curve;
-    Arena<std::uint32_t> refs;
-    Arena<std::uint8_t> bytes;
-    std::uint16_t curve_type(std::uint32_t id) const {  // through edge curves
-        for (int d = 0; d < 8; ++d) {
-            auto e = edge_curve.find(id);
-            if (e == edge_curve.end()) break;
-            id = e->second.refs[0];
-        }
-        auto t = type.find(id);
-        return t == type.end() ? 0 : t->second;
-    }
-
     template <class T>
     const T& get(const FlatMap<T>& m, std::uint32_t id, const char* what, const char* missing, std::size_t at) const {
         if (auto it = m.find(id); it != m.end()) return it->second;
@@ -304,108 +241,88 @@ void edge_curve(In& in, Out& o) {
     for (int i = 0; i < 4; ++i) o.u8(0);
 }
 
-// Edge curves (2012+): header h, byte x = 0x80 | maps << 2 | bit 0: closing t0 = first t0 | bit 1:
-// closing t1 = first t1 (one curve with map 0: the first range is that curve's range).
+// Edge curves (2012+): header h (bit 0: last tolerance 0, bit 1: identities store no range, bit 2: map 0, bit 3: one map),
+// byte x = 0x80 | maps << 2 | bits 0 / 1: the start / end of the closing range is the first curve's, not stored. The closing
+// range is the curve's extent: points take their start / end from it. It follows the maps, except that a single curve's
+// (map 0) range and a last identity's range are in its place.
 void edge_curve_derived(In& in, Out& o, const std::vector<std::uint32_t>& refs, Ctx& cx, std::uint32_t self) {
     if (refs.empty()) bad("edge curve without curves", in.at);
     const std::uint8_t h = in.u8(), x = in.u8();
     const std::uint32_t n = x >> 2 & 0x1f;
     if (!(x & 0x80) || n == 0 || ((h & 8) && n != 1)) bad("edge-curve derivation byte " + std::to_string(x), in.at);
     if (n > 16) bad("edge-curve map count", in.at);
+    const auto extent = [&] {
+        Range r;
+        for (int j = 0; j < 2; ++j) r[std::size_t(j)] = x >> j & 1 ? cx.curve_range(refs[0], in.at)[std::size_t(j)] : in.f64();
+        return r;
+    };
     o.count(n);
-    bool tail = false, closing = false;  // a map other than the identity; a closing range is stored
-    double f0 = 0, f1 = 0;
+    bool maps = false, closing = false;  // a map other than the identity; a closing range follows
+    Range range{};
     for (std::uint32_t j = 0; j < n; ++j) {
         const int m = h & 4 ? 0 : in.i16();
         const bool last = j + 1 == n;
-        double a0, a1;
-        if (refs.size() == 1 && m == 0 && (x & 3)) {
-            const auto& pr = cx.curve_range(refs.at(0), in.at);
-            a0 = x & 1 ? pr[0] : in.f64();
-            a1 = x & 2 ? pr[1] : in.f64();
-        } else {
-            a0 = in.f64();
-            a1 = in.f64();
-        }
-        if (j == 0) { f0 = a0; f1 = a1; }
+        const Range a = refs.size() == 1 && m == 0 ? extent() : Range{in.f64(), in.f64()};
         const double tol = m == 0 && last && (h & 1) ? 0.0 : in.f64();
-        o.i16(m); o.f64(a0); o.f64(a1); o.f64(tol);
-        if (m == 1 && (h & 2)) { o.f64(a0); o.f64(a1); o.f64(tol); closing = true; continue; }  // h bit 1: the identity's range is not stored, a closing one is
-        if (m == 1) {  // x bits 0 / 1: the identity's range is the first
-            const double b0 = x & 1 ? a0 : in.f64(), b1 = x & 2 ? a1 : in.f64();
-            o.f64(b0); o.f64(b1); o.f64(last && (h & 1) && !tail && !closing ? 0.0 : in.f64());
+        if (j == 0 || !closing) range = a;
+        o.i16(m); o.f64(a[0]); o.f64(a[1]); o.f64(tol);
+        if (m == 1) {
+            if (h & 2) {
+                closing = true;
+                o.f64(a[0]); o.f64(a[1]); o.f64(tol);
+                continue;
+            }
+            range = extent();
+            o.f64(range[0]); o.f64(range[1]); o.f64(last && (h & 1) && !closing ? 0.0 : in.f64());
             continue;
         }
-        tail |= edge_map(in, o, m, [&] { return in.f64(); });
+        if (edge_map(in, o, m, [&] { return in.f64(); })) maps = closing = true;
     }
-    if (tail || closing) {
-        const double c0 = x & 1 ? f0 : in.f64(), c1 = x & 2 ? f1 : in.f64(), tol = h & 1 ? 0.0 : in.f64();
-        if (tail) { o.f64(c0); o.f64(c1); o.f64(tol); }  // the canonical form has it with other maps only
+    if (closing) {
+        range = extent();
+        const double tol = h & 1 ? 0.0 : in.f64();
+        if (maps) { o.f64(range[0]); o.f64(range[1]); o.f64(tol); }  // the canonical form has it with other maps only
     }
     for (int i = 0; i < 4; ++i) o.u8(0);
-    // points take start / end from this range, or from the first curve's when this one is the infinite
-    // default (|t| >= the model box) or, for an edge curve of one edge, wider than it (a full period around a half)
-    auto it = cx.range.find(refs.at(0));
-    const bool infinite = std::abs(f0) >= kModelBox || std::abs(f1) >= kModelBox;
-    bool wider = false;
-    if (it != cx.range.end()) {
-        auto u = cx.edge_uses.find(self);
-        wider = u != cx.edge_uses.end() && u->second == 1 && std::abs(f1 - f0) > std::abs(it->second[1] - it->second[0]) + 1e-9;
-    }
-    cx.range[self] = (infinite || wider) && it != cx.range.end() ? it->second : Range{f0, f1};
-    cx.edge_curve[self] = {{cx.refs.copy(refs.data(), refs.size()), std::uint32_t(refs.size())}, ByteView(cx.bytes.copy(o.p.data(), o.p.size()), o.p.size())};
+    cx.range[self] = range;
 }
 
-// 14 (2012+): refs, code byte; per ref a parameter: 2 start, 1 end of the curve's range, 0 stored f64
-// and, unless the curves sharing it include a line or circle, int segment. refs[0] bits 2-3 (refs[1] too when bit 7);
-// then refs[1] bits 4-5 or (bit 7) refs[2] bits 0-1. The other refs' fields are not decoded (their
-// parameters follow from the edge curve's maps).
+// 14 (2012+): refs, code byte, parameters. The curves form groups, each with one code (0: f64 stored; 2 / 1: start / end of
+// the curve's range): without bit 7 every curve is a group, with bit 7 the first two curves share one. Codes of the first
+// three curves: bits 4-5, 2-3, 0-1 (a shared pair: bits 2-3); every further curve has a code byte of its own after the
+// parameters so far. A stored value is followed by an int segment unless a curve of the group is a line or circle.
 void point_derived(In& in, Out& o, Canonical& c, Ctx& cx, std::size_t at) {
     const auto refs = in.refs();
     if (refs.empty()) bad("point without curves", at);
     const std::uint8_t cd = in.u8();
-    std::vector<std::pair<std::uint32_t, double>> qs;
-    auto at_end = [&](std::uint32_t ref, int code) {
-        const auto& rg = cx.curve_range(ref, at);
-        return code == 2 ? rg[0] : rg[1];
-    };
-    const int c0 = cd >> 2 & 3;
-    if (c0 == 3) bad("point parameter code 3", at);
-    // shared by refs 0 and 1 (bit 7): a derived start / end is the second curve's, unless the edge curve's
-    // range is narrower (in edge-curve parameters: the edge's extent) or the second's is the infinite
-    // default; the edge curve's parameter is then the image through the second curve's map
-    const bool shared = (cd & 0x80) && refs.size() > 1;
-    std::vector<Map> maps;
-    const EdgeCurve* ec = nullptr;
-    std::size_t on = 0;
-    auto finite = [&](std::uint32_t ref) { auto r = cx.range.find(ref); return r != cx.range.end() && std::abs(r->second[0]) < kModelBox && std::abs(r->second[1]) < kModelBox; };
-    if (shared && c0 != 0 && finite(refs[1]) && cx.range.count(refs[0]))
-        if (auto e = cx.edge_curve.find(refs[0]); e != cx.edge_curve.end() && (maps = edge_maps(e->second.maps)).size() == e->second.refs.size())
-            for (std::size_t i = 0; i < e->second.refs.size(); ++i)
-                if (e->second.refs[i] == refs[1]) {
-                    const Map& mp = maps[i];
-                    const Range& r1 = cx.range.at(refs[1]);
-                    const Range& r0 = cx.range.at(refs[0]);
-                    if (std::abs(mp.inverse(r1[1]) - mp.inverse(r1[0])) <= std::abs(r0[1] - r0[0]) + 1e-9) { ec = &e->second; on = i; }
-                    break;
-                }
-    const double q1 = ec ? at_end(refs[1], c0) : 0;
-    const double q0 = c0 == 0 ? in.f64() : ec ? maps[on].inverse(q1) + 0.0 : at_end(refs[0], c0);  // + 0.0: no -0
-    auto line_or_circle = [&](std::uint32_t ref) { const std::uint16_t t = cx.curve_type(ref); return t == 150 || t == 151; };
-    std::int32_t span = 1;
-    if (c0 == 0 && !line_or_circle(refs[0]) && !((cd & 0x80) && refs.size() > 1 && line_or_circle(refs[1]))) span = in.i32();
-    qs.push_back({refs[0], q0});
-    std::size_t next = 1;
-    if (cd & 0x80) { if (shared) qs.push_back({refs[1], c0 == 0 ? q0 : ec ? q1 : at_end(refs[1], c0)}); next = 2; }
-    const int c1 = cd & 0x80 ? (cd & 3) : (cd >> 4 & 3);
-    if (next < refs.size() && (c1 == 1 || c1 == 2) && cx.range.count(refs[next])) qs.push_back({refs[next], at_end(refs[next], c1)});
-    in.k = in.b.size;
-    o.count(std::uint32_t(qs.size()));
-    for (std::size_t i = 0; i < qs.size(); ++i) {
-        c.refs.push_back(qs[i].first);
-        o.f64(qs[i].second);
-        o.i32(i < ((cd & 0x80) ? 2u : 1u) ? span : 1);
+    const bool pair = (cd & 0x80) != 0;
+    if (pair && refs.size() < 2) bad("point with a shared parameter and one curve", at);
+    std::vector<std::pair<double, std::int32_t>> qs;
+    for (std::size_t i = 0; i < refs.size();) {
+        const bool shared = pair && i == 0;
+        const std::size_t n = shared ? 2 : 1, slot = shared ? 1 : i;
+        const int code = slot < 3 ? cd >> (4 - 2 * slot) & 3 : in.u8();
+        if (code > 2) bad("point parameter code", at);
+        double q;
+        std::int32_t span = 1;
+        if (code == 0) {
+            q = in.f64();
+            bool single = false;
+            for (std::size_t j = i; j < i + n; ++j) {
+                const auto it = cx.type.find(refs[j]);
+                single |= it != cx.type.end() && (it->second == 150 || it->second == 151);
+            }
+            if (!single) span = in.i32();
+        } else {
+            const Range& rg = cx.curve_range(refs[i + n - 1], at);
+            q = code == 2 ? rg[0] : rg[1];
+        }
+        for (std::size_t j = 0; j < n; ++j) qs.push_back({q, span});
+        i += n;
     }
+    o.count(std::uint32_t(qs.size()));
+    c.refs = refs;
+    for (const auto& [q, span] : qs) { o.f64(q); o.i32(span); }
 }
 
 // 150 (2012+): ref, u8 f. Directions: bit 0 (0, 1), bit 1 (1, 0), bit 6 (0, -1), bit 7 (-1, 0), else
@@ -694,7 +611,11 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             if (cx) cx->range[r.id] = {load_f64_le(o.p.data() + at), load_f64_le(o.p.data() + at + 8)};
             break;
         }
-        case 10: case 100: case 202: case 203: case 204:
+        case 100:  // line: o d scale t0 t1
+            o.raw(in.raw(in.left()));
+            if (cx && o.p.size() == 72) cx->range[r.id] = {load_f64_le(o.p.data() + 56), load_f64_le(o.p.data() + 64)};
+            break;
+        case 10: case 202: case 203: case 204:
             o.raw(in.raw(in.left()));
             break;
         case 211:  // ref, o X Y Z, box, int, int, k, 3 f64, int, f64
@@ -776,14 +697,38 @@ void canonical_records(const Stream& s, const CompactLayout& L, const std::funct
         return;
     }
     cx.type.reserve(recs.size());
-    for (const Record& r : recs) {
-        cx.type[r.id] = r.type;
-        if (r.type != 511 || r.body.size == 0) continue;
-        try { In in{r.body, r.id, true, r.offset}; ++cx.edge_uses[in.ref()]; } catch (const DecodeError&) {}
-    }
-    for (int p = 0; p < 5; ++p)
+    for (const Record& r : recs) cx.type[r.id] = r.type;
+    std::vector<std::size_t> todo, later;
+    for (int p = 0; p < 5; ++p) {
+        todo.clear();
         for (std::size_t i = 0; i < recs.size(); ++i)
-            if (pass(recs[i].type) == p) transcode(i, [&] { return canonical_in(recs[i], L, &cx); });
+            if (pass(recs[i].type) == p) todo.push_back(i);
+        // an edge curve whose first curve is another edge curve comes after it
+        const auto waits = [&](const Record& r) {
+            if (!is_edge_curve(r.type)) return false;
+            try {
+                In in{r.body, r.id, true, r.offset};
+                if (in.count() == 0) return false;
+                const std::uint32_t first = in.ref();
+                const auto it = cx.type.find(first);
+                return it != cx.type.end() && is_edge_curve(it->second) && !cx.range.count(first);
+            } catch (const DecodeError&) {
+                return false;
+            }
+        };
+        while (!todo.empty()) {
+            later.clear();
+            for (std::size_t i : todo) {
+                if (p == 2 && waits(recs[i])) later.push_back(i);
+                else transcode(i, [&] { return canonical_in(recs[i], L, &cx); });
+            }
+            if (later.size() == todo.size()) {  // waiting for a record that did not decode, or for each other
+                for (std::size_t i : later) transcode(i, [&] { return canonical_in(recs[i], L, &cx); });
+                break;
+            }
+            todo.swap(later);
+        }
+    }
 }
 
 std::vector<CanonicalRecord> canonical_records(const Stream& s, const CompactLayout& L) {
