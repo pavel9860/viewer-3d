@@ -3,16 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <deque>
-#include <functional>
 #include <optional>
-#include <unordered_map>
-#include <unordered_set>
 
 #include "cadcore/error.hpp"
 #include "formats/catia/cgm_compact.hpp"
-
-#include <map>
+#include "formats/catia/cgm_tables.hpp"
 
 namespace cadcore::formats::catia::cgm {
 namespace {
@@ -21,11 +16,11 @@ namespace {
 
 struct Obj {
     std::uint16_t type = 0;
-    std::vector<std::uint32_t> refs;
+    bool failed = false;   // compact record whose body did not decode (errors_: raised when the object is used)
+    bool warned = false;   // decoded with a part left undecoded (warnings_: reported once per surface in Ir::warnings)
+    Refs refs;
     ByteView p;  // payload after the reference list
     std::size_t at = 0;
-    std::string error;  // compact record whose body did not decode (raised when the object is used)
-    std::string warning;  // decoded with a part left undecoded (reported once per surface in Ir::warnings)
 };
 
 // Sequential reader over a payload in the stream's byte order.
@@ -107,35 +102,38 @@ void sections(Rd& r, int m, std::size_t at, std::vector<double>& p) {
 class Decoder {
 public:
     Decoder(const Stream& s, std::vector<std::vector<std::uint32_t>> visible, const CompactLayout* layout, const DecodeOptions& opt) : s_(s), visible_(std::move(visible)), opt_(opt) {
+        objs_.resize(s.records.size());
+        index_.reserve(s.records.size());
+        for (std::size_t i = 0; i < s.records.size(); ++i) {
+            objs_[i].type = s.records[i].type;
+            objs_[i].at = s.records[i].offset;
+            index_.emplace(s.records[i].id, std::uint32_t(i));
+        }
         if (layout) {
             // compact bodies in canonical (varint-dialect) form
-            auto canon = canonical_records(s, *layout);
-            for (std::size_t i = 0; i < s.records.size(); ++i) {
-                const Record& rec = s.records[i];
-                Obj o;
-                o.type = rec.type;
-                o.at = rec.offset;
-                if (canon[i].error.empty()) {
-                    o.refs = std::move(canon[i].c.refs);
-                    o.warning = std::move(canon[i].c.warning);
-                    payloads_.push_back(std::move(canon[i].c.payload));
-                    o.p = ByteView(payloads_.back().data(), payloads_.back().size());
-                } else {
-                    o.error = std::move(canon[i].error);
+            canonical_records(s, *layout, [&](std::size_t i, const Canonical& c, const std::string& error) {
+                Obj& o = objs_[i];
+                if (!error.empty()) {
+                    o.failed = true;
+                    errors_[std::uint32_t(i)] = error;
+                    return;
                 }
-                objs_.emplace(rec.id, std::move(o));
-            }
+                o.refs = {refs_.copy(c.refs.data(), c.refs.size()), std::uint32_t(c.refs.size())};
+                o.p = ByteView(bytes_.copy(c.payload.data(), c.payload.size()), c.payload.size());
+                o.warned = !c.warning.empty();
+                if (o.warned) warnings_[std::uint32_t(i)] = c.warning;
+            });
             return;
         }
-        for (const Record& rec : s.records) {
-            Obj o;
-            o.type = rec.type;
-            o.at = rec.offset;
+        std::vector<std::uint32_t> refs;
+        for (std::size_t i = 0; i < s.records.size(); ++i) {
+            const ByteView body = s.records[i].body;
             std::size_t k = 0;
-            const std::uint32_t n = varint(rec.body, k);
-            for (std::uint32_t i = 0; i < n; ++i) o.refs.push_back(varint(rec.body, k));
-            o.p = ByteView(rec.body.data + k, rec.body.size - k);
-            objs_.emplace(rec.id, std::move(o));
+            const std::uint32_t n = varint(body, k);
+            refs.clear();
+            for (std::uint32_t j = 0; j < n; ++j) refs.push_back(varint(body, k));
+            objs_[i].refs = {refs_.copy(refs.data(), refs.size()), n};
+            objs_[i].p = ByteView(body.data + k, body.size - k);
         }
     }
 
@@ -143,7 +141,7 @@ public:
         // shells of volumes (525 -> 513 -> 520) bound solids; other shells are sheets
         for (const Record& rec : s_.records)
             if (rec.type == 513 && usable(rec.id))
-                for (std::uint32_t r : obj(rec.id).refs) solid_.insert(r);
+                for (std::uint32_t r : obj(rec.id).refs) solid_.emplace(r, true);
         for (const Record& rec : s_.records)
             if (rec.type == 520) shell(rec.id);
         // bodies: 500 -> 520 (sheets), 500 -> 525 -> 513 -> 520 (solids); versions of a body share
@@ -152,7 +150,7 @@ public:
             if (rec.type != 500 || !usable(rec.id)) continue;
             Ir::Body bd;
             bd.id = rec.id;
-            std::vector<std::uint32_t> todo = obj(rec.id).refs;
+            std::vector<std::uint32_t> todo(obj(rec.id).refs.begin(), obj(rec.id).refs.end());
             for (std::size_t i = 0; i < todo.size() && i < 100000; ++i) {
                 if (!usable(todo[i])) continue;
                 const Obj& o = obj(todo[i]);
@@ -173,22 +171,25 @@ private:
     const Stream& s_;
     std::vector<std::vector<std::uint32_t>> visible_;
     DecodeOptions opt_;
-    std::unordered_map<std::uint32_t, Obj> objs_;
-    std::deque<std::vector<std::uint8_t>> payloads_;  // canonical payloads of compact records
-    std::unordered_map<std::uint32_t, std::uint32_t> surface_, pcurve_, edge_, vertex_;
-    std::unordered_map<std::uint32_t, std::optional<std::uint32_t>> face_;
-    std::unordered_set<std::uint32_t> solid_;
-    std::unordered_map<std::uint32_t, std::uint32_t> shell_;
+    std::vector<Obj> objs_;                // by record number
+    FlatMap<std::uint32_t> index_;         // id -> record number
+    FlatMap<std::string> errors_, warnings_;  // by record number
+    Arena<std::uint32_t> refs_;
+    Arena<std::uint8_t> bytes_;            // canonical payloads of compact records
+    FlatMap<std::uint32_t> surface_, pcurve_, edge_, vertex_, shell_;
+    FlatMap<std::optional<std::uint32_t>> face_;
+    FlatMap<bool> solid_;
     Ir out_;
 
     const Obj& obj(std::uint32_t id) const {
-        auto it = objs_.find(id);
-        if (it == objs_.end()) bad("reference to a missing object " + std::to_string(id), 0);
-        if (!it->second.error.empty()) throw DecodeError(ErrorCode::Unsupported, it->second.error, it->second.at);
-        return it->second;
+        const auto it = index_.find(id);
+        if (it == index_.end()) bad("reference to a missing object " + std::to_string(id), 0);
+        const Obj& o = objs_[it->second];
+        if (o.failed) throw DecodeError(ErrorCode::Unsupported, errors_.at(it->second), o.at);
+        return o;
     }
     Rd rd(const Obj& o) const { return Rd{o.p, s_.big, 0, o.at}; }
-    bool usable(std::uint32_t id) const { auto it = objs_.find(id); return it != objs_.end() && it->second.error.empty(); }
+    bool usable(std::uint32_t id) const { const auto it = index_.find(id); return it != index_.end() && !objs_[it->second].failed; }
     static std::uint32_t first(const Obj& o) {
         if (o.refs.empty()) bad("record without its first reference", o.at);
         return o.refs[0];
@@ -356,7 +357,7 @@ private:
                 for (const KnotVector* kv : {&u, &v}) for (double k : kv->expanded()) sf.p.push_back(k);
                 vec(int(3 * nu * nv));
                 if (rat) vec(int(nu * nv));
-                if (!o.warning.empty()) warn(o.warning, id);
+                if (o.warned) warn(warnings_.at(index_.at(id)), id);
                 break;
             }
             default: throw DecodeError(ErrorCode::Unsupported, "surface type " + std::to_string(o.type), o.at);
@@ -464,61 +465,74 @@ private:
         return i;
     }
 
-    std::map<std::uint32_t, std::pair<double, double>> circle_range_;
+    FlatMap<std::pair<double, double>> circle_range_;
 
-    // One map record of an edge curve (for curve refs[j + 1]): the edge's range a0..a1 on the first curve and b0..b1 on that
-    // curve, and the linear map's scale and offset (map 3: b = (a - off) / s).
-    struct MapRec { int map = 0; double a0 = 0, a1 = 0, b0 = 0, b1 = 0, s = 0, off = 0; };
-    std::vector<MapRec> last_recs_;
+    // One record of an edge curve's maps: the edge's range a0..a1 on the first curve, b0..b1 on the mapped one. at(q) is the
+    // parameter on the mapped curve for q on the first: 1 identity, 2 affine, 3 scale (b = (a - off) / s), 5 table.
+    struct EdgeMap {
+        int map = 0;
+        double a0 = 0, a1 = 0, b0 = 0, b1 = 0, s = 0, off = 0;
+        Rd table{};  // map 5: at m parameters, then their m images
+        std::uint32_t m = 0;
+        double entry(std::size_t i) const { Rd r = table; r.k += 8 * i; return r.f64(); }
+        double at(double q) const {
+            if (map == 2) return a1 != a0 ? b0 + (q - a0) * (b1 - b0) / (a1 - a0) : b0;
+            if (map == 3) return (q - off) / s;
+            if (map != 5) return q;
+            std::size_t lo = 0, hi = m;  // first entry above q
+            while (lo < hi) {
+                const std::size_t mid = (lo + hi) / 2;
+                if (q < entry(mid)) hi = mid;
+                else lo = mid + 1;
+            }
+            const std::size_t i = std::min(std::max<std::size_t>(lo, 1), std::size_t(m) - 1) - 1;
+            const double x0 = entry(i), h = entry(i + 1) - x0, y0 = entry(m + i);
+            return h != 0 ? y0 + (q - x0) / h * (entry(m + i + 1) - y0) : y0;
+        }
+    };
+    // The records of an edge curve; f[i]: the map onto refs[i] (f[0], the first curve, is the identity).
+    struct EdgeMaps { std::vector<EdgeMap> records, f; };
 
-    // Parameter maps of an edge curve: f[i](q) is the parameter on refs[i] for q on refs[0].
-    std::vector<std::function<double(double)>> edge_maps(const Obj& ec) {
+    EdgeMaps edge_maps(const Obj& ec) const {
         Rd r = rd(ec);
-        last_recs_.clear();
-        std::vector<std::function<double(double)>> f{[](double q) { return q; }};
+        EdgeMaps e;
+        e.f.emplace_back();
         const std::uint32_t n = r.count();
         bool tail = false;
         for (std::uint32_t j = 0; j < n; ++j) {
-            const int map = r.i16();
-            const double a0 = r.f64(), a1 = r.f64();
+            EdgeMap m;
+            m.map = r.i16();
+            m.a0 = r.f64(); m.a1 = r.f64();
             r.f64();
-            MapRec rec;
-            rec.map = map; rec.a0 = a0; rec.a1 = a1;
-            if (map == 0) { last_recs_.push_back(rec); continue; }
-            if (map == 1) { r.f64(); r.f64(); r.f64(); last_recs_.push_back(rec); f.push_back([](double q) { return q; }); continue; }
+            if (m.map == 0) { e.records.push_back(m); continue; }
             const double b0 = r.f64(), b1 = r.f64();
-            rec.b0 = b0; rec.b1 = b1;
-            if (map == 2) {
-                f.push_back([=](double q) { return a1 != a0 ? b0 + (q - a0) * (b1 - b0) / (a1 - a0) : b0; });
-            } else if (map == 3) {
-                const double s = r.f64(), off = r.f64();
-                rec.s = s; rec.off = off;
-                f.push_back([=](double q) { return (q - off) / s; });
-            } else if (map == 5) {
-                const std::uint32_t m = r.count();
-                std::vector<double> A(m), B(m);
-                for (auto& x : A) x = r.f64();
-                for (auto& x : B) x = r.f64();
-                f.push_back([A, B](double q) {
-                    std::size_t i = std::size_t(std::upper_bound(A.begin(), A.end(), q) - A.begin());
-                    i = std::min(std::max<std::size_t>(i, 1), A.size() - 1) - 1;
-                    const double h = A[i + 1] - A[i];
-                    return h != 0 ? B[i] + (q - A[i]) / h * (B[i + 1] - B[i]) : B[i];
-                });
+            if (m.map == 1) {
+                r.f64();
             } else {
-                bad("edge-curve map " + std::to_string(map), r.at + r.k);
+                m.b0 = b0; m.b1 = b1;
+                if (m.map == 3) {
+                    m.s = r.f64(); m.off = r.f64();
+                } else if (m.map == 5) {
+                    m.m = r.count();
+                    if (m.m < 2) bad("edge-curve table of fewer than 2 entries", r.at + r.k);
+                    m.table = r;
+                    r.need(16 * std::size_t(m.m));
+                    r.k += 16 * std::size_t(m.m);
+                } else if (m.map != 2) {
+                    bad("edge-curve map " + std::to_string(m.map), r.at + r.k);
+                }
+                tail = true;
             }
-            last_recs_.push_back(rec);
-            tail = true;
+            e.records.push_back(m);
+            e.f.push_back(m);
         }
         if (tail) r.k += 24;
         if (r.left() != 4) bad("edge-curve payload length", ec.at);
         // some compact edge curves list their curves twice (A B A B) with the maps of the first copy
         const std::size_t h = ec.refs.size() / 2;
-        if (f.size() == h && ec.refs.size() == 2 * h && std::equal(ec.refs.begin(), ec.refs.begin() + std::ptrdiff_t(h), ec.refs.begin() + std::ptrdiff_t(h)))
-            for (std::size_t i = 0; i < h; ++i) f.push_back(f[i]);
-        if (f.size() != ec.refs.size()) bad("edge-curve maps differ from its curves", ec.at);
-        return f;
+        if (e.f.size() == h && ec.refs.size() == 2 * h && std::equal(ec.refs.begin(), ec.refs.begin() + h, ec.refs.begin() + h)) e.f.insert(e.f.end(), e.f.begin(), e.f.begin() + std::ptrdiff_t(h));
+        if (e.f.size() != ec.refs.size()) bad("edge-curve maps differ from its curves", ec.at);
+        return e;
     }
 
     static bool is_edge_curve(std::uint16_t t) { return t == 191 || t == 192 || t == 193; }
@@ -529,9 +543,9 @@ private:
         if (c == target) return q;
         const Obj& e = obj(c);
         if (!is_edge_curve(e.type) || depth > 8) return std::nullopt;
-        const auto maps = edge_maps(e);
+        const EdgeMaps maps = edge_maps(e);
         for (std::size_t j = 0; j < e.refs.size(); ++j)
-            if (auto r = through(e.refs[j], maps[j](q), target, depth + 1)) return r;
+            if (auto r = through(e.refs[j], maps.f[j].at(q), target, depth + 1)) return r;
         return std::nullopt;
     }
 
@@ -621,7 +635,7 @@ private:
         std::size_t k = ec.refs.size();
         for (std::size_t j = 0; j < ec.refs.size(); ++j) if (ec.refs[j] == pcid) { k = j; break; }
         if (k == ec.refs.size()) return;
-        edge_maps(ec);
+        const auto recs = edge_maps(ec).records;
         const double period = pcurve_period(pc);
         if (!(period > 0)) return;
         const auto near = [&](double x, double y) { return std::abs(x - y) <= 1e-6 * std::max(1.0, std::abs(y)); };
@@ -632,11 +646,11 @@ private:
         const int flag = rr.u8() & 3;
         if (flag != 1 && flag != 2) return;
         if (k == 0) {
-            if (last_recs_.empty() || !near(std::abs(last_recs_[0].a1 - last_recs_[0].a0), period)) return;
+            if (recs.empty() || !near(std::abs(recs[0].a1 - recs[0].a0), period)) return;
             along = flag == 1;
         } else {
-            if (k - 1 >= last_recs_.size()) return;
-            const MapRec m = last_recs_[k - 1];
+            if (k - 1 >= recs.size()) return;
+            const EdgeMap& m = recs[k - 1];
             if (m.map != 3 || !near(std::abs(m.a1 - m.a0), period) || !near(std::abs(m.b1 - m.b0), period)) return;
             along = (m.s > 0) == (flag == 1);
         }

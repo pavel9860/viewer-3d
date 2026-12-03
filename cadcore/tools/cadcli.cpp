@@ -839,6 +839,7 @@ static int cmd_cgm(int argc, char** argv) {
         std::vector<std::vector<std::uint32_t>> shown;
         std::string shown_error;
         try { shown = cgm::see_body_lists(ByteView(bytes.data(), bytes.size())); } catch (const DecodeError& e) { shown_error = e.what(); }
+        std::vector<std::uint8_t>().swap(bytes);  // the stream is a copy
         const cgm::Ir ir = cgm::decode(s, shown, opt);
         std::size_t want = 0;
         for (const auto& r : s.records) want += r.type == 512;

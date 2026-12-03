@@ -5,10 +5,10 @@
 #include <cmath>
 #include <optional>
 #include <string>
-#include <unordered_map>
 
 #include "cadcore/error.hpp"
 #include "formats/catia/cgm_compact_io.hpp"
+#include "formats/catia/cgm_tables.hpp"
 
 namespace cadcore::formats::catia::cgm {
 namespace {
@@ -42,17 +42,17 @@ struct Map {
         }
     }
 };
-struct EdgeCurve { std::vector<std::uint32_t> refs; std::vector<Map> maps; };  // maps[i]: refs[i]
+struct EdgeCurve { Refs refs; ByteView maps; };  // maps: the canonical payload, read by edge_maps
 
 // Canonical edge-curve payload -> maps per curve (refs[0]: identity, then one per non-zero map).
-std::vector<Map> edge_maps(const std::vector<std::uint8_t>& p) {
+std::vector<Map> edge_maps(ByteView p) {
     std::size_t k = 0;
-    auto f = [&] { const double d = load_f64_le(p.data() + k); k += 8; return d; };
-    const std::uint32_t n = varint(ByteView(p.data(), p.size()), k);
+    auto f = [&] { const double d = load_f64_le(p.data + k); k += 8; return d; };
+    const std::uint32_t n = varint(p, k);
     std::vector<Map> maps(1);
     for (std::uint32_t j = 0; j < n; ++j) {
         Map mp;
-        mp.m = std::int16_t(load_u16(p.data() + k, false));
+        mp.m = std::int16_t(load_u16(p.data + k, false));
         k += 2;
         mp.a0 = f(); mp.a1 = f(); f();
         if (mp.m == 0) continue;
@@ -60,7 +60,7 @@ std::vector<Map> edge_maps(const std::vector<std::uint8_t>& p) {
         if (mp.m == 1) f();
         if (mp.m == 3) { mp.s = f(); mp.off = f(); }
         if (mp.m == 5) {
-            const std::uint32_t N = varint(ByteView(p.data(), p.size()), k);
+            const std::uint32_t N = varint(p, k);
             for (std::uint32_t i = 0; i < N; ++i) mp.A.push_back(f());
             for (std::uint32_t i = 0; i < N; ++i) mp.B.push_back(f());
         }
@@ -71,28 +71,31 @@ std::vector<Map> edge_maps(const std::vector<std::uint8_t>& p) {
 
 // Values 2012+ records take from others: surface parameter boxes, curve ranges, edge-curve maps.
 struct Ctx {
-    std::unordered_map<std::uint32_t, int> edge_uses;  // edge curve -> edges referencing it
-    std::unordered_map<std::uint32_t, std::uint16_t> type;
-    std::unordered_map<std::uint32_t, Box> box;
-    std::unordered_map<std::uint32_t, Range> range;
-    std::unordered_map<std::uint32_t, EdgeCurve> edge_curve;
+    FlatMap<int> edge_uses;  // edge curve -> edges referencing it
+    FlatMap<std::uint16_t> type;
+    FlatMap<Box> box;
+    FlatMap<Range> range;
+    FlatMap<EdgeCurve> edge_curve;
+    Arena<std::uint32_t> refs;
+    Arena<std::uint8_t> bytes;
     std::uint16_t curve_type(std::uint32_t id) const {  // through edge curves
         for (int d = 0; d < 8; ++d) {
             auto e = edge_curve.find(id);
             if (e == edge_curve.end()) break;
-            id = e->second.refs.at(0);
+            id = e->second.refs[0];
         }
         auto t = type.find(id);
         return t == type.end() ? 0 : t->second;
     }
 
     template <class T>
-    const T& get(const std::unordered_map<std::uint32_t, T>& m, std::uint32_t id, const char* what, const char* missing, std::size_t at) const {
+    const T& get(const FlatMap<T>& m, std::uint32_t id, const char* what, const char* missing, std::size_t at) const {
         if (auto it = m.find(id); it != m.end()) return it->second;
         auto t = type.find(id);
         throw DecodeError(ErrorCode::Unsupported, std::string(what) + std::to_string(t == type.end() ? 0 : t->second) + missing, at);
     }
-    const Box& surface_box(std::uint32_t id, std::size_t at) const { return get(box, id, "parameter box of surface class ", " not established", at); }
+    // The box that lines on a surface refer to: stored by planes and cylinders, no values (zeros) on every other class.
+    const Box* stored_box(std::uint32_t id) const { auto it = box.find(id); return it == box.end() ? nullptr : &it->second; }
     const Range& curve_range(std::uint32_t id, std::size_t at) const { return get(range, id, "range of curve class ", " not available", at); }
 };
 
@@ -143,16 +146,14 @@ Knots knot_vector(In& in, Out& o) {
     return kv;
 }
 
-// 216 (m = 10), 243 (m = 6): int n, knot vector, P D1 D2 [n][m], box, rest kept. Returns the box.
-Box sections(In& in, Out& o, int m) {
+// 216 (m = 10), 243 (m = 6): int n, knot vector, P D1 D2 [n][m], box, rest kept.
+void sections(In& in, Out& o, int m) {
     const int n = in.i32();
     o.i32(n);
     if (knot_vector(in, o).n != n) bad("section count differs from its knots", in.at);
     f64s(in, o, 3 * std::size_t(m) * std::size_t(n));
-    Box b;
-    for (double& x : b) { x = in.f64(); o.f64(x); }
+    f64s(in, o, 4);
     o.raw(in.raw(in.left()));
-    return b;
 }
 
 // Poles (dim f64 each, [weights]) after a knot vector; `rational` read for 3D curves only.
@@ -242,41 +243,6 @@ void packed_weights(In& in, Out& o, std::size_t npu, std::size_t npv, std::size_
     }
 }
 
-// 2012+ NURBS surface (231) trailing block, after the poles and weights:
-//   ints a b c d     (1, u intervals, 1, v intervals in 6,529 of 7,066 records; other counts in the
-//                     rest: read, not interpreted)
-//   f64 u0 u1 v0 v1  the parameter box that derived lines and points refer to
-//   f64 1 0 1 0      (every record)
-//   u8 x3            (01 01 01; 05 05 01 in 2 records)
-//   f64 x8, ints, -2, -2   (the last two ints close the record)
-// Consumes the block and returns its box, or leaves `in` untouched and returns nothing when the bytes
-// are not this grammar (rational weights stored in a compressed form shift the block's start).
-std::optional<Box> nurbs_block(In& in) {
-    In t = in;
-    auto skip_int = [&] {
-        if (!t.left() || t.left() < t.sint_len()) return false;
-        t.sint();
-        return true;
-    };
-    for (int i = 0; i < 4; ++i)
-        if (!skip_int()) return std::nullopt;
-    if (t.left() < 8 * 8 + 3 + 8 * 8 + 2) return std::nullopt;
-    Box box;
-    for (double& x : box) x = t.f64();
-    if (t.f64() != 1 || t.f64() != 0 || t.f64() != 1 || t.f64() != 0) return std::nullopt;
-    t.raw(3);
-    t.raw(64);
-    std::int64_t last = 0, prev = 0;
-    while (t.left()) {
-        if (t.left() < t.sint_len()) return std::nullopt;
-        prev = last;
-        last = t.sint();
-    }
-    if (prev != -2 || last != -2) return std::nullopt;
-    in = t;
-    return box;
-}
-
 // One map of an edge curve after its code and range: identity (1), affine (2), scale (3), table (5).
 // Returns whether the map needs the closing range.
 template <class F64>
@@ -341,6 +307,7 @@ void edge_curve(In& in, Out& o) {
 // Edge curves (2012+): header h, byte x = 0x80 | maps << 2 | bit 0: closing t0 = first t0 | bit 1:
 // closing t1 = first t1 (one curve with map 0: the first range is that curve's range).
 void edge_curve_derived(In& in, Out& o, const std::vector<std::uint32_t>& refs, Ctx& cx, std::uint32_t self) {
+    if (refs.empty()) bad("edge curve without curves", in.at);
     const std::uint8_t h = in.u8(), x = in.u8();
     const std::uint32_t n = x >> 2 & 0x1f;
     if (!(x & 0x80) || n == 0 || ((h & 8) && n != 1)) bad("edge-curve derivation byte " + std::to_string(x), in.at);
@@ -382,7 +349,7 @@ void edge_curve_derived(In& in, Out& o, const std::vector<std::uint32_t>& refs, 
         wider = u != cx.edge_uses.end() && u->second == 1 && std::abs(f1 - f0) > std::abs(it->second[1] - it->second[0]) + 1e-9;
     }
     cx.range[self] = (infinite || wider) && it != cx.range.end() ? it->second : Range{f0, f1};
-    cx.edge_curve[self] = {refs, edge_maps(o.p)};
+    cx.edge_curve[self] = {{cx.refs.copy(refs.data(), refs.size()), std::uint32_t(refs.size())}, ByteView(cx.bytes.copy(o.p.data(), o.p.size()), o.p.size())};
 }
 
 // 14 (2012+): refs, code byte; per ref a parameter: 2 start, 1 end of the curve's range, 0 stored f64
@@ -404,21 +371,22 @@ void point_derived(In& in, Out& o, Canonical& c, Ctx& cx, std::size_t at) {
     // range is narrower (in edge-curve parameters: the edge's extent) or the second's is the infinite
     // default; the edge curve's parameter is then the image through the second curve's map
     const bool shared = (cd & 0x80) && refs.size() > 1;
+    std::vector<Map> maps;
     const EdgeCurve* ec = nullptr;
     std::size_t on = 0;
     auto finite = [&](std::uint32_t ref) { auto r = cx.range.find(ref); return r != cx.range.end() && std::abs(r->second[0]) < kModelBox && std::abs(r->second[1]) < kModelBox; };
     if (shared && c0 != 0 && finite(refs[1]) && cx.range.count(refs[0]))
-        if (auto e = cx.edge_curve.find(refs[0]); e != cx.edge_curve.end() && e->second.refs.size() == e->second.maps.size())
+        if (auto e = cx.edge_curve.find(refs[0]); e != cx.edge_curve.end() && (maps = edge_maps(e->second.maps)).size() == e->second.refs.size())
             for (std::size_t i = 0; i < e->second.refs.size(); ++i)
                 if (e->second.refs[i] == refs[1]) {
-                    const Map& mp = e->second.maps[i];
+                    const Map& mp = maps[i];
                     const Range& r1 = cx.range.at(refs[1]);
                     const Range& r0 = cx.range.at(refs[0]);
                     if (std::abs(mp.inverse(r1[1]) - mp.inverse(r1[0])) <= std::abs(r0[1] - r0[0]) + 1e-9) { ec = &e->second; on = i; }
                     break;
                 }
     const double q1 = ec ? at_end(refs[1], c0) : 0;
-    const double q0 = c0 == 0 ? in.f64() : ec ? ec->maps[on].inverse(q1) + 0.0 : at_end(refs[0], c0);  // + 0.0: no -0
+    const double q0 = c0 == 0 ? in.f64() : ec ? maps[on].inverse(q1) + 0.0 : at_end(refs[0], c0);  // + 0.0: no -0
     auto line_or_circle = [&](std::uint32_t ref) { const std::uint16_t t = cx.curve_type(ref); return t == 150 || t == 151; };
     std::int32_t span = 1;
     if (c0 == 0 && !line_or_circle(refs[0]) && !((cd & 0x80) && refs.size() > 1 && line_or_circle(refs[1]))) span = in.i32();
@@ -438,26 +406,27 @@ void point_derived(In& in, Out& o, Canonical& c, Ctx& cx, std::size_t at) {
 
 // 150 (2012+): ref, u8 f. Directions: bit 0 (0, 1), bit 1 (1, 0), bit 6 (0, -1), bit 7 (-1, 0), else
 // stored. +v / +u: [c, t0, t1], o = (c, 0) / (0, c); bit 4: c = box start of the other parameter;
-// bit 2: t0 = box start; bit 3: t1 = box end. -v / -u: [t0, t1, o]; bit 2: t =
+// bit 2: t0 = box start; bit 3: t1 = box end (-t0 where the class has no box). -v / -u: [t0, t1, o]; bit 2: t =
 // minus the box range; bit 3: t1 = -t0; bits 4 / 5: o = box start / end. General: [t0, t1, o, d];
 // bit 2: no range (the infinite default); bit 3: t1 = -t0.
 void line_derived(In& in, Out& o, std::uint32_t surface, Ctx& cx, std::uint32_t self, std::size_t at) {
     const std::uint8_t f = in.u8();
-    auto box = [&]() -> const Box& { return cx.surface_box(surface, at); };
+    const Box* stored = cx.stored_box(surface);
+    const Box box = stored ? *stored : Box{};
     double o0, o1, d0, d1, t0, t1;
     if (f & 3) {
         const bool vert = f & 1;
         if (f & 0x20) throw DecodeError(ErrorCode::Unsupported, "line form " + std::to_string(f) + " not decoded", at);
-        const double cc = f & 16 ? box()[vert ? 0 : 2] : in.f64();
-        t0 = f & 4 ? box()[vert ? 2 : 0] : in.f64();
-        t1 = f & 8 ? box()[vert ? 3 : 1] : in.f64();
+        const double cc = f & 16 ? box[vert ? 0 : 2] : in.f64();
+        t0 = f & 4 ? box[vert ? 2 : 0] : in.f64();
+        t1 = !(f & 8) ? in.f64() : stored ? box[vert ? 3 : 1] : -t0;
         o0 = vert ? cc : 0; o1 = vert ? 0 : cc; d0 = vert ? 0 : 1; d1 = vert ? 1 : 0;
     } else if (f & 0xc0) {
         const bool vert = f & 64;
-        if (f & 4) { const auto& b = box(); t0 = -b[vert ? 3 : 1]; t1 = -b[vert ? 2 : 0]; }
+        if (f & 4) { t0 = -box[vert ? 3 : 1]; t1 = -box[vert ? 2 : 0]; }
         else { t0 = in.f64(); t1 = f & 8 ? -t0 : in.f64(); }
         if (f & 0x30) {
-            const double cc = box()[(vert ? 0 : 2) + (f & 0x20 ? 1 : 0)];
+            const double cc = box[(vert ? 0 : 2) + (f & 0x20 ? 1 : 0)];
             o0 = vert ? cc : 0; o1 = vert ? 0 : cc;
         } else { o0 = in.f64(); o1 = in.f64(); }
         d0 = vert ? 0 : -1; d1 = vert ? -1 : 0;
@@ -500,6 +469,7 @@ void plane_derived(In& in, Out& o, Ctx& cx, std::uint32_t self, std::size_t at) 
 Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
     In in{r.body, r.id, L.compact_ints, r.offset};
     Out o;
+    o.p.reserve(r.body.size + 64);
     Canonical c;
     c.type = r.type;
     switch (r.type) {
@@ -672,15 +642,9 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
                 poles(in, o, u.poles * v.poles, 3, rat != 0, r.offset, "NURBS");
             }
             if (undecoded_rows) c.warning = "weight rows with derived repeats not decoded (each such row is set to its first listed weight)";
-            const std::size_t blk0 = in.k;
-            const std::optional<Box> block = L.derived ? nurbs_block(in) : std::nullopt;
-            if (!block) {
-                const ByteView blk = in.raw(in.left());
-                if (L.derived && c.warning.empty()) c.warning = "NURBS trailing block not recognized (the parameter box is the knot range)";
-                if (L.derived && (blk.size < 2 || blk[blk.size - 1] != 0x07 || blk[blk.size - 2] != 0x07)) bad("NURBS closing block", r.offset);
-            }
-            o.raw(ByteView(in.b.data + blk0, in.k - blk0));
-            if (cx) cx->box[r.id] = block ? *block : Box{u.range[0], u.range[1], v.range[0], v.range[1]};
+            const ByteView blk = in.raw(in.left());
+            if (L.derived && (blk.size < 2 || blk[blk.size - 1] != 0x07 || blk[blk.size - 2] != 0x07)) bad("NURBS closing block", r.offset);
+            o.raw(blk);
             break;
         }
         case 200: {
@@ -710,20 +674,11 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             break;
         }
         case 216: case 243: {
-            const Box b = sections(in, o, r.type == 216 ? 10 : 6);
-            if (cx) cx->box[r.id] = b;
+            sections(in, o, r.type == 216 ? 10 : 6);
             break;
         }
         case 10: case 100: case 202: case 203: case 204:
             o.raw(in.raw(in.left()));
-            if (cx) {
-                // boxes in the p-curves' parameters: cone as stored; sphere and torus store angles, their
-                // parameters are arc lengths (u = R a, v = r b)
-                auto at = [&](int i) { return load_f64_le(o.p.data() + 8 * i); };
-                if (r.type == 202 && o.p.size() == 184) cx->box[r.id] = {at(14) * at(18), at(15) * at(18), at(20), at(17)};
-                if (r.type == 203 && o.p.size() >= 17 * 8) cx->box[r.id] = {at(13) * at(12), at(14) * at(12), at(15) * at(12), at(16) * at(12)};
-                if (r.type == 204 && o.p.size() >= 18 * 8) cx->box[r.id] = {at(14) * at(12), at(15) * at(12), at(16) * at(13), at(17) * at(13)};
-            }
             break;
         case 211:  // ref, o X Y Z, box, int, int, k, 3 f64, int, f64
             c.refs = in.refs(1);
@@ -732,11 +687,6 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             f64s(in, o, 4);
             o.i32(in.i32());
             o.f64(in.f64());
-            if (cx) {  // u: the profile's parameter; v: the angle, times k in p-curve parameters
-                auto at = [&](std::size_t k) { return load_f64_le(o.p.data() + k); };
-                const double k = at(136);
-                cx->box[r.id] = {at(96), at(104), at(112) * k, at(120) * k};
-            }
             break;
         case 155:  // ref, f64 t0 t1 a b, items u v
             c.refs = in.refs(1);
@@ -744,15 +694,7 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             expr_item(in, o, 0);
             expr_item(in, o, 0);
             break;
-        case 210:  // profile, d v0 v1 1 0 u0 u1, two ints (u: the profile's parameter)
-            c.refs = in.refs(1);
-            o.raw(in.raw(in.left()));
-            if (cx && o.p.size() >= 72) {
-                auto at = [&](int i) { return load_f64_le(o.p.data() + 8 * i); };
-                cx->box[r.id] = {at(7), at(8), at(3), at(4)};
-            }
-            break;
-        case 12: case 212: c.refs = in.refs(1); o.raw(in.raw(in.left())); break;
+        case 12: case 210: case 212: c.refs = in.refs(1); o.raw(in.raw(in.left())); break;
         case 214: c.refs = in.refs(2); o.raw(in.raw(in.left())); break;
         case 241: case 242: case 244: case 251: c.refs = in.refs(); o.raw(in.raw(in.left())); break;
         default:
@@ -761,17 +703,6 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
     if (in.left()) bad(std::to_string(in.left()) + " bytes past the class grammar", r.offset);
     c.payload = std::move(o.p);
     return c;
-}
-
-// Transcodes record i into out[i], or records why it failed.
-template <class F>
-void transcode(const Record& r, CanonicalRecord& out, F&& f) {
-    try {
-        out.c = f();
-        out.error.clear();
-    } catch (const DecodeError& e) {
-        out.error = "class " + std::to_string(r.type) + " record " + std::to_string(r.id) + ": " + e.what();
-    }
 }
 
 // 2012+ resolution order: values derived from other records need those records first.
@@ -806,39 +737,41 @@ Canonical canonical(const Record& r, const CompactLayout& L) {
     return canonical_in(r, L, nullptr);
 }
 
-std::vector<CanonicalRecord> canonical_records(const Stream& s, const CompactLayout& L) {
+void canonical_records(const Stream& s, const CompactLayout& L, const std::function<void(std::size_t, const Canonical&, const std::string&)>& sink) {
     const auto& recs = s.records;
-    std::vector<CanonicalRecord> out(recs.size());
+    auto transcode = [&](std::size_t i, auto&& f) {
+        Canonical c;
+        std::string error;
+        try {
+            c = f();
+        } catch (const DecodeError& e) {
+            error = "class " + std::to_string(recs[i].type) + " record " + std::to_string(recs[i].id) + ": " + e.what();
+        }
+        sink(i, c, error);
+    };
     if (L.fall2009) {
-        for (std::size_t i = 0; i < recs.size(); ++i) transcode(recs[i], out[i], [&] { return canonical_2009(recs[i], L.compact_ints); });
-        return out;
+        for (std::size_t i = 0; i < recs.size(); ++i) transcode(i, [&] { return canonical_2009(recs[i], L.compact_ints); });
+        return;
     }
     Ctx cx;
-    Ctx* dx = L.derived ? &cx : nullptr;
-    for (const Record& r : recs) cx.type[r.id] = r.type;
-    if (L.derived)
-        for (const Record& r : recs) {
-            if (r.type != 511 || r.body.size == 0) continue;
-            try { In in{r.body, r.id, true, r.offset}; ++cx.edge_uses[in.ref()]; } catch (const DecodeError&) {}
-        }
-    auto run_pass = [&](int p, bool failed_only) {
-        for (std::size_t i = 0; i < recs.size(); ++i)
-            if (pass(recs[i].type) == p && (!failed_only || !out[i].error.empty()))
-                transcode(recs[i], out[i], [&] { return canonical_in(recs[i], L, dx); });
-    };
-    for (int p = 0; p < 5; ++p) {
-        run_pass(p, false);
-        // carriers (212, 241, 242, 244) and 251 take their first reference's box, offsets (214) their base's
-        for (bool more = p == 0; more;) {
-            more = false;
-            for (std::size_t i = 0; i < recs.size(); ++i) {
-                const std::uint16_t t = recs[i].type;
-                const std::size_t j = t == 214 ? 1 : 0;
-                if ((t != 212 && t != 214 && t != 241 && t != 242 && t != 244 && t != 251) || !out[i].error.empty() || out[i].c.refs.size() <= j || cx.box.count(recs[i].id)) continue;
-                if (auto it = cx.box.find(out[i].c.refs[j]); it != cx.box.end()) { cx.box[recs[i].id] = it->second; more = true; }
-            }
-        }
+    if (!L.derived) {
+        for (std::size_t i = 0; i < recs.size(); ++i) transcode(i, [&] { return canonical_in(recs[i], L, nullptr); });
+        return;
     }
+    cx.type.reserve(recs.size());
+    for (const Record& r : recs) {
+        cx.type[r.id] = r.type;
+        if (r.type != 511 || r.body.size == 0) continue;
+        try { In in{r.body, r.id, true, r.offset}; ++cx.edge_uses[in.ref()]; } catch (const DecodeError&) {}
+    }
+    for (int p = 0; p < 5; ++p)
+        for (std::size_t i = 0; i < recs.size(); ++i)
+            if (pass(recs[i].type) == p) transcode(i, [&] { return canonical_in(recs[i], L, &cx); });
+}
+
+std::vector<CanonicalRecord> canonical_records(const Stream& s, const CompactLayout& L) {
+    std::vector<CanonicalRecord> out(s.records.size());
+    canonical_records(s, L, [&](std::size_t i, const Canonical& c, const std::string& error) { out[i] = {c, error}; });
     return out;
 }
 
