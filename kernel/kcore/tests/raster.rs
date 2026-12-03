@@ -44,7 +44,7 @@ fn render(v: &[f64], t: &[u32], n: &[f64], cam: Cam, nch: usize, bh: u32) -> Out
 /// render with the triangles split into `nch` chunks and rows into bands of `bh`; `nc`: corner normals (snorm), `ed`:
 /// edge polylines (points, four words per edge)
 #[allow(clippy::too_many_arguments)]
-fn render_with(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], &[u32])>, cam: Cam, nch: usize, bh: u32) -> Out {
+fn render_with(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], &[u32])>, cam: Cam, nch: usize, _bh: u32) -> Out {
     let (nv, nt) = (v.len() / 3, t.len() / 3);
     let c = vec![0.6f32; 3 * nt];
     let m = Mesh { v, t, n, c: &c, nc };
@@ -247,4 +247,95 @@ fn hidden_edges_are_not_drawn() {
     assert!(count(&o, 0.0) > 30, "the edge on the surface is missing");
     assert_eq!(count(&o, 0.25), 0, "the edge behind the surface is drawn");
     assert!(count(&o, -0.25) > 30, "the edge in front of the surface is missing");
+}
+
+/// a seeded shuffle of the triangle order changes nothing visible: the depth buffer and the coverage are those of
+/// the original order (the depth test, not the draw order, decides)
+#[test]
+fn triangle_order_does_not_change_depth_or_coverage() {
+    let (v, t, n) = sphere(0.8, 36, 19);
+    let mut order: Vec<usize> = (0..t.len() / 3).collect();
+    let mut r = testkit::rng(71);
+    for i in (1..order.len()).rev() { order.swap(i, testkit::below(&mut r, i + 1)); }
+    let t2: Vec<u32> = order.iter().flat_map(|&k| t[3 * k..3 * k + 3].to_vec()).collect();
+    let n2: Vec<f64> = order.iter().flat_map(|&k| n[3 * k..3 * k + 3].to_vec()).collect();
+    for &(ax, ay, dist) in &[(0.3, 0.2, 2.5), (1.1, -0.7, 1.6)] {
+        let c = cam(ax, ay, dist, 133, 101, 3);
+        let (a, b) = (render(&v, &t, &n, c, 2, 16), render(&v, &t2, &n2, c, 3, 16));
+        assert_eq!(a.depth, b.depth, "depth differs");
+        assert!(a.id.iter().zip(&b.id).all(|(x, y)| (*x < 0) == (*y < 0)), "coverage differs");
+    }
+}
+
+#[test]
+fn empty_and_degenerate_meshes_render_the_background() {
+    let c = cam(0.0, 0.0, 3.0, 64, 48, 3);
+    let o = render(&[], &[], &[], c, 1, 16);
+    assert!(o.id.iter().all(|&i| i < 0));
+    // zero-area, behind the camera, and off screen triangles draw nothing
+    let v = vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 1.0, 0.0, 9.0, 0.0, 1.0, 9.0, 50.0, 50.0, 0.0, 51.0, 50.0, 0.0, 50.0, 51.0, 0.0];
+    let o = render(&v, &[0, 1, 2, 3, 4, 5, 6, 7, 8], &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], c, 1, 16);
+    assert!(o.id.iter().all(|&i| i < 0), "{} pixels drawn", o.id.iter().filter(|&&i| i >= 0).count());
+}
+
+/// random triangles of every kind (huge, tiny, across the near plane, outside the view, both windings): rendering
+/// never panics and is repeatable; a triangle fully inside the view and in front covers its centre
+#[test]
+fn random_triangles_never_break_the_rasterizer() {
+    let mut r = testkit::rng(72);
+    for case in 0..40 {
+        let nt = 1 + testkit::below(&mut r, 400);
+        let scale = [1e-6, 1e-3, 1.0, 50.0, 1e4][case % 5];
+        let v: Vec<f64> = (0..nt * 9).map(|_| r.f() * scale).collect();
+        let t: Vec<u32> = (0..nt as u32 * 3).collect();
+        let n: Vec<f64> = (0..nt).flat_map(|_| [0.0, 0.0, 1.0]).collect();
+        let c = cam(r.f(), r.f(), 1.0 + 3.0 * (r.f() * 0.5 + 0.5), 97, 61, [3, 7, 0, 1][case % 4]);
+        let (a, b) = (render(&v, &t, &n, c, 1 + case % 3, 16), render(&v, &t, &n, c, 2, 16));
+        assert!(a.color == b.color && a.depth == b.depth && a.id == b.id, "case {case}: not repeatable across chunkings");
+        assert!(a.id.iter().all(|&i| i < nt as i32), "case {case}: id out of range");
+        assert!(a.depth.iter().all(|d| !d.is_nan()));
+    }
+    // one clean triangle in front of the camera covers the centre pixel
+    let v = vec![-0.5, -0.5, 0.0, 0.5, -0.5, 0.0, 0.0, 0.5, 0.0];
+    let o = render(&v, &[0, 1, 2], &[0.0, 0.0, 1.0], cam(0.0, 0.0, 3.0, 64, 64, 2), 1, 16);
+    assert_eq!(o.id[32 * 64 + 32], 0);
+}
+
+#[test]
+fn draw_order_and_renumbering_are_permutations() {
+    let (v, t, _) = sphere(1.0, 24, 13);
+    let nt = t.len() / 3;
+    let mut r = testkit::rng(73);
+    let face: Vec<u32> = (0..nt).map(|k| (k * 4 / nt) as u32).collect();
+    let (mut keys, mut perm) = (vec![0u128; nt], vec![0u32; nt]);
+    order(&v, &t, &face, &mut keys, &mut perm);
+    let mut seen = perm.clone();
+    seen.sort_unstable();
+    assert!(seen.iter().enumerate().all(|(i, &p)| p as usize == i), "perm is a permutation");
+    assert!(perm.windows(2).all(|w| face[w[0] as usize] <= face[w[1] as usize]), "grouped by face");
+    // renumber: vertices numbered in order of first use, round trip through old/new
+    let nv = v.len() / 3;
+    let mut tt: Vec<u32> = (0..t.len()).map(|_| testkit::below(&mut r, nv) as u32).collect();
+    let orig = tt.clone();
+    let (mut new, mut old) = (vec![0u32; nv], vec![0u32; nv]);
+    renumber(&mut tt, &mut new, &mut old);
+    assert!(tt.iter().zip(&orig).all(|(&a, &b)| old[a as usize] == b && new[b as usize] == a));
+    let mut firsts = vec![];
+    for &i in &tt { if i as usize >= firsts.len() { firsts.push(i); } }
+    assert!(firsts.iter().enumerate().all(|(k, &i)| i as usize == k), "first use in increasing order");
+    let mut o2 = old.clone();
+    o2.sort_unstable();
+    assert!(o2.iter().enumerate().all(|(i, &p)| p as usize == i), "unused vertices are numbered last, nothing lost");
+}
+
+/// speed budget of a frame (one thread: binning and drawing every tile) of a 9800-triangle sphere at 640 x 480; the
+/// load-aware helper compares it with its calibration workload (see testkit::speed; SPEED_BASE=1 prints the ratio)
+#[test]
+fn frame_speed() {
+    let (v, t, n) = sphere(0.8, 100, 50);
+    assert_eq!(t.len() / 3, 9800);
+    let c = cam(0.4, 0.3, 2.5, 640, 480, 3);
+    let o = render(&v, &t, &n, c, 1, 16);
+    assert!(o.id.iter().filter(|&&i| i >= 0).count() > 100_000, "the sphere covers its disk");
+    testkit::speed::assert_speed("raster frame (9800 triangles, 640x480, one thread)", 2.25, || { std::hint::black_box(render(&v, &t, &n, c, 1, 16).color[0]); });
 }

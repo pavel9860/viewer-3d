@@ -1,9 +1,9 @@
 //! Booleans on made primitives (one operation each; bench cases bool_sphere_box and bool_torus_box).
-mod make_util;
+mod common;
 use brep::boolean::{boolean, Op};
 use brep::make::{block, sphere, torus};
 use brep::topo::*;
-use make_util::*;
+use common::*;
 
 /// result checks: validator, closed mesh, volume by the face integrals
 fn result(name: &str, b: &Body, st: &brep::boolean::Stats) -> f64 {
