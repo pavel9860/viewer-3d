@@ -8,6 +8,7 @@
 #include <iterator>
 #include <vector>
 
+#include "cadcore/error.hpp"
 #include "formats/catia/cgm.hpp"
 #include "formats/catia/cgm_compact.hpp"
 #include "formats/catia/cgm_model.hpp"
@@ -44,6 +45,42 @@ TEST_CASE("CGM varint: small values and byte-presence tags") {
     CHECK(var({0x18, 0x01, 0x01}) == 0x101);
     CHECK(var({0x30, 0x84, 0x02}) == 0x028400);  // bytes 1 and 2
     CHECK(var({0x38, 0x93, 0x9f, 0x01}) == 0x019f93);
+}
+
+TEST_CASE("CGM fixed-width dialect: header, records, u32 reference counts, rejection of a broken record") {
+    auto u16 = [](std::vector<std::uint8_t>& b, unsigned v) { b.push_back(std::uint8_t(v)); b.push_back(std::uint8_t(v >> 8)); };
+    auto u32 = [&](std::vector<std::uint8_t>& b, std::uint32_t v) { u16(b, v & 0xffff); u16(b, v >> 16); };
+    std::vector<std::uint8_t> records;
+    auto record = [&](std::uint32_t id, unsigned type, const std::vector<std::uint32_t>& body) {
+        u32(records, id); u16(records, type); u16(records, 0xb3); u32(records, 0); u32(records, std::uint32_t(4 * body.size())); u32(records, 0);
+        records.push_back(0);
+        for (std::uint32_t v : body) u32(records, v);
+    };
+    record(1, 513, {1, 2});  // a volume of shell 2
+    record(2, 520, {0, 0, 1});  // a shell without faces: refs 0, count 0, i16 kind, i16
+    std::vector<std::uint8_t> s{1};
+    u32(s, 0);
+    const std::string version = "CGM-CXR5/test";
+    u32(s, std::uint32_t(version.size()));
+    s.insert(s.end(), version.begin(), version.end());
+    s.resize(s.size() + 29);
+    u16(s, 1); u16(s, 0xb3); u32(s, std::uint32_t(records.size())); u32(s, 68); u32(s, 0);
+    s.push_back(0);
+    const std::size_t first = s.size();
+    s.insert(s.end(), records.begin(), records.end());
+    const cgm::Stream st = cgm::frame(ByteView(s.data(), s.size()));
+    CHECK(st.dialect == cgm::Dialect::Fixed);
+    CHECK(st.level == 68);
+    REQUIRE(st.records.size() == 2);
+    CHECK(st.records[1].id == 2);
+    const cgm::Ir ir = cgm::decode(st);
+    REQUIRE(ir.shells.size() == 1);
+    CHECK(ir.shells[0].solid);
+    std::vector<std::uint8_t> broken = s;
+    broken[first + 6] = 0;  // the record marker
+    bool rejected = false;
+    try { cgm::frame(ByteView(broken.data(), broken.size())); } catch (const DecodeError&) { rejected = true; }
+    CHECK(rejected);
 }
 
 TEST_CASE("CGM corpus parts: framing and B-rep decode") {

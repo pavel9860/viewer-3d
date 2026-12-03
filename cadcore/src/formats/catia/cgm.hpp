@@ -21,8 +21,8 @@
 //           cgm_compact.hpp); 2009Fall (levels 83..85) ids are absolute. Bodies: 2011 and later
 //           decode through cgm_compact (per-file feature bytes after the version strings,
 //           `Stream.features`), 2009Fall through cgm_compact2009.
-//   fixed   (CXR4/5, CGA-V2R4): fixed-width records  u32 id  u16 type  b3 00 ...; recognised
-//           but not framed yet (the header's padding before the length varies).
+//   fixed   (CXR4/5, CGA-V2R4): 21-byte record headers (frame_fixed); the varint dialect's bodies
+//           with u32 counts and references.
 //
 // Varint integers (record bodies of the varint dialect): a byte >= 0x80 is the value & 0x7f; any
 // other byte t is a tag whose bits 3..6 say which of the value's bytes 0..3 follow (absent bytes are
@@ -77,8 +77,7 @@ std::optional<std::vector<std::uint8_t>> find_stream(ByteView file);
 std::vector<std::vector<std::uint32_t>> see_body_lists(ByteView file);
 
 // Splits a CGM stream into records. Throws DecodeError when the stream fits no dialect or a
-// record does not chain to the directory's size, and Unsupported for the fixed dialect (dialect
-// set, no records).
+// record does not chain to the directory's size.
 Stream frame(ByteView stream);
 
 // One varint integer at `k` (advanced). Throws DecodeError past the end.

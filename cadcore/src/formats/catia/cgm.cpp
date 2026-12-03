@@ -109,6 +109,35 @@ void frame_compact(ByteView s, std::size_t dir, Stream& out) {
     out.end = end;
 }
 
+// fixed dialect: after the version string 29 bytes (with "000"), the directory u16 1, u16 b3, u32 size, u32 level, u32 0, u8;
+// records u32 id, u16 type, u16 b3, u32 0, u32 len, u32 0, u8 flags, body[len]. False when the directory is not there.
+bool frame_fixed(ByteView s, std::size_t from, Stream& out) {
+    const bool big = out.big;
+    const std::size_t dir = from + 29;
+    if (dir + 17 > s.size || load_u16(s.data + dir, big) != 1 || load_u16(s.data + dir + 2, big) != 0xb3) return false;
+    out.dialect = Dialect::Fixed;
+    out.level = load_u32(s.data + dir + 8, big);
+    const std::size_t size = load_u32(s.data + dir + 4, big);
+    std::size_t k = dir + 17;
+    if (size > s.size - k) bad("directory size past the stream end", dir);
+    const std::size_t end = k + size;
+    while (k < end) {
+        if (k + 21 > end || load_u16(s.data + k + 6, big) != 0xb3 || load_u32(s.data + k + 8, big) != 0 || load_u32(s.data + k + 16, big) != 0) bad("fixed-width record header", k);
+        Record r;
+        r.offset = k;
+        r.id = load_u32(s.data + k, big);
+        r.type = load_u16(s.data + k + 4, big);
+        r.flags = s[k + 20];
+        const std::size_t len = load_u32(s.data + k + 12, big);
+        if (len > end - k - 21) bad("record past the directory size", k);
+        r.body = ByteView(s.data + k + 21, len);
+        out.records.push_back(r);
+        k += 21 + len;
+    }
+    out.end = end;
+    return true;
+}
+
 std::size_t find_from(ByteView s, std::size_t from, const char* needle, std::size_t n) {
     const std::size_t at = find_bytes(s.data + from, s.size - from, reinterpret_cast<const std::uint8_t*>(needle), n);
     return at == s.size - from ? ByteView::npos : from + at;
@@ -238,17 +267,14 @@ Stream frame(ByteView s) {
         if (k + 2 <= vv && s[k] == 3 && s[k + 1] == 0) k += 2;
         varint(s, k);
         if (k < vv && s[k] != 0x17) {
-            const std::uint32_t n = varint(s, k);
-            for (std::uint32_t i = 0; i < n && k < vv; ++i) out.roots.push_back(varint(s, k));
+            const std::uint32_t ids = varint(s, k);
+            for (std::uint32_t i = 0; i < ids && k < vv; ++i) out.roots.push_back(varint(s, k));
         }
         if (k >= vv || s[k] != 0x17) out.roots.clear();  // not the documented header form
         frame_varint(s, vv, out.big, out);
         return out;
     }
-    if (s.find("\xb3", from, std::min(s.size, from + 64)) != ByteView::npos) {
-        out.dialect = Dialect::Fixed;
-        fail(ErrorCode::Unsupported, "CGM stream: fixed-width dialect (CXR4/5, CGA-V2R4) not framed", from);
-    }
+    if (frame_fixed(s, from, out)) return out;
     bad("no record directory", from);
 }
 

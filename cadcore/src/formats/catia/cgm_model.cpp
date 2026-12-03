@@ -28,6 +28,7 @@ struct Rd {
     ByteView b;
     bool big;
     std::size_t k = 0, at = 0;
+    bool fixed = false;  // counts are u32 (fixed dialect)
     void need(std::size_t n) const { if (k + n > b.size) fail(ErrorCode::Truncated, "CGM payload ends early", at + k); }
     double f64() {
         need(8);
@@ -41,10 +42,10 @@ struct Rd {
     std::int32_t i32() { need(4); auto v = std::int32_t(load_u32(b.data + k, big)); k += 4; return v; }
     std::int16_t i16() { need(2); auto v = std::int16_t(load_u16(b.data + k, big)); k += 2; return v; }
     std::uint8_t u8() { need(1); return b[k++]; }
-    std::uint32_t var() { return varint(b, k); }
+    std::uint32_t var() { return fixed ? std::uint32_t(i32()) : varint(b, k); }
     // A count: a varint, or a raw u32 in streams of the oldest releases (low byte < 0x80, then 00 00 00).
     std::uint32_t count() {
-        if (k + 4 <= b.size && b[k] < 0x80 && b[k + 1] == 0 && b[k + 2] == 0 && b[k + 3] == 0) return std::uint32_t(i32());
+        if (fixed || (k + 4 <= b.size && b[k] < 0x80 && b[k + 1] == 0 && b[k + 2] == 0 && b[k + 3] == 0)) return std::uint32_t(i32());
         return var();
     }
     std::size_t left() const { return b.size - k; }
@@ -127,13 +128,13 @@ public:
         }
         std::vector<std::uint32_t> refs;
         for (std::size_t i = 0; i < s.records.size(); ++i) {
-            const ByteView body = s.records[i].body;
-            std::size_t k = 0;
-            const std::uint32_t n = varint(body, k);
+            Rd r{s.records[i].body, s.big, 0, s.records[i].offset, s.dialect == Dialect::Fixed};
+            const std::uint32_t n = r.var();
+            if (n > r.left()) bad("reference count", objs_[i].at);
             refs.clear();
-            for (std::uint32_t j = 0; j < n; ++j) refs.push_back(varint(body, k));
+            for (std::uint32_t j = 0; j < n; ++j) refs.push_back(r.var());
             objs_[i].refs = {refs_.copy(refs.data(), refs.size()), n};
-            objs_[i].p = ByteView(body.data + k, body.size - k);
+            objs_[i].p = ByteView(r.b.data + r.k, r.left());
         }
     }
 
@@ -188,7 +189,7 @@ private:
         if (o.failed) throw DecodeError(ErrorCode::Unsupported, errors_.at(it->second), o.at);
         return o;
     }
-    Rd rd(const Obj& o) const { return Rd{o.p, s_.big, 0, o.at}; }
+    Rd rd(const Obj& o) const { return Rd{o.p, s_.big, 0, o.at, s_.dialect == Dialect::Fixed}; }
     bool usable(std::uint32_t id) const { const auto it = index_.find(id); return it != index_.end() && !objs_[it->second].failed; }
     static std::uint32_t first(const Obj& o) {
         if (o.refs.empty()) bad("record without its first reference", o.at);
@@ -197,7 +198,7 @@ private:
 
     // One item of a 155 expression (varint form: i16 code, [i16 inputs, i16 0 for codes 1 and 4], f64
     // values, child items) -> code nvals vals nkids kids (cgm_model.hpp PcExpr).
-    static void expr(Rd& r, std::vector<double>& p, int depth) {
+    static void expr(Rd& r, std::vector<double>& p, int depth, bool linear) {
         if (depth > 32) bad("expression too deep", r.at + r.k);
         const int code = r.i16();
         int vals = 0, kids = 0;
@@ -217,9 +218,9 @@ private:
         }
         p.push_back(code);
         p.push_back(vals);
-        for (int i = 0; i < vals; ++i) p.push_back(r.f64());
+        for (int i = 0; i < vals; ++i) p.push_back(linear && code == 1 && i == 2 ? 0.0 : r.f64());
         p.push_back(kids);
-        for (int i = 0; i < kids; ++i) expr(r, p, depth + 1);
+        for (int i = 0; i < kids; ++i) expr(r, p, depth + 1, linear);
     }
 
     // A revolution's profile (cgm_model.hpp SurfRevolution): edge curves stand for their first curve.
@@ -480,8 +481,9 @@ private:
             case 155: {
                 pc.kind = PcExpr;
                 for (int i = 0; i < 4; ++i) pc.p.push_back(r.f64());
-                expr(r, pc.p, 0);
-                expr(r, pc.p, 0);
+                const bool linear = s_.version.compare(0, 4, "CGA-") == 0;  // CGA-V2 polynomials have no t^2 term
+                expr(r, pc.p, 0, linear);
+                expr(r, pc.p, 0, linear);
                 if (r.left() != 0) bad("expression p-curve payload length", o.at);
                 break;
             }
@@ -504,7 +506,7 @@ private:
     struct EdgeMap {
         int map = 0;
         double a0 = 0, a1 = 0, b0 = 0, b1 = 0, s = 0, off = 0;
-        Rd table{};  // map 5: at m parameters, then their m images
+        Rd table{{}, false};  // map 5: at m parameters, then their m images
         std::uint32_t m = 0;
         double entry(std::size_t i) const { Rd r = table; r.k += 8 * i; return r.f64(); }
         double at(double q) const {
@@ -528,6 +530,26 @@ private:
     EdgeMaps edge_maps(const Obj& ec) const {
         Rd r = rd(ec);
         EdgeMaps e;
+        if (s_.version.compare(0, 8, "CGA-V2R1") == 0) {  // u32 n, f64 tol, n x {i32 1, f64 t0 t1, i32 1}, i32 1, i16 direction[n]
+            const std::uint32_t n = r.count();
+            if (n != ec.refs.size()) bad("edge-curve ranges differ from its curves", ec.at);
+            r.f64();
+            for (std::uint32_t j = 0; j < n; ++j) {
+                EdgeMap m;
+                m.map = j ? 2 : 0;  // affine from the first curve's range
+                r.i32();
+                m.b0 = r.f64(); m.b1 = r.f64();
+                r.i32();
+                m.a0 = j ? e.f[0].b0 : m.b0; m.a1 = j ? e.f[0].b1 : m.b1;
+                e.f.push_back(m);
+            }
+            r.i32();
+            for (std::uint32_t j = 0; j < n; ++j)
+                if (r.i16() != 1) throw DecodeError(ErrorCode::Unsupported, "CGA-V2R1 edge curve with a reversed curve not decoded", ec.at);
+            if (r.left() != 0) bad("edge-curve payload length", ec.at);
+            e.records = e.f;
+            return e;
+        }
         e.f.emplace_back();
         const std::uint32_t n = r.count();
         bool tail = false;
@@ -622,12 +644,9 @@ private:
         return it->second;
     }
 
-    std::uint32_t edge(std::uint32_t id) {
+    std::uint32_t edge(std::uint32_t id, std::uint32_t v0, std::uint32_t v1) {
         if (auto it = edge_.find(id); it != edge_.end()) return it->second;
-        const Obj& e = obj(id);
-        if (e.refs.size() != 5 && e.refs.size() != 4) bad("edge without its vertices and points", e.at);
-        const std::size_t b = e.refs.size() - 4;  // [edge curve,] v0 v1 p0 p1
-        Ir::Edge ed{vertex(e.refs[b]), vertex(e.refs[b + 1]), id};
+        const Ir::Edge ed{vertex(v0), vertex(v1), id};
         const auto i = std::uint32_t(out_.edges.size());
         out_.edges.push_back(ed);
         edge_[id] = i;
@@ -638,8 +657,11 @@ private:
     void loop(std::uint32_t id) {
         const Obj& l = obj(id);
         // V5R8 and later end the references with the surface; the oldest releases do not.
-        const bool with_surface = l.refs.size() % 2 == 1;
-        const std::size_t n = l.refs.size() / 2;
+        // CGA-V2R1: (pcurve, edge, start point, start vertex, end point, end vertex)*n, the loop itself, its face; its edges
+        // reference their edge curve only.
+        const bool inline_ends = l.refs.size() % 6 == 2 && l.refs[l.refs.size() - 2] == id;
+        const bool with_surface = !inline_ends && l.refs.size() % 2 == 1;
+        const std::size_t stride = inline_ends ? 6 : 2, n = l.refs.size() / stride;
         if (n == 0) bad("loop without coedges", l.at);
         Rd r = rd(l);
         if (r.var() != n) bad("loop count differs from its coedges", l.at);
@@ -655,15 +677,22 @@ private:
             r.i16();
             const int sense = r.i16();
             r.i16();
-            const std::uint32_t pcid = l.refs[2 * j], eid = l.refs[2 * j + 1];
+            const std::uint32_t pcid = l.refs[stride * j], eid = l.refs[stride * j + 1];
             const Obj& e = obj(eid);
+            std::uint32_t ends[4];  // v0 v1 p0 p1
+            if (inline_ends) {
+                const std::uint32_t* q = l.refs.begin() + 6 * j + 2;
+                ends[0] = q[1]; ends[1] = q[3]; ends[2] = q[0]; ends[3] = q[2];
+            } else {  // an edge: [edge curve,] v0 v1 p0 p1
+                if (e.refs.size() != 5 && e.refs.size() != 4) bad("edge without its vertices and points", e.at);
+                std::copy(e.refs.end() - 4, e.refs.end(), ends);
+            }
             Ir::Coedge c;
             c.pcurve = pcurve(pcid);
-            c.edge = edge(eid);
+            c.edge = edge(eid, ends[0], ends[1]);
             c.sense = sense < 0 ? -1 : 1;
-            if (e.refs.size() < 4) bad("edge without its points", e.at);
-            c.t0 = point_param(e.refs[e.refs.size() - 2], pcid);
-            c.t1 = point_param(e.refs[e.refs.size() - 1], pcid);
+            c.t0 = point_param(ends[2], pcid);
+            c.t1 = point_param(ends[3], pcid);
             // equal parameters at two distinct vertices: a degenerate edge (zero length in 3D in every case
             // checked), or a point that resolves to the same end twice (FINDINGS, open item 3)
             if (const auto& ed = out_.edges[c.edge]; ed.v0 != ed.v1 && std::abs(c.t1 - c.t0) <= 1e-9 * std::max({1.0, std::abs(c.t0), std::abs(c.t1)}))
@@ -689,10 +718,13 @@ private:
             Rd r = rd(f);
             Ir::Face fc;
             fc.id = id;
-            fc.surface = surface(f.refs[0]);
+            const bool surface_last = obj(f.refs[0]).type == 521;  // CGA-V2R1: the loops, then the surface
+            const std::size_t last = f.refs.size() - 1;
+            fc.surface = surface(f.refs[surface_last ? last : 0]);
             fc.sense = r.i16() < 0 ? -1 : 1;
             fc.first_loop = std::uint32_t(out_.loops.size());
-            for (std::size_t i = 1; i < f.refs.size(); ++i) loop(f.refs[i]);
+            for (std::size_t i = 0; i <= last; ++i)
+                if (i != (surface_last ? last : 0)) loop(f.refs[i]);
             fc.loops = std::uint32_t(out_.loops.size()) - fc.first_loop;
             out_.faces.push_back(fc);
             return std::uint32_t(out_.faces.size() - 1);
@@ -712,7 +744,8 @@ private:
             const Obj& s = obj(id);
             Rd r = rd(s);
             const std::uint32_t n = r.var();
-            if (n != s.refs.size()) bad("shell count differs from its faces", s.at);
+            const bool self = s.refs.size() == std::size_t(n) + 1 && s.refs[n] == id;  // CGA-V2R1: the shell itself after its faces
+            if (n != s.refs.size() && !self) bad("shell count differs from its faces", s.at);
             r.i16();
             std::vector<int> senses(n);
             for (auto& x : senses) x = r.i16();
