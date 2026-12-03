@@ -732,6 +732,11 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             f64s(in, o, 4);
             o.i32(in.i32());
             o.f64(in.f64());
+            if (cx) {  // u: the profile's parameter; v: the angle, times k in p-curve parameters
+                auto at = [&](std::size_t k) { return load_f64_le(o.p.data() + k); };
+                const double k = at(136);
+                cx->box[r.id] = {at(96), at(104), at(112) * k, at(120) * k};
+            }
             break;
         case 155:  // ref, f64 t0 t1 a b, items u v
             c.refs = in.refs(1);
@@ -739,7 +744,15 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             expr_item(in, o, 0);
             expr_item(in, o, 0);
             break;
-        case 12: case 210: case 212: c.refs = in.refs(1); o.raw(in.raw(in.left())); break;
+        case 210:  // profile, d v0 v1 1 0 u0 u1, two ints (u: the profile's parameter)
+            c.refs = in.refs(1);
+            o.raw(in.raw(in.left()));
+            if (cx && o.p.size() >= 72) {
+                auto at = [&](int i) { return load_f64_le(o.p.data() + 8 * i); };
+                cx->box[r.id] = {at(7), at(8), at(3), at(4)};
+            }
+            break;
+        case 12: case 212: c.refs = in.refs(1); o.raw(in.raw(in.left())); break;
         case 214: c.refs = in.refs(2); o.raw(in.raw(in.left())); break;
         case 241: case 242: case 244: case 251: c.refs = in.refs(); o.raw(in.raw(in.left())); break;
         default:
@@ -824,25 +837,6 @@ std::vector<CanonicalRecord> canonical_records(const Stream& s, const CompactLay
                 if ((t != 212 && t != 214 && t != 241 && t != 242 && t != 244 && t != 251) || !out[i].error.empty() || out[i].c.refs.size() <= j || cx.box.count(recs[i].id)) continue;
                 if (auto it = cx.box.find(out[i].c.refs[j]); it != cx.box.end()) { cx.box[recs[i].id] = it->second; more = true; }
             }
-        }
-        // extrusions (210): u along the profile (its range), v from the payload (d[3] v0 v1); p-curves on
-        // them are tried again once known. Unbounded ones (|v| >= the model box) get no box: their v start is not established.
-        if (p == 1 && L.derived) {
-            bool added = false;
-            for (std::size_t i = 0; i < recs.size(); ++i) {
-                const Record& r = recs[i];
-                if (r.type != 210 || !out[i].error.empty() || out[i].c.refs.empty() || out[i].c.payload.size() < 40 || cx.box.count(r.id)) continue;
-                std::uint32_t prof = out[i].c.refs[0];
-                if (auto e = cx.edge_curve.find(prof); e != cx.edge_curve.end()) prof = e->second.refs.at(0);  // an edge curve: its first curve
-                auto rg = cx.range.find(prof);
-                if (rg == cx.range.end()) continue;
-                const std::uint8_t* q = out[i].c.payload.data();
-                const double v0 = load_f64_le(q + 24), v1 = load_f64_le(q + 32);
-                if (std::abs(v0) >= kModelBox || std::abs(v1) >= kModelBox) continue;
-                cx.box[r.id] = {rg->second[0], rg->second[1], v0, v1};
-                added = true;
-            }
-            if (added) run_pass(1, true);
         }
     }
     return out;
