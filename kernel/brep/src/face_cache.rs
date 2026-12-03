@@ -48,19 +48,19 @@ impl FaceCache {
         let fc = b.faces.get(f);
         let (s, sense) = (fc.surface.as_ref(), fc.sense);
         if self.off { return Trim::topo(b, s, sense, loops); }
-        let gen = self.m.lock().unwrap().1;
+        let tick = self.m.lock().unwrap().1;
         let items = loops.iter().map(|l| {
             let mut k = vec![Arc::as_ptr(&fc.surface) as *const () as u64, sense as u64];
             let mut keep = vec![];
             loop_words(b, l, &mut k, &mut keep);
             if let Some(e) = self.loops.lock().unwrap().get_mut(&k) {
-                e.used = gen;
+                e.used = tick;
                 let mut items = e.items.clone();
                 for (it, &(ed, se)) in items.iter_mut().zip(l) { let v = b.edges.get(ed).v; it.e = ed; it.v = if se { v } else { [v[1], v[0]] }; }
                 return (items, e.sag);
             }
             let (items, sag) = Trim::loop_items(b, s, sense, l, &Trim::topo_sag_of(b));
-            self.loops.lock().unwrap().insert(k, LoopEntry { items: items.clone(), sag, used: gen, _keep: (fc.surface.clone(), keep) });
+            self.loops.lock().unwrap().insert(k, LoopEntry { items: items.clone(), sag, used: tick, _keep: (fc.surface.clone(), keep) });
             (items, sag)
         }).collect();
         Trim::assemble(s, sense, items)
@@ -71,8 +71,8 @@ impl FaceCache {
         let (k, keep) = key(b, f, loops);
         {
             let mut g = self.m.lock().unwrap();
-            let gen = g.1;
-            if let Some(e) = g.0.get_mut(&k) { e.used = gen; return (e.trim.clone().relabel(b, loops), e.bbox); }
+            let tick = g.1;
+            if let Some(e) = g.0.get_mut(&k) { e.used = tick; return (e.trim.clone().relabel(b, loops), e.bbox); }
         }
         let (trim, bbox) = make();
         let mut g = self.m.lock().unwrap();
@@ -84,9 +84,9 @@ impl FaceCache {
     pub fn begin(&self) {
         let mut g = self.m.lock().unwrap();
         g.1 += 1;
-        let gen = g.1;
-        g.0.retain(|_, e| gen - e.used <= KEEP);
-        self.loops.lock().unwrap().retain(|_, e| gen - e.used <= KEEP);
+        let tick = g.1;
+        g.0.retain(|_, e| tick - e.used <= KEEP);
+        self.loops.lock().unwrap().retain(|_, e| tick - e.used <= KEEP);
     }
     pub fn len(&self) -> usize { self.m.lock().unwrap().0.len() }
 }

@@ -30,7 +30,7 @@ pub enum Outcome { Pass { ratio: f64 }, Fail { ratio: f64 }, Skip(String) }
 #[cfg(target_os = "linux")]
 pub fn thread_cpu() -> f64 {
     #[repr(C)] struct Ts { sec: i64, nsec: i64 }
-    extern "C" { fn clock_gettime(clk: i32, ts: *mut Ts) -> i32; }
+    unsafe extern "C" { fn clock_gettime(clk: i32, ts: *mut Ts) -> i32; }
     const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
     let mut t = Ts { sec: 0, nsec: 0 };
     // SAFETY: plain libc call writing one timespec
