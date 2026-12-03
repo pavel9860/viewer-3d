@@ -50,4 +50,4 @@ and the imports of the same files have the same hashes before and after the modu
 all hand-made cases pass; `step_edges` over 27,782 CATIA STEP edges: 0 misses; `pred_bench`: 0 wrong signs.
 
 Resources: at most 4 workers (`brep::par::WORKERS`), 8 GB per process. Results do not depend on the worker count.
-Builds: edition 2024, workspace lints in the root Cargo.toml, release profile `opt-level = 3` (lto and codegen-units were not measured yet).
+Builds: edition 2024, workspace lints in the root Cargo.toml, release profile `opt-level = 3` (thin lto and codegen-units=1 shrink the binaries by 14 to 20 percent, but no CPU-time gain was measurable above the 10 percent noise of a loaded machine, so the defaults stay).
