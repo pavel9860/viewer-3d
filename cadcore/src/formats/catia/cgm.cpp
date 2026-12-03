@@ -144,6 +144,7 @@ StreamLookup locate_stream(ByteView file) {
         if (sec.cls != "CGMGeom") continue;
         section = true;
         for (const DataItem& it : sec.items) {
+            if (it.tag == 4) return {std::vector<std::uint8_t>(it.body.data, it.body.data + it.body.size), {}};  // stored in the section itself
             if (it.tag != 3 || it.body.size < 16) continue;
             named = true;
             const std::string name = hex_name(it.body.data);
