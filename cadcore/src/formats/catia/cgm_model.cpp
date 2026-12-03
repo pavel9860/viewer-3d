@@ -1,6 +1,7 @@
 #include "formats/catia/cgm_model.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -229,7 +230,7 @@ private:
         const Obj& o = obj(c);
         Rd r = rd(o);
         switch (o.type) {
-            case 150: case 151: case 160: case 170:
+            case 150: case 151: case 152: case 160: case 170:
                 p.push_back(1);
                 p.push_back(double(pcurve(c)));
                 return;
@@ -403,6 +404,29 @@ private:
                 circle_range_[id] = {c0, c1};
                 pc.p.push_back(rad);
                 pc.p.push_back(r.f64());
+                break;
+            }
+            case 152: {
+                // ellipse: c, i32 i32, a b angle t0 t1 s offset; c + Rot(angle) (a cos q, b sin q), q = t / sqrt(a^2 + b^2),
+                // written as an expression: each coordinate is c + A cos(d - q)
+                pc.kind = PcExpr;
+                const double c0 = r.f64(), c1 = r.f64();
+                r.i32();
+                r.i32();
+                const double ea = r.f64(), eb = r.f64(), angle = r.f64(), t0 = r.f64(), t1 = r.f64();
+                const double scale = r.f64();
+                r.f64();  // offset: not part of the curve
+                if (r.left() != 0) bad("ellipse payload length", o.at);
+                if (!(ea > 0 && eb > 0 && std::isfinite(ea * eb * angle * c0 * c1 * t0 * t1))) bad("ellipse axes or range", o.at);
+                if (scale != 1) throw DecodeError(ErrorCode::Unsupported, "ellipse p-curve with a parameter scale not decoded", o.at);
+                circle_range_[id] = {t0, t1};
+                const double rate = 1 / std::hypot(ea, eb), ca = std::cos(angle), sa = std::sin(angle);
+                pc.p = {t0, t1, 0, 0};
+                auto coordinate = [&](double c, double x, double y) {  // c + x cos q + y sin q
+                    for (double v : {2.0, 4.0, std::hypot(x, y), std::atan2(y, x), rate, c, 0.0}) pc.p.push_back(v);
+                };
+                coordinate(c0, ea * ca, -eb * sa);
+                coordinate(c1, ea * sa, eb * ca);
                 break;
             }
             case 160: {

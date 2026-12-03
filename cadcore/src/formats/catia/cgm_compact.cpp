@@ -598,6 +598,20 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             if (cx) cx->range[r.id] = {t0, t1};
             break;
         }
+        case 152: {
+            // ellipse: c, [two ints 1 1 (some objects)], a b angle t0 t1 s offset (all f64; unlike a circle s is always stored)
+            c.refs = in.refs(1);
+            const double c0 = in.f64(), c1 = in.f64();
+            const std::size_t iw = L.compact_ints ? 2 : 8, body = 7 * 8;
+            if (in.left() == body + iw) in.raw(iw);
+            else if (in.left() != body) bad("ellipse layout", r.offset);
+            o.f64(c0); o.f64(c1); o.i32(1); o.i32(1);
+            double v[7];
+            for (double& x : v) x = in.f64();
+            for (double x : v) o.f64(x);
+            if (cx) cx->range[r.id] = {v[3], v[4]};
+            break;
+        }
         case 160: {
             // knot vector, i16 n, i16 x, P D1, int has2, [D2], t0 t1, i16 -2, [2018Fall+: byte 0]
             c.refs = in.refs(1);
