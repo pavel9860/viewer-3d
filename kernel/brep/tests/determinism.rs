@@ -31,8 +31,15 @@ fn par_map_is_ordered_for_any_worker_count_and_nests() {
 
 #[test]
 fn par_map_reports_a_panicking_job_and_stays_usable() {
-    let r = std::panic::catch_unwind(|| brep::par::map(100, 4, |i| { if i == 57 { panic!("job 57") } i }));
-    assert!(r.is_err(), "the panic reaches the caller");
+    // the panic may hit the caller or a helper: many rounds, and slow jobs so that helpers still run when it does
+    for round in 0..200 {
+        let r = std::panic::catch_unwind(|| brep::par::map(100, 4, |i| {
+            if i == round % 100 { panic!("job {i}") }
+            let v = vec![i; 1000];
+            std::hint::black_box(&v).iter().sum::<usize>()
+        }));
+        assert!(r.is_err(), "the panic reaches the caller");
+    }
     assert_eq!(brep::par::map(100, 4, |i| i), (0..100).collect::<Vec<_>>(), "the pool works after a panic");
 }
 

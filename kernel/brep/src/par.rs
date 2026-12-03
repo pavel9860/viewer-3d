@@ -69,12 +69,15 @@ pub fn map<T: Send>(n: usize, workers: usize, f: impl Fn(usize) -> T + Sync) -> 
         }
     }
     pool().cv.notify_all();
-    work();
+    // a panic here must not unwind past the gate: helpers may still be running `work`
+    let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&work));
     let mut g = sh.gate.lock().unwrap();
     g.open = false;
     while g.active > 0 { g = sh.idle.wait(g).unwrap(); }
-    assert!(!g.failed, "a pool worker panicked");
+    let failed = g.failed;
     drop(g);
+    if let Err(panic) = own { std::panic::resume_unwind(panic); }
+    assert!(!failed, "a pool worker panicked");
     let mut parts = parts.into_inner().unwrap();
     parts.sort_unstable_by_key(|p| p.0);
     parts.into_iter().map(|p| p.1).collect()
