@@ -8,6 +8,7 @@ description = "B-rep kernel core: geometry, topology, import, validation"
 
 [dev-dependencies]
 kcore = { path = "../kcore" }
+testkit = { path = "../testkit" }
 
 [lints]
 workspace = true

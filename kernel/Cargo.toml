@@ -1,5 +1,5 @@
 [workspace]
-members = ["kcore", "brep", "fk"]
+members = ["kcore", "brep", "fk", "testkit"]
 exclude = ["wasm"]
 resolver = "3"
 

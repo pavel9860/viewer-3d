@@ -160,6 +160,13 @@ struct Run {
 };
 std::vector<Run> colour_runs(const Mesh& mesh, bool& exact);
 
+// What a format with one colour per triangle loses of a mesh's groups: `inexact` when they overlap or are out of order
+// (later groups win), `boundaries` when two adjacent groups have one colour (their boundary cannot be read back).
+struct GroupLoss {
+    bool inexact = false, boundaries = false;
+};
+GroupLoss group_loss(const Mesh& mesh);
+
 // Colour of every triangle from the vertex colours when the mesh has them (first corner; `varying` is
 // set when the corners of a triangle differ), otherwise from colour_runs.
 std::vector<Color> triangle_colors(const Mesh& mesh, bool& varying);
