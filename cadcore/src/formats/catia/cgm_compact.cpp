@@ -313,7 +313,7 @@ void edge_curve_derived(In& in, Out& o, const std::vector<std::uint32_t>& refs, 
     if (!(x & 0x80) || n == 0 || ((h & 8) && n != 1)) bad("edge-curve derivation byte " + std::to_string(x), in.at);
     if (n > 16) bad("edge-curve map count", in.at);
     o.count(n);
-    bool tail = false;
+    bool tail = false, closing = false;  // a map other than the identity; a closing range is stored
     double f0 = 0, f1 = 0;
     for (std::uint32_t j = 0; j < n; ++j) {
         const int m = h & 4 ? 0 : in.i16();
@@ -330,14 +330,18 @@ void edge_curve_derived(In& in, Out& o, const std::vector<std::uint32_t>& refs, 
         if (j == 0) { f0 = a0; f1 = a1; }
         const double tol = m == 0 && last && (h & 1) ? 0.0 : in.f64();
         o.i16(m); o.f64(a0); o.f64(a1); o.f64(tol);
+        if (m == 1 && (h & 2)) { o.f64(a0); o.f64(a1); o.f64(tol); closing = true; continue; }  // h bit 1: the identity's range is not stored, a closing one is
         if (m == 1) {  // x bits 0 / 1: the identity's range is the first
             const double b0 = x & 1 ? a0 : in.f64(), b1 = x & 2 ? a1 : in.f64();
-            o.f64(b0); o.f64(b1); o.f64(last && (h & 1) && !tail ? 0.0 : in.f64());
+            o.f64(b0); o.f64(b1); o.f64(last && (h & 1) && !tail && !closing ? 0.0 : in.f64());
             continue;
         }
         tail |= edge_map(in, o, m, [&] { return in.f64(); });
     }
-    if (tail) { o.f64(x & 1 ? f0 : in.f64()); o.f64(x & 2 ? f1 : in.f64()); o.f64(h & 1 ? 0.0 : in.f64()); }
+    if (tail || closing) {
+        const double c0 = x & 1 ? f0 : in.f64(), c1 = x & 2 ? f1 : in.f64(), tol = h & 1 ? 0.0 : in.f64();
+        if (tail) { o.f64(c0); o.f64(c1); o.f64(tol); }  // the canonical form has it with other maps only
+    }
     for (int i = 0; i < 4; ++i) o.u8(0);
     // points take start / end from this range, or from the first curve's when this one is the infinite
     // default (|t| >= the model box) or, for an edge curve of one edge, wider than it (a full period around a half)
@@ -597,7 +601,11 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             o.f64(t0); o.f64(t1);
             if (cx) cx->range[r.id] = {t0, t1};
             if (in.i16() != -2) bad("Hermite closing value", r.offset);
-            if (in.left() == 1 && in.b[in.k] == 0) in.u8();
+            if (in.left()) {  // 2018Fall+: 0, or 1, an int (not interpreted) and 0
+                const std::uint8_t more = in.u8();
+                if (more > 1) bad("Hermite closing byte", r.offset);
+                if (more) { in.i32(); if (in.u8() != 0) bad("Hermite closing byte", r.offset); }
+            }
             break;
         }
         case 130: {  // no refs: knot vector, int rational, poles[3], [weights], tail
@@ -614,8 +622,11 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             // length) instead of the i16, the tail implied (1, n - 1, 0 L 1 0, 0)
             c.refs = in.refs(1);
             double span = 0;
+            int first_int = 1;
             if (L.derived) {
-                if (in.u8() != 0x1e) throw DecodeError(ErrorCode::Unsupported, "B-spline p-curve form not decoded", r.offset);
+                const std::uint8_t form = in.u8();  // bit 2: the tail's first int is 1, not stored
+                if ((form | 4) != 0x1e) throw DecodeError(ErrorCode::Unsupported, "B-spline p-curve form not decoded", r.offset);
+                if (!(form & 4)) first_int = in.i32();
                 span = in.f64();
             } else if (in.i16() != 0) {
                 bad("B-spline p-curve form", r.offset);
@@ -623,7 +634,7 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             o.i16(0);
             const Knots kv = knot_vector(in, o);
             poles(in, o, kv.poles, 2, false, r.offset, "B-spline p-curve");
-            if (L.derived) { o.i16(1); o.i16(kv.n - 1); o.f64(0); o.f64(span); o.f64(1); o.f64(0); o.u8(0); }
+            if (L.derived) { o.i16(first_int); o.i16(kv.n - 1); o.f64(0); o.f64(span); o.f64(1); o.f64(0); o.u8(0); }
             else bspline_tail(in, o);
             if (cx) cx->range[r.id] = kv.range;
             break;
@@ -675,6 +686,12 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
         }
         case 216: case 243: {
             sections(in, o, r.type == 216 ? 10 : 6);
+            break;
+        }
+        case 101: case 102: {  // circle (o X Y r t0 t1 s offset), ellipse (o X Y a b t0 t1 s offset) in space
+            f64s(in, o, r.type == 101 ? 14 : 15);
+            const std::size_t at = r.type == 101 ? 80 : 88;
+            if (cx) cx->range[r.id] = {load_f64_le(o.p.data() + at), load_f64_le(o.p.data() + at + 8)};
             break;
         }
         case 10: case 100: case 202: case 203: case 204:

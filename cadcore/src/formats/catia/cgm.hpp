@@ -84,4 +84,11 @@ Stream frame(ByteView stream);
 // One varint integer at `k` (advanced). Throws DecodeError past the end.
 std::uint32_t varint(ByteView b, std::size_t& k);
 
+// Compact signed integers (compact dialect). Low bits of the first byte x: 01: +(x >> 2); 11: -(x >> 2) - 1;
+// 00 / 10: + / -(v) - 1 with v in the n = (x >> 2 & 3) bytes that follow and x's high nibble above them; n = 0 (x = 10 / 12,
+// in records with references 16 M apart): v in four bytes.
+std::size_t compact_int_size(std::uint8_t x);
+// The integer at `k` (advanced). Throws DecodeError past the end.
+std::int64_t compact_int(ByteView b, std::size_t& k);
+
 }  // namespace cadcore::formats::catia::cgm

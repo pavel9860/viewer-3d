@@ -235,6 +235,10 @@ private:
                 p.push_back(1);
                 p.push_back(double(pcurve(c)));
                 return;
+            case 101: case 102:
+                p.push_back(1);
+                p.push_back(double(conic(c)));
+                return;
             case 100:
                 p.push_back(2);
                 for (int i = 0; i < 6; ++i) p.push_back(r.f64());
@@ -305,14 +309,15 @@ private:
                 // profile: a p-curve, or an edge curve whose first curve is one (same parameter)
                 std::uint32_t prof = first(o);
                 if (is_edge_curve(obj(prof).type)) prof = first(obj(prof));
-                if (const std::uint16_t t = obj(prof).type; t == 100 || t == 130) {
+                const std::uint16_t t = obj(prof).type;
+                if (t == 100 || t == 130) {
                     // a 3D curve profile (the revolution's profile forms 2, 3)
                     sf.kind = SurfExtrusionCurve;
                     vec(3);
                     profile(first(o), sf.p);
                     break;
                 }
-                const double pc = double(pcurve(prof));
+                const double pc = double(t == 101 || t == 102 ? conic(prof) : pcurve(prof));
                 sf.kind = SurfExtrusion;
                 sf.p.push_back(pc);
                 vec(3);
@@ -365,6 +370,46 @@ private:
         const auto i = std::uint32_t(out_.surfaces.size());
         out_.surfaces.push_back(std::move(sf));
         surface_[id] = i;
+        return i;
+    }
+
+    // c + Rot(angle) (a cos q, b sin q), q = rate t, as an expression: each coordinate is c + A cos(d - q).
+    static std::vector<double> ellipse(double cx, double cy, double a, double b, double angle, double t0, double t1, double rate) {
+        std::vector<double> p{t0, t1, 0, 0};
+        auto coordinate = [&](double c, double x, double y) {  // c + x cos q + y sin q
+            for (double v : {2.0, 4.0, std::hypot(x, y), std::atan2(y, x), rate, c, 0.0}) p.push_back(v);
+        };
+        const double ca = std::cos(angle), sa = std::sin(angle);
+        coordinate(cx, a * ca, -b * sa);
+        coordinate(cy, a * sa, b * ca);
+        return p;
+    }
+
+    // A circle or ellipse in space (101, 102: o X Y, radii, t0 t1 s offset), as a p-curve on its own plane.
+    std::uint32_t conic(std::uint32_t id) {
+        if (auto it = pcurve_.find(id); it != pcurve_.end()) return it->second;
+        const Obj& o = obj(id);
+        Rd r = rd(o);
+        Ir::Surface plane;
+        plane.id = id;
+        plane.kind = SurfPlane;
+        for (int i = 0; i < 9; ++i) plane.p.push_back(r.f64());
+        const bool circle = o.type == 101;
+        const double a = r.f64(), b = circle ? a : r.f64(), t0 = r.f64(), t1 = r.f64(), s = r.f64();
+        r.f64();  // offset: not part of the curve
+        if (r.left() != 0) bad("conic payload length", o.at);
+        if (!(a > 0 && b > 0 && s != 0 && std::isfinite(a * b * t0 * t1 * s))) bad("conic radii or range", o.at);
+        if (!circle && s != 1) throw DecodeError(ErrorCode::Unsupported, "ellipse with a parameter scale not decoded", o.at);
+        Ir::PCurve pc;
+        pc.id = id;
+        pc.surface = std::uint32_t(out_.surfaces.size());
+        out_.surfaces.push_back(std::move(plane));
+        pc.kind = PcExpr;
+        pc.p = ellipse(0, 0, a, b, 0, t0, t1, circle ? 1 / (a * s) : 1 / std::hypot(a, b));
+        circle_range_[id] = {t0, t1};
+        const auto i = std::uint32_t(out_.pcurves.size());
+        out_.pcurves.push_back(std::move(pc));
+        pcurve_[id] = i;
         return i;
     }
 
@@ -421,13 +466,7 @@ private:
                 if (!(ea > 0 && eb > 0 && std::isfinite(ea * eb * angle * c0 * c1 * t0 * t1))) bad("ellipse axes or range", o.at);
                 if (scale != 1) throw DecodeError(ErrorCode::Unsupported, "ellipse p-curve with a parameter scale not decoded", o.at);
                 circle_range_[id] = {t0, t1};
-                const double rate = 1 / std::hypot(ea, eb), ca = std::cos(angle), sa = std::sin(angle);
-                pc.p = {t0, t1, 0, 0};
-                auto coordinate = [&](double c, double x, double y) {  // c + x cos q + y sin q
-                    for (double v : {2.0, 4.0, std::hypot(x, y), std::atan2(y, x), rate, c, 0.0}) pc.p.push_back(v);
-                };
-                coordinate(c0, ea * ca, -eb * sa);
-                coordinate(c1, ea * sa, eb * ca);
+                pc.p = ellipse(c0, c1, ea, eb, angle, t0, t1, 1 / std::hypot(ea, eb));
                 break;
             }
             case 160: {

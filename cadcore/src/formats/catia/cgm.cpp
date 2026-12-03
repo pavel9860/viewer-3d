@@ -52,7 +52,7 @@ void frame_varint(ByteView s, std::size_t dir, bool big, Stream& out) {
 // 65 2009Fall streams, whose reference lists still use the varint encoding (FINDINGS.md).
 std::uint16_t compact_class(std::uint8_t code) {
     switch (code) {
-        case 2: return 10;    case 4: return 12;    case 5: return 13;    case 6: return 14;    case 14: return 100;  case 22: return 130;
+        case 2: return 10;    case 4: return 12;    case 5: return 13;    case 6: return 14;    case 14: return 100;  case 15: return 101;  case 16: return 102;  case 22: return 130;
         case 24: return 150;  case 25: return 151;  case 26: return 152;  case 32: return 160;  case 33: return 170;
         case 35: return 191;  case 36: return 192;  case 37: return 193;
         case 29: return 155;
@@ -92,18 +92,9 @@ void frame_compact(ByteView s, std::size_t dir, Stream& out) {
         for (unsigned i = 0; i < lw; ++i) len |= std::size_t(s[k + 3 + i]) << (8 * i);
         if (out.level <= 82) {
             // the id field holds the signed delta from the previous record's id (compact integer)
-            const std::uint8_t x = s[k + 3 + lw];
-            std::int64_t d;
-            if ((x & 3) == 1) d = x >> 2;
-            else if ((x & 3) == 3) d = -std::int64_t(x >> 2) - 1;
-            else {
-                const unsigned n = x >> 2 & 3;  // bytes that follow; x's high nibble above them
-                if (n + 1 > iw) bad("compact id field", k);
-                std::uint64_t v = 0;
-                for (unsigned i = 0; i < n; ++i) v |= std::uint64_t(s[k + 4 + lw + i]) << (8 * i);
-                v |= std::uint64_t(x >> 4) << (8 * n);
-                d = (x & 3) == 0 ? std::int64_t(v) : -std::int64_t(v) - 1;
-            }
+            std::size_t at = k + 3 + lw;
+            if (compact_int_size(s[at]) > iw) bad("compact id field", k);
+            const std::int64_t d = compact_int(s, at);
             prev = std::uint32_t(std::int64_t(prev) + d);
             r.id = prev;
         } else {
@@ -199,6 +190,25 @@ std::uint32_t varint(ByteView b, std::size_t& k) {
             v |= std::uint32_t(b[k++]) << (8 * j);
         }
     return v;
+}
+
+std::size_t compact_int_size(std::uint8_t x) {
+    if (x & 1) return 1;
+    return (x >> 2 & 3) ? 1 + std::size_t(x >> 2 & 3) : 5;
+}
+
+std::int64_t compact_int(ByteView b, std::size_t& k) {
+    if (k >= b.size || k + compact_int_size(b[k]) > b.size) fail(ErrorCode::Truncated, "CGM compact integer past the end", k);
+    const std::uint8_t x = b[k];
+    if ((x & 3) == 1) { ++k; return x >> 2; }
+    if ((x & 3) == 3) { ++k; return -std::int64_t(x >> 2) - 1; }
+    const std::size_t n = compact_int_size(x) - 1;
+    if (n == 4 && x >> 4 != 1) bad("compact integer form " + std::to_string(x), k);
+    ++k;
+    std::uint64_t v = 0;
+    for (std::size_t i = 0; i < n; ++i) v |= std::uint64_t(b[k++]) << (8 * i);
+    if (n < 4) v |= std::uint64_t(x >> 4) << (8 * n);
+    return (x & 3) == 0 ? std::int64_t(v) : -std::int64_t(v) - 1;
 }
 
 Stream frame(ByteView s) {
