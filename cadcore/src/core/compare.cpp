@@ -1,5 +1,6 @@
 #include "cadcore/compare.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <unordered_map>
@@ -51,28 +52,75 @@ MatchReport match(const std::vector<std::array<double, N>>& a, const std::vector
         const auto k = g.idx(c.data());
         g.cells[Grid::key(k[0], k[1], k[2])].push_back(i);
     }
-    std::vector<bool> used(b.size(), false);
+    // Matched elements leave their cell, and a perfect match (score 0) ends the scan: identical elements
+    // (instances, duplicated faces) share a cell, and scanning past matched ones was quadratic in their count.
+    std::size_t matched = 0;
     for (const auto& e : a) {
         const auto c = centroid(e);
         const auto k = g.idx(c.data());
         double best = -1;
-        std::size_t best_j = 0;
-        for (std::int64_t dx = -1; dx <= 1; ++dx)
-            for (std::int64_t dy = -1; dy <= 1; ++dy)
-                for (std::int64_t dz = -1; dz <= 1; ++dz) {
+        std::vector<std::size_t>* best_cell = nullptr;
+        std::size_t best_at = 0;
+        for (std::int64_t dx = -1; dx <= 1 && best != 0; ++dx)
+            for (std::int64_t dy = -1; dy <= 1 && best != 0; ++dy)
+                for (std::int64_t dz = -1; dz <= 1 && best != 0; ++dz) {
                     auto it = g.cells.find(Grid::key(k[0] + dx, k[1] + dy, k[2] + dz));
                     if (it == g.cells.end()) continue;
-                    for (const std::size_t j : it->second) {
-                        if (used[j]) continue;
-                        const double s = score(e, b[j]);
-                        if (s <= tol && (best < 0 || s < best)) { best = s; best_j = j; }
+                    for (std::size_t n = 0; n < it->second.size(); ++n) {
+                        const double s = score(e, b[it->second[n]]);
+                        if (s <= tol && (best < 0 || s < best)) {
+                            best = s; best_cell = &it->second; best_at = n;
+                            if (s == 0) break;
+                        }
                     }
                 }
         if (best < 0) { ++r.unmatched_a; continue; }
-        used[best_j] = true;
+        (*best_cell)[best_at] = best_cell->back();
+        best_cell->pop_back();
+        ++matched;
         r.max_deviation = std::max(r.max_deviation, best);
     }
-    for (bool u : used) r.unmatched_b += u ? 0 : 1;
+    r.unmatched_b = b.size() - matched;
+    return r;
+}
+
+// Exact matching (tolerance 0) as a multiset comparison: elements are brought to a canonical form, sorted and
+// merged, O(n log n) with no per-element allocation. An element with a NaN never equals anything (as in the
+// distance test of match()), so it counts as unmatched on its side.
+template <std::size_t N>
+MatchReport match_exact(std::vector<std::array<double, N>> a, std::vector<std::array<double, N>> b, std::size_t corners) {
+    MatchReport r;
+    r.a = a.size();
+    r.b = b.size();
+    auto canonical = [&](std::vector<std::array<double, N>>& v) {
+        std::size_t nan = 0;
+        std::size_t kept = 0;
+        for (auto& e : v) {
+            bool bad = false;
+            for (double x : e) bad |= std::isnan(x);
+            if (bad) { ++nan; continue; }
+            if (corners == 3) {  // rotate so that the smallest corner comes first (orientation is kept)
+                std::size_t first = 0;
+                for (std::size_t c = 1; c < 3; ++c)
+                    if (std::lexicographical_compare(e.begin() + std::ptrdiff_t(3 * c), e.begin() + std::ptrdiff_t(3 * c + 3), e.begin() + std::ptrdiff_t(3 * first), e.begin() + std::ptrdiff_t(3 * first + 3))) first = c;
+                std::rotate(e.begin(), e.begin() + std::ptrdiff_t(3 * first), e.end());
+            }
+            v[kept++] = e;
+        }
+        v.resize(kept);
+        std::sort(v.begin(), v.end());
+        return nan;
+    };
+    r.unmatched_a = canonical(a);
+    r.unmatched_b = canonical(b);
+    std::size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (a[i] == b[j]) { ++i; ++j; }
+        else if (a[i] < b[j]) { ++r.unmatched_a; ++i; }
+        else { ++r.unmatched_b; ++j; }
+    }
+    r.unmatched_a += a.size() - i;
+    r.unmatched_b += b.size() - j;
     return r;
 }
 
@@ -106,6 +154,7 @@ std::vector<std::array<double, 3>> world_points(const Scene& scene) {
 }
 
 MatchReport match_triangles(const std::vector<WorldTriangle>& a, const std::vector<WorldTriangle>& b, double tolerance) {
+    if (tolerance == 0) return match_exact<9>(a, b, 3);
     return match(a, b, tolerance, [](const WorldTriangle& x, const WorldTriangle& y) {
         double best = -1;
         for (int rot = 0; rot < 3; ++rot) {
@@ -118,6 +167,7 @@ MatchReport match_triangles(const std::vector<WorldTriangle>& a, const std::vect
 }
 
 MatchReport match_points(const std::vector<std::array<double, 3>>& a, const std::vector<std::array<double, 3>>& b, double tolerance) {
+    if (tolerance == 0) return match_exact<3>(a, b, 1);
     return match(a, b, tolerance, [](const std::array<double, 3>& x, const std::array<double, 3>& y) { return dist(x.data(), y.data()); });
 }
 

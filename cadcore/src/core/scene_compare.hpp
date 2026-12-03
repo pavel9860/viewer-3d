@@ -47,6 +47,10 @@ struct CompareOptions {
 
     bool names = true;          // mesh, node and polyline names
     bool kinds = true;          // Mesh::kind and Mesh::topology
+    bool body_kind = true;      // Mesh::kind (also needs `kinds`)
+    bool points = true;         // point-cloud meshes (false: they are left out on both sides)
+    bool alpha = true;          // the alpha channel of colours
+    bool line_colors = true;    // Polyline::color (also needs `mesh_color`)
     bool normals = true;
     bool vertex_colors = true;
     bool groups = true;
@@ -77,6 +81,9 @@ std::string to_string(const Difference& d);
 // The colour triangle `t` of the mesh has as its format stored it: its group, else the first
 // vertex's colour, else the mesh colour.
 cadcore::Color triangle_color(const cadcore::Mesh& mesh, std::size_t t);
+// triangle_color of every triangle, in one pass over the groups (triangle_color alone scans them per call).
+// With vertex_fallback = false, only the group or the mesh colour (the colour of the face, not of its corners).
+std::vector<cadcore::Color> triangle_colors(const cadcore::Mesh& mesh, bool vertex_fallback = true);
 
 
 // What a target format can hold, and the comparison that follows from it: the one source of the
@@ -86,15 +93,20 @@ struct Capability {
     bool colors = true, tree = true, names = true, normals = true, properties = true, polylines = true;
     bool groups = true;  // face-group boundaries (runs of faces of one colour)
     bool unit = true;    // Scene::unit_to_mm
+    bool color_exact = true;  // every colour (all four channels, 8 bits each) comes back as written
+    bool points = true;       // point clouds (meshes of topology Points)
+    bool point_normals = true;  // normals of point clouds
+    bool per_mesh = true;     // meshes keep their own normals / vertex colours (false: one vertex list for the file)
     double position = 0;  // absolute tolerance of coordinates (0 = exact float32)
 };
 
 // By encoder id and variant id ("ply", "binary-le"), longest matching table key wins; strict for unknown ids.
 Capability capability_of(std::string_view encoder, std::string_view variant);
 
-// Comparison of decode(encode(x)) with x for a format of this capability: geometry as coloured
-// triangle sets (encoders may re-index), tree, names, ... only where the format holds them. Compare
-// flatten(x) with flatten(decoded) when !capability.tree (world-space triangles).
+// Comparison of decode(encode(x)) with x for a format of this capability, with no exemptions: everything is compared
+// (corner by corner in triangle order, so encoders may re-index but not reorder). What an encoder reports as lost is
+// applied to x first (tests/support/loss_model.hpp). Compare flatten(x) with flatten(decoded) when !capability.tree
+// (world-space triangles).
 CompareOptions options_for(const Capability& capability);
 
 // The Loss::feature keys an encoder may report for what the format does not hold. "body-kind"
@@ -102,8 +114,12 @@ CompareOptions options_for(const Capability& capability);
 // read back as a point cloud.
 std::vector<std::string> allowed_losses(const Capability& capability);
 
-// The scene's triangles in world space as one mesh (colour kept as groups), instances expanded:
-// the form in which scenes with different node trees are compared.
-Scene flatten(const Scene& scene);
+// The scene's triangles in world space as one mesh and its points as another (a mirrored instance keeps its
+// winding reversed, as in world_triangles), instances expanded: the form in which scenes with different node
+// trees are compared. Normals follow the transform, vertex colours are kept; meshes without normals or colours
+// get 0 0 0 and their mesh colour where others have them. Groups are runs of the face colour.
+// With unreferenced_as_points, the vertices no triangle uses (of a triangle mesh) count as points too: formats with one
+// vertex list tell them from point clouds no better than a reader does.
+Scene flatten(const Scene& scene, bool unreferenced_as_points = false);
 
 }  // namespace cadcore::compare

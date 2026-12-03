@@ -8,7 +8,7 @@
 //   zero (many writers leave them unset) has no normals.
 // Colour: Materialise writes "COLOR=r g b a" in the header, and a facet attribute
 //   with bit 15 clear carries its own RGB555 colour. VisCAM/SolidView set bit 15
-//   to mark a valid per-facet RGB555 colour (blue in the low bits).
+//   to mark a valid per-facet RGB555 colour (blue in the low bits). Facet colours become face groups.
 // ASCII: solid / facet normal / outer loop / vertex x3+ / endloop / endfacet / endsolid.
 //   Several solids per file become several meshes; loops with more than three
 //   vertices are fan-triangulated.
@@ -91,12 +91,18 @@ Scene decode_binary(ByteView d, unsigned threads) {
         any_materialise |= materialise && (at & 0x8000) == 0;
     }
     if (any_materialise || (!materialise && any_viscam)) {
-        mesh.colors.resize(std::size_t(n) * 12);
+        // A facet colour is a property of the face: runs of equal colour become face groups (one run: the mesh colour).
+        const Color object = mesh.color;
         for (std::uint32_t i = 0; i < n; ++i) {
-            Color c = mesh.color;
+            Color c = object;
             if (materialise && !(attrs[i] & 0x8000)) c = rgb555(attrs[i], false);
             if (!materialise && (attrs[i] & 0x8000)) c = rgb555(attrs[i], true);
-            for (int k = 0; k < 3; ++k) std::memcpy(&mesh.colors[(std::size_t(i) * 3 + k) * 4], &c, 4);
+            if (!mesh.groups.empty() && mesh.groups.back().color == c) ++mesh.groups.back().count;
+            else mesh.groups.push_back({i, 1, c});
+        }
+        if (mesh.groups.size() == 1) {
+            mesh.color = mesh.groups[0].color;
+            mesh.groups.clear();
         }
     }
     scene.meshes.push_back(std::move(mesh));
@@ -119,12 +125,16 @@ std::vector<Op> parse_range(std::string_view text, std::size_t begin, std::size_
     text::Cursor c(text.substr(begin, end - begin), begin);
     c.set_hash_comments(true);
     float loop[3 * 64];
+    bool reserved = false;
     auto facets = [&]() -> Op& {
         if (ops.empty() || ops.back().kind != Op::Facets) {
             ops.push_back({Op::Facets, {}, {}, {}, {}, 0});
-            const std::size_t facets_guess = (end - begin) / 200;  // ~250 bytes per written facet
-            ops.back().positions.reserve(facets_guess * 9);
-            ops.back().indices.reserve(facets_guess * 3);
+            if (!reserved) {  // only the first run of the range: a run is as long as its solid, which is not known here
+                const std::size_t facets_guess = (end - begin) / 200;  // ~250 bytes per written facet
+                ops.back().positions.reserve(facets_guess * 9);
+                ops.back().indices.reserve(facets_guess * 3);
+                reserved = true;
+            }
         }
         return ops.back();
     };

@@ -10,10 +10,12 @@
 // Point clouds: "v" lines and "p" statements.
 // Floats are the shortest decimal text that reads back as the same float; colour channels are
 // c / 255 as float, which reads back as c.
-// Not storable, returned as losses: tree and transforms (applied), polyline colours, vertex-colour alpha,
-// and (OBJ's colour extension colours every vertex of a file): meshes without vertex colours in a file
-// where others have them.
+// Polyline colours: "usemtl" before an "l" statement sets its colour (Wavefront OBJ: the material applies to "the element
+// following it"); a polyline that follows no usemtl is black.
+// Not storable, returned as losses: tree and transforms (applied), vertex-colour alpha, the normals of point clouds
+// (a "p" statement has no normal index).
 #include <map>
+#include <optional>
 
 #include "encode/common.hpp"
 #include "encode/encoders.hpp"
@@ -57,31 +59,25 @@ public:
         Losses losses;
         const Parts parts = collect(scene, losses);
 
-        bool use_mtl = false, any_vertex_colors = false, any_plain = false, alpha = false;
+        bool use_mtl = false, alpha = false;
         for (const Part& p : parts.meshes) {
             const Mesh& m = *p.mesh;
             if (m.topology == Topology::Triangles && m.triangle_count() > 0) {
                 use_mtl |= !m.groups.empty() || !(m.color == kDefaultColor);
-                any_vertex_colors |= has_vertex_colors(m);
-                any_plain |= !has_vertex_colors(m);
-            } else if (m.vertex_count() > 0) {
-                any_vertex_colors |= has_vertex_colors(m);
-                any_plain |= !has_vertex_colors(m);
             }
             for (std::size_t i = 3; i < m.colors.size(); i += 4) alpha |= m.colors[i] != 255;
         }
         if (alpha) losses.add("alpha", "vertex colour alpha is not stored (OBJ vertex colours are r g b)");
-        if (any_vertex_colors && any_plain)
-            losses.add("vertex-colors", "meshes without vertex colours are written without them; a reader of this extension gives all vertices of the file a colour");
-        for (const Line& l : parts.lines)
-            if (!(l.color == kDefaultLineColor)) { losses.add("line-color", "polyline colours are not stored"); break; }
+        for (const Line& l : parts.lines) use_mtl |= !(l.color == kDefaultLineColor) && l.points.size() >= 6;
 
         const std::string mtl_name = options.base_name + ".mtl";
         Pieces file;
         std::map<std::uint32_t, Color> materials;
         auto key = [](Color c) { return std::uint32_t(c.r) << 24 | std::uint32_t(c.g) << 16 | std::uint32_t(c.b) << 8 | c.a; };
+        file.add("# cadcore\n");  // never an empty file: a scene without geometry still decodes
         if (use_mtl) file.add("mtllib " + mtl_name + "\n");
 
+        std::optional<Color> current;        // the material of the last usemtl written
         std::uint64_t vbase = 0, nbase = 0;  // vertices and normals written so far
         for (const Part& p : parts.meshes) {
             const Mesh& m = *p.mesh;
@@ -95,7 +91,11 @@ public:
                     out.commit(d);
                 }
             }));
-            const bool normals = !m.normals.empty();
+            // A mesh without triangles is written as points: its vertices are all a reader can tell.
+            const bool points = m.topology == Topology::Points || m.indices.empty();
+            if (points && m.topology == Topology::Triangles && nv > 0) losses.add("topology", "a mesh without triangles is written as points and reads back as a point cloud");
+            const bool normals = !m.normals.empty() && !points;
+            if (!m.normals.empty() && points) losses.add("point-normals", "the normals of point clouds are not stored (OBJ's p statement has no normal index)");
             if (normals) {
                 const auto& nrm = p.normals();
                 file.add(format_ranges(nv, 64, options.threads, [&](std::size_t b, std::size_t e, TextBuf& out) {
@@ -106,7 +106,7 @@ public:
                     }
                 }));
             }
-            if (m.topology == Topology::Points) {
+            if (points) {
                 constexpr std::size_t kPerLine = 16;
                 file.add(format_ranges((nv + kPerLine - 1) / kPerLine, 200, options.threads, [&](std::size_t b, std::size_t e, TextBuf& out) {
                     for (std::size_t l = b; l < e; ++l) {
@@ -123,6 +123,7 @@ public:
                     if (use_mtl) {
                         file.add("usemtl " + material_name(run.color) + "\n");
                         materials[key(run.color)] = run.color;
+                        current = run.color;
                     }
                     file.add(format_ranges(run.count, 64, options.threads, [&](std::size_t b, std::size_t e, TextBuf& out) {
                         for (std::size_t t = run.first + b; t < run.first + e; ++t) {
@@ -149,17 +150,29 @@ public:
             short_lines += n < 2;
             line_first[i + 1] = line_first[i] + (n < 2 ? 0 : n);
         }
-        file.add(format_ranges(parts.lines.size(), 128, options.threads, [&](std::size_t b, std::size_t e, TextBuf& out) {
-            for (std::size_t i = b; i < e; ++i) {
-                const Line& l = parts.lines[i];
-                const std::size_t n = l.points.size() / 3;
-                if (n < 2) continue;
-                for (std::size_t k = 0; k < n; ++k) out.commit(vertex_line(out.reserve(kVertexLineMax), &l.points[k * 3], nullptr));
-                char* d = put_char(out.reserve(n * (kUintMax + 1) + 2), 'l');
-                for (std::size_t k = 0; k < n; ++k) d = put_uint(put_char(d, ' '), line_first[i] + k + 1);
-                out.commit(put_char(d, '\n'));
+        // Consecutive polylines of one colour form a range; a usemtl precedes it when the colour is not the current material's.
+        for (std::size_t first = 0; first < parts.lines.size();) {
+            std::size_t last = first + 1;
+            while (last < parts.lines.size() && parts.lines[last].color == parts.lines[first].color) ++last;
+            const Color color = parts.lines[first].color;
+            if (use_mtl && !(color == current.value_or(kDefaultLineColor))) {
+                file.add("usemtl " + material_name(color) + "\n");
+                materials[key(color)] = color;
+                current = color;
             }
-        }));
+            file.add(format_ranges(last - first, 128, options.threads, [&](std::size_t b, std::size_t e, TextBuf& out) {
+                for (std::size_t i = first + b; i < first + e; ++i) {
+                    const Line& l = parts.lines[i];
+                    const std::size_t n = l.points.size() / 3;
+                    if (n < 2) continue;
+                    for (std::size_t k = 0; k < n; ++k) out.commit(vertex_line(out.reserve(kVertexLineMax), &l.points[k * 3], nullptr));
+                    char* d = put_char(out.reserve(n * (kUintMax + 1) + 2), 'l');
+                    for (std::size_t k = 0; k < n; ++k) d = put_uint(put_char(d, ' '), line_first[i] + k + 1);
+                    out.commit(put_char(d, '\n'));
+                }
+            }));
+            first = last;
+        }
         if (short_lines) losses.add("polylines", std::to_string(short_lines) + " polylines with fewer than 2 points not stored");
 
         EncodeResult r;

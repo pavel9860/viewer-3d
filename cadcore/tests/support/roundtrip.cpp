@@ -1,5 +1,7 @@
 #include "support/roundtrip.hpp"
 
+#include <chrono>
+
 #include "cadcore/decode.hpp"
 #include "harness.hpp"
 #include "support/fixtures.hpp"
@@ -25,6 +27,13 @@ CompareOptions exact_options() {
     return o;
 }
 
+double since(std::chrono::steady_clock::time_point& t) {
+    const auto now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - t).count();
+    t = now;
+    return ms;
+}
+
 bool same_bytes(const testgen::Files& a, const testgen::Files& b) { return a == b; }
 
 }  // namespace
@@ -38,26 +47,38 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
         return out;
     };
     Encoded enc;
+    auto clock = std::chrono::steady_clock::now();
     try {
         enc = pair.encode(input, threads);
     } catch (const std::exception& e) {
         return fail("encode", e.what());
     }
+    out.encode_ms = since(clock);
     out.losses = enc.losses;
     for (const std::string& loss : enc.losses) {
         bool allowed = false;
-        for (const std::string& a : pair.allowed_losses) allowed |= loss.find(a) != std::string::npos;
+        for (const std::string& a : pair.allowed_losses) allowed |= loss.compare(0, loss.find(':'), a) == 0;  // the feature key, not the detail text
         if (!allowed) return fail("losses", "undeclared loss reported: " + loss);
     }
     if (enc.files.empty()) return fail("encode", "no files written");
+    std::vector<std::string> features;
+    for (const std::string& loss : enc.losses) features.push_back(loss.substr(0, loss.find(':')));
+    Scene want = input;
+    if (pair.expected) {
+        std::string problem;
+        want = pair.expected(input, features, problem);
+        if (!problem.empty()) return fail("losses", problem);
+    }
     Scene first;
     try {
         first = decode_files(enc.files, threads);
     } catch (const std::exception& e) {
         return fail("decode", e.what());
     }
+    out.decode_ms = since(clock);
     {
-        auto d = pair.project ? differences(pair.project(input), pair.project(first), pair.expect) : differences(input, first, pair.expect);
+        auto d = pair.project ? differences(pair.project(want, features), pair.project(first, features), pair.expect) : differences(want, first, pair.expect);
+        out.compare_ms = since(clock);
         if (!d.empty()) return fail("preserved", {}, std::move(d));
     }
     if (pair.check_repeat) {

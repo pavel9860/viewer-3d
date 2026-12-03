@@ -4,7 +4,9 @@
 // colour, normal and homogeneous coordinates), then "nv nf ne" (may share the
 // keyword's line). Vertices: x y z [w] [nx ny nz] [colour] [s t].
 // Faces: n i0 .. in-1 [colour], colour = r g b [a] as 0..1 floats or 0..255 ints.
-// Binary: big-endian i32 counts, f32 vertex data, faces as i32 n, n * i32, i32 k, k * f32.
+// Binary: big-endian i32 counts, f32 vertex data, faces as i32 n, n * i32, i32 k, k * f32 (colours are floats 0..1).
+// Normals and vertex colours are kept per vertex; a face colour is a group (one colour for all faces: Mesh::color).
+// A file without faces is a point cloud.
 #include <string>
 #include <vector>
 
@@ -41,9 +43,11 @@ int sniff(ByteView d, std::string_view ext) {
     return ext == "off" ? 1 : 0;
 }
 
-Color color_from(const double* v, int n) {
+// `floats`: the values are known to be 0..1 floats (binary files); otherwise they are, when all at most 1, read as
+// 0..1 floats and else as 0..255 integers.
+Color color_from(const double* v, int n, bool floats = false) {
     bool unit = true;
-    for (int i = 0; i < n; ++i) unit &= v[i] <= 1.0;
+    for (int i = 0; i < n; ++i) unit &= v[i] <= 1.0 || floats;
     auto cv = [&](double x) { return std::uint8_t(unit ? (x <= 0 ? 0 : x >= 1 ? 255 : x * 255 + 0.5) : (x < 0 ? 0 : x > 255 ? 255 : x)); };
     return {cv(v[0]), cv(v[1]), cv(v[2]), n >= 4 ? cv(v[3]) : std::uint8_t(255)};
 }
@@ -54,6 +58,15 @@ void add_face_color(Mesh& m, std::uint32_t tri_before, Color c) {
         m.groups.back().count += tri_after - tri_before;
     else
         m.groups.push_back({tri_before, tri_after - tri_before, c});
+}
+
+// One colour for every triangle is the mesh colour; a mesh without triangles is a point cloud.
+void finish_mesh(Mesh& m) {
+    if (m.groups.size() == 1 && m.groups[0].count == m.triangle_count()) {
+        m.color = m.groups[0].color;
+        m.groups.clear();
+    }
+    if (m.indices.empty()) m.topology = Topology::Points;
 }
 
 Scene decode_binary(ByteView d, std::size_t pos, const Header& h) {
@@ -68,8 +81,14 @@ Scene decode_binary(ByteView d, std::size_t pos, const Header& h) {
         for (int k = 0; k < dim; ++k) v[k] = r.f32be();
         if (h.four && v[3] != 0) { v[0] /= v[3]; v[1] /= v[3]; v[2] /= v[3]; }
         m.positions.insert(m.positions.end(), {v[0], v[1], v[2]});
-        if (h.n) r.skip(12);
-        if (h.c) r.skip(16);
+        if (h.n)
+            for (int k = 0; k < 3; ++k) m.normals.push_back(r.f32be());
+        if (h.c) {
+            double col[4];
+            for (double& c : col) c = r.f32be();
+            const Color c = color_from(col, 4, true);
+            m.colors.insert(m.colors.end(), {c.r, c.g, c.b, c.a});
+        }
         if (h.st) r.skip(8);
     }
     for (std::uint32_t f = 0; f < nf; ++f) {
@@ -86,8 +105,9 @@ Scene decode_binary(ByteView d, std::size_t pos, const Header& h) {
         if (nc > 4) fail(ErrorCode::Malformed, "face colour with more than 4 components", r.pos());
         double col[4];
         for (std::uint32_t k = 0; k < nc; ++k) col[k] = r.f32be();
-        if (nc >= 3) add_face_color(m, before, color_from(col, int(nc)));
+        if (nc >= 3) add_face_color(m, before, color_from(col, int(nc), true));
     }
+    finish_mesh(m);
     Scene s;
     s.format = "off-binary";
     s.meshes.push_back(std::move(m));
@@ -128,7 +148,7 @@ Scene decode(ByteView d, const DecodeOptions& options) {
         return k;
     };
     // vertex records -> positions (+ colours)
-    struct Verts { std::vector<float> pos; std::vector<std::uint8_t> col; };
+    struct Verts { std::vector<float> pos, nrm; std::vector<std::uint8_t> col; };
     auto vertices = [&](text::Cursor& k, std::size_t n, Verts& o) {
         o.pos.reserve(n * 3);
         for (std::size_t i = 0; i < n; ++i) {
@@ -140,6 +160,9 @@ Scene decode(ByteView d, const DecodeOptions& options) {
             double rest[16];
             int nr = 0;
             while (nr < 16 && k.try_number(rest[nr])) ++nr;
+            if (h.n) {
+                for (int j = 0; j < 3; ++j) o.nrm.push_back(j < nr ? float(rest[j]) : 0.0f);
+            }
             if (h.c) {
                 const int off = h.n ? 3 : 0;
                 const int ncol = nr - off - (h.st ? 2 : 0);
@@ -203,6 +226,7 @@ Scene decode(ByteView d, const DecodeOptions& options) {
     std::vector<Slot<Verts>> vo;
     const std::size_t vparts = run(std::size_t(nv), vo, vertices);
     append_all(m.positions, vparts, [&](std::size_t k) -> auto& { return vo[k].value.pos; }, threads);
+    append_all(m.normals, vparts, [&](std::size_t k) -> auto& { return vo[k].value.nrm; }, threads);
     append_all(m.colors, vparts, [&](std::size_t k) -> auto& { return vo[k].value.col; }, threads);
     std::vector<Slot<Faces>> fo;
     const std::size_t fparts = run(std::size_t(nf), fo, face_records);
@@ -226,10 +250,7 @@ Scene decode(ByteView d, const DecodeOptions& options) {
                 m.groups.push_back({face_cols[f].first, end - face_cols[f].first, col});
         }
     }
-    if (m.groups.size() == 1 && m.groups[0].count == m.triangle_count()) {
-        m.color = m.groups[0].color;
-        m.groups.clear();
-    }
+    finish_mesh(m);
     Scene s;
     s.format = "off-ascii";
     s.meshes.push_back(std::move(m));

@@ -2,9 +2,9 @@
 //
 // Header: "ply", "format <kind> 1.0", then elements with scalar or list
 // properties of type (u)int8/16/32, float32/64 (and their alias names).
-// Used: vertex.{x,y,z,red,green,blue,alpha} (u8 or float colours),
+// Used: vertex.{x,y,z,nx,ny,nz,red,green,blue,alpha} (u8 or float colours),
 // face.{vertex_indices|vertex_index} (polygons, fan-triangulated),
-// face.{red,green,blue,alpha}, edge.{vertex1,vertex2}. Every other element and
+// face.{red,green,blue,alpha}, edge.{vertex1,vertex2,red,green,blue,alpha}. Every other element and
 // property is skipped by size, so unknown content never breaks decoding.
 #include <array>
 #include <cstring>
@@ -48,7 +48,7 @@ struct Element {
 enum class Enc { Ascii, LE, BE };
 
 int sniff(ByteView d, std::string_view ext) {
-    if (d.starts_with("ply\n") || d.starts_with("ply\r\n")) return 2;
+    if (d.starts_with("ply\n") || d.starts_with("ply\r")) return 2;
     return ext == "ply" ? 1 : 0;
 }
 
@@ -106,8 +106,8 @@ std::uint8_t to_u8(double v, T t) {
 }
 
 struct Layout {
-    bool is_vertex = false, is_face = false, is_edge = false, vcolor = false, fcolor = false;
-    int ix = -1, iy = -1, iz = -1, ir = -1, ig = -1, ib = -1, ia = -1, iidx = -1, ie1 = -1, ie2 = -1;
+    bool is_vertex = false, is_face = false, is_edge = false, vcolor = false, fcolor = false, ecolor = false, vnormal = false;
+    int ix = -1, iy = -1, iz = -1, inx = -1, iny = -1, inz = -1, ir = -1, ig = -1, ib = -1, ia = -1, iidx = -1, ie1 = -1, ie2 = -1;
 };
 
 Layout layout(const Element& e) {
@@ -118,6 +118,7 @@ Layout layout(const Element& e) {
     for (int k = 0; k < int(e.props.size()); ++k) {
         const auto& n = e.props[std::size_t(k)].name;
         if (n == "x") L.ix = k; else if (n == "y") L.iy = k; else if (n == "z") L.iz = k;
+        else if (n == "nx") L.inx = k; else if (n == "ny") L.iny = k; else if (n == "nz") L.inz = k;
         else if (n == "red" || n == "r" || n == "diffuse_red") L.ir = k;
         else if (n == "green" || n == "g" || n == "diffuse_green") L.ig = k;
         else if (n == "blue" || n == "b" || n == "diffuse_blue") L.ib = k;
@@ -128,6 +129,8 @@ Layout layout(const Element& e) {
     if (L.is_vertex && (L.ix < 0 || L.iy < 0 || L.iz < 0)) fail(ErrorCode::Malformed, "vertex element without x/y/z");
     L.vcolor = L.is_vertex && L.ir >= 0 && L.ig >= 0 && L.ib >= 0;
     L.fcolor = L.is_face && L.ir >= 0 && L.ig >= 0 && L.ib >= 0;
+    L.ecolor = L.is_edge && L.ir >= 0 && L.ig >= 0 && L.ib >= 0;
+    L.vnormal = L.is_vertex && L.inx >= 0 && L.iny >= 0 && L.inz >= 0;
     return L;
 }
 
@@ -137,18 +140,27 @@ struct FaceRun { std::uint32_t triangles; Color color; };
 struct Out {
     // In place: when set, positions / colours / indices go straight into the mesh arrays here.
     float* pos_at = nullptr;
+    float* nrm_at = nullptr;
     std::uint8_t* col_at = nullptr;
     std::uint32_t* idx_at = nullptr;
     std::vector<float> pos;
+    std::vector<float> nrm;
     std::vector<std::uint8_t> col;
     std::vector<std::uint32_t> idx;
     std::vector<FaceRun> faces;  // faces with a colour
-    std::vector<float> edges;    // vertex index pairs
+    std::vector<std::uint32_t> edges;    // vertex index pairs (an index outside 32 bits is stored as 2^32 - 1: out of range)
+    std::vector<std::uint8_t> edge_col;  // rgba per edge, when the edge element has colours
 };
 
 void parse_records(const Element& e, const Layout& L, ValueReader& vr, std::uint64_t count, Out& o) {
     std::vector<std::uint32_t> poly;
     if (L.is_vertex && !o.pos_at) o.pos.reserve(std::size_t(count) * 3);
+    auto rgba = [&](const double* vals, std::uint8_t out[4]) {
+        out[0] = to_u8(vals[L.ir], e.props[std::size_t(L.ir)].type);
+        out[1] = to_u8(vals[L.ig], e.props[std::size_t(L.ig)].type);
+        out[2] = to_u8(vals[L.ib], e.props[std::size_t(L.ib)].type);
+        out[3] = L.ia >= 0 ? to_u8(vals[L.ia], e.props[std::size_t(L.ia)].type) : std::uint8_t(255);
+    };
     if (L.is_face && !o.idx_at) o.idx.reserve(std::size_t(count) * 3);
     std::size_t tris = 0;  // triangles written in place
     for (std::uint64_t i = 0; i < count; ++i) {
@@ -191,22 +203,29 @@ void parse_records(const Element& e, const Layout& L, ValueReader& vr, std::uint
             const float xyz[3] = {float(vals[L.ix]), float(vals[L.iy]), float(vals[L.iz])};
             if (o.pos_at) std::memcpy(o.pos_at + 3 * i, xyz, 12);
             else o.pos.insert(o.pos.end(), xyz, xyz + 3);
-            if (L.vcolor && o.col_at) {
-                std::uint8_t* c = o.col_at + 4 * i;
-                c[0] = to_u8(vals[L.ir], e.props[std::size_t(L.ir)].type);
-                c[1] = to_u8(vals[L.ig], e.props[std::size_t(L.ig)].type);
-                c[2] = to_u8(vals[L.ib], e.props[std::size_t(L.ib)].type);
-                c[3] = L.ia >= 0 ? to_u8(vals[L.ia], e.props[std::size_t(L.ia)].type) : std::uint8_t(255);
-            } else if (L.vcolor)
-                o.col.insert(o.col.end(), {to_u8(vals[L.ir], e.props[std::size_t(L.ir)].type), to_u8(vals[L.ig], e.props[std::size_t(L.ig)].type),
-                                           to_u8(vals[L.ib], e.props[std::size_t(L.ib)].type),
-                                           L.ia >= 0 ? to_u8(vals[L.ia], e.props[std::size_t(L.ia)].type) : std::uint8_t(255)});
+            if (L.vnormal) {
+                const float nxyz[3] = {float(vals[L.inx]), float(vals[L.iny]), float(vals[L.inz])};
+                if (o.nrm_at) std::memcpy(o.nrm_at + 3 * i, nxyz, 12);
+                else o.nrm.insert(o.nrm.end(), nxyz, nxyz + 3);
+            }
+            if (L.vcolor) {
+                std::uint8_t c[4];
+                rgba(vals, c);
+                if (o.col_at) std::memcpy(o.col_at + 4 * i, c, 4);
+                else o.col.insert(o.col.end(), c, c + 4);
+            }
         } else if (L.fcolor) {
-            const Color fc{to_u8(vals[L.ir], e.props[std::size_t(L.ir)].type), to_u8(vals[L.ig], e.props[std::size_t(L.ig)].type),
-                           to_u8(vals[L.ib], e.props[std::size_t(L.ib)].type), L.ia >= 0 ? to_u8(vals[L.ia], e.props[std::size_t(L.ia)].type) : std::uint8_t(255)};
-            o.faces.push_back({std::uint32_t(((o.idx_at ? tris * 3 : o.idx.size()) - before) / 3), fc});
+            std::uint8_t c[4];
+            rgba(vals, c);
+            o.faces.push_back({std::uint32_t(((o.idx_at ? tris * 3 : o.idx.size()) - before) / 3), Color{c[0], c[1], c[2], c[3]}});
         } else if (L.is_edge && L.ie1 >= 0 && L.ie2 >= 0) {
-            o.edges.insert(o.edges.end(), {float(e1), float(e2)});
+            auto index = [](double v) { return v >= 0 && v < 4294967295.0 ? std::uint32_t(v) : 0xFFFFFFFFu; };
+            o.edges.insert(o.edges.end(), {index(e1), index(e2)});
+            if (L.ecolor) {
+                std::uint8_t c[4];
+                rgba(vals, c);
+                o.edge_col.insert(o.edge_col.end(), c, c + 4);
+            }
         }
     }
 }
@@ -215,13 +234,18 @@ void parse_records(const Element& e, const Layout& L, ValueReader& vr, std::uint
 Scene decode(ByteView d, const DecodeOptions& options) {
     const std::size_t hdr_end_kw = d.find("end_header", 0, std::min<std::size_t>(d.size, 1 << 20));
     if (!d.starts_with("ply") || hdr_end_kw == ByteView::npos) fail(ErrorCode::Malformed, "missing PLY header");
-    std::size_t body = d.find("\n", hdr_end_kw);
-    if (body == ByteView::npos) fail(ErrorCode::Truncated, "header without body");
-    ++body;
+    // The header ends with the line "end_header": its terminator is LF, CR LF or (files of old Mac software) a lone CR.
+    std::size_t body = hdr_end_kw + 10;
+    while (body < d.size && (d[body] == ' ' || d[body] == '\t')) ++body;
+    if (body >= d.size || (d[body] != '\n' && d[body] != '\r')) fail(ErrorCode::Truncated, "header without body");
+    body += d[body] == '\r' && body + 1 < d.size && d[body + 1] == '\n' ? 2 : 1;
 
     Enc enc = Enc::Ascii;
     std::vector<Element> elements;
-    text::Cursor h(d.text().substr(0, hdr_end_kw));
+    std::string header(d.text().substr(0, hdr_end_kw));
+    for (std::size_t i = 0; i < header.size(); ++i)
+        if (header[i] == '\r' && (i + 1 == header.size() || header[i + 1] != '\n')) header[i] = '\n';  // a lone CR ends a line too
+    text::Cursor h(header);
     h.next_line();
     while (!h.eof()) {
         std::string_view kw = h.token();
@@ -253,8 +277,9 @@ Scene decode(ByteView d, const DecodeOptions& options) {
     Scene scene;
     scene.format = enc == Enc::Ascii ? "ply-ascii" : enc == Enc::LE ? "ply-binary-le" : "ply-binary-be";
     Mesh mesh;
-    std::vector<float> all_pos;
+    std::vector<std::uint32_t> all_pos;  // edge vertex index pairs
     std::vector<FaceRun> faces;
+    std::vector<std::uint8_t> edge_colors;
     const unsigned threads = options.threads;
     std::size_t pos = body;          // start of the current element's records
     std::vector<std::size_t> lines;  // ASCII: start of every body line (built on first use)
@@ -319,9 +344,10 @@ Scene decode(ByteView d, const DecodeOptions& options) {
             }
             // write in place: vertex records are one position (and colour) each; face triangles start
             // where the skim pass counted them
-            const std::size_t pos0 = mesh.positions.size(), col0 = mesh.colors.size(), idx0 = mesh.indices.size();
+            const std::size_t pos0 = mesh.positions.size(), col0 = mesh.colors.size(), idx0 = mesh.indices.size(), nrm0 = mesh.normals.size();
             if (L.is_vertex) {
                 mesh.positions.resize(pos0 + std::size_t(n) * 3);
+                if (L.vnormal) mesh.normals.resize(nrm0 + std::size_t(n) * 3);
                 if (L.vcolor) mesh.colors.resize(col0 + std::size_t(n) * 4);
             }
             if (L.is_face && !tri_at.empty()) mesh.indices.resize(idx0 + tri_at.back() * 3);
@@ -331,6 +357,7 @@ Scene decode(ByteView d, const DecodeOptions& options) {
                     Out& o = out[k].value;
                     if (L.is_vertex) {
                         o.pos_at = mesh.positions.data() + pos0 + cut[k] * 3;
+                        if (L.vnormal) o.nrm_at = mesh.normals.data() + nrm0 + cut[k] * 3;
                         if (L.vcolor) o.col_at = mesh.colors.data() + col0 + cut[k] * 4;
                     }
                     if (L.is_face && !tri_at.empty()) o.idx_at = mesh.indices.data() + idx0 + tri_at[k] * 3;
@@ -375,6 +402,8 @@ Scene decode(ByteView d, const DecodeOptions& options) {
         const std::size_t np = out.size();
         append_all(mesh.positions, np, [&](std::size_t k) -> auto& { return out[k].value.pos; }, threads);
         append_all(mesh.colors, np, [&](std::size_t k) -> auto& { return out[k].value.col; }, threads);
+        append_all(mesh.normals, np, [&](std::size_t k) -> auto& { return out[k].value.nrm; }, threads);
+        append_all(edge_colors, np, [&](std::size_t k) -> auto& { return out[k].value.edge_col; }, threads);
         append_all(mesh.indices, np, [&](std::size_t k) -> auto& { return out[k].value.idx; }, threads);
         append_all(faces, np, [&](std::size_t k) -> auto& { return out[k].value.faces; }, threads);
         append_all(all_pos, np, [&](std::size_t k) -> auto& { return out[k].value.edges; }, threads);
@@ -397,13 +426,43 @@ Scene decode(ByteView d, const DecodeOptions& options) {
         Polyline pl;
         pl.points = {mesh.positions[a * 3], mesh.positions[a * 3 + 1], mesh.positions[a * 3 + 2],
                      mesh.positions[b * 3], mesh.positions[b * 3 + 1], mesh.positions[b * 3 + 2]};
+        if (!edge_colors.empty() && k / 2 * 4 + 3 < edge_colors.size()) {
+            const std::uint8_t* c = &edge_colors[k / 2 * 4];
+            pl.color = Color{c[0], c[1], c[2], c[3]};
+        }
         scene.polylines.push_back(std::move(pl));
     }
     if (mesh.groups.size() == 1) {
         mesh.color = mesh.groups[0].color;
         mesh.groups.clear();
     }
-    if (mesh.indices.empty() && nv > 0) mesh.topology = Topology::Points;
+    // A vertex that only an edge ends belongs to its polyline, not to the mesh: it is dropped from the vertex list (the
+    // faces' indices follow). Without faces, the remaining vertices are a point cloud.
+    if (!all_pos.empty()) {
+        std::vector<char> keep(nv, 0);
+        for (std::uint32_t i : mesh.indices) keep[i] = 1;
+        std::vector<char> on_edge(nv, 0);
+        for (std::uint32_t e : all_pos)
+            if (e < nv) on_edge[e] = 1;
+        std::vector<std::uint32_t> remap(nv, 0);
+        std::size_t kept = 0;
+        for (std::size_t v = 0; v < nv; ++v) {
+            if (on_edge[v] && !keep[v]) continue;
+            remap[v] = std::uint32_t(kept);
+            std::copy_n(&mesh.positions[v * 3], 3, &mesh.positions[kept * 3]);
+            if (!mesh.normals.empty()) std::copy_n(&mesh.normals[v * 3], 3, &mesh.normals[kept * 3]);
+            if (!mesh.colors.empty()) std::copy_n(&mesh.colors[v * 4], 4, &mesh.colors[kept * 4]);
+            ++kept;
+        }
+        mesh.positions.resize(kept * 3);
+        if (!mesh.normals.empty()) mesh.normals.resize(kept * 3);
+        if (!mesh.colors.empty()) mesh.colors.resize(kept * 4);
+        for (std::uint32_t& i : mesh.indices) i = remap[i];
+    }
+    if (mesh.indices.empty()) {
+        if (mesh.positions.empty()) return scene;
+        mesh.topology = Topology::Points;
+    }
     scene.meshes.push_back(std::move(mesh));
     return scene;
 }

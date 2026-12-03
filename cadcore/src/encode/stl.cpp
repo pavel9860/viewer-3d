@@ -55,12 +55,15 @@ struct Collected {
     std::vector<std::size_t> tri_meshes;  // indices into parts.meshes of the meshes that hold triangles
     std::vector<std::size_t> first;       // first[k]: global index of the first triangle of tri_meshes[k]
     std::size_t triangles = 0;
+    // Meshes with normals, and those of them whose facet normals (the first corner's) are all zero: readers take a facet
+    // normal of 0 0 0 as "not set", and the decoder then gives the mesh no normals.
+    std::size_t with_normals = 0, zero_normals = 0;
 };
 
 Collected gather(const Scene& scene, Losses& losses) {
     Collected c;
     c.parts = collect(scene, losses);
-    std::size_t points = 0, normals = 0, groups = 0;
+    std::size_t points = 0, normals = 0, inexact = 0, boundaries = 0;
     for (std::size_t i = 0; i < c.parts.meshes.size(); ++i) {
         const Mesh& m = *c.parts.meshes[i].mesh;
         if (!m.normals.empty() && m.topology == Topology::Triangles) {
@@ -68,8 +71,20 @@ Collected gather(const Scene& scene, Losses& losses) {
                 for (std::size_t k = 1; k < 3; ++k)
                     if (std::memcmp(&c.parts.meshes[i].normals()[std::size_t(c.parts.meshes[i].index(t, 0)) * 3], &c.parts.meshes[i].normals()[std::size_t(c.parts.meshes[i].index(t, k)) * 3], 12) != 0) normals = 1;
         }
-        groups += !m.groups.empty();
+        const GroupLoss gl = group_loss(m);
+        inexact += gl.inexact;
+        boundaries += gl.boundaries;
         if (m.topology == Topology::Points) { ++points; continue; }
+        if (!m.normals.empty()) {
+            ++c.with_normals;
+            const Part& p = c.parts.meshes[i];
+            bool zero = true;
+            for (std::size_t t = 0; t < m.triangle_count() && zero; ++t) {
+                const float* n = &p.normals()[std::size_t(p.index(t, 0)) * 3];
+                zero = n[0] == 0.0f && n[1] == 0.0f && n[2] == 0.0f;
+            }
+            c.zero_normals += zero;
+        }
         c.tri_meshes.push_back(i);
         c.first.push_back(c.triangles);
         c.triangles += m.triangle_count();
@@ -77,7 +92,8 @@ Collected gather(const Scene& scene, Losses& losses) {
     if (points) losses.add("point-clouds", std::to_string(points) + " point clouds not stored (STL holds triangles only)");
     if (!c.parts.lines.empty()) losses.add("polylines", std::to_string(c.parts.lines.size()) + " polylines not stored");
     if (normals) losses.add("normals", "per-vertex normals that differ within a triangle: the first corner's normal is written for the facet");
-    if (groups) losses.add("group-boundaries", "face group ranges not stored (group colours are kept per facet in binary STL)");
+    if (inexact) losses.add("groups", "overlapping or unordered face groups resolved to one colour per triangle");
+    if (boundaries) losses.add("group-boundaries", "adjacent face groups of equal colour are stored as one run of facets");
     return c;
 }
 
@@ -116,7 +132,10 @@ EncodeResult encode_binary(const Scene& scene, const EncodeOptions& options) {
         varying |= v;
         colors.insert(colors.end(), tc.begin(), tc.end());
     }
-    if (varying) losses.add("vertex-colors", "triangles whose corners have different colours are written with the first corner's colour");
+    std::size_t vertex_colored = 0;
+    for (std::size_t mi : c.tri_meshes) vertex_colored += has_vertex_colors(*c.parts.meshes[mi].mesh);
+    if (vertex_colored) losses.add("vertex-colors", "STL has facet colours only: " + std::string(varying ? "triangles whose corners have different colours get the first corner's colour; " : "") + "vertex colours are read back as facet colours");
+    if (c.with_normals && c.zero_normals == c.with_normals) losses.add("normals", "all facet normals are zero, which readers take as unset: the mesh is read back without normals");
     bool colored = !(object == kDefaultColor);
     for (const Color& col : colors) colored |= !(col == object);
     std::size_t alpha = 0, rounded = 0;
@@ -212,6 +231,7 @@ EncodeResult encode_ascii(const Scene& scene, const EncodeOptions& options) {
         for (const FaceGroup& g : m.groups) colored += !(g.color == kDefaultColor);
     }
     if (colored) losses.add("colors", "ASCII STL has no colours; use the binary variant");
+    if (c.zero_normals) losses.add("normals", "all facet normals of " + std::to_string(c.zero_normals) + " meshes are zero, which readers take as unset: they are read back without normals");
     Pieces file;
     auto emit = [&](const std::string& name, const Part* p) {
         std::string clean = clean_name(name, losses);

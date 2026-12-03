@@ -104,6 +104,8 @@ public:
         for (const auto& [t, n] : non_graphic_) scene_.notes.push_back(std::to_string(n) + " " + t + " entities (not graphical)");
         for (const auto& [n, k] : notes_) scene_.notes.push_back(std::to_string(k) + " x " + n);
         if (attdefs_) scene_.notes.push_back(std::to_string(attdefs_) + " attribute definitions inside blocks (not displayed in block references)");
+        if (scene_.meshes.empty() && scene_.polylines.empty() && scene_.warnings.empty())
+            scene_.notes.push_back("no drawable entity in the model space (a block definition is drawn only where it is inserted)");
     }
 
 private:
