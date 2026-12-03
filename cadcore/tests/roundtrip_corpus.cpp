@@ -1,14 +1,19 @@
-// Corpus round trip: every decodable file of the given directories is decoded, encoded by every
+// Corpus round trip: every file of the given directories that a decoder reads is decoded, encoded by every
 // encoder variant, decoded again and compared (support/roundtrip.hpp). Built with the encoder API.
 //
-//   cadcore_roundtrip DIR... [--encoder ID] [--limit N] [--max-bytes N] [--full] [--jobs N]
+//   cadcore_roundtrip DIR... [--encoder ID] [--only NAME] [--max-bytes N] [--max-triangles N] [--full] [--jobs N]
+//                     [--profile] [--verbose]
 //
-// --full also runs the repeat / threads / stable stages (default: preserved only, much faster).
-// Exit status 1 when any pair fails; the first difference of every failure is printed.
+// Every file is accounted for: it is undecodable (the corpus command's business, listed with the reason),
+// decodes to no geometry, or is tested; each variant's ok + failed equals the number tested. Files over
+// --max-bytes (default 256 KiB) or scenes over --max-triangles (default 30000) are listed per format as not run (the
+// default run takes seconds); --full lifts both limits and also runs the repeat / threads / stable stages. Failures are grouped by cause (stage and first difference with the
+// numbers removed). --profile prints where the time went. Exit status 1 when any pair fails.
 #ifdef CADCORE_HAS_ENCODE
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -26,75 +31,195 @@
 namespace fs = std::filesystem;
 using namespace testsupport::rt;
 
+namespace {
+
+enum class Fate { Untested, Undecodable, NoGeometry, Tested };
+
+struct Row {
+    fs::path path;
+    std::uintmax_t bytes = 0;
+    Fate fate = Fate::Untested;
+    std::string format;   // decoder name of the scene, or the extension when it did not decode
+    std::string reason;   // undecodable: the error; no geometry: the warnings' first line
+    double decode_ms = 0;
+    std::vector<Outcome> outcomes;   // one per pair
+};
+
+// Digits and colours removed: "meshes[3].triangles[colour #0000ffff]: ..." -> "meshes[#].triangles[colour]".
+std::string cause_of(const Outcome& o) {
+    std::string s = o.stage;
+    if (o.stage == "losses") {  // "undeclared loss reported: <feature>: <detail>" or a problem of the loss model
+        const std::string key = "undeclared loss reported: ";
+        if (o.error.rfind(key, 0) == 0) return s + ": " + o.error.substr(key.size(), o.error.find(':', key.size()) - key.size());
+        std::string text;
+        for (char ch : o.error) text += ch == '\'' ? '\'' : ch;
+        return s + ": " + text.substr(0, text.find('\'', text.find('\'') + 1) + 1);
+    }
+    std::string what = o.diffs.empty() ? o.error : o.diffs.front().path;
+    if (const auto c = what.find("[colour"); c != std::string::npos) what.erase(c + 7, what.find(']', c) - c - 7);
+    std::string out;
+    for (char ch : what) {
+        if (ch >= '0' && ch <= '9') { if (out.empty() || out.back() != '#') out += '#'; }
+        else out += ch;
+    }
+    return s + ": " + out;
+}
+
+double ms_since(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
+
+}  // namespace
+
 int main(int argc, char** argv) {
     std::vector<fs::path> dirs;
-    std::string only;
-    std::size_t limit = SIZE_MAX, max_bytes = 64u << 20;
+    std::string only, name;
+    std::uintmax_t max_bytes = 256u << 10, max_triangles = 30000;
     int jobs = 2;
-    bool full = false;
+    bool full = false, profile = false, verbose = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--encoder" && i + 1 < argc) only = argv[++i];
-        else if (a == "--limit" && i + 1 < argc) limit = std::size_t(std::atoll(argv[++i]));
-        else if (a == "--max-bytes" && i + 1 < argc) max_bytes = std::size_t(std::atoll(argv[++i]));
-        else if (a == "--jobs" && i + 1 < argc) jobs = std::min(4, std::max(1, std::atoi(argv[++i])));
-        else if (a == "--full") full = true;
+        else if (a == "--only" && i + 1 < argc) name = argv[++i];
+        else if (a == "--max-bytes" && i + 1 < argc) max_bytes = std::uintmax_t(std::atoll(argv[++i]));
+        else if (a == "--jobs" && i + 1 < argc) jobs = std::min(2, std::max(1, std::atoi(argv[++i])));
+        else if (a == "--max-triangles" && i + 1 < argc) max_triangles = std::uintmax_t(std::atoll(argv[++i]));
+        else if (a == "--full") { full = true; max_bytes = max_triangles = UINTMAX_MAX; }
+        else if (a == "--profile") profile = true;
+        else if (a == "--verbose") verbose = true;
         else dirs.push_back(a);
     }
+    jobs = int(testsupport::capped_threads(unsigned(jobs)));
     std::set<std::string> exts;
     for (const cadcore::Decoder* d : cadcore::decoders())
         for (auto e : d->info().extensions) exts.insert(std::string(e));
-    std::vector<fs::path> files;
+    std::vector<Row> rows;
     for (const fs::path& d : dirs)
         for (auto it = fs::recursive_directory_iterator(d, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
-            if (!it->is_regular_file() || it->file_size() > max_bytes) continue;
+            if (!it->is_regular_file()) continue;
             std::string e = it->path().extension().string();
             if (e.size() < 2) continue;
             e = e.substr(1);
             std::transform(e.begin(), e.end(), e.begin(), ::tolower);
-            if (exts.count(e)) files.push_back(it->path());
+            if (!exts.count(e) || it->path().string().find(name) == std::string::npos) continue;
+            Row r;
+            r.path = it->path();
+            r.bytes = it->file_size();
+            r.format = e;
+            rows.push_back(std::move(r));
         }
-    std::sort(files.begin(), files.end());
-    if (files.size() > limit) files.resize(limit);
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.path < b.path; });
     std::vector<Pair> pairs = encoder_pairs();
     pairs.erase(std::remove_if(pairs.begin(), pairs.end(), [&](const Pair& p) { return !only.empty() && p.name.rfind(only, 0) != 0; }), pairs.end());
     for (Pair& p : pairs) p.check_stable = p.check_repeat = p.check_threads = full;
 
-    struct Tally { std::size_t ok = 0, failed = 0; };
-    std::map<std::string, Tally> by_pair;
-    std::mutex m;
-    std::atomic<std::size_t> next{0}, undecodable{0};
+    std::atomic<std::size_t> next{0};
     auto worker = [&] {
-        for (std::size_t i; (i = next++) < files.size();) {
-            const fs::path& f = files[i];
+        for (std::size_t i; (i = next++) < rows.size();) {
+            Row& row = rows[i];
+            if (row.bytes > max_bytes) continue;
             cadcore::Scene scene;
+            const auto t0 = std::chrono::steady_clock::now();
             try {
-                const auto bytes = gt::read_file(f);
-                scene = cadcore::decode(cadcore::ByteView(bytes.data(), bytes.size()), f.filename().string(), gt::folder_options(f.parent_path()));
-            } catch (const std::exception&) {
-                ++undecodable;  // the corpus command's business, not a round-trip failure
+                const auto bytes = gt::read_file(row.path);
+                scene = cadcore::decode(cadcore::ByteView(bytes.data(), bytes.size()), row.path.filename().string(), gt::folder_options(row.path.parent_path()));
+            } catch (const std::exception& e) {
+                row.fate = Fate::Undecodable;
+                row.reason = e.what();
+                row.decode_ms = ms_since(t0);
                 continue;
             }
-            if (scene.meshes.empty()) continue;
-            for (const Pair& p : pairs) {
-                const Outcome o = run_pair(p, scene, 1);
-                const std::lock_guard<std::mutex> lock(m);
-                (o.ok() ? by_pair[p.name].ok : by_pair[p.name].failed)++;
-                if (!o.ok()) std::printf("FAIL %-18s %s: %s\n", p.name.c_str(), f.filename().string().c_str(), o.describe().c_str());
+            row.decode_ms = ms_since(t0);
+            row.format = scene.format;
+            if (scene.meshes.empty() && scene.polylines.empty()) {
+                row.fate = Fate::NoGeometry;
+                row.reason = !scene.warnings.empty() ? scene.warnings.front() : !scene.notes.empty() ? "note: " + scene.notes.front() : "no meshes, no polylines, no warning, no note";
+                row.reason += " [" + std::to_string(scene.nodes.size()) + " nodes]";
+                continue;
             }
+            if (scene.triangle_count() > max_triangles) {
+                row.fate = Fate::Untested;
+                row.reason = std::to_string(scene.triangle_count()) + " triangles";
+                continue;
+            }
+            row.fate = Fate::Tested;
+            for (const Pair& p : pairs) row.outcomes.push_back(run_pair(p, scene, 1));
         }
     };
     std::vector<std::thread> pool;
     for (int j = 1; j < jobs; ++j) pool.emplace_back(worker);
     worker();
     for (auto& t : pool) t.join();
-    std::size_t failed = 0;
-    std::printf("\n%-20s %8s %8s\n", "encoder/variant", "ok", "failed");
-    for (const auto& [name, t] : by_pair) {
-        std::printf("%-20s %8zu %8zu\n", name.c_str(), t.ok, t.failed);
-        failed += t.failed;
+
+    // --- accounting: every file exactly once
+    std::map<Fate, std::size_t> fates;
+    std::map<std::string, std::map<Fate, std::size_t>> by_format;
+    for (const Row& r : rows) {
+        ++fates[r.fate];
+        ++by_format[r.format][r.fate];
     }
-    std::printf("%zu files, %zu not decodable (skipped), %zu failures\n", files.size(), undecodable.load(), failed);
+    std::printf("%-14s %8s %8s %8s %8s\n", "decoder", "tested", "no-geom", "undecod", "not run");
+    for (const auto& [f, m] : by_format) {
+        auto n = [&](Fate k) { const auto it = m.find(k); return it == m.end() ? std::size_t(0) : it->second; };
+        std::printf("%-14s %8zu %8zu %8zu %8zu\n", f.c_str(), n(Fate::Tested), n(Fate::NoGeometry), n(Fate::Undecodable), n(Fate::Untested));
+    }
+    std::printf("%zu files = %zu tested + %zu without geometry + %zu undecodable + %zu not run", rows.size(), fates[Fate::Tested], fates[Fate::NoGeometry],
+                fates[Fate::Undecodable], fates[Fate::Untested]);
+    if (full) std::printf("\n");
+    else std::printf(" (over %ju bytes or %ju triangles)\n", max_bytes, max_triangles);
+    if (verbose) {
+        for (const Row& r : rows)
+            if (r.fate == Fate::Undecodable || r.fate == Fate::NoGeometry)
+                std::printf("%s %s (%s): %s\n", r.fate == Fate::Undecodable ? "UNDECODABLE" : "NO-GEOMETRY", r.path.filename().string().c_str(), r.format.c_str(), r.reason.c_str());
+    }
+
+    // --- failures by cause
+    struct Cause { std::size_t n = 0; std::string example; };
+    std::map<std::string, Cause> causes;
+    std::map<std::string, std::pair<std::size_t, std::size_t>> by_pair;  // ok, failed
+    std::map<std::string, std::map<std::string, std::size_t>> reported;  // feature -> variant -> files whose encode reported it
+    std::size_t failed = 0;
+    for (const Row& r : rows)
+        for (std::size_t k = 0; k < r.outcomes.size(); ++k) {
+            const Outcome& o = r.outcomes[k];
+            (o.ok() ? by_pair[pairs[k].name].first : by_pair[pairs[k].name].second)++;
+            for (const std::string& l : o.losses) ++reported[l.substr(0, l.find(':'))][pairs[k].name];
+            if (o.ok()) continue;
+            ++failed;
+            Cause& c = causes[pairs[k].name + " " + cause_of(o)];
+            if (c.n++ == 0) c.example = r.path.filename().string() + ": " + o.describe();
+            if (verbose) std::printf("FAIL %-16s %s: %s\n", pairs[k].name.c_str(), r.path.filename().string().c_str(), o.describe().c_str());
+        }
+    std::printf("\n%-20s %8s %8s\n", "encoder/variant", "ok", "failed");
+    for (const auto& [name, t] : by_pair) std::printf("%-20s %8zu %8zu\n", name.c_str(), t.first, t.second);
+    std::printf("\nlosses the encoders reported (files per variant):\n");
+    for (const auto& [feature, per_pair] : reported) {
+        std::printf("  %-18s", feature.c_str());
+        for (const auto& [name, n] : per_pair) std::printf(" %s:%zu", name.c_str(), n);
+        std::printf("\n");
+    }
+    if (!causes.empty()) {
+        std::printf("\nfailures by cause (%zu in all):\n", failed);
+        for (const auto& [name, c] : causes) std::printf("%6zu  %s\n        e.g. %s\n", c.n, name.c_str(), c.example.c_str());
+    }
+
+    if (profile) {
+        struct Cost { double total = 0, enc = 0, dec = 0, cmp = 0; const Row* row; };
+        std::vector<Cost> costs;
+        double all = 0, decode = 0, enc = 0, dec = 0, cmp = 0;
+        for (const Row& r : rows) {
+            Cost c{r.decode_ms, 0, 0, 0, &r};
+            for (const Outcome& o : r.outcomes) { c.enc += o.encode_ms; c.dec += o.decode_ms; c.cmp += o.compare_ms; }
+            c.total += c.enc + c.dec + c.cmp;
+            all += c.total; decode += r.decode_ms; enc += c.enc; dec += c.dec; cmp += c.cmp;
+            costs.push_back(c);
+        }
+        std::sort(costs.begin(), costs.end(), [](const Cost& a, const Cost& b) { return a.total > b.total; });
+        std::printf("\ntime (ms, summed over workers): %.0f = file decode %.0f + encode %.0f + decode again %.0f + compare %.0f\n", all, decode, enc, dec, cmp);
+        for (std::size_t i = 0; i < std::min<std::size_t>(12, costs.size()); ++i) {
+            const Cost& c = costs[i];
+            std::printf("  %8.0f  %-34s %10ju bytes  decode %.0f encode %.0f decode2 %.0f compare %.0f\n", c.total, c.row->path.filename().string().c_str(), c.row->bytes,
+                        c.row->decode_ms, c.enc, c.dec, c.cmp);
+        }
+    }
     return failed ? 1 : 0;
 }
 

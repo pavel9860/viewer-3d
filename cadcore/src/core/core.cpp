@@ -1,5 +1,6 @@
 #include "cadcore/traverse.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cstring>
 
@@ -141,6 +142,26 @@ std::array<double, 3> apply(const Matrix4& t, const float* p) {
     return r;
 }
 
+NormalMap::NormalMap(const Matrix4& t) {
+    double a[3][3];
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) a[r][c] = t[std::size_t(c * 4 + r)];
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) {
+            const int r1 = (r + 1) % 3, r2 = (r + 2) % 3, c1 = (c + 1) % 3, c2 = (c + 2) % 3;
+            cof_[r][c] = a[r1][c1] * a[r2][c2] - a[r1][c2] * a[r2][c1];
+        }
+    const double det = a[0][0] * cof_[0][0] + a[0][1] * cof_[0][1] + a[0][2] * cof_[0][2];
+    sign_ = det < 0 ? -1.0 : 1.0;
+}
+
+std::array<float, 3> NormalMap::operator()(const float* n) const {
+    double v[3];
+    for (int r = 0; r < 3; ++r) v[r] = sign_ * (cof_[r][0] * n[0] + cof_[r][1] * n[1] + cof_[r][2] * n[2]);
+    const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    return {float(len > 0 ? v[0] / len : v[0]), float(len > 0 ? v[1] / len : v[1]), float(len > 0 ? v[2] / len : v[2])};
+}
+
 void for_each_node(const Scene& scene, const std::function<void(const Node&, const Matrix4&)>& visit) {
     if (scene.nodes.empty()) {
         Node root;
@@ -157,7 +178,8 @@ void for_each_node(const Scene& scene, const std::function<void(const Node&, con
         if (it.depth > 512) fail(ErrorCode::Malformed, "node tree deeper than 512 (cycle?)");
         const Node& n = scene.nodes.at(it.node);
         visit(n, it.world);
-        for (auto c : n.children) stack.push_back({c, multiply(it.world, scene.nodes.at(c).transform), it.depth + 1});
+        for (std::size_t i = n.children.size(); i-- > 0;)  // pushed in reverse: children are visited in order, depth first
+            stack.push_back({n.children[i], multiply(it.world, scene.nodes.at(n.children[i]).transform), it.depth + 1});
     }
 }
 
