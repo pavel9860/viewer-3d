@@ -141,6 +141,7 @@ pub fn orientation_fix(m: &Mesh) -> Option<Vec<bool>> {
         let ((f, d), (g, e)) = (uses[0], uses[1]);
         if f == g { if d == e { return None; } continue; }
         adj[f as usize].push((g as usize, d != e));
+        adj[g as usize].push((f as usize, d != e));
     }
     let mut flip: Vec<Option<bool>> = vec![None; nf];
     for s in 0..nf {

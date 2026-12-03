@@ -39,10 +39,8 @@ fn verify(bytes: &[u8], want: &HashMap<String, Vec<f64>>) {
     for k in 0..3 { assert!(close(s.bbox[k], want["min"][k]) && close(s.bbox[k + 3], want["max"][k])); }
 }
 
-/// BUG (cgm_mesh.rs, orientation_fix): the face adjacency is stored one way only (adj[f] gets g, adj[g] does not get f),
-/// so the flood fill misses faces and reports a conflict (None) on a plain closed cube. Fix: also push
-/// `(f, d != e)` to `adj[g]`; with it this test passes.
-#[test] #[ignore = "orientation_fix adjacency is one-directional (cgm_mesh.rs); see the doc comment"]
+/// the face adjacency of the flood fill is stored both ways: one way misses faces and reports a conflict on a closed cube
+#[test]
 fn orientation_fix_makes_the_cube_positive() {
     let m = Model::read(CUBE).unwrap();
     let a = tessellate(&m, 1e-3, &shown_shells(&m, false), 1);
