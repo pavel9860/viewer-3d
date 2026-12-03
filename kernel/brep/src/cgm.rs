@@ -345,6 +345,23 @@ impl Surf for CgmOffset {
     fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
 }
 
+/// p = M base(u, v) + d, M stored row by row (kernel spec, kind 13); the parameters are the base's
+pub struct CgmAffine { pub base: Arc<dyn Surf>, pub m: [V; 3], pub d: V }
+impl CgmAffine {
+    fn map(&self, w: V) -> V { [dot(self.m[0], w), dot(self.m[1], w), dot(self.m[2], w)] }
+}
+impl Surf for CgmAffine {
+    fn ev(&self, u: f64, v: f64) -> D2 {
+        let b = self.base.ev(u, v);
+        D2 { p: addv(self.map(b.p), self.d), u: self.map(b.u), v: self.map(b.v), uu: self.map(b.uu), uv: self.map(b.uv), vv: self.map(b.vv) }
+    }
+    fn dom(&self) -> [f64; 4] { self.base.dom() }
+    fn periods(&self) -> [f64; 2] { self.base.periods() }
+    fn poles(&self) -> [bool; 2] { self.base.poles() }
+    fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
+}
+
 pub struct Coedge { pub pcurve: usize, pub edge: usize, pub sense: i32, pub t: [f64; 2] }
 pub struct Face { pub surface: usize, pub sense: i32, pub loops: Vec<std::ops::Range<usize>>, pub id: u32 }
 /// `solid`: bounds a volume; otherwise a sheet (open surfaces, reference planes)
@@ -520,6 +537,11 @@ impl Model {
                 let base = m.surfaces.get(p[0] as usize).ok_or("offset base not before it")?.clone();
                 Arc::new(CgmOffset { base, d: p[1] })
             }
+            13 => {
+                if p.len() != 13 { return Err("affine copy parameters".into()); }
+                let base = m.surfaces.get(p[0] as usize).ok_or("affine base not before it")?.clone();
+                Arc::new(CgmAffine { base, m: [v3(p, 1), v3(p, 4), v3(p, 7)], d: v3(p, 10) })
+            }
             9 => {
                 if p.len() < 14 { return Err("revolution parameters".into()); }
                 let (c, n) = m.curve3(&p[13..])?;
@@ -567,6 +589,8 @@ impl Model {
 mod tests {
     use super::*;
     fn close(a: V, b: V) -> bool { norm(sub(a, b)) < 1e-12 }
+    /// no symmetry: the row and column order of a matrix read from the IR change the result
+    const ASYM: [V; 3] = [[1.0, 2.0, 3.0], [0.0, 1.0, 4.0], [5.0, 6.0, 0.0]];
     fn model() -> Model { Model { surfaces: vec![], surface_kinds: vec![], pcurve_kinds: vec![], pcurves: vec![], vertices: 0, edges: vec![], coedges: vec![], faces: vec![], shells: vec![], bodies: vec![], skipped: vec![], bad_surface: vec![], bad_pcurve: vec![] } }
 
     #[test]
@@ -626,6 +650,74 @@ mod tests {
         m.pcurves.push((0, Arc::new(PCurve::Line { o: [1.0, 2.0], d: [1.0, 0.0] })));
         assert!(close(m.curve3(&[1.0, 0.0]).unwrap().0.at(2.0), [3.0, 2.0, 0.0]));
     }
+    /// kind 13: p = M base + d with M row by row (the kernel spec); the base's parameters and periods carry over
+    #[test]
+    fn an_affine_copy_applies_its_matrix_row_by_row() {
+        let mut m = model();
+        m.surfaces.push(Arc::new(CgmPlane { o: [0.0; 3], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0] }));
+        // base plane: point (u, v, 0); M rows (1 2 3), (0 1 4), (5 6 0): row 0 gives x = u + 2 v
+        let p = [0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 4.0, 5.0, 6.0, 0.0, 10.0, 20.0, 30.0];
+        let s = m.surface_from(13, &p).unwrap();
+        let e = s.ev(2.0, 3.0);
+        assert!(close(e.p, [10.0 + 2.0 + 6.0, 20.0 + 3.0, 30.0 + 10.0 + 18.0]), "{:?}", e.p);
+        assert!(close(e.u, [1.0, 0.0, 5.0]) && close(e.v, [2.0, 1.0, 6.0]));
+        assert!(m.surface_from(13, &p[..12]).is_err());
+        let mut bad = p; bad[0] = 5.0;
+        assert!(m.surface_from(13, &bad).is_err(), "a base that is not an earlier surface");
+        // the periods are the base's
+        m.surfaces.push(Arc::new(CgmCyl { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], r: 1.0, su: 2.0 }));
+        let mut q = p; q[0] = 1.0;
+        assert_eq!(m.surface_from(13, &q).unwrap().periods(), [std::f64::consts::TAU * 2.0, 0.0]);
+    }
+
+    /// kind 5 with an ellipse in the p-curve plane: u = 1 + 2 cos t, v = 1 + 3 cos(pi/2 - t) = 1 + 3 sin t
+    #[test]
+    fn an_ellipse_pcurve_is_an_expression() {
+        let h = std::f64::consts::FRAC_PI_2;
+        let p = [0.0, std::f64::consts::TAU, 0.0, 0.0, 2.0, 4.0, 2.0, 0.0, -1.0, 1.0, 0.0, 2.0, 4.0, 3.0, h, 1.0, 1.0, 0.0];
+        let c = pcurve(5, &p).unwrap();
+        for t in [0.0, 0.7, 2.0, 4.5, 6.0] {
+            let q = c.uv(t);
+            assert!((q[0] - 1.0 - 2.0 * t.cos()).abs() < 1e-12 && (q[1] - 1.0 - 3.0 * t.sin()).abs() < 1e-12, "t {t}: {q:?}");
+        }
+    }
+
+    /// kind 11 runs from curve A at v = 0 to curve B at v = 1 and extends linearly past them
+    #[test]
+    fn a_ruled_surface_is_curve_a_at_v0_and_curve_b_at_v1() {
+        let m = model();
+        let a = [0.0, 0.0, 0.0, 2.0, 3.0, 4.0];
+        let mut p = vec![2.0, 0.0, 1.0];
+        p.extend_from_slice(&a); p.extend_from_slice(&a);
+        p.extend(std::iter::repeat(0.0).take(24));
+        p.extend_from_slice(&[0.0, 1.0, 0.0, 1.0]);
+        let s = m.surface_from(11, &p).unwrap();
+        assert!(close(s.ev(0.4, 0.0).p, [0.0; 3]) && close(s.ev(0.4, 1.0).p, [2.0, 3.0, 4.0]) && close(s.ev(0.4, 2.0).p, [4.0, 6.0, 8.0]));
+    }
+
+    /// a circle in space is a p-curve on a plane of its own: a disc face bounded by one circle edge meshes to pi r^2
+    #[test]
+    fn a_circle_on_its_own_plane_bounds_a_disc() {
+        let (x, y) = ([0.6, 0.0, 0.8], [0.0, 1.0, 0.0]);
+        let r = 2.0;
+        let mut m = model();
+        m.surfaces.push(Arc::new(CgmPlane { o: [1.0, 2.0, 3.0], u: x, v: y }));
+        m.surface_kinds.push(1);
+        m.pcurves.push((0, Arc::new(PCurve::Circle { c: [0.0; 2], r, s: 1.0 })));
+        m.pcurve_kinds.push(2);
+        m.bad_surface.push(None);
+        m.bad_pcurve.push(None);
+        m.vertices = 1;
+        m.edges.push([0, 0]);
+        m.coedges.push(Coedge { pcurve: 0, edge: 0, sense: 1, t: [0.0, std::f64::consts::TAU * r] });
+        m.faces.push(Face { surface: 0, sense: 1, loops: vec![0..1], id: 1 });
+        m.shells.push(Shell { id: 1, solid: false, faces: vec![(0, 1)] });
+        let mesh = crate::cgm_mesh::tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
+        let area = crate::cgm_mesh::stats(&mesh).area;
+        assert!((area - std::f64::consts::PI * r * r).abs() < 3e-3 * area, "{area}");
+    }
+
     /// every surface's derivatives (both orders) agree with differences of its own points
     #[test]
     fn surface_derivatives_match_differences() {
@@ -637,6 +729,7 @@ mod tests {
             ("cone", Arc::new(CgmCone { o: [0.0; 3], x, y, z, a: 0.4, r0: 1.5, su: 2.0 })),
             ("torus", Arc::new(CgmTorus { o: [0.0; 3], x, y, z, big: 5.0, r: 1.5 })),
             ("offset", Arc::new(CgmOffset { base: Arc::new(CgmCyl { o: [0.0; 3], x, y, z, r: 2.0, su: 2.0 }), d: 0.5 })),
+            ("affine", Arc::new(CgmAffine { base: Arc::new(CgmCone { o: [0.0; 3], x, y, z, a: 0.4, r0: 1.5, su: 2.0 }), m: ASYM, d: [1.0, -2.0, 0.5] })),
         ];
         for (name, s) in &surfs {
             for (u, v) in [(0.3, 0.2), (1.7, -0.4), (-2.2, 0.9)] {
