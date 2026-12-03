@@ -8,8 +8,8 @@
 use crate::p21::*;
 use std::collections::HashMap;
 
-/// units of one context: millimetres and radians per unit
-type Pair = (f64, f64);
+/// one context: millimetres per length unit, radians per angle unit, and its uncertainty in millimetres (0: none stated)
+type Pair = (f64, f64, f64);
 
 #[derive(Default)]
 pub struct UnitTable {
@@ -23,6 +23,8 @@ pub struct UnitTable {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Dim { Len, Ang, Other }
+
+fn bits(p: &Pair) -> [u64; 3] { [p.0.to_bits(), p.1.to_bits(), p.2.to_bits()] }
 
 fn prefix(name: &str) -> Option<f64> {
     Some(match name {
@@ -63,8 +65,16 @@ fn context_pair(e: &Model, id: u32, warnings: &mut Vec<String>) -> Pair {
         match unit(e, r, 0) { Some((Dim::Len, f)) => { len.get_or_insert(f * 1e3); } Some((Dim::Ang, f)) => { ang.get_or_insert(f); } _ => {} }
     }
     if len.is_none() { warnings.push(format!("context #{id} has no length unit: millimetres assumed")); }
-    if ang.is_none() { warnings.push(format!("context #{id} has no plane angle unit: radians assumed")); }
-    (len.unwrap_or(1.0), ang.unwrap_or(1.0))
+    // GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT: the first length uncertainty (distance accuracy)
+    let l = len.unwrap_or(1.0);
+    let tol = e.part(id, "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT").ok().flatten().and_then(|a| a.list(0).ok()).and_then(|us| us.iter().find_map(|v| {
+        let Arg::Ref(r) = v else { return None };
+        let a = e.args(r).ok()?;
+        let (ty, x) = a.typed(0).ok()?;
+        if ty != LENGTH_MEASURE { return None; }
+        Some(x.num(0).ok()? * a.rf(1).ok().and_then(|r| UnitTable::length_of(e, r)).unwrap_or(l))
+    })).unwrap_or(0.0);
+    (l, ang.unwrap_or(f64::NAN), tol)
 }
 
 /// the representation's context: `REPRESENTATION(name, items, context)` or a subtype of it
@@ -85,17 +95,18 @@ impl UnitTable {
         for x in e.ents().iter().filter(|x| x.ty == COMPLEX || Some(x.ty) == guc) {
             if e.part(x.id, "GLOBAL_UNIT_ASSIGNED_CONTEXT").ok().flatten().is_none() { continue; }
             let p = context_pair(e, x.id, &mut u.warnings);
-            let at = pairs.iter().position(|q| *q == p).unwrap_or_else(|| { pairs.push(p); pairs.len() - 1 });
+            let at = pairs.iter().position(|q| bits(q) == bits(&p)).unwrap_or_else(|| { pairs.push(p); pairs.len() - 1 });
             ctx.insert(x.id, at);
         }
         let rep_ty: Vec<bool> = e.names().iter().map(|n| n.ends_with("REPRESENTATION")).collect();
         let reps: Vec<(u32, usize)> = e.ents().iter().filter_map(|x| rep_context(e, x, &rep_ty, &ctx).map(|c| (x.id, c))).collect();
         let used: Vec<usize> = { let mut v: Vec<usize> = reps.iter().map(|r| r.1).collect(); v.sort_unstable(); v.dedup(); v };
         match used.len() {
-            0 => { u.global = (1.0, 1.0); u.warnings.push("no representation has a unit context: millimetres and radians assumed".into()); }
+            0 => { u.global = (1.0, f64::NAN, 0.0); u.warnings.push("no representation has a unit context: millimetres assumed".into()); }
             1 => u.global = pairs[used[0]],
             _ => u.mixed(e, &reps, pairs, &used),
         }
+        u.resolve_angles(e);
         u
     }
     /// several (length, angle) pairs: the table by entity
@@ -103,7 +114,8 @@ impl UnitTable {
         self.global = pairs[used[0]];
         self.tab = pairs;
         self.per = vec![u16::MAX; e.ents().len()];
-        self.warnings.push(format!("{} different unit pairs in one file: each entity converted by its representation's units", used.len()));
+        let units: std::collections::HashSet<[u64; 2]> = used.iter().map(|&i| [self.tab[i].0.to_bits(), self.tab[i].1.to_bits()]).collect();
+        if units.len() > 1 { self.warnings.push(format!("{} different unit pairs in one file: each entity converted by its representation's units", units.len())); }
         let mapped = e.ty("MAPPED_ITEM");
         for &(rep, c) in reps {
             let Ok(items) = e.args(rep).and_then(|a| a.list(1)).and_then(|l| l.refs()) else { continue };
@@ -117,7 +129,18 @@ impl UnitTable {
             }
         }
     }
-    /// (millimetres per length unit, radians per angle unit) for the entity in `slot`
+    /// A plane angle unit the file does not state is radians (ISO 10303-41), unless a conical surface says otherwise: a
+    /// half angle is below pi/2 radians, so a cone with a larger semi-angle was written in degrees.
+    fn resolve_angles(&mut self, e: &Model) {
+        if !self.global.1.is_nan() && !self.tab.iter().any(|p| p.1.is_nan()) { return; }
+        let widest = e.ty("CONICAL_SURFACE").map_or(0.0, |ty| e.ents().iter().filter(|x| x.ty == ty).filter_map(|x| e.args_of(x).num(3).ok()).fold(0.0f64, |m, a| m.max(a.abs())));
+        let degrees = widest > std::f64::consts::FRAC_PI_2;
+        let rad = if degrees { std::f64::consts::PI / 180.0 } else { 1.0 };
+        self.warnings.push(if degrees { format!("no plane angle unit: degrees assumed (a conical surface has semi-angle {widest}, over pi/2)") } else { "no plane angle unit: radians assumed".into() });
+        if self.global.1.is_nan() { self.global.1 = rad; }
+        for p in self.tab.iter_mut().filter(|p| p.1.is_nan()) { p.1 = rad; }
+    }
+    /// (millimetres per length unit, radians per angle unit, uncertainty in millimetres or 0) for the entity in `slot`
     pub fn at(&self, slot: Option<usize>) -> Pair {
         match slot.and_then(|s| self.per.get(s)) { Some(&i) if i != u16::MAX => self.tab[i as usize], _ => self.global }
     }

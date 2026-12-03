@@ -24,11 +24,13 @@ const MAX_CURVE_DEPTH: u32 = 16;
 /// representation and sc = 1 / diag (the vertex box diagonal in millimetres)
 pub struct M { pub e: Model, pub sc: f64, pub off: V, pub diag: f64, /** the vertex-box diagonal in body units (1 when normalized) */ pub unit: f64, pub u: UnitTable }
 impl M {
-    fn units_of(&self, id: u32) -> (f64, f64) { if self.u.is_mixed() { self.u.at(self.e.slot(id)) } else { self.u.global } }
+    fn units_of(&self, id: u32) -> (f64, f64, f64) { if self.u.is_mixed() { self.u.at(self.e.slot(id)) } else { self.u.global } }
     /// millimetres per length unit of the representation that owns entity `id`
     pub fn mm(&self, id: u32) -> f64 { self.units_of(id).0 }
     /// radians per plane angle unit of the representation that owns entity `id`
     pub fn rad(&self, id: u32) -> f64 { self.units_of(id).1 }
+    /// the uncertainty of the representation that owns entity `id`, in millimetres (`fallback` when it states none)
+    pub fn tol_mm(&self, id: u32, fallback: f64) -> f64 { let t = self.units_of(id).2; if t > 0.0 { t } else { fallback } }
     /// a length of entity `id` as written in the file -> body units
     pub fn k(&self, id: u32) -> f64 { self.mm(id) * self.sc }
     /// entity `id` as (kind, first-part arguments)
@@ -140,7 +142,8 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
             let apex = sub(o, mulv(z, r / t));
             let (lo, hi) = range(apex, z);
             // a range reaching the apex ends there exactly: the apex is a pole of the parametrization (`Cone::poles`)
-            let (v0, v1) = if t > 0.0 { ((lo - margin).max(0.0), hi + margin) } else { (lo - margin, (hi + margin).min(0.0)) };
+            // a range on both sides of the apex covers both nappes (Part 42 lets the radius R + v tan go negative)
+            let (v0, v1) = (if lo >= 0.0 { (lo - margin).max(0.0) } else { lo - margin }, if hi <= 0.0 { (hi + margin).min(0.0) } else { hi + margin });
             (placed(Box::new(Cone { t, v0, v1 }), x, y, z, apex), "cone")
         }
         "SPHERICAL_SURFACE" => { let (o, x, y, z) = m.ax2(a.rf(1)?)?; (placed(Box::new(Sphere { r: a.num(2)? * m.k(id) }), x, y, z, o), "sphere") }
@@ -314,7 +317,7 @@ pub fn model(raw: &[u8], workers: usize) -> R<(M, f64)> {
     let u = UnitTable::read(&e);
     let (lo, hi) = vertex_box(&e, &u)?;
     let diag = norm(sub(hi, lo)).max(1e-9);
-    let tol = model_tolerance(&e, &u).unwrap_or(1e-6);
+    let tol = if u.global.2 > 0.0 { u.global.2 } else { model_tolerance(&e, &u).unwrap_or(1e-6) };
     Ok((M { e, sc: 1.0 / diag, off: mulv(addv(lo, hi), 0.5), diag, unit: 1.0, u }, tol))
 }
 
@@ -470,6 +473,8 @@ pub fn import_subset(raw: &[u8], m: &mut M, model_tol: f64, units: Units, only: 
     if units == Units::Model { m.sc = 1.0; m.off = [0.0; 3]; m.unit = m.diag; }
     let (m, only) = (&*m, only);
     let diag = m.diag;
+    // every vertex, edge and face carries the uncertainty of its own representation's context (in body units)
+    let tol_of = |id: u32| m.tol_mm(id, model_tol) * if units == Units::Model { 1.0 } else { 1.0 / diag };
     let mut b = Body { tol: if units == Units::Model { model_tol } else { model_tol / diag }, ..Default::default() };
     let mut unsupported: HashMap<String, usize> = HashMap::new();
     let ents = m.e.ents();
@@ -483,7 +488,7 @@ pub fn import_subset(raw: &[u8], m: &mut M, model_tol: f64, units: Units, only: 
         let a = m.e.args_of(ent);
         let mut vid = |r: u32| -> R<Id<Vertex>> {
             let s = m.e.slot(r).ok_or(Error { at: UNLOCATED, msg: format!("reference to missing entity #{r}") })?;
-            if vmap[s].is_none() { vmap[s] = Some(b.vertices.push(Vertex { p: m.vertex(r)?, tol: b.tol })); }
+            if vmap[s].is_none() { vmap[s] = Some(b.vertices.push(Vertex { p: m.vertex(r)?, tol: tol_of(r) })); }
             Ok(vmap[s].unwrap())
         };
         let v0 = vid(a.rf(1).map_err(|x| located(x, ent))?).map_err(|x| located(x, ent))?;
@@ -498,7 +503,7 @@ pub fn import_subset(raw: &[u8], m: &mut M, model_tol: f64, units: Units, only: 
     for (((slot, ent), v), eb) in edges.into_iter().zip(ends).zip(built) {
         let eb = eb?;
         if let Some(k) = eb.missing { *unsupported.entry(k).or_default() += 1; }
-        emap[slot] = Some(b.edges.push(Edge { curve: eb.curve.map(Arc::from), v, t: eb.t, tol: b.tol, origin: Origin { op: 0, src: ent.id } }));
+        emap[slot] = Some(b.edges.push(Edge { curve: eb.curve.map(Arc::from), v, t: eb.t, tol: tol_of(ent.id), origin: Origin { op: 0, src: ent.id } }));
     }
     // faces with loops of coedges (ADVANCED_FACE; FACE_SURFACE has the same attributes)
     let faces: Vec<_> = ents.iter().enumerate().filter(|(_, x)| (x.ty == ADVANCED_FACE || x.ty == FACE_SURFACE) && only.map_or(true, |o| o.contains(&x.id))).collect();
@@ -512,7 +517,7 @@ pub fn import_subset(raw: &[u8], m: &mut M, model_tol: f64, units: Units, only: 
             loops.push(b.loops.push(Loop { coedges }));
         }
         match (fb.surface, fb.missing) {
-            (Some(s), _) => fmap[slot] = Some(b.faces.push(Face { surface: Arc::from(s), sense: fb.sense, loops, tol: b.tol, origin: Origin { op: 0, src: ent.id } })),
+            (Some(s), _) => fmap[slot] = Some(b.faces.push(Face { surface: Arc::from(s), sense: fb.sense, loops, tol: tol_of(ent.id), origin: Origin { op: 0, src: ent.id } })),
             (None, k) => *unsupported.entry(k.unwrap_or_default()).or_default() += 1,
         }
     }

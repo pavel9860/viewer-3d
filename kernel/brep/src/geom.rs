@@ -118,12 +118,23 @@ impl Surf for Torus {
     fn dom(&self) -> [f64; 4] { [0.0, 2.0 * PI, 0.0, 2.0 * PI] }
     fn per_u(&self) -> bool { true }
     fn per_v(&self) -> bool { true }
-    fn implicit(&self, p: V) -> Option<f64> { let w = (p[0] * p[0] + p[1] * p[1]).sqrt() - self.big; Some(((w * w + p[2] * p[2]).sqrt() - self.r).abs()) }
-    fn analytic(&self) -> Option<Analytic> { Some(Analytic::Torus { c: [0.0; 3], axis: [0.0, 0.0, 1.0], big: self.big, r: self.r }) }
-    fn uv_of(&self, p: V) -> [f64; 2] { let w = (p[0] * p[0] + p[1] * p[1]).sqrt() - self.big; [p[1].atan2(p[0]).rem_euclid(2.0 * PI), p[2].atan2(w).rem_euclid(2.0 * PI)] }
+    fn implicit(&self, p: V) -> Option<f64> { Some(self.side(p).2) }
+    fn analytic(&self) -> Option<Analytic> { (self.r <= self.big).then(|| Analytic::Torus { c: [0.0; 3], axis: [0.0, 0.0, 1.0], big: self.big, r: self.r }) }
+    fn uv_of(&self, p: V) -> [f64; 2] { let (s, w, _) = self.side(p); [(s * p[1]).atan2(s * p[0]).rem_euclid(2.0 * PI), p[2].atan2(w).rem_euclid(2.0 * PI)] }
+}
+impl Torus {
+    /// (side, w, distance to the tube circle): with r > big (spindle torus) the radius big + r cos v goes negative, so a
+    /// point at distance rho from the axis is also reached at u + pi (side -1)
+    fn side(&self, p: V) -> (f64, f64, f64) {
+        let rho = (p[0] * p[0] + p[1] * p[1]).sqrt();
+        let at = |s: f64| { let w = s * rho - self.big; (s, w, ((w * w + p[2] * p[2]).sqrt() - self.r).abs()) };
+        let a = at(1.0);
+        if self.r > self.big { let b = at(-1.0); if b.2 < a.2 { return b; } }
+        a
+    }
 }
 
-/// cone with apex at the origin: p = v (t cos u, t sin u, 1), v in [v0, v1]
+/// double cone with apex at the origin: p = v (t cos u, t sin u, 1), v in [v0, v1]; v < 0 is the nappe of the other side
 pub struct Cone { pub t: f64, pub v0: f64, pub v1: f64 }
 impl Surf for Cone {
     fn ev(&self, u: f64, v: f64) -> D2 {
@@ -132,10 +143,11 @@ impl Surf for Cone {
     }
     fn dom(&self) -> [f64; 4] { [0.0, 2.0 * PI, self.v0, self.v1] }
     fn per_u(&self) -> bool { true }
-    fn implicit(&self, p: V) -> Option<f64> { let a = self.t.atan(); Some(((p[0] * p[0] + p[1] * p[1]).sqrt() * a.cos() - p[2] * a.sin()).abs()) }
+    fn implicit(&self, p: V) -> Option<f64> { let a = self.t.abs().atan(); Some(((p[0] * p[0] + p[1] * p[1]).sqrt() * a.cos() - p[2].abs() * a.sin()).abs()) }
     /// apex at the origin; for v < 0 the surface lies on the -z nappe (v0 < 0 < v1 would span both nappes)
     fn analytic(&self) -> Option<Analytic> { (self.v0 >= 0.0 || self.v1 <= 0.0).then(|| Analytic::Cone { apex: [0.0; 3], axis: if self.v1 <= 0.0 { [0.0, 0.0, -1.0] } else { [0.0, 0.0, 1.0] }, half_angle: self.t.abs().atan() }) }
-    fn uv_of(&self, p: V) -> [f64; 2] { [p[1].atan2(p[0]).rem_euclid(2.0 * PI), p[2]] }
+    /// the nappe where v t < 0 is the same surface at u + pi
+    fn uv_of(&self, p: V) -> [f64; 2] { let s = if p[2] * self.t < 0.0 { -1.0 } else { 1.0 }; [(s * p[1]).atan2(s * p[0]).rem_euclid(2.0 * PI), p[2]] }
     /// the apex (v = 0) is a pole when it is an end of the range
     fn poles(&self) -> [bool; 2] { [self.v0 == 0.0 && self.v1 > 0.0, self.v1 == 0.0 && self.v0 < 0.0] }
 }

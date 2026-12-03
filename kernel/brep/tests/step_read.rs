@@ -344,3 +344,44 @@ fn transparency_stated_beside_the_fill_area_applies_to_its_colour() {
     assert_eq!([c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24], [255, 0, 0, 64], "the fill area's colour, a quarter opaque");
     assert!(im.report.unconsumed.get("SURFACE_STYLE_TRANSPARENT").is_none() && im.report.unconsumed.get("SURFACE_STYLE_RENDERING_WITH_PROPERTIES").is_none());
 }
+
+#[test]
+fn an_unstated_angle_unit_is_degrees_only_when_a_cone_cannot_be_radians() {
+    let file = |angle: &str| {
+        let mut f = File::new();
+        let mmu = f.si(".MILLI.", "METRE");
+        let ctx = f.context(&[mmu]);
+        let (o, z, x) = (f.point([0.0; 3]), f.dir([0.0, 0.0, 1.0]), f.dir([1.0, 0.0, 0.0]));
+        let ax = f.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"));
+        let cone = f.add(&format!("CONICAL_SURFACE('',#{ax},1.,{angle})"));
+        f.rep(&[cone], ctx);
+        let (m, _) = model(&f.bytes(), 1).unwrap();
+        (m.rad(cone), m.u.warnings.clone())
+    };
+    let (r, w) = file("45.");
+    assert!((r - std::f64::consts::PI / 180.0).abs() < 1e-15 && w.iter().any(|w| w.contains("degrees assumed")), "{r} {w:?}");
+    let (r, w) = file("0.5");
+    assert_eq!(r, 1.0);
+    assert!(w.iter().any(|w| w.contains("radians assumed")));
+}
+
+/// Part 42 lets a cone radius R + v tan(a) go negative and a torus have minor > major: both reach points on the far side
+#[test]
+fn cone_and_spindle_torus_cover_the_far_side() {
+    use brep::geom::{dist, Cone, Surf, Torus};
+    let cone = Cone { t: 1.0, v0: -5.0, v1: 5.0 };
+    for (u, v) in [(0.3, -2.0), (4.0, 3.0), (1.0, -4.5)] {
+        let p = cone.point(u, v);
+        assert!(dist(&cone, p) < 1e-12);
+        let uv = cone.uv_of(p);
+        assert!(norm_diff(cone.point(uv[0], uv[1]), p) < 1e-12);
+    }
+    let torus = Torus { big: 2.0, r: 5.0 };
+    for (u, v) in [(0.3, 2.5), (5.0, 3.0), (1.0, 0.5)] {
+        let p = torus.point(u, v);
+        assert!(dist(&torus, p) < 1e-12);
+        let uv = torus.uv_of(p);
+        assert!(norm_diff(torus.point(uv[0], uv[1]), p) < 1e-12);
+    }
+}
+fn norm_diff(a: [f64; 3], b: [f64; 3]) -> f64 { ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() }
