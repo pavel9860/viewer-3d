@@ -403,7 +403,32 @@ struct FaceOut {
 /// an edge its normals along the edge's samples
 struct FaceMeshOut { rec: (u32, i32, i32, i32, i32), index: Vec<u32>, new: Vec<V>, tri: Vec<[usize; 3]>, flip: bool, nrm: Vec<V>, uses: Vec<(usize, Vec<V>)> }
 
+/// A coedge of no length (a collapsed edge) is a point of the loop. One whose neighbours do not both reach that point
+/// is an edge that lost its range (both ends of its p-curve at one parameter): the loop is open in 3D. Its edge.
+fn empty_range_edge(m: &Model, face: &Face, sag: f64) -> Option<usize> {
+    for l in face.loops.iter().filter(|l| l.len() >= 3) {
+        let cs: Vec<usize> = l.clone().collect();
+        let ends = |c: usize| { let ce = &m.coedges[c]; [m.point(ce, ce.t[0]), m.point(ce, ce.t[1])] };
+        for (i, &c) in cs.iter().enumerate() {
+            let z = ends(c);
+            if norm(sub(z[0], z[1])) > 1e-9 * sag { continue; }
+            let reach = |n: usize| ends(n).iter().any(|&q| norm(sub(q, z[0])) <= sag);
+            if !(reach(cs[(i + cs.len() - 1) % cs.len()]) && reach(cs[(i + 1) % cs.len()])) { return Some(m.coedges[c].edge); }
+        }
+    }
+    None
+}
+
+/// a face that fails and has such an edge fails for that reason first
 fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
+    let mut fo = mesh_face_inner(cx, fi, shell_sense);
+    if !fo.failed.is_empty() {
+        if let Some(e) = empty_range_edge(cx.m, &cx.m.faces[fi], cx.sag) { fo.failed = vec![format!("edge {e} has an empty p-curve range but its neighbours do not meet at its point ({})", fo.failed.join("; "))]; }
+    }
+    fo
+}
+
+fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let (m, sag) = (cx.m, cx.sag);
     let face = &m.faces[fi];
     let mut fo = FaceOut { id: face.id, failed: vec![], coarse: None, t: [0.0; 3], mesh: None };
@@ -914,6 +939,16 @@ mod tests {
         assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
         let area = stats(&mesh).area;
         assert!((area - 2.0 * std::f64::consts::PI).abs() < 5e-3 * area, "{area}");
+    }
+
+    /// an edge between two vertices a unit apart whose p-curve range is empty: the loop is open in 3D, named as such
+    #[test]
+    fn a_coedge_with_an_empty_range_between_distant_vertices_is_reported() {
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        let m = model(vec![line([0.0, 0.0], [1.0, 0.0]), line([1.0, 0.0], [0.0, 1.0]), line([1.0, 1.0], [-1.0, 0.0]), line([0.0, 1.0], [0.0, -1.0])],
+            vec![[0, 1], [1, 2], [2, 3], [3, 0]], vec![(0, 0, 1, [0.0, 1.0]), (1, 1, 1, [0.0, 0.0]), (2, 2, 1, [0.0, 1.0]), (3, 3, 1, [0.0, 1.0])], Some(0..4));
+        let mesh = tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.iter().any(|f| f.1.contains("empty p-curve range")), "{:?}", mesh.failed);
     }
 
     /// the boundary's UV is moved to where a shared point lies on the face's surface: the p-curve's UV is off by 2e-4
