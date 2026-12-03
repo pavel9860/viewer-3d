@@ -93,7 +93,7 @@ Store read_store(ByteView file, std::size_t origin) {
     const std::uint32_t off = be32(h + 8), len = be32(h + 12);
     if (off < kHeader || origin + std::uint64_t(off) + len > file.size) bad("catalog outside the file", origin + 8);
     const std::uint8_t* c = h + off;
-    const std::size_t store_end = std::size_t(off) + len;  // segment offsets are relative to the origin
+    const std::size_t store_end = file.size - origin;  // segment offsets are relative to the origin; a catalog may be followed by segments
     std::size_t p = 0;
     while (p + 4 <= len) {
         const std::uint32_t nl = be32(c + p);

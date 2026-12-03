@@ -253,11 +253,11 @@ impl W<'_> {
         let inside = |s: &Id<Shell>, o: &Id<Shell>| o != s && (0..3).all(|k| boxes[o][k] <= boxes[s][k] && boxes[s][k + 3] <= boxes[o][k + 3]);
         // only with several closed shells can one be a void
         let neg: Vec<bool> = closed.iter().map(|&s| closed.len() > 1 && !self.faces_outward(s)).collect();
-        let outers: Vec<Id<Shell>> = closed.iter().zip(&neg).filter(|(_, &n)| !n).map(|(&s, _)| s).collect();
+        let outers: Vec<Id<Shell>> = closed.iter().zip(&neg).filter(|&(_, &n)| !n).map(|(&s, _)| s).collect();
         let size = |s: &Id<Shell>| { let b = boxes[s]; (b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2]) };
         let mut voids: HashMap<Id<Shell>, Vec<Id<Shell>>> = HashMap::new();
         let mut loose: Vec<Id<Shell>> = vec![];
-        for (s, _) in closed.iter().zip(&neg).filter(|(_, &n)| n) {
+        for (s, _) in closed.iter().zip(&neg).filter(|&(_, &n)| n) {
             match outers.iter().filter(|o| inside(s, o)).min_by(|a, c| size(a).total_cmp(&size(c))) {
                 Some(&o) => voids.entry(o).or_default().push(*s),
                 None => { self.losses.add("void shell without an enclosing shell written as a solid", 0.0); loose.push(*s); }

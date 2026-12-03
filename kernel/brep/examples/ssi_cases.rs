@@ -1,10 +1,13 @@
 //! SSI tests: hand-made hard cases and a randomized stress test against analytic ground truth.
-use crate::geom::*;
-use crate::k::Rng;
-use crate::ms;
-use crate::ssi::{intersect, End, Kind};
+//! Usage: ssi_cases            the hand-made cases (< 1 s)
+//!        ssi_cases stress [N]  N trials per family (default 60; 600 trials ~9 s)
+use brep::geom::*;
+use brep::ssi::{intersect, End, Kind};
+use kcore::Rng;
 use std::f64::consts::PI;
 use std::time::Instant;
+
+fn ms(t: Instant) -> f64 { t.elapsed().as_secs_f64() * 1e3 }
 
 fn bump(z: impl Fn(usize, usize) -> f64) -> Bez {
     let mut cp = [[0.0; 3]; 16];
@@ -25,7 +28,7 @@ fn implicit_case(name: &str, p: V) -> f64 {
 }
 
 /// hand-made cases: transversal, branch points, tangential curves, near-tangency, gaps. Returns failures.
-pub fn cases() -> usize {
+fn cases() -> usize {
     println!("== SSI cases ==");
     let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
     let bz = |i: usize, j: usize| if (1..=2).contains(&i) && (1..=2).contains(&j) { 0.6 } else { 0.0 };
@@ -79,7 +82,7 @@ fn numeric_len(f: impl Fn(f64) -> V, a: f64, b: f64) -> f64 {
 struct Expect { closed: usize, open: usize, tangential: usize, points: usize, branch_arcs: usize }
 
 /// 10 analytic families x `trials`, random parameters (every 5th at the critical value), random rigid motion.
-pub fn stress(trials: usize) -> usize {
+fn stress(trials: usize) -> usize {
     println!("== SSI stress: analytic families, random rigid motion of both surfaces ==");
     let mut rng = Rng(2026);
     let unitz = |r: f64, h: f64| Box::new(Cyl { r, h, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }) as Box<dyn Surf>;
@@ -194,4 +197,10 @@ pub fn stress(trials: usize) -> usize {
     println!("  mean time per pair {:.2} ms", tot_ms / n as f64);
     for m in msgs.iter().take(20) { println!("    FAIL {m}"); }
     fails
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let bad = if a.get(1).map(String::as_str) == Some("stress") { stress(a.get(2).and_then(|v| v.parse().ok()).unwrap_or(60)) } else { cases() };
+    std::process::exit(bad.min(1) as i32);
 }

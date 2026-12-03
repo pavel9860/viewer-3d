@@ -21,8 +21,8 @@
 //           cgm_compact.hpp); 2009Fall (levels 83..85) ids are absolute. Bodies: 2011 and later
 //           decode through cgm_compact (per-file feature bytes after the version strings,
 //           `Stream.features`), 2009Fall through cgm_compact2009.
-//   fixed   (CXR4/5, CGA-V2R4): fixed-width records  u32 id  u16 type  b3 00 ...; recognised
-//           but not framed yet (the header's padding before the length varies).
+//   fixed   (CXR4/5, CGA-V2R4): 21-byte record headers (frame_fixed); the varint dialect's bodies
+//           with u32 counts and references.
 //
 // Varint integers (record bodies of the varint dialect): a byte >= 0x80 is the value & 0x7f; any
 // other byte t is a tag whose bits 3..6 say which of the value's bytes 0..3 follow (absent bytes are
@@ -62,7 +62,13 @@ struct Stream {
     std::size_t end = 0;         // first byte after the records (start of the trailer)
 };
 
-// The CGMGeom stream of a V5 store; nullopt when the document has none.
+// The CGMGeom stream of a V5 store, or why the document has none (`why` is never empty when `data` is).
+struct StreamLookup {
+    std::optional<std::vector<std::uint8_t>> data;
+    std::string why;
+};
+StreamLookup locate_stream(ByteView file);
+// The CGMGeom stream of a V5 store; nullopt when the document has none (locate_stream says why).
 std::optional<std::vector<std::uint8_t>> find_stream(ByteView file);
 
 // The id lists of the part's CATSeeBodyCont container (body records of the CGM stream): a sequence of
@@ -71,11 +77,17 @@ std::optional<std::vector<std::uint8_t>> find_stream(ByteView file);
 std::vector<std::vector<std::uint32_t>> see_body_lists(ByteView file);
 
 // Splits a CGM stream into records. Throws DecodeError when the stream fits no dialect or a
-// record does not chain to the directory's size, and Unsupported for the fixed dialect (dialect
-// set, no records).
+// record does not chain to the directory's size.
 Stream frame(ByteView stream);
 
 // One varint integer at `k` (advanced). Throws DecodeError past the end.
 std::uint32_t varint(ByteView b, std::size_t& k);
+
+// Compact signed integers (compact dialect). Low bits of the first byte x: 01: +(x >> 2); 11: -(x >> 2) - 1;
+// 00 / 10: + / -(v) - 1 with v in the n = (x >> 2 & 3) bytes that follow and x's high nibble above them; n = 0 (x = 10 / 12,
+// in records with references 16 M apart): v in four bytes.
+std::size_t compact_int_size(std::uint8_t x);
+// The integer at `k` (advanced). Throws DecodeError past the end.
+std::int64_t compact_int(ByteView b, std::size_t& k);
 
 }  // namespace cadcore::formats::catia::cgm

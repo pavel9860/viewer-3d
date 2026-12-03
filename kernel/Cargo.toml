@@ -1,7 +1,18 @@
 [workspace]
-members = ["kcore", "brep", "spike", "fk", "testkit"]
+members = ["kcore", "brep", "fk", "testkit"]
 exclude = ["wasm"]
-resolver = "2"
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# the code takes many geometric arguments by design and keeps per-face tuples as plain types
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
 
 [profile.release]
 opt-level = 3

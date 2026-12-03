@@ -150,9 +150,9 @@ What this means:
       error message (give them one).
 2. **Exact-geometry formats.** Decided by the user on 2026-12-02: **STEP is read in the kernel**
    (`kernel/brep`: `p21.rs`, `step.rs`), not in cadcore. `wip/step-part21` is superseded; do not continue it.
-   - `decode_brep`, `brep::encode` and `brep::decode_binary` are declared in `brep.hpp` but **not
-     implemented** (a caller does not link). Implement them for CATPart first; the CATPart warning already
-     names `decode_brep`.
+   - `decode_brep`, `brep::encode` and `brep::decode_binary` are implemented for CATPart / CATProduct and
+     CGMIR v2 (`src/brep/brep.cpp`, `tests/test_brep.cpp`); v3 fails with an explicit Unsupported error.
+     Other exact formats are not decoded. CGM decoder state and evidence: `research/cgm/INTERVAL_PROGRESS.md`.
    - What the kernel needs (STEP, IR v3, writers) is listed in `kernel/DECODING_NEEDS.md`.
    - Then OCCT BREP and FCStd, IGES, Parasolid X_T (519 samples), IFC.
 3. **Lossless mesh decoders:** finish `wip/mesh-decoders-lossless`, then:

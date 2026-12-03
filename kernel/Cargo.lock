@@ -6,6 +6,7 @@ version = 4
 name = "brep"
 version = "0.1.0"
 dependencies = [
+ "kcore",
  "testkit",
 ]
 
@@ -22,14 +23,6 @@ name = "kcore"
 version = "0.1.0"
 dependencies = [
  "testkit",
-]
-
-[[package]]
-name = "spike"
-version = "0.1.0"
-dependencies = [
- "brep",
- "kcore",
 ]
 
 [[package]]

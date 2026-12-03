@@ -53,7 +53,7 @@ fn main() -> ExitCode {
                 let parsed = (a == "--section").then(|| it.next()).flatten().and_then(|c| c.split_once('=')).and_then(|(k, v)| Some((["x", "y", "z"].iter().position(|n| *n == k)?, v.parse::<f64>().ok()?)));
                 match parsed { Some(c) => cuts.push(c), None => return usage() }
             }
-            let run = fk::run(&src, &mut Memo::new(), 4);
+            let run = fk::run(&src, &mut Memo::new(), brep::par::WORKERS);
             let rep = run.report();
             if !matches!(rep.get("ok"), Some(Json::Bool(true))) { summarize(&rep); return ExitCode::from(1); }
             let mut k = 0;
@@ -79,7 +79,7 @@ fn main() -> ExitCode {
                 }
             }
             let Some(dir) = dir else { return usage() };
-            let run = fk::run(&src, &mut Memo::new(), 4);
+            let run = fk::run(&src, &mut Memo::new(), brep::par::WORKERS);
             let rep = run.report();
             if !matches!(rep.get("ok"), Some(Json::Bool(true))) { summarize(&rep); return ExitCode::from(1); }
             let stem = std::path::Path::new(file).file_stem().map_or("part".into(), |s| s.to_string_lossy().to_string());
@@ -102,7 +102,7 @@ fn main() -> ExitCode {
 /// DIR/NAME for the viewer (`brep::mesh_file`, the mesh without detail levels)
 fn write_mesh(b: &brep::topo::Body, chord: f64, dir: &str, name: &str) -> std::io::Result<()> {
     let faces: Vec<_> = b.shell_faces().collect();
-    let (m, _) = brep::tess::tessellate(b, &faces, &brep::tess::Opts { chord, ..Default::default() }, 4);
+    let (m, _) = brep::tess::tessellate(b, &faces, &brep::tess::Opts { chord, ..Default::default() }, brep::par::WORKERS);
     brep::mesh_file::write(dir, name, &m, None, 1.0, None)
 }
 
@@ -129,7 +129,7 @@ fn brief_of(rep: Json) -> Json {
 /// The first exported solid of a document, or the report's message.
 fn first_export(file: &str) -> Result<std::sync::Arc<brep::topo::Body>, String> {
     let src = std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?;
-    let run = fk::run(&src, &mut Memo::new(), 4);
+    let run = fk::run(&src, &mut Memo::new(), brep::par::WORKERS);
     let solid = run.graph.items.iter().find_map(|it| match it { fk::graph::Item::Export { arg, .. } => Some(run.eval.arg(arg)), _ => None });
     match solid.as_deref() { Some(fk::value::Value::Solid(b)) => Ok(b.clone()), Some(fk::value::Value::Err(e)) => Err(format!("{file}: {}", e.message)), _ => Err(format!("{file}: no exported solid")) }
 }
@@ -139,7 +139,7 @@ fn compare(a: &str, b: Option<&str>) -> ExitCode {
     let Some(b) = b else { return usage() };
     let (x, y) = match (first_export(a), first_export(b)) { (Ok(x), Ok(y)) => (x, y), (Err(e), _) | (_, Err(e)) => { eprintln!("{e}"); return ExitCode::from(2); } };
     let diff = |p: &brep::topo::Body, q: &brep::topo::Body| -> Result<f64, String> {
-        let (d, st) = brep::boolean::boolean(p, q, brep::boolean::Op::Difference, 4);
+        let (d, st) = brep::boolean::boolean(p, q, brep::boolean::Op::Difference, brep::par::WORKERS);
         if st.dangling > 0 || st.on > 0 { return Err(format!("boolean failed: {} dangling cut ends, {} unclassified regions", st.dangling, st.on)); }
         if d.shell_faces().next().is_none() { return Ok(0.0); }
         fk::ops::volume_of(&d).map_err(|e| e.message.to_string())

@@ -12,21 +12,18 @@
 //!
 //! Local mode (default, fast) projects each edge sample onto A ∩ B; `--full` runs a complete SSI of the
 //! two surfaces (tests seeding and tracing too).
-//! Usage: spike step LIST [--full] [--pair SUBSTR] [--file SUBSTR] [--debug]
-use crate::geom::*;
-use crate::ms;
-use crate::nurbs::*;
-use crate::p21::{ADVANCED_FACE, T};
-use crate::ssi::{gauss_newton, intersect, intersect_tol};
+//! Usage: step_edges LIST [--full] [--pair SUBSTR] [--file SUBSTR] [--debug]
+use brep::geom::*;
+use brep::nurbs::*;
+use brep::p21::{ADVANCED_FACE, T};
+use brep::par::WORKERS;
+use brep::ssi::{gauss_newton, intersect, intersect_tol};
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 use std::time::Instant;
 
 /// CATIA's G1 angular tolerance is about 0.5 degrees
 const ANG_TOL: f64 = 1e-2;
-const WORKERS: usize = 4;
 
 use brep::step::{curve, surface};
 
@@ -158,20 +155,10 @@ fn check(m: &Model, e: &Edge, full: bool) -> Check {
     mk(v, dist, gap)
 }
 
-/// run `f` over 0..n on WORKERS threads, results in index order
-fn par_map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let out: Vec<Mutex<Option<T>>> = (0..n).map(|_| Mutex::new(None)).collect();
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|sc| for _ in 0..WORKERS { sc.spawn(|| loop {
-        let i = next.fetch_add(1, Ordering::Relaxed);
-        if i >= n { break; }
-        *out[i].lock().unwrap() = Some(f(i));
-    }); });
-    out.into_iter().map(|m| m.into_inner().unwrap().unwrap()).collect()
-}
+fn ms(t: Instant) -> f64 { t.elapsed().as_secs_f64() * 1e3 }
 
 // ------------------------------------------------------------------ report
-pub fn run(args: &[String]) -> usize {
+fn run(args: &[String]) -> usize {
     let flag = |k: &str| args.iter().any(|a| a == k);
     let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(|s| s.as_str());
     let (full, debug, pair, file) = (flag("--full"), flag("--debug"), opt("--pair"), opt("--file"));
@@ -184,7 +171,7 @@ pub fn run(args: &[String]) -> usize {
     for path in &files {
         let t0 = Instant::now();
         let m = load(path, pair);
-        let checks = par_map(m.edges.len(), |i| check(&m, &m.edges[i], full));
+        let checks = brep::par::map(m.edges.len(), WORKERS, |i| check(&m, &m.edges[i], full));
         for (e, c) in m.edges.iter().zip(&checks) {
             let row = table.entry(format!("{}{}", e.cat, c.v.label())).or_default();
             row[0] += 1;
@@ -204,3 +191,5 @@ pub fn run(args: &[String]) -> usize {
     for s in &misses { println!("    MISS {s}"); }
     n_miss
 }
+
+fn main() { let a: Vec<String> = std::env::args().skip(1).collect(); std::process::exit(run(&a).min(1) as i32); }

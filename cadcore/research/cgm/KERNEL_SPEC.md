@@ -113,6 +113,17 @@ node = code nvals vals[nvals] nkids node[nkids]
   neighbours within 9.5e-6 of the part size; sphere curves match the projected neighbour edges;
   stored-mesh vertices lie on them (cadcore FINDINGS.md).
 
+## Surface kind 13: affine copy (CGM compact code 61)
+
+```
+p = base M[9] d[3]        point = M base(u, v) + d   (M row by row)
+```
+
+`base` is a surface index; the parameters are the base's. Not evaluated by the kernel yet: its faces are reported as
+"surface kind 13" and not meshed (51 faces in one corpus part). Copies of ruled surfaces (243) are written as the moved
+surface (kind 11) and need nothing new. Open point: whether the stored matrix is row or column major (the off-diagonal
+ones of the corpus are symmetric).
+
 # IR v3 (proposal): 3D vertices, 3D edge curves, optional p-curves
 
 Not implemented. Why: STEP, IGES, SAT, Parasolid and OCCT BREP give edges as 3D curves between 3D vertices; p-curves

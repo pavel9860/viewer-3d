@@ -52,6 +52,7 @@ enum SurfaceKind : std::uint32_t {
     SurfRuled = 11,           // n | knots[n] | S[n][6] | S'[n][6] | S''[n][6] | u0 u1 v0 v1
                               //   S = (A, B), quintic Hermite in u; p = A + v (B - A)
     SurfExtrusionCurve = 12,  // d[3] | profile                     p = C(u) + v d
+    SurfAffine = 13,          // base M[9] d[3]                     p = M base(u, v) + d (M row by row)
     // profile C: 1 pcurve | 2 o[3] d[3] (line) | 3 degree nk knots[nk] np rational poles[np][3] [weights]
 };
 enum PCurveKind : std::uint32_t {
@@ -72,13 +73,7 @@ struct DecodeOptions {};  // no options at present (every IR kind is emitted)
 // geometry or grammar is not decoded are left out and listed in `skipped` with the reason.
 Ir decode(const Stream& stream, const std::vector<std::vector<std::uint32_t>>& visible = {}, const DecodeOptions& options = {});
 
-// Binary IR (little-endian):
-//   "CGMIR\0\0\2", u32 surfaces pcurves vertices edges coedges loops faces shells bodies skipped,
-//   surfaces { u32 kind id n, f64[n] }, pcurves { u32 kind surface id n, f64[n] },
-//   edges { u32 v0 v1 id }, coedges { u32 pcurve edge, i32 sense, u32 0, f64 t0 t1 },
-//   loops { u32 first count }, faces { u32 surface, i32 sense, u32 first_loop loops id },
-//   shells { u32 id solid n, n x (u32 face, i32 sense) }, bodies { u32 id flags n, u32 shell[n] },
-//   skipped { u32 id type n, char[n] }.
+// Binary IR: brep::encode (cadcore/brep.hpp, src/brep/brep.cpp has the layout); serialize is its alias for the CGM IR.
 std::vector<std::uint8_t> serialize(const Ir& ir);
 
 }  // namespace cadcore::formats::catia::cgm

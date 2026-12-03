@@ -19,7 +19,7 @@ use brep::topo::*;
 use brep::{check, make, mesh, step};
 use std::time::Instant;
 
-const WORKERS: usize = 4;
+use brep::par::WORKERS;
 fn ms(t: Instant) -> f64 { t.elapsed().as_secs_f64() * 1e3 }
 fn base(f: &str) -> &str { f.rsplit('/').next().unwrap() }
 fn import(f: &str) -> Option<step::Import> { step::import(f).map_err(|e| println!("{f}: {e}")).ok() }
@@ -187,7 +187,7 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
     let faces: Vec<Id<Face>> = shells.iter().flat_map(|sh| sh.faces.iter().copied()).collect();
     let t0 = Instant::now();
     let (whole, st) = tessellate(b, &faces, &o, WORKERS);
-    if let Some(id) = std::env::var("BREP_OPENFACE").ok().and_then(|x| x.parse::<u32>().ok()) {
+    if let Some(id) = brep::debug_face() {
         // the B-rep edges of that face as the mesh has them
         let src = |f: u32| if f == u32::MAX { 0 } else { b.faces.get(faces[f as usize]).origin.src };
         for e in whole.edges.iter().filter(|e| e.faces.iter().any(|&f| f != u32::MAX && src(f) == id)) {
@@ -283,7 +283,7 @@ fn mesh_defects(b: &Body, faces: &[Id<Face>], m: &brep::tess::Mesh) {
     let mut open: std::collections::BTreeMap<u32, usize> = Default::default();
     for (e, ts) in &d {
         let back = d.get(&(e.1, e.0)).map_or(0, |x| x.len());
-        if back == 0 { for &i in ts { *open.entry(src(i)).or_default() += 1; if std::env::var("BREP_OPENFACE").ok().and_then(|x| x.parse::<u32>().ok()) == Some(src(i)) { eprintln!("  open edge of STEP face {}: {:?} -> {:?}", src(i), m.pos[e.0 as usize], m.pos[e.1 as usize]); } } }
+        if back == 0 { for &i in ts { *open.entry(src(i)).or_default() += 1; if brep::debug_face() == Some(src(i)) { eprintln!("  open edge of STEP face {}: {:?} -> {:?}", src(i), m.pos[e.0 as usize], m.pos[e.1 as usize]); } } }
         if e.0 < e.1 && ts.len() + back > 2 { eprintln!("  non-manifold mesh edge {:?} -> {:?} faces STEP {:?}", m.pos[e.0 as usize], m.pos[e.1 as usize], ts.iter().chain(d.get(&(e.1, e.0)).into_iter().flatten()).map(|&i| src(i)).collect::<Vec<_>>()); }
     }
     if !open.is_empty() { eprintln!("  open edges by face (STEP id: count): {open:?}"); }
