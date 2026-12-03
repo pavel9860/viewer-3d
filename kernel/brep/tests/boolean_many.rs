@@ -1,21 +1,12 @@
 //! Booleans with exact cut edges and the multi-tool API: closed-form volumes, checker, closed mesh, and the same
 //! body at 1 and 4 workers. Small sizes keep the volume integration fast.
-mod make_util;
+mod common;
 use brep::boolean::{boolean, boolean_many, Op, Stats};
 use brep::make::{block, cylinder, sphere, torus};
 use brep::topo::*;
-use make_util::*;
+use common::*;
 
-const O: [f64; 3] = [0.0; 3];
 
-/// everything about a result that decides equality of two runs
-fn fingerprint(b: &Body) -> Vec<u64> {
-    let mut h = vec![b.faces.len() as u64, b.edges.len() as u64, b.vertices.len() as u64];
-    for (_, v) in b.vertices.iter() { h.extend(v.p.iter().map(|x| x.to_bits())); }
-    for (_, e) in b.edges.iter() { h.extend([e.v[0].0 as u64, e.v[1].0 as u64, e.t[0].to_bits(), e.t[1].to_bits()]); }
-    for (_, f) in b.faces.iter() { h.extend([f.sense as u64, f.origin.src as u64]); }
-    h
-}
 /// checker, closed mesh, volume against the closed form (relative `tol`); the same body with 4 workers
 fn check(name: &str, run: &dyn Fn(usize) -> (Body, Stats), want: f64, tol: f64) {
     let (b, st) = run(1);
@@ -30,7 +21,6 @@ fn check(name: &str, run: &dyn Fn(usize) -> (Body, Stats), want: f64, tol: f64) 
     assert!((v - want).abs() <= tol * want, "{name}: volume {v} vs {want}");
     assert_eq!(fingerprint(&b), fingerprint(&run(4).0), "{name}: result differs between 1 and 4 workers");
 }
-fn cyl(c: [f64; 3], r: f64, h: f64) -> Body { cylinder(c, r, h, X, Y, Z) }
 
 #[test] fn box_minus_cylinder() { check("box - cyl", &|w| boolean(&block(O, [1.0; 3]), &cyl(O, 0.4, 1.5), Op::Difference, w), 8.0 - PI * 0.16 * 2.0, 1e-5) }
 #[test] fn tee_union() {

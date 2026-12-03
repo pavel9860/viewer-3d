@@ -1,5 +1,5 @@
-mod make_util;
-use make_util::*;
+mod common;
+use common::*;
 
 fn closed(r0: f64, r1: f64, h: f64) -> (f64, f64) {
     let slant = (h * h + (r0 - r1) * (r0 - r1)).sqrt();

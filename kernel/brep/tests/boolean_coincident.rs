@@ -2,22 +2,13 @@
 //! a face, a peg flush with a plate, solids touching along an edge, identical spheres; and a thin slab cut by a large
 //! half-space at every offset (a short intersection line on a large face). Each result: checker clean,
 //! tessellation closed, volume against the closed form, and the same body at 1 and 4 workers.
-mod make_util;
+mod common;
 use brep::boolean::{boolean, boolean_many, Op, Stats};
 use brep::make::{block, cone, cylinder, sphere, torus};
 use brep::topo::*;
-use make_util::*;
+use common::*;
 
-const O: [f64; 3] = [0.0; 3];
 
-/// everything about a result that decides equality of two runs
-fn fingerprint(b: &Body) -> Vec<u64> {
-    let mut h = vec![b.faces.len() as u64, b.edges.len() as u64, b.vertices.len() as u64];
-    for (_, v) in b.vertices.iter() { h.extend(v.p.iter().map(|x| x.to_bits())); }
-    for (_, e) in b.edges.iter() { h.extend([e.v[0].0 as u64, e.v[1].0 as u64, e.t[0].to_bits(), e.t[1].to_bits()]); }
-    for (_, f) in b.faces.iter() { h.extend([f.sense as u64, f.origin.src as u64]); }
-    h
-}
 /// checker, closed mesh (`nonmanifold` edges used more than twice), volume against the closed form (relative `tol`)
 fn check(name: &str, run: &dyn Fn(usize) -> (Body, Stats), want: f64, tol: f64, nonmanifold: usize) -> Body {
     let (b, st) = run(1);
@@ -36,7 +27,6 @@ fn check(name: &str, run: &dyn Fn(usize) -> (Body, Stats), want: f64, tol: f64, 
 }
 const CURVED: f64 = 1e-6;
 const PLANAR: f64 = 1e-9;
-fn cyl(c: [f64; 3], r: f64, h: f64) -> Body { cylinder(c, r, h, X, Y, Z) }
 fn op<'a>(a: &'a Body, b: &'a Body, o: Op) -> impl Fn(usize) -> (Body, Stats) + 'a { move |w| boolean(a, b, o, w) }
 
 /// r 10 over z in [0, 30] and r 6 over [30, 50], touching in the plane z = 30

@@ -1,6 +1,6 @@
-mod make_util;
+mod common;
 use brep::make::{extrude, revolve, Profile, Ring, Seg};
-use make_util::*;
+use common::*;
 
 fn prof(outer: Ring, holes: Vec<Ring>) -> Profile { Profile { o: [0.0; 3], x: X, y: Y, outer, holes } }
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Ring { Ring::polygon(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) }

@@ -1,7 +1,7 @@
 //! Blends of edges between planes: single edges at several angles, whole boxes, corners, errors.
 //! cargo test --release -j2 -p brep --test blend_plane
-mod blend_util;
-use blend_util::*;
+mod common;
+use common::*;
 use brep::blend::*;
 use brep::geom::*;
 use brep::make::*;
@@ -9,7 +9,6 @@ use brep::topo::*;
 
 fn box_fillet(a: f64, r: f64) -> f64 { let c = a - 2.0 * r; c * c * c + 6.0 * r * c * c + 3.0 * PI * r * r * c + 4.0 / 3.0 * PI * r * r * r }
 fn box_chamfer(a: f64, d: f64) -> f64 { let c = a - 2.0 * d; c * c * c + 6.0 * d * c * c + 6.0 * d * d * c + 2.0 * d * d * d }
-fn close(got: f64, want: f64, rel: f64, what: &str) { assert!((got - want).abs() <= rel * want.abs(), "{what}: got {got:.12} want {want:.12}"); }
 
 /// the cube [-1, 1]^3 (side 2) and the edge from corner `a` to corner `b` (given as sign vectors)
 fn cube_edge(b: &Body, p: V, q: V) -> Id<Edge> {

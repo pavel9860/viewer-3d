@@ -308,7 +308,22 @@ pub fn t_of(c: &dyn Crv, p: V) -> f64 {
     cand.sort_by(|&i, &j| d[i].total_cmp(&d[j]).then(i.cmp(&j)));
     let refine = |i: usize| {
         let mut t = a + (b - a) * i as f64 / n as f64;
-        for _ in 0..50 { let (q, d1, d2) = c.ev(t); let r = sub(q, p); let f = dot(r, d1); let fp = dot(d1, d1) + dot(r, d2); if !(fp.abs() > 1e-300) { break; } let nt = (t - f / fp).clamp(a, b); if (nt - t).abs() < 1e-16 { break; } t = nt; }
+        // Newton on r . c' = 0; where the curvature term makes the slope non-positive the Gauss-Newton slope |c'|^2 takes
+        // its place, and a step that does not shorten the distance is halved (a far start on a strongly curved spline)
+        for _ in 0..50 {
+            let (q, d1, d2) = c.ev(t);
+            let r = sub(q, p);
+            let (f, g) = (dot(r, d1), dot(d1, d1));
+            let fp = g + dot(r, d2);
+            let step = -f / if fp > 0.5 * g { fp } else { g };
+            if !(g > 1e-300) { break; }
+            let d0 = dot(r, r);
+            let mut s = step;
+            let mut nt = (t + s).clamp(a, b);
+            for _ in 0..30 { let w = sub(c.point(nt), p); if dot(w, w) <= d0 * (1.0 + 1e-14) { break; } s *= 0.5; nt = (t + s).clamp(a, b); }
+            if (nt - t).abs() < 1e-16 { break; }
+            t = nt;
+        }
         t
     };
     let mut best = (a, f64::MAX);

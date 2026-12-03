@@ -1,7 +1,7 @@
 //! Blends of plane/cylinder circle edges (torus and cone blends): holes, bosses, rims.
 //! cargo test --release -j2 -p brep --test blend_cyl
-mod blend_util;
-use blend_util::*;
+mod common;
+use common::*;
 use brep::blend::*;
 use brep::boolean::*;
 use brep::geom::*;
@@ -9,7 +9,6 @@ use brep::make::*;
 use brep::topo::*;
 
 fn assert_valid_loose(name: &str, b: &Body, chord: f64) -> f64 { assert_valid_with(name, b, chord, false) }
-fn close(got: f64, want: f64, rel: f64, what: &str) { assert!((got - want).abs() <= rel * want.abs(), "{what}: got {got:.12} want {want:.12}"); }
 
 /// volume of the solid of revolution of a profile region of area `a` with centroid radius `rc`
 fn rev(a: f64, rc: f64) -> f64 { 2.0 * PI * a * rc }
