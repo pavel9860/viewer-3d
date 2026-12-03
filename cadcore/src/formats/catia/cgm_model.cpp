@@ -358,10 +358,13 @@ private:
                     // a 3D curve profile (the revolution's profile forms 2, 3)
                     sf.kind = SurfExtrusionCurve;
                     vec(3);
+                    if (extrusion_offset(o) != 0) throw DecodeError(ErrorCode::Unsupported, "extrusion of a 3D curve with a parameter offset not decoded", o.at);
                     profile(first(o), sf.p);
                     break;
                 }
-                const double pc = double(t == 101 || t == 102 ? conic(prof) : pcurve(prof));
+                std::uint32_t pi = t == 101 || t == 102 ? conic(prof) : pcurve(prof);
+                if (const double off = extrusion_offset(o); off != 0) pi = moved(pi, off);
+                const double pc = double(pi);
                 sf.kind = SurfExtrusion;
                 sf.p.push_back(pc);
                 vec(3);
@@ -449,6 +452,62 @@ private:
         coordinate(cx, a * ca, -b * sa);
         coordinate(cy, a * sa, b * ca);
         return p;
+    }
+
+    // Extrusion (210: d[3] v0 v1, scale, offset, u0 u1 ...): the profile's parameter is u + offset (the scale is 1 in every record).
+    double extrusion_offset(const Obj& o) const {
+        Rd r = rd(o);
+        if (r.left() < 56) return 0;
+        r.k += 40;
+        const double scale = r.f64(), off = r.f64();
+        if (scale != 1) throw DecodeError(ErrorCode::Unsupported, "extrusion with a profile parameter scale not decoded", o.at);
+        return off;
+    }
+
+    // Adds `off` to the parameter t of an expression's leaves.
+    static void move_expr(std::vector<double>& p, std::size_t& k, double off) {
+        const int code = int(p[k]);
+        const std::size_t nv = std::size_t(p[k + 1]);
+        double* v = p.data() + k + 2;
+        if (code == 1) { v[0] += off * (v[1] + off * v[2]); v[1] += 2 * off * v[2]; }
+        else if (code == 2) v[1] -= v[2] * off;
+        else if (code == 7) v[3] += v[2] * off;
+        k += 2 + nv;
+        for (std::size_t kids = std::size_t(p[k++]); kids > 0; --kids) move_expr(p, k, off);
+    }
+
+    // A p-curve with its parameter moved: moved(u) = curve(u + off).
+    std::uint32_t moved(std::uint32_t i, double off) {
+        Ir::PCurve pc = out_.pcurves[i];
+        switch (pc.kind) {
+            case PcLine:
+                pc.p[0] += off * pc.p[2];
+                pc.p[1] += off * pc.p[3];
+                break;
+            case PcCircle: {  // c + r (cos a, sin a), a = (u + off) / (r s)
+                const double cx = pc.p[0], cy = pc.p[1], rad = pc.p[2], rate = 1 / (pc.p[2] * pc.p[3]);
+                pc.kind = PcExpr;
+                pc.p = {0, 0, 0, 0, 2, 4, rad, -off * rate, rate, cx, 0, 2, 4, rad, 0.5 * 3.14159265358979323846 - off * rate, rate, cy, 0};
+                break;
+            }
+            case PcHermite:
+                for (std::size_t k = 1; k <= std::size_t(pc.p[0]); ++k) pc.p[k] -= off;
+                break;
+            case PcBSpline:
+                for (std::size_t k = 2; k < 2 + std::size_t(pc.p[1]); ++k) pc.p[k] -= off;
+                break;
+            case PcExpr: {
+                pc.p[0] -= off;
+                pc.p[1] -= off;
+                std::size_t k = 4;
+                move_expr(pc.p, k, off);
+                move_expr(pc.p, k, off);
+                break;
+            }
+            default: throw DecodeError(ErrorCode::Unsupported, "profile with a parameter offset not decoded", 0);
+        }
+        out_.pcurves.push_back(std::move(pc));
+        return std::uint32_t(out_.pcurves.size() - 1);
     }
 
     // A circle or ellipse in space (101, 102: o X Y, radii, t0 t1 s offset), as a p-curve on its own plane.
@@ -677,7 +736,7 @@ private:
         if (is_edge_curve(o.type)) return span_start(first(o), span, at);
         // B-spline segments (2D 170, 3D 130) start at their knots, the first one included (a knot range
         // need not start at 0)
-        if (span == 1 && o.type != 170 && o.type != 130) return 0;
+        if (span == 1 && o.type != 160 && o.type != 170 && o.type != 130) return 0;
         if (o.type == 160 || o.type == 170 || o.type == 130) {
             Rd r = rd(o);
             if (o.type == 170) r.i16();
