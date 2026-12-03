@@ -259,6 +259,10 @@ pub fn order(v: &[f64], t: &[u32], face: &[u32], keys: &mut [u128], perm: &mut [
     for k in 0..nt { perm[k] = keys[k] as u32; }
 }
 
+/// position in `t` of the first vertex index that is not below `nv` (the other entry points index with `t` unchecked:
+/// check a mesh from outside once, when it is loaded)
+pub fn bad_index(t: &[u32], nv: usize) -> Option<usize> { t.iter().position(|&i| i as usize >= nv) }
+
 /// renumber vertices in order of first use by `t` (rewritten in place), so the per-frame vertex cache is read
 /// nearly sequentially; fills `old` (new -> old index, unused vertices last) using `new` (old -> new) as scratch
 pub fn renumber(t: &mut [u32], new: &mut [u32], old: &mut [u32]) {

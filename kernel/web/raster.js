@@ -229,6 +229,8 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
   const TW = X.raster_sizes(8), TH = X.raster_sizes(9);
   if (!m.perm) {
     const pv0 = put(rt, m.V), pt0 = put(rt, m.T), pf0 = put(rt, m.F), pk = alloc(rt, 16 * nt), pp = alloc(rt, 4 * nt);
+    const bad = X.raster_validate(pt0, nv, nt);
+    if (bad !== 0xffffffff) throw new Error(`mesh: triangle vertex ${bad} is not below the vertex count ${nv}`);
     X.raster_order(pv0, pt0, pf0, nv, nt, pk, pp);
     const perm = new Uint32Array(rt.mem.buffer, pp, nt).slice();
     const T = new Uint32Array(3 * nt), F = new Uint32Array(nt), N = new Float64Array(3 * nt), C = new Float32Array(3 * nt), NC = m.NC ? new Int16Array(9 * nt) : null, TC = new Uint8Array(nt);
