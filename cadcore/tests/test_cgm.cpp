@@ -173,7 +173,7 @@ TEST_CASE("CGM surfaces: fillets (216), revolutions (211), ruled (243, 251), ext
         CHECK(p[2 + 19 * k] > p[1 + 19 * k]);
     };
     for (const KindPart& pt : {KindPart{"cgm.part.9", 39, 39},
-                                  KindPart{"cgm.part.10", 717, 716},
+                                  KindPart{"cgm.part.10", 717, 717},
                                   KindPart{"cgm.part.11", 20, 20}})
         kind_part(pt, true, cgm::SurfRuled, ruled);
     // extrusion of a 3D curve: d, then a profile of form 2 (line) or 3 (B-spline: degree nk knots np rational poles)

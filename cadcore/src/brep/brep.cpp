@@ -142,22 +142,22 @@ Model decode_binary(ByteView bytes) {
     m.shells.resize(in.table(n[7], 12, "shells"));
     m.bodies.resize(in.table(n[8], 12, "bodies"));
     m.skipped.resize(in.table(n[9], 12, "skipped records"));
+    const auto parameters = [&](std::vector<double>& p, const char* what, std::size_t i) {
+        const std::uint32_t len = in.u32();
+        if (std::uint64_t(len) * 8 > in.left()) bad(what + std::to_string(i) + " parameter count exceeds the remaining bytes", in.at());
+        p.resize(len);
+        for (double& d : p) d = in.f64();
+    };
     for (std::size_t i = 0; i < m.surfaces.size(); ++i) {
         auto& s = m.surfaces[i];
         s.kind = in.u32(); s.id = in.u32();
-        const std::uint32_t len = in.u32();
-        if (std::uint64_t(len) * 8 > in.left()) bad("surface " + std::to_string(i) + " parameter count exceeds the remaining bytes", in.at());
-        s.p.resize(len);
-        for (double& d : s.p) d = in.f64();
+        parameters(s.p, "surface ", i);
     }
     for (std::size_t i = 0; i < m.pcurves.size(); ++i) {
         auto& c = m.pcurves[i];
         c.kind = in.u32(); c.surface = in.u32(); c.id = in.u32();
         if (c.surface >= m.surfaces.size()) bad("p-curve " + std::to_string(i) + " surface index out of range", in.at());
-        const std::uint32_t len = in.u32();
-        if (std::uint64_t(len) * 8 > in.left()) bad("p-curve " + std::to_string(i) + " parameter count exceeds the remaining bytes", in.at());
-        c.p.resize(len);
-        for (double& d : c.p) d = in.f64();
+        parameters(c.p, "p-curve ", i);
     }
     for (std::size_t i = 0; i < m.edges.size(); ++i) {
         auto& e = m.edges[i];
