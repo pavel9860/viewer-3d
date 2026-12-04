@@ -189,30 +189,49 @@ impl Trim {
         let mut t = Self::header(s, sense);
         let per = t.per;
         for (items, sg) in loops { t.sag = t.sag.max(sg); t.loops.push(items); }
-        // a single loop that crosses a pole line: the crossing to the far side (u +- half a period) is a tie; the
-        // side after the crossing is the one that orients the loop counter-clockwise (the face on its left)
-        if t.loops.len() == 1 && per[0] > 0.0 {
-            let l = &mut t.loops[0];
-            // a loop that winds once around a pole (a cap cut along a meridian that is used in both directions) ends a
-            // period away from where it began: the pole line between the two uses of the meridian takes up that period
-            let (pl, d) = (s.poles(), s.dom());
-            let on_pole = |q: P2| (pl[0] && (q[1] - d[2]).abs() < 1e-9) || (pl[1] && (q[1] - d[3]).abs() < 1e-9);
-            let n = l.len();
-            let drift = l[n - 1].uv.last().unwrap()[0] - l[0].uv[0][0];
-            let k = (drift / per[0]).round();
-            let touch = (0..n - 1).find(|&i| on_pole(*l[i].uv.last().unwrap()) && on_pole(l[i + 1].uv[0]));
-            if let (Some(j), true) = (touch, k != 0.0 && (drift - k * per[0]).abs() < 1e-6 * per[0]) {
-                for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] -= k * per[0]; } }
-            } else if let Some(j) = (0..l.len()).find(|&i| l[i].uv[l[i].uv.len() - 1] != l[(i + 1) % l.len()].uv[0]) {
-                if j + 1 < l.len() && area(&Self::ring(l)) < 0.0 {
-                    for sh in [-per[0], per[0]] {
-                        for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] += sh; } }
-                        if area(&Self::ring(l)) > 0.0 { break; }
-                        for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] -= sh; } }
+        // the outer loop (the largest) when it crosses a pole line: the crossing to the far side (u +- half a period) is
+        // a tie; the side after the crossing is the one that closes the loop, else the one that orients it
+        // counter-clockwise (the face on its left)
+        if per[0] > 0.0 {
+            let rings: Vec<f64> = t.loops.iter().map(|l| area(&Self::ring(l)).abs()).collect();
+            if let Some(r) = (0..rings.len()).max_by(|&i, &j| rings[i].total_cmp(&rings[j])) {
+                let l = &mut t.loops[r];
+                // a cap cut along a meridian that is used in both directions has no jump at the pole (the loop returns
+                // along the same meridian) and ends a period away from where it began: the pole line takes up that period
+                let (pl, d) = (s.poles(), s.dom());
+                let on_pole = |q: P2| (pl[0] && (q[1] - d[2]).abs() < 1e-9) || (pl[1] && (q[1] - d[3]).abs() < 1e-9);
+                let n = l.len();
+                let drift = l[n - 1].uv.last().unwrap()[0] - l[0].uv[0][0];
+                let k = (drift / per[0]).round();
+                let touch = (0..n - 1).find(|&i| on_pole(*l[i].uv.last().unwrap()) && on_pole(l[i + 1].uv[0]));
+                if let (Some(j), true) = (touch, k != 0.0 && (drift - k * per[0]).abs() < 1e-6 * per[0]) {
+                    for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] -= k * per[0]; } }
+                } else if let Some(j) = (0..l.len()).find(|&i| l[i].uv[l[i].uv.len() - 1] != l[(i + 1) % l.len()].uv[0]) {
+                    // a lift that comes back a whole period off its start has taken the wrong side at the pole line (the
+                    // jump along it is free, so it absorbs any winding)
+                    if j + 1 < l.len() && !Self::close_at_pole(l, j, per[0]) && area(&Self::ring(l)) < 0.0 {
+                        for sh in [-per[0], per[0]] {
+                            for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] += sh; } }
+                            if area(&Self::ring(l)) > 0.0 { break; }
+                            for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] -= sh; } }
+                        }
                     }
                 }
             }
         }
+        Self::finish(t)
+    }
+    /// moves the items after the pole jump `j` of a loop by the whole periods its lift is off its start: true if it was
+    fn close_at_pole(l: &mut [Item], j: usize, per: f64) -> bool {
+        let (e, f) = (l[l.len() - 1].uv[l[l.len() - 1].uv.len() - 1], l[0].uv[0]);
+        let k = ((f[0] - e[0]) / per).round();
+        if k == 0.0 || (f[0] - e[0] - k * per).abs() > 1e-9 * per || (f[1] - e[1]).abs() > 1e-9 { return false; }
+        for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] += k * per; } }
+        true
+    }
+    /// sheet alignment of the loops, polygons, box and index of a trim whose loops are in place
+    fn finish(mut t: Trim) -> Trim {
+        let per = t.per;
         // loops on periodic surfaces: shift every loop to the sheet of the largest one
         t.poly = t.loops.iter().map(|l| Self::ring(l)).collect();
         if let Some(r) = (0..t.poly.len()).max_by(|&i, &j| area(&t.poly[i]).abs().total_cmp(&area(&t.poly[j]).abs())) {

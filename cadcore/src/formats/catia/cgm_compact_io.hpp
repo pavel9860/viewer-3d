@@ -23,26 +23,9 @@ struct In {
     std::size_t at, k = 0;
 
     void need(std::size_t n) const { if (k + n > b.size) fail(ErrorCode::Truncated, "CGM compact record ends early", at + k); }
-    // low bits 01: +(x >> 2); 11: -(x >> 2) - 1; 00 / 10: (x >> 2 & 3) bytes follow, x's high nibble on top, + / -
-    std::int64_t sint() {
-        need(1);
-        const std::uint8_t x = b[k++];
-        const unsigned lo = x & 3;
-        if (lo == 1) return x >> 2;
-        if (lo == 3) return -std::int64_t(x >> 2) - 1;
-        const unsigned n = x >> 2 & 3;
-        need(n);
-        std::uint64_t v = 0;
-        for (unsigned i = 0; i < n; ++i) v |= std::uint64_t(b[k++]) << (8 * i);
-        v |= std::uint64_t(x >> 4) << (8 * n);
-        return lo == 0 ? std::int64_t(v) : -std::int64_t(v) - 1;
-    }
-    // bytes of the compact integer at the cursor (1 + the count in its first byte); 0 at the end
-    std::size_t sint_len() const {
-        if (k >= b.size) return 0;
-        const std::uint8_t x = b[k];
-        return 1 + ((x & 1) ? 0 : std::size_t(x >> 2 & 3));
-    }
+    std::int64_t sint() { return compact_int(b, k); }
+    // bytes of the compact integer at the cursor; 0 at the end
+    std::size_t sint_len() const { return k < b.size ? compact_int_size(b[k]) : 0; }
     std::uint32_t ref() { return std::uint32_t(std::int64_t(self) - sint()); }
     std::uint32_t count() { return varint(b, k); }
     std::vector<std::uint32_t> refs(std::size_t n) { std::vector<std::uint32_t> r(n); for (auto& x : r) x = ref(); return r; }

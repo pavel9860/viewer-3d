@@ -158,20 +158,21 @@ void compare_triangle_sets(Diff& d, const std::string& path, const Mesh& a, cons
 }
 
 // One vertex of each mesh: position, normal, colour (a missing array must be missing on both sides, checked by the caller).
-// Returns false (after reporting) when they differ.
-bool compare_vertex(Diff& d, const std::string& at, const Mesh& a, std::size_t va, const Mesh& b, std::size_t vb, const CompareOptions& o, bool normals, bool colors) {
+// Returns false (after reporting) when they differ. `at()` names the corner; called on a difference only.
+template <class At>
+bool compare_vertex(Diff& d, At&& at, const Mesh& a, std::size_t va, const Mesh& b, std::size_t vb, const CompareOptions& o, bool normals, bool colors) {
     if (3 * va + 2 >= a.positions.size() || 3 * vb + 2 >= b.positions.size()) {
-        d.add(at, "index out of range");
+        d.add(at(), "index out of range");
         return false;
     }
     for (std::size_t k = 0; k < 3; ++k) {
         const std::size_t ka = 3 * va + k, kb = 3 * vb + k;
-        if (!same_number(a.positions[ka], b.positions[kb], o.position)) { d.add(at + ".position." + "xyz"[k], num(a.positions[ka]) + " vs " + num(b.positions[kb]) + " (tolerance " + num(o.position) + ")"); return false; }
-        if (normals && !same_number(a.normals[ka], b.normals[kb], o.normal)) { d.add(at + ".normal." + "xyz"[k], num(a.normals[ka]) + " vs " + num(b.normals[kb])); return false; }
+        if (!same_number(a.positions[ka], b.positions[kb], o.position)) { d.add(at() + ".position." + "xyz"[k], num(a.positions[ka]) + " vs " + num(b.positions[kb]) + " (tolerance " + num(o.position) + ")"); return false; }
+        if (normals && !same_number(a.normals[ka], b.normals[kb], o.normal)) { d.add(at() + ".normal." + "xyz"[k], num(a.normals[ka]) + " vs " + num(b.normals[kb])); return false; }
     }
     if (colors)
         for (std::size_t k = 0; k < (o.alpha ? 4u : 3u); ++k)
-            if (std::abs(int(a.colors[4 * va + k]) - int(b.colors[4 * vb + k])) > o.color) { d.add(at + ".color." + "rgba"[k], std::to_string(a.colors[4 * va + k]) + " vs " + std::to_string(b.colors[4 * vb + k])); return false; }
+            if (std::abs(int(a.colors[4 * va + k]) - int(b.colors[4 * vb + k])) > o.color) { d.add(at() + ".color." + "rgba"[k], std::to_string(a.colors[4 * va + k]) + " vs " + std::to_string(b.colors[4 * vb + k])); return false; }
     return true;
 }
 
@@ -193,7 +194,7 @@ void compare_corners(Diff& d, const std::string& path, const Mesh& a, const Mesh
     const std::size_t n = points ? a.vertex_count() : a.indices.size();
     for (std::size_t i = 0; i < n && !d.full(); ++i) {
         const std::size_t va = points ? i : a.indices[i], vb = points ? i : b.indices[i];
-        const std::string at = points ? path + ".point[" + std::to_string(i) + "]" : path + ".triangle[" + std::to_string(i / 3) + "].corner[" + std::to_string(i % 3) + "]";
+        const auto at = [&] { return points ? path + ".point[" + std::to_string(i) + "]" : path + ".triangle[" + std::to_string(i / 3) + "].corner[" + std::to_string(i % 3) + "]"; };
         if (!compare_vertex(d, at, a, va, b, vb, o, normals, colors)) return;
     }
 }

@@ -1,9 +1,12 @@
 [package]
 name = "fk"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
 description = "Pure functional modelling layer: text language, op graph, memoised parallel evaluator, JSON report"
 
 [dependencies]
 kcore = { path = "../kcore" }
 brep = { path = "../brep" }
+
+[lints]
+workspace = true

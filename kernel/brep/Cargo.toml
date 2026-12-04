@@ -1,7 +1,14 @@
 [package]
 name = "brep"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
 description = "B-rep kernel core: geometry, topology, import, validation"
 
 [dependencies]
+
+[dev-dependencies]
+kcore = { path = "../kcore" }
+testkit = { path = "../testkit" }
+
+[lints]
+workspace = true

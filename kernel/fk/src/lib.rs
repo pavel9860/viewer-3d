@@ -37,9 +37,9 @@ impl Run {
     pub fn hashes(&self) -> Vec<u64> { report::hashes(&self.graph, &self.eval) }
 }
 
-/// Compile and evaluate `src` with `workers` threads (at most 4), reusing `memo`.
+/// Compile and evaluate `src` with `workers` threads (at most `brep::par::WORKERS`), reusing `memo`.
 pub fn run(src: &str, memo: &mut Memo, workers: usize) -> Run {
-    let workers = workers.clamp(1, 4);
+    let workers = workers.clamp(1, brep::par::WORKERS);
     let (graph, diags, mut timings) = compile(src);
     let t = Instant::now();
     let eval = evaluate(&graph, memo, workers);

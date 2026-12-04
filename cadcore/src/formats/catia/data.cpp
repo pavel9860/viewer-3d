@@ -1,5 +1,6 @@
 #include "formats/catia/data.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 #include "cadcore/error.hpp"
@@ -20,6 +21,37 @@ std::string cstr(ByteView b, std::size_t& at) {
     return s;
 }
 
+// Offsets of the live sections, in stream order, from the "Indexe" stream (positions are 1-based 8-byte words):
+//   entry: u16 words, u16 bf, 16 bytes, u32 section, u32 next, u32 previous (a ring of siblings), u16 n, 6 bytes, u32 child[n] (low 24 bits)
+// The entries form a tree from word 1. Sections and entries that the tree does not reach are free space left by earlier saves.
+// In all 2,131 indexed files of the corpus whose sections adjoin, the tree reaches exactly those sections.
+std::vector<std::size_t> live_sections(const std::vector<std::uint8_t>& index, bool big) {
+    const std::uint8_t* p = index.data();
+    const std::size_t words = index.size() / 8;
+    std::vector<bool> seen(words + 1, false);
+    std::vector<std::uint32_t> todo{1};
+    std::vector<std::size_t> out;
+    while (!todo.empty()) {
+        const std::uint32_t w = todo.back();
+        todo.pop_back();
+        if (w == 0 || w > words) bad("index entry outside the index", 8 * std::size_t(w));
+        if (seen[w]) continue;
+        seen[w] = true;
+        const std::size_t at = 8 * (std::size_t(w) - 1);
+        if (at + 40 > index.size() || load_u16(p + at + 2, big) != 0xbf) bad("index entry header", at);
+        const std::size_t n = load_u16(p + at + 32, big), end = at + 8 * std::size_t(load_u16(p + at, big));
+        if (end > index.size() || at + 40 + 4 * n > end) bad("index entry past its end", at);
+        const std::uint32_t section = load_u32(p + at + 20, big);
+        if (section == 0) bad("index entry without a section", at);
+        out.push_back(8 * (std::size_t(section) - 1));
+        todo.push_back(load_u32(p + at + 24, big));
+        todo.push_back(load_u32(p + at + 28, big));
+        for (std::size_t k = 0; k < n; ++k) todo.push_back(load_u32(p + at + 40 + 4 * k, big) & 0xffffff);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 }  // namespace
 
 std::optional<DataStream> read_data_stream(ByteView file) {
@@ -35,7 +67,10 @@ std::optional<DataStream> read_data_stream(ByteView file) {
     if (n < 16) bad("shorter than a section header", 0);
     out.big = d[8] == 0 && d[9] == 1;
     const bool big = out.big;
-    for (std::size_t a = 0; a < n;) {
+    std::vector<std::size_t> live;
+    const StreamInfo* index = store.find("Indexe");
+    if (index) live = live_sections(read_stream(file, store, *index), big);
+    for (std::size_t a = index ? live.front() : 0, next = 0; a < n;) {
         if (a + 16 > n) bad("section header past the stream end", a);
         const std::uint64_t end = a + 8 * std::uint64_t(load_u32(d + a + 4, big));
         if (end < a + 16 || end > n) bad("section length out of range", a);
@@ -58,7 +93,13 @@ std::optional<DataStream> read_data_stream(ByteView file) {
             q += std::size_t(len);
         }
         out.sections.push_back(std::move(s));
-        a = std::size_t(end);
+        if (!index) {
+            a = std::size_t(end);
+            continue;
+        }
+        if (++next == live.size()) break;
+        if (live[next] < end || live[next] >= n) bad("index sections overlap or lie past the stream end", live[next]);
+        a = live[next];
     }
     return out;
 }

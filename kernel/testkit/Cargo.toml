@@ -1,0 +1,11 @@
+[package]
+name = "testkit"
+version = "0.1.0"
+edition.workspace = true
+description = "Test support shared by brep, kcore and fk: load-aware speed budgets, seeded generators"
+
+[dependencies]
+kcore = { path = "../kcore" }
+
+[lints]
+workspace = true

@@ -1,18 +1,20 @@
 //! wasm32 exports of kcore for the browser tests (shared memory, threads via workers).
 #![no_std]
+// every export is a raw-pointer entry point called from JS, which owns the memory: the whole body of each is the unsafe part
+#![allow(unsafe_op_in_unsafe_fn)]
 use core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { core::arch::wasm32::unreachable() }
 
-#[no_mangle] pub extern "C" fn patch_work(seed: u64, n: u32) -> u64 { kcore::patch_work(seed, n) }
-#[no_mangle] pub unsafe extern "C" fn fill(p: *mut f64, n: usize, seed: u64) { kcore::fill(slm(p, n), seed) }
-#[no_mangle] pub unsafe extern "C" fn sum(p: *const f64, n: usize) -> f64 { kcore::sum_seq(sl(p, n)) }
-#[no_mangle] pub unsafe extern "C" fn hash(p: *const u8, n: usize) -> u64 { kcore::hash_bytes(sl(p, n)) }
-#[no_mangle] pub extern "C" fn orient_hash(seed: u64, n: u32) -> u64 { kcore::orient_hash(seed, n) }
-#[no_mangle] pub extern "C" fn sin_hash(seed: u64, n: u32) -> u64 { kcore::sin_hash(seed, n) }
-#[no_mangle] pub extern "C" fn mesh_scratch_len(nv: usize) -> usize { kcore::mesh_scratch_len(nv) }
-#[no_mangle] pub unsafe extern "C" fn mesh_work(pos: *const f32, nf: usize, scr: *mut u64, ns: usize) -> u64 { kcore::mesh_work(sl(pos, nf), slm(scr, ns)) }
+#[unsafe(no_mangle)] pub extern "C" fn patch_work(seed: u64, n: u32) -> u64 { kcore::patch_work(seed, n) }
+#[unsafe(no_mangle)] pub unsafe extern "C" fn fill(p: *mut f64, n: usize, seed: u64) { kcore::fill(slm(p, n), seed) }
+#[unsafe(no_mangle)] pub unsafe extern "C" fn sum(p: *const f64, n: usize) -> f64 { kcore::sum_seq(sl(p, n)) }
+#[unsafe(no_mangle)] pub unsafe extern "C" fn hash(p: *const u8, n: usize) -> u64 { kcore::hash_bytes(sl(p, n)) }
+#[unsafe(no_mangle)] pub extern "C" fn orient_hash(seed: u64, n: u32) -> u64 { kcore::orient_hash(seed, n) }
+#[unsafe(no_mangle)] pub extern "C" fn sin_hash(seed: u64, n: u32) -> u64 { kcore::sin_hash(seed, n) }
+#[unsafe(no_mangle)] pub extern "C" fn mesh_scratch_len(nv: usize) -> usize { kcore::mesh_scratch_len(nv) }
+#[unsafe(no_mangle)] pub unsafe extern "C" fn mesh_work(pos: *const f32, nf: usize, scr: *mut u64, ns: usize) -> u64 { kcore::mesh_work(sl(pos, nf), slm(scr, ns)) }
 
 // ---- CPU rasterizer (kcore::raster). Blocks laid out by raster.js:
 // mesh: v f64[3nv], t u32[3nt], n f64[3nt], c f32[3nt], corner normals i16[9nt] (or none), clusters Cluster[nt / CL];
@@ -43,19 +45,23 @@ unsafe fn bins<'a>(d: *mut u32, tiles: usize) -> Bins<'a> {
 unsafe fn mesh<'a>(v: *const f64, t: *const u32, n: *const f64, c: *const f32, nc: *const i16, nv: usize, nt: usize) -> Mesh<'a> {
     Mesh { v: sl(v, 3 * nv), t: sl(t, 3 * nt), n: sl(n, 3 * nt), c: sl(c, 3 * nt), nc: if nc.is_null() { &[] } else { sl(nc, 9 * nt) } }
 }
-#[no_mangle] pub extern "C" fn raster_sizes(what: u32) -> usize {
+#[unsafe(no_mangle)] pub extern "C" fn raster_sizes(what: u32) -> usize {
     match what { 0 => core::mem::size_of::<Vtx>(), 1 => core::mem::size_of::<Rec>(), 2 => core::mem::size_of::<Cluster>(), 3 => CL, 4 => kcore::raster::RECS_PER_TRI, 5 => core::mem::size_of::<Seg>(), 6 => core::mem::size_of::<Cam>(), 8 => kcore::raster::TW, 9 => kcore::raster::TH, _ => DESC }
 }
+/// the position of the first triangle vertex index at or above `nv`, or u32::MAX when every index is valid
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_validate(t: *const u32, nv: usize, nt: usize) -> u32 {
+    kcore::raster::bad_index(sl(t, 3 * nt), nv).map_or(u32::MAX, |i| i as u32)
+}
 /// draw order (new -> old triangle index) into `perm`; `keys` is scratch of 16 nt bytes
-#[no_mangle] pub unsafe extern "C" fn raster_order(v: *const f64, t: *const u32, face: *const u32, nv: usize, nt: usize, keys: *mut u128, perm: *mut u32) {
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_order(v: *const f64, t: *const u32, face: *const u32, nv: usize, nt: usize, keys: *mut u128, perm: *mut u32) {
     kcore::raster::order(sl(v, 3 * nv), sl(t, 3 * nt), sl(face, nt), slm(keys, nt), slm(perm, nt))
 }
 /// renumber vertices by first use in `t` (in place); `old` receives new -> old, `new` is scratch (old -> new)
-#[no_mangle] pub unsafe extern "C" fn raster_renumber(t: *mut u32, nv: usize, nt: usize, new: *mut u32, old: *mut u32) {
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_renumber(t: *mut u32, nv: usize, nt: usize, new: *mut u32, old: *mut u32) {
     kcore::raster::renumber(slm(t, 3 * nt), slm(new, nv), slm(old, nv))
 }
 /// `closed`: one byte per triangle (1: on a closed shell), or null for all
-#[no_mangle] pub unsafe extern "C" fn raster_clusters(v: *const f64, t: *const u32, n: *const f64, c: *const f32, nv: usize, nt: usize, closed: *const u8, out: *mut Cluster) {
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_clusters(v: *const f64, t: *const u32, n: *const f64, c: *const f32, nv: usize, nt: usize, closed: *const u8, out: *mut Cluster) {
     kcore::raster::clusters(&mesh(v, t, n, c, core::ptr::null(), nv, nt), if closed.is_null() { &[] } else { sl(closed, nt) }, slm(out, nt.div_ceil(CL)))
 }
 /// the frame's argument block (u32 words, built by raster.js): 0 camera, 1 v, 2 t, 3 n, 4 c, 5 nv, 6 nt, 7 clusters,
@@ -63,7 +69,7 @@ unsafe fn mesh<'a>(v: *const f64, t: *const u32, n: *const f64, c: *const f32, n
 /// 16.. per chunk: vertex cache; then per chunk the triangle range (2 words) and the edge range (2 words)
 const HEAD: usize = 16;
 /// phase 1 of chunk `i`: its triangles, then its edges, into its bins
-#[no_mangle] pub unsafe extern "C" fn raster_bin(a: *const u32, i: usize) {
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_bin(a: *const u32, i: usize) {
     let u = |k: usize| *a.add(k);
     let (cam, nw) = (&*(u(0) as *const Cam), u(9) as usize);
     let nv = u(5) as usize;
@@ -83,7 +89,7 @@ const HEAD: usize = 16;
 }
 /// phase 2: tiles taken from the shared counter `next` (zero at the start of the frame) until none is left, from `k`
 /// chunks (descriptors at `descs`) into the frame at `fr`
-#[no_mangle] pub unsafe extern "C" fn raster_draw(cam: *const Cam, descs: *mut u32, k: usize, fr: *mut u8, next: *const core::sync::atomic::AtomicU32) {
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_draw(cam: *const Cam, descs: *mut u32, k: usize, fr: *mut u8, next: *const core::sync::atomic::AtomicU32) {
     let cam = &*cam;
     let tiles = (cam.ntx * cam.nty) as usize;
     let k = k.min(MAXCH);

@@ -11,7 +11,7 @@ use std::io::Write;
 use std::time::Instant;
 
 /// threads (the resource limit: at most 4)
-const WORKERS: usize = 4;
+use brep::par::WORKERS;
 
 /// a JSON number with 6 decimals, null when not finite
 fn num(x: f64) -> String { if x.is_finite() { format!("{x:.6}") } else { "null".into() } }

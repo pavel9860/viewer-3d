@@ -8,8 +8,11 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-/// background threads of the pool (callers add themselves: 4 workers in all)
-const MAX_HELPERS: usize = 3;
+/// the kernel's thread budget: workers per operation, callers included (the pool has one helper fewer)
+pub const WORKERS: usize = 4;
+
+/// background threads of the pool (callers add themselves)
+const MAX_HELPERS: usize = WORKERS - 1;
 
 type Job = Box<dyn FnOnce() + Send>;
 struct Pool { q: Mutex<VecDeque<Job>>, cv: Condvar }
@@ -66,12 +69,15 @@ pub fn map<T: Send>(n: usize, workers: usize, f: impl Fn(usize) -> T + Sync) -> 
         }
     }
     pool().cv.notify_all();
-    work();
+    // a panic here must not unwind past the gate: helpers may still be running `work`
+    let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&work));
     let mut g = sh.gate.lock().unwrap();
     g.open = false;
     while g.active > 0 { g = sh.idle.wait(g).unwrap(); }
-    assert!(!g.failed, "a pool worker panicked");
+    let failed = g.failed;
     drop(g);
+    if let Err(panic) = own { std::panic::resume_unwind(panic); }
+    assert!(!failed, "a pool worker panicked");
     let mut parts = parts.into_inner().unwrap();
     parts.sort_unstable_by_key(|p| p.0);
     parts.into_iter().map(|p| p.1).collect()

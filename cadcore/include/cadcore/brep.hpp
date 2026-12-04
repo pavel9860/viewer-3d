@@ -1,4 +1,4 @@
-// Exact B-rep model (PROPOSAL, header only: nothing implements it yet).
+// Exact B-rep model. Implemented for CATIA CGM (v2: p-curves only); IR v3 (3D geometry) is a proposal that nothing reads or writes.
 //
 // Design note
 //   * The model is the CGM IR (src/formats/catia/cgm_model.hpp, "CGMIR v2"; cgm::Ir is an alias of Model) plus the
@@ -72,14 +72,17 @@ struct Model {
     double unit_to_mm = 1.0;  // lengths in the model's own unit (not stored in the binary form)
 };
 
-// The CGMIR binary form (v2 when `version` is 2 and there is no 3D geometry, else v3).
+// The CGMIR binary form, v2. Not stored in it: Model::warnings, unit_to_mm, Body::node.
+// encode throws EncodeError(Unsupported) for a model that needs v3 (3D geometry, edge curves, coedges without a p-curve)
+// and EncodeError(InvalidScene) for an index that points outside its table.
 std::vector<std::uint8_t> encode(const Model& model);
-Model decode_binary(ByteView bytes);  // v2 and v3; throws DecodeError
+// Throws DecodeError: UnknownFormat (magic), Unsupported (v3 and later versions), Malformed / Truncated (the grammar, an index out of range, bytes after the last record).
+Model decode_binary(ByteView bytes);
 
-// NOT IMPLEMENTED YET (nor encode / decode_binary above): declarations only, a caller does not link.
-// Exact geometry of a file: CATIA CATPart (CGMGeom), IGES, OCCT BREP, SAT, Parasolid, 3DM. STEP is not
-// here: the kernel reads it (kernel/brep).
-// A file with no B-rep content returns an empty model. Throws DecodeError for unreadable files.
+// Exact geometry of a file. Implemented: CATIA CATPart / CATProduct stores (CGMGeom) and .cgmir files. Not implemented: IGES,
+// OCCT BREP, SAT, Parasolid, 3DM (DecodeError Unsupported). STEP is not here: the kernel reads it (kernel/brep).
+// A CATIA store with no CGMGeom stream returns an empty model with a warning that says why; a file that is not a V5 store, a
+// fixed-width stream and other unreadable input throw DecodeError. Faces the CGM decoder leaves out are in Model::skipped.
 Model decode_brep(ByteView data, std::string_view filename, const DecodeOptions& options = {});
 
 }  // namespace cadcore::brep

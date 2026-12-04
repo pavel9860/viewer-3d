@@ -132,6 +132,12 @@ Canonical canonical_2009(const Record& r, bool compact_ints) {
             o.i32(in.i32());
             f64s(in, o, 5);
             break;
+        case 152:  // ellipse: c, two ints, a b angle t0 t1 s offset
+            f64s(in, o, 2);
+            o.i32(in.i32());
+            o.i32(in.i32());
+            f64s(in, o, 7);
+            break;
         case 160: {
             const auto [n, b, np] = knot_vector(in, o);
             (void)np;

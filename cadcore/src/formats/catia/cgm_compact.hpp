@@ -15,6 +15,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -47,6 +48,8 @@ Canonical canonical_2009(const Record& r, bool compact_ints);
 
 // All records in stream order; `error` is set for a record that did not decode.
 struct CanonicalRecord { Canonical c; std::string error; };
+// The sink form hands over each record as it is made (record index, canonical form, error), in resolution order.
+void canonical_records(const Stream& s, const CompactLayout& layout, const std::function<void(std::size_t, const Canonical&, const std::string&)>& sink);
 std::vector<CanonicalRecord> canonical_records(const Stream& s, const CompactLayout& layout);
 
 }  // namespace cadcore::formats::catia::cgm

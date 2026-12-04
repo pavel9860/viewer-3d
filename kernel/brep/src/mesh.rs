@@ -8,7 +8,7 @@ use crate::trim::{Trim, P2};
 const REL: f64 = 1e-13;
 
 /// integrand over the parameter plane, from the surface point and derivatives
-type Integrand<'a> = &'a dyn Fn(&D2) -> f64;
+type Integrand<'a> = &'a (dyn Fn(&D2) -> f64 + Sync);
 /// area element: |Su x Sv|
 fn darea(d: &D2) -> f64 { norm(cross(d.u, d.v)) }
 
@@ -69,17 +69,20 @@ pub fn face_trim(b: &Body, f: Id<Face>) -> Trim {
 /// boundary points, so the faces' terms do not cancel: from a far origin each face's term is large and their small
 /// sum would carry each face's relative error times that size
 pub fn volume(b: &Body, faces: &[Id<Face>]) -> (f64, usize) {
+    let trims = trims_of(b, faces);
     let (mut c, mut n) = ([0.0; 3], 0.0);
-    for &f in faces {
-        let t = integral_trim(b, f);
+    for t in &trims {
         for it in t.loops.iter().flatten() { for p in &it.p { c = addv(c, *p); n += 1.0; } }
     }
     let c = if n > 0.0 { mulv(c, 1.0 / n) } else { c };
-    integral(b, faces, &|d: &D2| dot(sub(d.p, c), cross(d.u, d.v)) / 3.0, false)
+    integral(b, faces, trims, &|d: &D2| dot(sub(d.p, c), cross(d.u, d.v)) / 3.0, false)
 }
 
 /// area of a face set; also reports faces whose boundary could not be integrated
-pub fn area_of(b: &Body, faces: &[Id<Face>]) -> (f64, usize) { integral(b, faces, &darea, true) }
+pub fn area_of(b: &Body, faces: &[Id<Face>]) -> (f64, usize) { integral(b, faces, trims_of(b, faces), &darea, true) }
+
+/// the faces' trims, built in parallel
+fn trims_of(b: &Body, faces: &[Id<Face>]) -> Vec<Trim> { crate::par::map(faces.len(), crate::par::WORKERS, |i| integral_trim(b, faces[i])) }
 
 /// ∫∫ g over each face's trimmed parameter region, by Green's theorem along its exact boundary: ∫∫ g du dv =
 /// ∮ G dv, G(u, v) = ∫_{u*}^{u} g(s, v) ds, in the trim's normalized UV (u mirrored on reversed faces, g's sign with
@@ -87,12 +90,13 @@ pub fn area_of(b: &Body, faces: &[Id<Face>]) -> (f64, usize) { integral(b, faces
 /// with dv/dt from the surface's derivatives; pole lines (one vertex, two UV points) are straight UV segments.
 /// Both integrals are adaptive Gauss-Legendre, so smooth faces converge to ~1e-13 with a few hundred evaluations,
 /// against a 2D quadrature over the region. `unsigned`: each face's integral taken positive
-fn integral(b: &Body, faces: &[Id<Face>], g: Integrand, unsigned: bool) -> (f64, usize) {
-    let mut bad = 0;
-    let v = faces.iter().map(|&f| {
-        let t = integral_trim(b, f);
+fn integral(b: &Body, faces: &[Id<Face>], trims: Vec<Trim>, g: Integrand, unsigned: bool) -> (f64, usize) {
+    // faces are independent; the per-face results are added in face order, so the bits do not depend on the workers
+    let per = crate::par::map(faces.len(), crate::par::WORKERS, |i| {
+        let (f, t) = (faces[i], &trims[i]);
+        let mut bad = 0;
         let s = b.faces.get(f).surface.as_ref();
-        if t.loops.is_empty() { bad += 1; return 0.0; }
+        if t.loops.is_empty() { return (0.0, 1); }
         let left = std::cell::Cell::new(BUDGET);
         let gq = |q: P2| { let r = t.raw(q); t.sg * g(&s.ev(r[0], r[1])) };
         // the floor for relative accuracy, from the face's geometry (not from g, which may vanish on the whole face:
@@ -183,9 +187,9 @@ fn integral(b: &Body, faces: &[Id<Face>], g: Integrand, unsigned: bool) -> (f64,
                 }
             }
         }
-        if open { bad += 1; return 0.0; }
+        if open { return (0.0, 1); }
         if left.get() == 0 { bad += 1; }
-        if unsigned { sum.abs() } else { sum }
-    }).sum();
-    (v, bad)
+        (if unsigned { sum.abs() } else { sum }, bad)
+    });
+    (per.iter().map(|r| r.0).sum(), per.iter().map(|r| r.1).sum())
 }

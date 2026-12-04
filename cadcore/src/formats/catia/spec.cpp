@@ -42,13 +42,13 @@ struct Layout {
     int stamps;         // compacts after the handle (time stamps): 1 up to version 12, then 2
     bool kind2;         // a second kind byte (version 19+)
     bool startup_names; // startup container names after the id (version 10+)
-    bool chunk_end;     // fe closing each chunk (version 10+)
+    bool chunk_end;     // a closing field on each chunk: a name, or fe when absent (version 12+)
     bool header_fe;     // fe in the container header (version 19+)
     bool param_count;   // a third compact in parameter values (version 13+)
-    // `chunk_ends`: whether chunks close with fe (from version 10 in most writers; some CAA-saved
-    // files of versions 11..26 leave it out: chosen per container, see parse_spec_streams).
-    Layout(int v, bool chunk_ends)
-        : stamps(v <= 12 ? 1 : 2), kind2(v >= 19), startup_names(v >= 10), chunk_end(v >= 10 && chunk_ends), header_fe(v >= 19), param_count(v >= 13) {}
+    bool origin;        // a name before the startup names, and a tag after each list element, as in OSM streams (version 26+)
+    bool key_form;      // a form byte in keyed relation values (version 19+)
+    explicit Layout(int v)
+        : stamps(v <= 12 ? 1 : 2), kind2(v >= 19), startup_names(v >= 10), chunk_end(v >= 12), header_fe(v >= 19), param_count(v >= 13), origin(v >= 26), key_form(v >= 19) {}
 };
 
 // `first`: the container's first object (its catalog manager), whose chunk list has no closing fe
@@ -77,6 +77,7 @@ void object(Cur& c, const Layout& L, Names& name, Object& o, bool first) {
     if (o.kind[0] & 1) c.compact();
     c.expect(0xea, "object id marker");
     o.id = c.le32();  // little-endian in big-endian files too (all 8 such files of the corpus)
+    if (L.origin) name(c);
     if (L.startup_names) {
         const std::uint64_t n = c.compact();
         if (n > c.v.size) bad("container name count exceeds the container", c.base + c.k);
@@ -98,9 +99,6 @@ void object(Cur& c, const Layout& L, Names& name, Object& o, bool first) {
         if (first && L.chunk_end && !o.chunks.empty() && (c.peek() == 0x00 || c.peek() == 0x02 || c.peek() == 0xde)) break;  // next object / relations
         Chunk ch;
         ch.attr = name(c);
-        // A second name before the head (the attribute's name again, or a stale string) in the
-        // writers without chunk ends; a byte below 80 cannot start the head.
-        if (c.peek() < 0x80) ch.attr = name(c);
         ch.head = c.compact();
         const std::uint8_t t = c.u8();
         if (t != 0xe8 && t != 0xe9) bad("invalid type descriptor", c.base + c.k - 1);
@@ -108,9 +106,12 @@ void object(Cur& c, const Layout& L, Names& name, Object& o, bool first) {
         ch.code = c.u8();
         if (t == 0xe9) ch.extra = c.u8();
         ch.qualifier = name(c);
-        ch.value = chunk_value(c, ch.flags, ch.code, name, false);
+        ch.value = chunk_value(c, ch.flags, ch.code, name, L.origin);
         if (ch.extra & 0x01) literal_block(c, name);
-        if (L.chunk_end) c.expect(0xfe, "chunk end");
+        if (L.chunk_end) {  // the closing field: a name, or fe when absent
+            if (c.peek() == 0xfe) ++c.k;
+            else if (c.peek() < 0xfe) name(c);
+        }
         o.chunks.push_back(std::move(ch));
     }
     if (c.peek() == 0xfe) ++c.k;
@@ -149,7 +150,7 @@ std::uint64_t relation_value(Cur& c, std::vector<LinkValue>& links) {
     return kNoObject;
 }
 
-void relation_block(Cur& c, Names& name, Object& o) {
+void relation_block(Cur& c, const Layout& L, Names& name, Object& o) {
     const std::uint8_t head = c.u8();
     if ((head & 7) != 0 && c.peek() == 0xfe) {  // class defined here: fe (fe | link) <name> fe (as in OSM before version 35)
         ++c.k;
@@ -162,30 +163,32 @@ void relation_block(Cur& c, Names& name, Object& o) {
         o.cls = name(c);
         c.expect(0xfe, "class definition end");
     }
-    // Tokens until fe, or until a byte that cannot start a token (< 80: an attribute name, the
-    // relation list following without the fe).
-    while (c.peek() != 0xfe && c.peek() >= 0x80) {
-        HeaderToken t;
-        if (c.peek() == 0xe5) {
-            t.is_blob = true;
-            t.blob = c.blob();
-        } else if (c.peek() == 0xfd) {  // startup by index
-            ++c.k;
-            t.is_index = true;
+    else {
+        // The head's fields: bits 3-7 an index (0: written next, as fd <n> or <n>); bit 0: the startup; bit 1: a number; bit 2: a
+        // reference. Startup and reference are <n>, or <link> <n> when in another document. (26,110 blocks of the corpus.)
+        auto field = [&](bool link, bool index) {
+            HeaderToken t;
+            if (link && c.peek() == 0xe5) {
+                t.is_blob = true;
+                t.blob = c.blob();
+                o.header.push_back(t);
+                t = HeaderToken{};
+            }
+            if (index && c.peek() == 0xfd) { ++c.k; t.is_index = true; }
             t.number = c.compact();
-        } else {
-            t.number = c.compact();
-        }
-        o.header.push_back(t);
+            o.header.push_back(t);
+        };
+        if (head >> 3 == 0) field(false, true);
+        if (head & 1) field(true, false);
+        if (head & 2) field(false, false);
+        if (head & 4) field(true, false);
     }
+    // one more field: a number, or fe when absent
     if (c.peek() == 0xfe) ++c.k;
-    // An object without chunks has no attributes to relate: its relation list is empty, written as
-    // fe or left out (the next block's head is never fe). Left out after headers of a link and three
-    // numbers (about 200 blocks, CAA electrical and DMU samples), written otherwise.
-    if (o.chunks.empty()) {
-        if (c.peek() == 0xfe) ++c.k;
-        o.preparsed = true;
-        return;
+    else {
+        HeaderToken t;
+        t.number = c.compact();
+        o.header.push_back(t);
     }
     while (c.peek() != 0xfe) {
         Relation r;
@@ -195,16 +198,32 @@ void relation_block(Cur& c, Names& name, Object& o) {
             if (ch.attr == r.attr) chunk = &ch;
         if (!chunk) bad("relation for an attribute the object does not declare", c.base + c.k);
         auto one = [&] {
+            if (chunk->extra & 0x02) {  // keyed: <name>, [form fb, or fd: a name follows], link
+                name(c);
+                const std::uint8_t form = L.key_form ? c.u8() : 0xfb;
+                if (form != 0xfb && form != 0xfd) bad("keyed relation value of unknown form", c.base + c.k - 1);
+                if (c.peek() != 0xe5) bad("keyed relation value without a link", c.base + c.k);
+                relation_value(c, r.links);
+                if (form == 0xfd) name(c);
+                return;
+            }
             const std::uint64_t v = relation_value(c, r.links);
             if (v != kNoObject) r.objects.push_back(std::uint32_t(v));
         };
         in_context(
             [&] {
-                if (chunk->array()) {  // count, an index into the list (< count; not interpreted), elements
+                if (chunk->array() && c.peek() == 0xfd) {  // kept elsewhere: fd <count> <name of the attribute that holds the list>
+                    ++c.k;
+                    c.compact();
+                    name(c);
+                } else if (chunk->array()) {  // count, an index into the list (< count; not interpreted), elements
                     const std::uint64_t n = c.compact();
                     if (n > c.v.size) bad("relation count exceeds the container", c.base + c.k);
                     if (n && c.compact() >= n) bad("relation list index outside the list", c.base + c.k);
-                    for (std::uint64_t i = 0; i < n; ++i) one();
+                    for (std::uint64_t i = 0; i < n; ++i) {
+                        one();
+                        if (L.origin) c.compact();  // the element's tag
+                    }
                 } else {
                     one();
                 }
@@ -249,7 +268,7 @@ void property_tables(Cur& c, Names& name) {
 }
 
 // One SPEC container (the bytes after its item header).
-Stream container(ByteView v, std::size_t base, bool big, bool chunk_ends, std::shared_ptr<const std::vector<std::uint8_t>> storage) {
+Stream container(ByteView v, std::size_t base, bool big, std::shared_ptr<const std::vector<std::uint8_t>> storage) {
     Stream s;
     s.offset = base;
     s.storage = std::move(storage);
@@ -264,7 +283,7 @@ Stream container(ByteView v, std::size_t base, bool big, bool chunk_ends, std::s
     if (version == 0 || version > 1000) bad("invalid SPEC version", base + 4);
     s.spec_version = int(version);
     c.compact();
-    const Layout layout(s.spec_version, chunk_ends);
+    const Layout layout(s.spec_version);
     if (osmb)
         while (c.peek() != 0xfe) name(c);
     // OSMN: an optional document link table before fe: 82 <n> (<link blob> <link blob>)*n
@@ -297,7 +316,7 @@ Stream container(ByteView v, std::size_t base, bool big, bool chunk_ends, std::s
             for (std::size_t i = 0; i < s.objects.size(); ++i) {
                 index = i + 1;
                 at = s.objects[i].relation_offset = c.base + c.k;
-                relation_block(c, name, s.objects[i]);
+                relation_block(c, layout, name, s.objects[i]);
             }
             phase = "property tables";
             at = c.base + c.k;
@@ -345,18 +364,7 @@ SpecStreams parse_spec_streams(ByteView file) {
                                                  std::memcmp(body.data, "OSMN", 4) == 0);
             if ((it.tag != 4 && it.tag != 5) || !spec) continue;
             try {
-                // Writers close chunks with fe or not; the container must parse completely in one of
-                // the two layouts (the first error is the one reported).
-                try {
-                    out.streams.push_back(container(body, it.offset, data->big, true, data->bytes));
-                } catch (const DecodeError& first) {
-                    try {
-                        out.streams.push_back(container(body, it.offset, data->big, false, data->bytes));
-                    } catch (const DecodeError& second) {
-                        fail(first.code(), first.message() + "; without chunk ends: " + second.message() + " (at byte " + std::to_string(second.offset()) + ")",
-                             first.offset());
-                    }
-                }
+                out.streams.push_back(container(body, it.offset, data->big, data->bytes));
             } catch (const DecodeError& e) {
                 out.failed.push_back({it.offset, body.size, body.find("_PartNumber", 0, body.size) != ByteView::npos, e.code(), e.message(), e.offset()});
             }

@@ -27,6 +27,7 @@ TIMEOUT = 120
 
 # failure messages of cgm_mesh::tessellate -> reason class (numbers removed)
 REASONS = [
+    (re.compile(r"empty p-curve range"), "edge with an empty p-curve range, neighbours apart"),
     (re.compile(r"off the shared edge points"), "boundary off the shared edge points"),
     (re.compile(r"boundary segments are not triangle edges"), "boundary segments lost"),
     (re.compile(r"triangulation covered"), "triangles do not cover the UV area"),
