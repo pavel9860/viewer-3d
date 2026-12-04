@@ -226,39 +226,68 @@ GroupStream read_binary(ByteView data) {
     // its string starts right after the code byte.
     const bool short_codes = data.size > kSentinel.size() + 1 && data[kSentinel.size() + 1] == 'S';
     gs.groups.reserve(data.size / kBytesPerGroup + 16);
-    Reader r(data, kSentinel.size());
-    while (r.remaining() > 0) {
-        Group g;
-        const std::size_t at = r.pos();
-        if (short_codes) {
-            const std::uint8_t c = r.u8();
-            g.code = c == 255 ? int(std::int16_t(r.u16le())) : int(c);
+    const std::uint8_t* const base = data.data;
+    const std::uint8_t* const end = base + data.size;
+    const std::uint8_t* p = base + kSentinel.size();
+    // One bounds check per field; a group cut short is a Truncated error at the field's start, as Reader reports it.
+    const auto need = [&](std::size_t n) {
+        if (std::size_t(end - p) < n) fail(ErrorCode::Truncated, "unexpected end of data", std::size_t(p - base));
+    };
+    while (p < end) {
+        Group& g = gs.groups.emplace_back();
+        const std::size_t at = std::size_t(p - base);
+        need(1);
+        if (short_codes && *p != 255) {
+            g.code = *p++;
         } else {
-            g.code = int(std::int16_t(r.u16le()));
+            p += short_codes;  // the escape byte
+            need(2);
+            g.code = std::int16_t(load_u16(p, false));
+            p += 2;
         }
         g.type = value_type(g.code);
         switch (g.type) {
             case ValueType::String: {
-                const std::size_t start = r.pos();
-                while (r.u8() != 0) {}
-                g.str = data.sub(start, r.pos() - 1 - start).text();
                 if (g.code == 0) g.v.at = at;
+                const void* nul = p < end ? std::memchr(p, 0, std::size_t(end - p)) : nullptr;
+                if (!nul) fail(ErrorCode::Truncated, "unexpected end of data", data.size);
+                const char* const s0 = reinterpret_cast<const char*>(p);
+                g.str = std::string_view(s0, std::size_t(static_cast<const char*>(nul) - s0));
+                p = static_cast<const std::uint8_t*>(nul) + 1;
                 break;
             }
-            case ValueType::Double: g.v.d = r.f64le(); break;
-            case ValueType::Bool: g.v.i = r.u8(); break;
+            case ValueType::Double: {
+                need(8);
+                const std::uint64_t u = std::uint64_t(load_u32(p + 4, false)) << 32 | load_u32(p, false);
+                std::memcpy(&g.v.d, &u, 8);
+                p += 8;
+                break;
+            }
+            case ValueType::Bool: need(1); g.v.i = *p++; break;
             case ValueType::Int:
-                if (in(g.code, 90, 99) || in(g.code, 420, 429) || in(g.code, 440, 459) || g.code == 1071) g.v.i = std::int32_t(r.u32le());
-                else if (in(g.code, 160, 169)) g.v.i = static_cast<long long>(r.u64le());
-                else g.v.i = std::int16_t(r.u16le());
+                if (in(g.code, 90, 99) || in(g.code, 420, 429) || in(g.code, 440, 459) || g.code == 1071) {
+                    need(4);
+                    g.v.i = std::int32_t(load_u32(p, false));
+                    p += 4;
+                } else if (in(g.code, 160, 169)) {
+                    need(8);
+                    g.v.i = static_cast<long long>(std::uint64_t(load_u32(p + 4, false)) << 32 | load_u32(p, false));
+                    p += 8;
+                } else {
+                    need(2);
+                    g.v.i = std::int16_t(load_u16(p, false));
+                    p += 2;
+                }
                 break;
             case ValueType::Binary: {
-                const std::size_t n = r.u8();
-                g.str = ByteView(r.bytes(n), n).text();
+                need(1);
+                const std::size_t n = *p++;
+                need(n);
+                g.str = std::string_view(reinterpret_cast<const char*>(p), n);
+                p += n;
                 break;
             }
         }
-        gs.groups.push_back(g);
         if (g.code == 0 && g.str == "EOF") { gs.saw_eof = true; break; }
     }
     return gs;
