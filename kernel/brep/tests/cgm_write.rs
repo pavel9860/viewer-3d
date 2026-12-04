@@ -7,7 +7,9 @@ use brep::cgm_mesh::{shown_shells, stats, tessellate};
 use brep::cgm_write::{write, Options};
 use brep::geom::*;
 use brep::make::*;
+use brep::nurbs::{BspC, BspS, ConicC, ExtrS, RevS};
 use brep::topo::*;
+use std::sync::Arc;
 use brep::xform::{rotate, translate};
 
 const X: V = [1.0, 0.0, 0.0];
@@ -69,7 +71,7 @@ fn round_to(name: &str, b: &Body, want: (f64, f64)) -> String {
     let oblique = boolean(&plate, &rotate(&cylinder([0.0; 3], 0.6, 2.0, X, Y, Z), [0.0; 3], X, 0.5).unwrap(), Op::Difference, 1).0;
     let loss = round("block and an oblique cylinder", &oblique);
     // the cylinder cuts the plate's faces in curves that are no line or circle in UV: fitted, within the tolerance
-    assert!(loss.contains("p-curve fitted by a Hermite spline") && loss.contains("e-"), "{loss}");
+    assert!(loss.contains("p-curve fitted within the tolerance") && loss.contains("e-"), "{loss}");
     let dev: f64 = loss.split("largest deviation ").nth(1).unwrap().split(')').next().unwrap().parse().unwrap();
     assert!(dev <= 1e-6, "{loss}");
     let edge = plate.edges.ids().next().unwrap();
@@ -97,4 +99,75 @@ fn with_shell(a: &Body, b: &Body, flip: bool) -> Body {
     let b = with_shell(&block([0.0; 3], [3.0; 3]), &sphere([0.0; 3], 1.0).unwrap(), true);
     let v = 216.0 - 4.0 / 3.0 * std::f64::consts::PI;
     round_to("block with a spherical cavity", &b, (v, 216.0 + 4.0 * std::f64::consts::PI));
+}
+
+/// `b` with the surface of every face for which `pick(face's surface kind)` holds replaced by `s`
+fn with_surface(b: &Body, pick: impl Fn(&SurfKind) -> bool, s: Arc<dyn Surf>) -> Body {
+    let mut r = b.clone();
+    let ids: Vec<Id<Face>> = r.faces.ids().collect();
+    let mut n = 0;
+    for f in ids { if pick(&r.faces.get(f).surface.kind()) { r.faces.get_mut(f).surface = s.clone(); n += 1; } }
+    assert!(n > 0, "no face picked");
+    r
+}
+
+const EXPECT_CYL: (f64, f64) = (std::f64::consts::PI * 4.0 * 6.0, 2.0 * std::f64::consts::PI * 2.0 * 6.0 + 2.0 * std::f64::consts::PI * 4.0);
+fn plain_cylinder() -> Body { cylinder([0.0; 3], 2.0, 3.0, X, Y, Z) }
+fn lateral(k: &SurfKind) -> bool { match k { SurfKind::Cylinder { .. } => true, SurfKind::Placed { s, .. } => lateral(&s.kind()), _ => false } }
+
+/// the lateral face as an extrusion of a circle (kind 12, the profile its rational spline)
+#[test] fn an_extrusion_surface() {
+    let s = ExtrS { c: Box::new(ConicC { c: [0.0, 0.0, -3.0], x: X, y: Y, a: 2.0, b: 2.0 }), d: [0.0, 0.0, 6.0], u0: 0.0, u1: std::f64::consts::TAU, v0: 0.0, v1: 1.0 };
+    let b = with_surface(&plain_cylinder(), lateral, Arc::new(s));
+    assert_eq!(round_to("extruded circle", &b, EXPECT_CYL), "");
+}
+/// the lateral face as a revolution of a profile line (kind 9)
+#[test] fn a_revolution_surface() {
+    let line = BspC { p: 1, k: vec![0.0, 0.0, 1.0, 1.0], cp: vec![[2.0, 0.0, -3.0, 1.0], [2.0, 0.0, 3.0, 1.0]] };
+    let b = with_surface(&plain_cylinder(), lateral, Arc::new(RevS { c: Box::new(line), a: [0.0; 3], z: Z }));
+    assert_eq!(round_to("revolved line", &b, EXPECT_CYL), "");
+    // placed, with the axis along y
+    let moved = rotate(&b, [0.0; 3], X, 0.9).unwrap();
+    round_to("placed revolution", &moved, EXPECT_CYL);
+}
+/// a face as a bilinear B-spline patch (kind 5) and a rational biquadratic one
+#[test] fn a_spline_surface() {
+    let b = block([0.0; 3], [1.0, 2.0, 3.0]);
+    // the top face (z = 3) as the patch (x, y) in [-1, 1] x [-2, 2]
+    let patch = BspS { pu: 1, pv: 1, ku: vec![0.0, 0.0, 1.0, 1.0], kv: vec![0.0, 0.0, 1.0, 1.0],
+        cp: vec![vec![[-1.0, -2.0, 3.0, 1.0], [-1.0, 2.0, 3.0, 1.0]], vec![[1.0, -2.0, 3.0, 1.0], [1.0, 2.0, 3.0, 1.0]]] };
+    let top = with_surface(&b, |k| matches!(k, SurfKind::Plane { b: _, a: _, o } if (o[2] - 3.0).abs() < 1e-9), Arc::new(patch));
+    round_to("block with a patch", &top, own(&b));
+}
+
+/// a cylinder that hides its form: fitted by a spline within the tolerance, the deviation listed
+struct Hidden(Arc<dyn Surf>);
+impl Surf for Hidden {
+    fn ev(&self, u: f64, v: f64) -> D2 { self.0.ev(u, v) }
+    fn dom(&self) -> [f64; 4] { self.0.dom() }
+    fn uv_of(&self, p: V) -> [f64; 2] { self.0.uv_of(p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
+}
+#[test] fn a_surface_without_form_is_fitted_and_listed() {
+    let b = plain_cylinder();
+    let inner = b.faces.iter().map(|(_, f)| f.surface.clone()).find(|s| lateral(&s.kind())).unwrap();
+    let b = with_surface(&b, lateral, Arc::new(Hidden(inner)));
+    let loss = round_to("fitted cylinder", &b, EXPECT_CYL);
+    assert!(loss.contains("surface without closed form fitted by a spline"), "{loss}");
+}
+
+/// a sphere whose pole is a collapsed edge (no curve, one vertex) between its two meridians
+#[test] fn a_pole_edge_is_a_degenerate_coedge() {
+    let mut b = sphere([0.0; 3], 2.0).unwrap();
+    let north = b.vertices.ids().find(|&v| b.vertices.get(v).p[2] > 0.0).unwrap();
+    let e0 = b.edges.ids().next().unwrap();
+    let pole = b.edges.push(Edge { curve: None, v: [north, north], t: [0.0, 0.0], tol: 0.0, origin: b.edges.get(e0).origin });
+    // in each face loop (e_a up, e_b down) the collapsed edge goes between the two
+    let loops: Vec<Id<Loop>> = b.loops.ids().collect();
+    for l in loops {
+        let c = b.coedges.push(Coedge { edge: pole, sense: true });
+        b.loops.get_mut(l).coedges.insert(1, c);
+    }
+    let v = 4.0 / 3.0 * std::f64::consts::PI * 8.0;
+    assert_eq!(round_to("sphere with pole edges", &b, (v, 4.0 * std::f64::consts::PI * 4.0)), "");
 }

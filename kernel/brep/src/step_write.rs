@@ -364,7 +364,7 @@ impl W<'_> {
 
 /// parameter window of a face's surface from its boundary: the surface's own domain when that is small, else the
 /// box of the boundary points' parameters (5 % wider)
-fn window(b: &Body, f: Id<Face>) -> Option<[f64; 4]> {
+pub(crate) fn window(b: &Body, f: Id<Face>) -> Option<[f64; 4]> {
     let fc = b.faces.get(f);
     let d = fc.surface.dom();
     if d.iter().all(|x| x.abs() < 1e6) { return Some(d); }
