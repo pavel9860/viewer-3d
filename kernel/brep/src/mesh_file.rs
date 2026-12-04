@@ -12,6 +12,10 @@
 //!           agree within 1 degree), 2 boundary (one face)), face a, face b (u32::MAX: none; the ids of the face
 //!           column), the B-rep edge id. An edge's points are contiguous and run along the edge. Seam edges (the same
 //!           face on both sides) and degenerate edges are not written;
+//!   "COLR": surface colours: u32 count N (the face ids of the first block, including the faces added for AP242
+//!           triangulated sets), then N u32 per face, 0xAABBGGRR; alpha 0 means no colour was given (the viewer's
+//!           default applies), otherwise alpha is the opacity (255 opaque). A face's own colour wins over its solid's;
+//!           an assembly instance's colour overrides its faces';
 //!   "TREE": UTF-8 JSON, the product and instance tree (see `assembly::tree_json`): {format, warnings, nodes: {name,
 //!           inst, kids}, instances: [{name, tri: [first, count], edge: [first, count], face: [first, count]}]}; the
 //!           ranges address the triangle, edge and face columns of the first block and the EDGE section.
@@ -53,6 +57,11 @@ fn edges(b: &mut Vec<u8>, edges: &[crate::mesh_attr::MeshEdge], scale: f64) {
 
 /// Write DIR/NAME (the mesh, and its levels with their chord when `lods` is given) and add NAME to DIR/index.json.
 pub fn write(dir: &str, name: &str, m: &crate::tess::Mesh, lods: Option<(f64, &[Level])>, scale: f64, tree: Option<&str>) -> std::io::Result<()> {
+    write_with(dir, name, m, lods, scale, tree, None)
+}
+
+/// `write` with the face colours (the "COLR" section) when given
+pub fn write_with(dir: &str, name: &str, m: &crate::tess::Mesh, lods: Option<(f64, &[Level])>, scale: f64, tree: Option<&str>, colors: Option<&[u32]>) -> std::io::Result<()> {
     let mut b: Vec<u8> = vec![];
     block(&mut b, &m.pos, &m.tri, &m.face, scale);
     if let Some((chord, lv)) = lods {
@@ -73,6 +82,11 @@ pub fn write(dir: &str, name: &str, m: &crate::tess::Mesh, lods: Option<(f64, &[
         section(&mut b, b"EDGE", &p);
     }
     if let Some(t) = tree { section(&mut b, b"TREE", t.as_bytes()); }
+    if let Some(c) = colors.filter(|c| c.iter().any(|&x| x != 0)) {
+        let mut p: Vec<u8> = (c.len() as u32).to_le_bytes().to_vec();
+        for x in c { p.extend(x.to_le_bytes()); }
+        section(&mut b, b"COLR", &p);
+    }
     std::fs::create_dir_all(dir)?;
     std::fs::write(format!("{dir}/{name}"), b)?;
     let idx = format!("{dir}/index.json");

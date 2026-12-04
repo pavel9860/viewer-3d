@@ -129,6 +129,7 @@ impl Surf for BspS {
     }
     fn dom(&self) -> [f64; 4] { [self.ku[self.pu], self.ku[self.ku.len() - 1 - self.pu], self.kv[self.pv], self.kv[self.kv.len() - 1 - self.pv]] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn cells(&self) -> [usize; 2] { let n = |k: &[f64], p: usize| (4 * k[p..k.len() - p].windows(2).filter(|w| w[1] > w[0]).count()).clamp(24, 96); [n(&self.ku, self.pu), n(&self.kv, self.pv)] }
     fn kind(&self) -> SurfKind<'_> { SurfKind::Bspline(self) }
 }
 
@@ -253,6 +254,57 @@ impl Crv for PolyC {
         if t0 > t1 { b.reverse(); }
         Some(b)
     }
+}
+/// consecutive pieces as one curve: piece i, over [a, b] of its own parameter (a > b runs it backwards), takes
+/// the parameters [i, i + 1]
+pub struct CompC { pub parts: Vec<(Box<dyn Crv>, f64, f64)> }
+impl CompC {
+    /// the piece, its parameter and the parameter's rate at `t`
+    fn at(&self, t: f64) -> (&dyn Crv, f64, f64) {
+        let i = (t.floor().max(0.0) as usize).min(self.parts.len() - 1);
+        let (c, a, b) = &self.parts[i];
+        (c.as_ref(), a + (t - i as f64) * (b - a), b - a)
+    }
+}
+impl Crv for CompC {
+    fn ev(&self, t: f64) -> (V, V, V) { let (c, u, k) = self.at(t); let (p, d, dd) = c.ev(u); (p, mulv(d, k), mulv(dd, k * k)) }
+    fn point(&self, t: f64) -> V { let (c, u, _) = self.at(t); c.point(u) }
+    fn range(&self) -> (f64, f64) { (0.0, self.parts.len() as f64) }
+    fn spans(&self) -> usize { self.parts.iter().map(|p| p.0.spans()).sum() }
+    fn smooth(&self) -> bool { false }
+    /// the joints, and a fixed subdivision of each piece that is not straight
+    fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> {
+        let (lo, hi) = (t0.min(t1), t0.max(t1));
+        let mut b = vec![lo];
+        for (i, (c, _, _)) in self.parts.iter().enumerate() {
+            let n = if matches!(c.kind(), CrvKind::Form(Form::Line { .. })) { 1 } else { 16 };
+            b.extend((0..n).map(|k| i as f64 + k as f64 / n as f64).filter(|&x| x > lo && x < hi));
+        }
+        b.push(hi);
+        if t0 > t1 { b.reverse(); }
+        Some(b)
+    }
+    fn kind(&self) -> CrvKind<'_> { CrvKind::Opaque }
+}
+
+/// a curve run the other way: p(t) = c(-t), on the negated range
+pub struct RevC(pub Box<dyn Crv>);
+impl Crv for RevC {
+    fn ev(&self, t: f64) -> (V, V, V) { let (p, d, dd) = self.0.ev(-t); (p, mulv(d, -1.0), dd) }
+    fn point(&self, t: f64) -> V { self.0.point(-t) }
+    fn range(&self) -> (f64, f64) { let (a, b) = self.0.range(); (-b, -a) }
+    fn spans(&self) -> usize { self.0.spans() }
+    fn periodic(&self) -> bool { self.0.periodic() }
+    fn param_of(&self, p: V) -> Option<f64> { self.0.param_of(p).map(|t| -t) }
+    fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> { self.0.breaks(-t0, -t1).map(|v| v.into_iter().map(|x| -x).collect()) }
+    fn kind(&self) -> CrvKind<'_> {
+        match self.0.kind() {
+            CrvKind::Form(Form::Line { o, d }) => CrvKind::Form(Form::Line { o, d: mulv(d, -1.0) }),
+            CrvKind::Form(Form::Conic { c, x, y, a, b }) => CrvKind::Form(Form::Conic { c, x, y: mulv(y, -1.0), a, b }),
+            _ => CrvKind::Opaque,
+        }
+    }
+    fn smooth(&self) -> bool { self.0.smooth() }
 }
 pub struct LineC { pub o: V, pub d: V }
 impl Crv for LineC {

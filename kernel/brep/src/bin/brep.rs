@@ -3,6 +3,9 @@
 //!   brep bool FILE.stp|LIST.tsv [SHELLS]  booleans of the largest closed shells with a cylinder through them
 //!   brep assembly FILE.stp [GT.tsv]       product structure, placements and instances; with a ground-truth occurrence table
 //!                                         (cadcore/tools/step_assembly_gt.py) the deviation of every placement
+//!   brep step-report FILE|LIST.tsv|DIR [--timeout S]
+//!       per file, every entity type the reader did not use (count per type), the warnings and what was imported
+//!       (faces, solids and cavities, colours, triangulated sets); totals over all files at the end
 //!   brep write IN.stp OUT.stp [--ap214] [--name NAME] [--fit-tol MM]
 //!       import in the file's own units and write the exact B-rep as STEP (AP242, or AP214); prints what was
 //!       approximated (the loss list)
@@ -27,10 +30,14 @@ fn import(f: &str) -> Option<step::Import> { step::import(f).map_err(|e| println
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 { eprintln!("usage: brep check|bool|mesh FILE.stp|LIST.tsv [SHELLS|CHORD] [--out DIR]"); std::process::exit(2); }
-    let files: Vec<String> = if args[2].ends_with(".tsv") { std::fs::read_to_string(&args[2]).unwrap().lines().filter(|l| !l.is_empty()).map(|l| l.rsplit('\t').next().unwrap().to_string()).collect() } else { vec![args[2].clone()] };
+    let files: Vec<String> = if std::path::Path::new(&args[2]).is_dir() { step_files(&args[2]) } else if args[2].ends_with(".tsv") { std::fs::read_to_string(&args[2]).unwrap().lines().filter(|l| !l.is_empty()).map(|l| l.rsplit('\t').next().unwrap().to_string()).collect() } else { vec![args[2].clone()] };
     let bad = match args[1].as_str() {
         "check" => files.iter().map(|f| check_file(f)).sum::<usize>(),
         "bool" => { let n = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2); files.iter().map(|f| bool_file(f, n)).sum() }
+        "step-report" => {
+            let limit = args.iter().position(|a| a == "--timeout").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(60.0);
+            step_report(&files, limit)
+        }
         "write" => write_file(&args),
         "roundtrip" => { let ap214 = args.iter().any(|a| a == "--ap214"); files.iter().map(|f| roundtrip_file(f, ap214)).sum() }
         "assembly" => files.iter().map(|f| assembly_file(f, args.get(3).map(|s| s.as_str()))).sum(),
@@ -228,6 +235,7 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
     let mut placed_note = String::new();
     let mut tree: Option<String> = None;
     let mut placed_levels: Option<Vec<brep::assembly::PlacedLevel>> = None;
+    let mut placed_colors: Option<Vec<u32>> = None;
     if out.is_some() {
         all = whole;
         // an assembly is written placed: each part tessellated once, instances baked
@@ -239,6 +247,7 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
                 tree = Some(p.tree);
                 all = p.mesh;
                 placed_levels = Some(p.levels);
+                placed_colors = Some(p.colors);
             }
             Ok(None) => {}
             Err(e) => placed_note = format!(" | assembly placement FAILED: {e}"),
@@ -251,7 +260,7 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
         // instances baked), a single body's from the whole mesh. Corner normals are exact: the surface evaluated at the
         // simplified vertices (the nearest full-mesh vertex's normal where that fails)
         let mut fell = (0usize, 0usize);
-        let (lv, ln): (Vec<brep::simplify::Level>, Vec<Vec<brep::mesh_attr::Corner>>) = match placed_levels {
+        let (mut lv, mut ln): (Vec<brep::simplify::Level>, Vec<Vec<brep::mesh_attr::Corner>>) = match placed_levels {
             Some(pl) => { fell = pl.iter().map(|l| (l.fell, 3 * l.tri.len())).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)); pl.into_iter().map(|l| (brep::simplify::Level { pos: l.pos, tri: l.tri, tag: l.tag, err: l.err }, l.nrm)).unzip() }
             None => {
                 let tols: Vec<f64> = (0..10).map(|k| 0.25 * chord * (1u64 << k) as f64).collect();
@@ -266,8 +275,21 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
                 (lv, ln)
             }
         };
+        // colours per face id; triangulated sets with no exact counterpart are added as faces after the B-rep faces
+        let placed = placed_colors.is_some();
+        let mut colors = placed_colors.unwrap_or_else(|| im.face_colors(&faces));
+        let loose: Vec<&brep::tessellated::TriSet> = im.loose_tess().collect();
+        if placed && !loose.is_empty() { placed_note += &format!(" | {} triangulated sets placed with their parts (assembly)", loose.len()); }
+        if !placed && !loose.is_empty() {
+            let base = colors.len() as u32;
+            let with_nrm = all.nrm.len() == all.tri.len();
+            brep::tessellated::append(&mut all.pos, &mut all.tri, &mut all.face, with_nrm.then_some(&mut all.nrm), base, &loose);
+            for (l, n) in lv.iter_mut().zip(ln.iter_mut()) { brep::tessellated::append(&mut l.pos, &mut l.tri, &mut l.tag, Some(n), base, &loose); }
+            colors.extend(loose.iter().map(|t| im.styles.leaf.get(&t.id).copied().unwrap_or(0)));
+            placed_note += &format!(" | {} triangulated sets added ({} triangles)", loose.len(), loose.iter().map(|t| t.tri.len()).sum::<usize>());
+        }
         lods = format!(" | levels {} in {:.0} ms | level corners on the nearest-vertex normal {} of {}", lv.iter().map(|l| format!("{}@{:.1e}", l.tri.len(), l.err)).collect::<Vec<_>>().join(" "), ms(t1), fell.0, fell.1);
-        write_mesh(dir, base(f), &all, chord, &lv, &ln, diag, tree.as_deref());
+        write_mesh(dir, base(f), &all, chord, &lv, &ln, diag, tree.as_deref(), &colors);
     }
     let bad = open + empty + coarse;
     println!("{:<26} {} faces -> {tris} triangles in {t:.0} ms | open edges {open} non-manifold {nonman} | empty faces {empty} coarse {coarse} | max dev {:.1e} mm | volume mesh/exact {:.6} (worst shell rel {vrel:.1e}) | area mesh/exact {:.6} (worst face rel {arel:.1e}){sew_note}{placed_note}{lods}{}",
@@ -290,10 +312,10 @@ fn mesh_defects(b: &Body, faces: &[Id<Face>], m: &brep::tess::Mesh) {
 }
 
 /// DIR/NAME.mesh for the viewer (`brep::mesh_file`), with the detail levels
-fn write_mesh(dir: &str, name: &str, m: &brep::tess::Mesh, err: f64, lv: &[brep::simplify::Level], ln: &[Vec<brep::mesh_attr::Corner>], scale: f64, tree: Option<&str>) {
+fn write_mesh(dir: &str, name: &str, m: &brep::tess::Mesh, err: f64, lv: &[brep::simplify::Level], ln: &[Vec<brep::mesh_attr::Corner>], scale: f64, tree: Option<&str>, colors: &[u32]) {
     let levels: Vec<brep::mesh_file::Level> = lv.iter().zip(ln).map(|(l, n)| brep::mesh_file::Level { err: l.err, pos: &l.pos, tri: &l.tri, face: &l.tag, nrm: n }).collect();
     let file = format!("{}.mesh", name.trim_end_matches(".stp"));
-    brep::mesh_file::write(dir, &file, m, Some((err, &levels)), scale, tree).unwrap();
+    brep::mesh_file::write_with(dir, &file, m, Some((err, &levels)), scale, tree, Some(colors)).unwrap();
 }
 
 /// product structure of a file; with a ground-truth table, the placements compared
@@ -301,7 +323,7 @@ fn assembly_file(f: &str, gt: Option<&str>) -> usize {
     let t0 = Instant::now();
     let raw = std::fs::read(f).unwrap();
     let (m, _) = match brep::step::model(&raw, WORKERS) { Ok(x) => x, Err(e) => { println!("{f}: {e}"); return 1; } };
-    let st = match brep::assembly::structure(&raw, &m.e) { Ok(s) => s, Err(e) => { println!("{f}: {e}"); return 1; } };
+    let st = match brep::assembly::structure(&raw, &m) { Ok(s) => s, Err(e) => { println!("{f}: {e}"); return 1; } };
     let parts: std::collections::HashSet<u32> = st.instances.iter().map(|i| i.node).collect();
     println!("{:<26} {} occurrences, {} parts, {} instances ({} faces placed), {} notes | {:.0} ms", base(f), st.occurrences.len(), parts.len(), st.instances.len(), st.instances.iter().map(|i| st.nodes[&i.node].len()).sum::<usize>(), st.notes.len(), ms(t0));
     for n in &st.notes { println!("  note: {n}"); }
@@ -328,4 +350,63 @@ fn assembly_file(f: &str, gt: Option<&str>) -> usize {
     let extra: usize = rows.values().map(|q| q.len()).sum();
     println!("  ground truth: {total} rows, {matched} matched, {missing} occurrences without a row, {extra} rows without an occurrence, max deviation {worst:.3e}");
     missing + extra + (worst > 1e-9) as usize
+}
+
+/// the STEP files below a directory, sorted
+fn step_files(dir: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut todo = vec![std::path::PathBuf::from(dir)];
+    while let Some(d) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() { todo.push(p); continue; }
+            let ext = p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).unwrap_or_default();
+            if matches!(ext.as_str(), "stp" | "step" | "p21") { out.push(p.to_string_lossy().into_owned()); }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// one `brep step-report` file: a thread with a time limit (a file past it is reported and abandoned)
+fn analyze_limited(f: &str, limit: f64) -> Result<brep::report::FileReport, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = f.to_string();
+    std::thread::spawn(move || { let _ = tx.send(std::fs::read(&path).map_err(|e| e.to_string()).and_then(|raw| brep::report::analyze(&raw, WORKERS).map_err(|e| e.to_string()))); });
+    match rx.recv_timeout(std::time::Duration::from_secs_f64(limit)) { Ok(r) => r, Err(_) => Err(format!("time limit of {limit} s exceeded")) }
+}
+
+fn step_report(files: &[String], limit: f64) -> usize {
+    use std::collections::BTreeMap;
+    let mut tot = brep::report::Report::default();
+    let mut uns: BTreeMap<String, usize> = BTreeMap::new();
+    let (mut ok, mut failed, mut faces, mut colored, mut solids, mut voids, mut tess, mut loose, mut notes, mut ms_sum) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0.0f64);
+    let mut with_unconsumed = 0;
+    for f in files {
+        match analyze_limited(f, limit) {
+            Err(e) => { failed += 1; println!("{:<30} FAILED: {e}", base(f)); }
+            Ok(r) => {
+                ok += 1;
+                faces += r.faces; colored += r.coloured_faces; solids += r.solids; voids += r.voids; tess += r.tess_sets; loose += r.tess_loose; notes += r.tess_annotation; ms_sum += r.import_ms;
+                with_unconsumed += (r.report.unconsumed_total() > 0) as usize;
+                println!("{:<30} {} entities, {} unused | {} faces ({} coloured), {} shells, {} solids ({} cavities), {} triangulated sets ({} of the shape without exact geometry, {} annotation) | diagonal {:.4e} mm | {:.0} ms{}",
+                    base(f), r.report.entities, r.report.unconsumed_total(), r.faces, r.coloured_faces, r.shells, r.solids, r.voids, r.tess_sets, r.tess_loose, r.tess_annotation, r.diag_mm, r.import_ms,
+                    if r.unsupported.is_empty() { String::new() } else { format!(" | not built {:?}", r.unsupported) });
+                let mut un: Vec<_> = r.report.unconsumed.iter().collect();
+                un.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+                if !un.is_empty() { println!("  unused: {}", un.iter().map(|(k, n)| format!("{k} x{n}")).collect::<Vec<_>>().join(", ")); }
+                for w in &r.report.warnings { println!("  warning: {w}"); }
+                for (k, n) in r.unsupported { *uns.entry(k).or_default() += n; }
+                tot.add(&r.report);
+            }
+        }
+    }
+    println!("\n== {} files: {ok} read, {failed} failed | {faces} faces ({colored} coloured), {solids} solids ({voids} cavities), {tess} triangulated sets ({loose} of the shape without exact geometry, {notes} annotation) | import {ms_sum:.0} ms", files.len());
+    println!("== entities {}: used {}, unused {} in {with_unconsumed} files | {} warnings | not built {uns:?}", tot.entities, tot.consumed, tot.unconsumed_total(), tot.warnings.len());
+    let mut un: Vec<_> = tot.unconsumed.iter().collect();
+    un.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    println!("== unused entity types (instances):");
+    for (k, n) in un { println!("   {n:>9}  {k}"); }
+    failed
 }

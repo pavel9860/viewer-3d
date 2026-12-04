@@ -122,7 +122,7 @@ fn nested() -> String {
 fn nested_assembly_composes_placements_and_repeats_parts() {
     let raw = nested().into_bytes();
     let (m, _) = model(&raw, 1).unwrap();
-    let st = structure(&raw, &m.e).unwrap();
+    let st = structure(&raw, &m).unwrap();
     assert!(st.notes.is_empty(), "{:?}", st.notes);
     assert_eq!(st.occurrences.len(), 4);
     // one part, three instances: in S at (0,0,3) and (4,0,0) under S's placement, and directly at (0,5,0)
@@ -187,7 +187,7 @@ fn mapped() -> String {
 fn mapped_items_place_and_mirror() {
     let raw = mapped().into_bytes();
     let (m, _) = model(&raw, 1).unwrap();
-    let st = structure(&raw, &m.e).unwrap();
+    let st = structure(&raw, &m).unwrap();
     assert!(st.notes.is_empty(), "{:?}", st.notes);
     assert_eq!(st.instances.len(), 2);
     let flat = |x: &Xf| x.t[2] == 0.0;
@@ -212,7 +212,7 @@ fn a_file_without_structure_is_not_an_assembly() {
     let _ = product(&mut f, &b, "ONE", &[tri]);
     let raw = f.text().into_bytes();
     let (m, _) = model(&raw, 1).unwrap();
-    assert!(structure(&raw, &m.e).unwrap().instances.is_empty());
+    assert!(structure(&raw, &m).unwrap().instances.is_empty());
     assert!(placed_mesh(&raw, 1e-3, 0.1, 1).unwrap().is_none());
 }
 
@@ -225,7 +225,7 @@ fn placements_equal_the_ground_truth_tables() {
         let (tab, file) = pair.split_once('=').unwrap();
         let raw = std::fs::read(file).unwrap();
         let (m, _) = model(&raw, 2).unwrap();
-        let st = structure(&raw, &m.e).unwrap();
+        let st = structure(&raw, &m).unwrap();
         let rows: Vec<Vec<f64>> = std::fs::read_to_string(format!("{dir}/{tab}")).unwrap().lines().filter(|l| !l.starts_with('#') && !l.is_empty())
             .map(|l| l.split('\t').nth(3).unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect()).collect();
         assert_eq!(st.occurrences.len(), rows.len(), "{tab}");
@@ -237,4 +237,108 @@ fn placements_equal_the_ground_truth_tables() {
             used[k] = true;
         }
     }
+}
+
+/// a unit context in centimetres for the base of a test file
+fn base_cm(f: &mut File) -> Base {
+    let cm = f.add("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.))");
+    let ctx = f.add(&format!("(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{cm})) REPRESENTATION_CONTEXT('',''))"));
+    let app = f.add("APPLICATION_CONTEXT('')");
+    let pdctx = f.add(&format!("PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"));
+    Base { ctx, app, pdctx }
+}
+
+#[test]
+fn placements_are_in_millimetres_whatever_the_file_unit() {
+    let mut f = File::new();
+    let b = base_cm(&mut f);
+    let p = part(&mut f, &b);
+    let t = f.axis([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let a = product(&mut f, &b, "A", &[t]);
+    place(&mut f, &a, &p, t, false);
+    let raw = f.text().into_bytes();
+    let (m, _) = model(&raw, 1).unwrap();
+    let st = structure(&raw, &m).unwrap();
+    assert_eq!(st.occurrences.len(), 1);
+    assert_eq!(st.occurrences[0].local.t, [10.0, 20.0, 0.0], "1 cm, 2 cm");
+    // the part's own vertices too: the placed mesh is in millimetres (the triangle's legs are 2 cm)
+    let pl = placed_mesh(&raw, 1e-3, 0.1, 1).unwrap().unwrap();
+    let xs: Vec<f64> = pl.mesh.pos.iter().map(|p| p[0] * pl.diag + pl.off[0]).collect();
+    let (lo, hi) = (xs.iter().cloned().fold(f64::MAX, f64::min), xs.iter().cloned().fold(f64::MIN, f64::max));
+    assert!((hi - lo - 20.0).abs() < 1e-6, "{lo} {hi}");
+}
+
+#[test]
+fn an_instance_colour_overrides_and_the_face_colour_carries_into_the_placed_mesh() {
+    let mut f = File::new();
+    let b = base(&mut f);
+    let p = part(&mut f, &b);
+    let origin = f.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let map = f.add(&format!("REPRESENTATION_MAP(#{origin},#{})", p.rep));
+    let (t1, t2) = (f.axis([0.0, 0.0, 7.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), f.axis([5.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    let (m1, m2) = (f.add(&format!("MAPPED_ITEM('',#{map},#{t1})")), f.add(&format!("MAPPED_ITEM('',#{map},#{t2})")));
+    let _ = product(&mut f, &b, "ASM", &[m1, m2]);
+    let (m0, _) = model(&f.text().into_bytes(), 1).unwrap();
+    let face = m0.e.ents().iter().find(|x| m0.e.kind(x) == "ADVANCED_FACE").unwrap().id;
+    let style = |f: &mut File, c: V| {
+        let col = f.add(&format!("COLOUR_RGB('',{:?},{:?},{:?})", c[0], c[1], c[2]));
+        let fac = f.add(&format!("FILL_AREA_STYLE_COLOUR('',#{col})"));
+        let fas = f.add(&format!("FILL_AREA_STYLE('',(#{fac}))"));
+        let sfa = f.add(&format!("SURFACE_STYLE_FILL_AREA(#{fas})"));
+        let sss = f.add(&format!("SURFACE_SIDE_STYLE('',(#{sfa}))"));
+        let ssu = f.add(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{sss})"));
+        f.add(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{ssu}))"))
+    };
+    let (green, red) = (style(&mut f, [0.0, 1.0, 0.0]), style(&mut f, [1.0, 0.0, 0.0]));
+    f.add(&format!("STYLED_ITEM('',(#{green}),#{face})"));
+    f.add(&format!("STYLED_ITEM('',(#{red}),#{m2})"));
+    let pl = placed_mesh(&f.text().into_bytes(), 1e-3, 0.1, 1).unwrap().unwrap();
+    assert_eq!(pl.colors.len(), 2);
+    let mut got = pl.colors.clone();
+    got.sort_unstable();
+    assert_eq!(got, vec![0xFF0000FF, 0xFF00FF00], "the instance without a style keeps the face's green, the styled one is red");
+}
+
+/// the part's shape also holds a triangulated set with no exact geometry; a PMI symbol (a set drawn by an annotation
+/// occurrence, in the same representation) must not be placed with it
+#[test]
+fn triangulated_shape_is_placed_with_its_instances_and_annotation_sets_are_not() {
+    let mut f = File::new();
+    let b = base(&mut f);
+    let tri = triangle(&mut f);
+    let cl = f.add("COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)))");
+    let shape = f.add(&format!("TRIANGULATED_SURFACE_SET('',#{cl},3,((0.,0.,1.)),(),((1,2,3)))"));
+    let note_set = f.add(&format!("TRIANGULATED_SURFACE_SET('',#{cl},3,((0.,0.,1.)),(),((1,2,3)))"));
+    let group = f.add(&format!("TESSELLATED_GEOMETRIC_SET('',(#{note_set}))"));
+    let note = f.add(&format!("TESSELLATED_ANNOTATION_OCCURRENCE('',(),#{group})"));
+    let p = product(&mut f, &b, "P", &[]);
+    let brep = f.add(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{tri},#{shape},#{note}),#{})", b.ctx));
+    f.add(&format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',#{},#{brep})", p.rep));
+    let t1 = f.axis([0.0, 0.0, 3.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let t2 = f.axis([4.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let a = product(&mut f, &b, "A", &[t1, t2]);
+    place(&mut f, &a, &p, t1, false);
+    place(&mut f, &a, &p, t2, false);
+    let raw = f.text().into_bytes();
+    let (m, _) = model(&raw, 1).unwrap();
+    let im = brep::step::import(&raw_path(&raw)).unwrap();
+    assert_eq!(im.tess.iter().filter(|t| t.annotation).map(|t| t.id).collect::<Vec<_>>(), vec![note_set]);
+    assert_eq!(im.loose_tess().map(|t| t.id).collect::<Vec<_>>(), vec![shape]);
+    let st = structure(&raw, &m).unwrap();
+    assert!(!st.nodes[&st.instances[0].node].contains(&note_set));
+    let pl = placed_mesh(&raw, 1e-3, 0.1, 1).unwrap().expect("an assembly");
+    // two instances of (the exact triangle + the triangulated set), no annotation triangle
+    assert_eq!(pl.mesh.tri.len(), 4);
+    assert_eq!(pl.mesh.nrm.len(), 4);
+    let mut faces = pl.mesh.face.clone();
+    faces.sort_unstable();
+    assert_eq!(faces, vec![0, 1, 2, 3]);
+    assert_eq!(pl.colors.len(), 4);
+    assert!(pl.levels.iter().all(|l| l.tri.len() >= 2 && l.nrm.len() == l.tri.len() && l.tag.len() == l.tri.len()));
+}
+
+fn raw_path(raw: &[u8]) -> String {
+    let p = std::env::temp_dir().join(format!("brep_asm_{}.stp", std::process::id()));
+    std::fs::write(&p, raw).unwrap();
+    p.to_string_lossy().into_owned()
 }
