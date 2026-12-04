@@ -204,6 +204,41 @@ TEST_CASE("CGM extrusions (210): u is the profile's parameter plus the stored of
     }
 }
 
+TEST_CASE("CGM ruled surfaces (243): the stored v values at the two curves map to the IR's 0 and 1") {
+    // Two sections (knots 0 1) with A = (k, 0, 0), B = (k, 0, 4), A' = B' = (1, 0, 0), A'' = B'' = 0. Stored v values 2 (at A)
+    // and 6 (at B): the IR's A (v = 0) is 2 below the stored A along B - A, its B (v = 1) one unit above that. Equal v values
+    // are reported, not decoded; without them the sections are the IR's.
+    for (const auto& w : {std::vector<double>{2, 6}, std::vector<double>{}, std::vector<double>{3, 3}}) {
+        CAPTURE(w.size());
+        Le g;
+        g.refs({}).u32(2).u32(5).u32(0).u32(0).u32(2).u32(0).f64s({0, 1}).u32(6).u32(6);
+        for (double k : {0.0, 1.0}) g.f64s({k, 0, 0, k, 0, 4});
+        for (int k = 0; k < 2; ++k) g.f64s({1, 0, 0, 1, 0, 0});
+        for (int k = 0; k < 2; ++k) g.f64s({0, 0, 0, 0, 0, 0});
+        g.f64s({0, 1, 0, 1});
+        for (double x : w) g.f64s({x});
+        FixedStream fx;
+        fx.add(50, 243, g);
+        table_face(fx, 50);
+        const auto s = fx.bytes("CGM-CXR5/test");
+        const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+        if (w.size() == 2 && w[0] == w[1]) {
+            CHECK(ir.faces.empty());
+            REQUIRE(ir.skipped.size() == 1);
+            CHECK(ir.skipped[0].why.find("ruled surface parameters of its two curves") != std::string::npos);
+            continue;
+        }
+        CHECK(ir.skipped.empty());
+        REQUIRE(ir.faces.size() == 1);
+        const auto& sf = ir.surfaces[ir.faces[0].surface];
+        CHECK(sf.kind == cgm::SurfRuled);
+        REQUIRE(sf.p.size() == 1 + 2 + 36 + 4);
+        const double a = w.empty() ? 0 : -2, b = w.empty() ? 4 : -1;
+        CHECK((std::vector<double>(sf.p.begin() + 3, sf.p.begin() + 15) == std::vector<double>{0, 0, a, 0, 0, b, 1, 0, a, 1, 0, b}));
+        CHECK((std::vector<double>(sf.p.begin() + 15, sf.p.begin() + 27) == std::vector<double>{1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0}));
+    }
+}
+
 TEST_CASE("CGM corpus parts: framing and B-rep decode") {
     std::vector<std::uint8_t> keep;
     const auto st = stream("cgm.part.1", keep);
