@@ -298,3 +298,47 @@ fn an_instance_colour_overrides_and_the_face_colour_carries_into_the_placed_mesh
     got.sort_unstable();
     assert_eq!(got, vec![0xFF0000FF, 0xFF00FF00], "the instance without a style keeps the face's green, the styled one is red");
 }
+
+/// the part's shape also holds a triangulated set with no exact geometry; a PMI symbol (a set drawn by an annotation
+/// occurrence, in the same representation) must not be placed with it
+#[test]
+fn triangulated_shape_is_placed_with_its_instances_and_annotation_sets_are_not() {
+    let mut f = File::new();
+    let b = base(&mut f);
+    let tri = triangle(&mut f);
+    let cl = f.add("COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)))");
+    let shape = f.add(&format!("TRIANGULATED_SURFACE_SET('',#{cl},3,((0.,0.,1.)),(),((1,2,3)))"));
+    let note_set = f.add(&format!("TRIANGULATED_SURFACE_SET('',#{cl},3,((0.,0.,1.)),(),((1,2,3)))"));
+    let group = f.add(&format!("TESSELLATED_GEOMETRIC_SET('',(#{note_set}))"));
+    let note = f.add(&format!("TESSELLATED_ANNOTATION_OCCURRENCE('',(),#{group})"));
+    let p = product(&mut f, &b, "P", &[]);
+    let brep = f.add(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{tri},#{shape},#{note}),#{})", b.ctx));
+    f.add(&format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',#{},#{brep})", p.rep));
+    let t1 = f.axis([0.0, 0.0, 3.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let t2 = f.axis([4.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let a = product(&mut f, &b, "A", &[t1, t2]);
+    place(&mut f, &a, &p, t1, false);
+    place(&mut f, &a, &p, t2, false);
+    let raw = f.text().into_bytes();
+    let (m, _) = model(&raw, 1).unwrap();
+    let im = brep::step::import(&raw_path(&raw)).unwrap();
+    assert_eq!(im.tess.iter().filter(|t| t.annotation).map(|t| t.id).collect::<Vec<_>>(), vec![note_set]);
+    assert_eq!(im.loose_tess().map(|t| t.id).collect::<Vec<_>>(), vec![shape]);
+    let st = structure(&raw, &m).unwrap();
+    assert!(!st.nodes[&st.instances[0].node].contains(&note_set));
+    let pl = placed_mesh(&raw, 1e-3, 0.1, 1).unwrap().expect("an assembly");
+    // two instances of (the exact triangle + the triangulated set), no annotation triangle
+    assert_eq!(pl.mesh.tri.len(), 4);
+    assert_eq!(pl.mesh.nrm.len(), 4);
+    let mut faces = pl.mesh.face.clone();
+    faces.sort_unstable();
+    assert_eq!(faces, vec![0, 1, 2, 3]);
+    assert_eq!(pl.colors.len(), 4);
+    assert!(pl.levels.iter().all(|l| l.tri.len() >= 2 && l.nrm.len() == l.tri.len() && l.tag.len() == l.tri.len()));
+}
+
+fn raw_path(raw: &[u8]) -> String {
+    let p = std::env::temp_dir().join(format!("brep_asm_{}.stp", std::process::id()));
+    std::fs::write(&p, raw).unwrap();
+    p.to_string_lossy().into_owned()
+}

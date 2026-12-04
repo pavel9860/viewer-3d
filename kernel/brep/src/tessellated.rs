@@ -21,7 +21,7 @@ pub struct TriSet {
     pub annotation: bool,
 }
 
-const FACES: [&str; 4] = ["TRIANGULATED_FACE", "COMPLEX_TRIANGULATED_FACE", "TRIANGULATED_SURFACE_SET", "COMPLEX_TRIANGULATED_SURFACE_SET"];
+pub const FACES: [&str; 4] = ["TRIANGULATED_FACE", "COMPLEX_TRIANGULATED_FACE", "TRIANGULATED_SURFACE_SET", "COMPLEX_TRIANGULATED_SURFACE_SET"];
 
 /// the points a point-number list refers to, as indices into the coordinate list (0-based)
 fn resolve(pn: &[i64], n: usize, i: i64) -> Option<u32> {
@@ -103,19 +103,20 @@ pub fn read(m: &M, warnings: &mut Vec<String>) -> Vec<TriSet> {
             for t in out.iter_mut().filter(|t| items.contains(&t.id)) { if t.link.is_none() { t.link = link; } }
         }
     }
-    // annotation occurrences: everything below their item
+    // annotation: what an annotation occurrence draws, and the items of a draughting model; only the tessellated sets
+    // below them, never the part's shape those symbols point at
+    let mut seeds: Vec<u32> = vec![];
     if let Some(ty) = e.ty("TESSELLATED_ANNOTATION_OCCURRENCE") {
-        let mut note = HashSet::new();
-        for x in e.ents().iter().filter(|x| x.ty == ty) {
-            let mut todo: Vec<u32> = e.args_of(x).rf(2).into_iter().collect();
-            while let Some(i) = todo.pop() {
-                let Some(y) = e.peek(i) else { continue };
-                if !note.insert(i) { continue; }
-                if e.kind(y) == "TESSELLATED_GEOMETRIC_SET" { e.args_of(y); todo.extend(e.refs_of(y)); }
-            }
-        }
-        for t in out.iter_mut() { t.annotation = note.contains(&t.id); }
+        for x in e.ents().iter().filter(|x| x.ty == ty) { seeds.extend(e.args_of(x).rf(2)); }
     }
+    for x in e.ents().iter().filter(|x| e.kind(x).starts_with("DRAUGHTING_MODEL")) { seeds.extend(e.args_of(x).list(1).and_then(|l| l.refs()).unwrap_or_default()); }
+    let mut note = HashSet::new();
+    while let Some(i) = seeds.pop() {
+        let Some(y) = e.peek(i) else { continue };
+        if !note.insert(i) { continue; }
+        if matches!(e.kind(y).as_ref(), "TESSELLATED_GEOMETRIC_SET" | "TESSELLATED_ANNOTATION_OCCURRENCE") { e.args_of(y); seeds.extend(e.refs_of(y)); }
+    }
+    for t in out.iter_mut() { t.annotation = note.contains(&t.id); }
     out
 }
 

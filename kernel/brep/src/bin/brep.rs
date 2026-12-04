@@ -279,7 +279,7 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
         let placed = placed_colors.is_some();
         let mut colors = placed_colors.unwrap_or_else(|| im.face_colors(&faces));
         let loose: Vec<&brep::tessellated::TriSet> = im.loose_tess().collect();
-        if placed && !loose.is_empty() { placed_note += &format!(" | {} triangulated sets not placed (assembly) and left out", loose.len()); }
+        if placed && !loose.is_empty() { placed_note += &format!(" | {} triangulated sets placed with their parts (assembly)", loose.len()); }
         if !placed && !loose.is_empty() {
             let base = colors.len() as u32;
             let with_nrm = all.nrm.len() == all.tri.len();
@@ -381,17 +381,17 @@ fn step_report(files: &[String], limit: f64) -> usize {
     use std::collections::BTreeMap;
     let mut tot = brep::report::Report::default();
     let mut uns: BTreeMap<String, usize> = BTreeMap::new();
-    let (mut ok, mut failed, mut faces, mut colored, mut solids, mut voids, mut tess, mut loose, mut ms_sum) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0.0f64);
+    let (mut ok, mut failed, mut faces, mut colored, mut solids, mut voids, mut tess, mut loose, mut notes, mut ms_sum) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0.0f64);
     let mut with_unconsumed = 0;
     for f in files {
         match analyze_limited(f, limit) {
             Err(e) => { failed += 1; println!("{:<30} FAILED: {e}", base(f)); }
             Ok(r) => {
                 ok += 1;
-                faces += r.faces; colored += r.coloured_faces; solids += r.solids; voids += r.voids; tess += r.tess_sets; loose += r.tess_loose; ms_sum += r.import_ms;
+                faces += r.faces; colored += r.coloured_faces; solids += r.solids; voids += r.voids; tess += r.tess_sets; loose += r.tess_loose; notes += r.tess_annotation; ms_sum += r.import_ms;
                 with_unconsumed += (r.report.unconsumed_total() > 0) as usize;
-                println!("{:<30} {} entities, {} unused | {} faces ({} coloured), {} shells, {} solids ({} cavities), {} triangulated sets ({} without exact geometry) | diagonal {:.4e} mm | {:.0} ms{}",
-                    base(f), r.report.entities, r.report.unconsumed_total(), r.faces, r.coloured_faces, r.shells, r.solids, r.voids, r.tess_sets, r.tess_loose, r.diag_mm, r.import_ms,
+                println!("{:<30} {} entities, {} unused | {} faces ({} coloured), {} shells, {} solids ({} cavities), {} triangulated sets ({} of the shape without exact geometry, {} annotation) | diagonal {:.4e} mm | {:.0} ms{}",
+                    base(f), r.report.entities, r.report.unconsumed_total(), r.faces, r.coloured_faces, r.shells, r.solids, r.voids, r.tess_sets, r.tess_loose, r.tess_annotation, r.diag_mm, r.import_ms,
                     if r.unsupported.is_empty() { String::new() } else { format!(" | not built {:?}", r.unsupported) });
                 let mut un: Vec<_> = r.report.unconsumed.iter().collect();
                 un.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
@@ -402,7 +402,7 @@ fn step_report(files: &[String], limit: f64) -> usize {
             }
         }
     }
-    println!("\n== {} files: {ok} read, {failed} failed | {faces} faces ({colored} coloured), {solids} solids ({voids} cavities), {tess} triangulated sets ({loose} without exact geometry) | import {ms_sum:.0} ms", files.len());
+    println!("\n== {} files: {ok} read, {failed} failed | {faces} faces ({colored} coloured), {solids} solids ({voids} cavities), {tess} triangulated sets ({loose} of the shape without exact geometry, {notes} annotation) | import {ms_sum:.0} ms", files.len());
     println!("== entities {}: used {}, unused {} in {with_unconsumed} files | {} warnings | not built {uns:?}", tot.entities, tot.consumed, tot.unconsumed_total(), tot.warnings.len());
     let mut un: Vec<_> = tot.unconsumed.iter().collect();
     un.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));

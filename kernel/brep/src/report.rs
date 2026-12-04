@@ -48,6 +48,8 @@ pub struct FileReport {
     pub coloured_faces: usize,
     pub tess_sets: usize,
     pub tess_loose: usize,
+    /// sets drawn by annotation occurrences (PMI symbols): kept in the import, never meshed with the part
+    pub tess_annotation: usize,
     pub unsupported: BTreeMap<String, usize>,
     pub import_ms: f64,
     /// the diagonal of the vertex box in millimetres
@@ -67,7 +69,7 @@ pub fn analyze(raw: &[u8], workers: usize) -> R<FileReport> {
     Ok(FileReport {
         faces: im.body.faces.len(), shells: im.body.shells.len(), solids: im.solids.len(), voids: im.solids.iter().map(|s| s.voids.len()).sum(),
         coloured_faces: im.body.faces.iter().filter(|(_, f)| im.styles.leaf.contains_key(&f.origin.src)).count(),
-        tess_sets: im.tess.len(), tess_loose: im.loose_tess().count(),
+        tess_sets: im.tess.len(), tess_loose: im.loose_tess().count(), tess_annotation: im.tess.iter().filter(|t| t.annotation).count(),
         unsupported: im.unsupported.iter().map(|(k, v)| (k.clone(), *v)).collect(),
         report, import_ms, diag_mm: im.diag,
     })

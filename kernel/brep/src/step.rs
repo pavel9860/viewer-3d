@@ -233,8 +233,8 @@ pub struct Import {
 impl Import {
     /// the colour of each face of `faces` (0: none), looked up by the STEP id the face came from
     pub fn face_colors(&self, faces: &[Id<Face>]) -> Vec<Rgba> { colors_of(&self.body, faces, &self.styles.leaf) }
-    /// the triangulated sets that have no exact counterpart in the body: what the mesh must add
-    pub fn loose_tess(&self) -> impl Iterator<Item = &TriSet> + '_ { self.tess.iter().filter(|t| !t.link.map_or(false, |l| self.exact.contains(&l))) }
+    /// the triangulated sets of the part's shape that have no exact counterpart in the body: what the mesh must add (annotation sets stay in `tess` only)
+    pub fn loose_tess(&self) -> impl Iterator<Item = &TriSet> + '_ { self.tess.iter().filter(|t| !t.annotation && !t.link.map_or(false, |l| self.exact.contains(&l))) }
 }
 
 /// colour per face of `faces` from a map by STEP face id (0: none)
@@ -546,7 +546,7 @@ pub fn import_subset(raw: &[u8], m: &mut M, model_tol: f64, units: Units, only: 
     let mut warnings = m.u.warnings.clone();
     warnings.extend(invalid);
     warnings.extend(styles.warnings.iter().cloned());
-    let (tess, mut exact) = if only.is_none() { (tessellated::read(m, &mut warnings), Ids::new()) } else { (vec![], Ids::new()) };
+    let (tess, mut exact) = (tessellated::read(m, &mut warnings), Ids::new());
     exact.extend(ents.iter().enumerate().filter(|(s, _)| fmap[*s].is_some()).map(|(_, x)| x.id));
     exact.extend(shell_of.keys().copied());
     exact.extend(solids.iter().map(|s| s.id));

@@ -114,16 +114,20 @@ impl<'a> Ctx<'a> {
         }
         reps
     }
-    /// the ADVANCED_FACEs reached from the representations, not through other products' shapes or mapped items
+    /// the ADVANCED_FACEs and the triangulated sets reached from the representations, not through other products' shapes,
+    /// mapped items or annotations (PMI symbols are drawn from annotation occurrences and are no part of the shape)
     fn faces_of(&self, reps: &[u32]) -> Vec<u32> {
         let e = self.e;
         let mapped = e.ty("MAPPED_ITEM").unwrap_or(u32::MAX - 1);
+        let tess: Vec<u32> = crate::tessellated::FACES.iter().filter_map(|n| e.ty(n)).collect();
         let (mut faces, mut seen, mut todo) = (vec![], HashSet::new(), reps.to_vec());
         while let Some(i) = todo.pop() {
             if !seen.insert(i) { continue; }
             let Some(x) = e.peek(i) else { continue };
-            if x.ty == ADVANCED_FACE || x.ty == FACE_SURFACE { faces.push(i); continue; }
+            if x.ty == ADVANCED_FACE || x.ty == FACE_SURFACE || tess.contains(&x.ty) { faces.push(i); continue; }
             if x.ty == mapped { continue; }
+            let k = e.kind(x);
+            if k.contains("ANNOTATION") || k.starts_with("DRAUGHTING_MODEL") { continue; }
             for r in e.refs_of(x) { if !seen.contains(&r) && !self.shapes.contains(&r) { todo.push(r); } }
         }
         faces.sort_unstable();
@@ -349,9 +353,12 @@ pub fn placed_mesh(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R
         b
     }).collect();
     let index: HashMap<u32, usize> = nodes.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+    // the triangulated sets of each part's shape that have no exact geometry: placed with the part
+    let extras: Vec<Vec<&crate::tessellated::TriSet>> = nodes.iter().map(|n| { let ids: HashSet<u32> = st.nodes[n].iter().copied().collect(); im.loose_tess().filter(|t| ids.contains(&t.id)).collect() }).collect();
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
     for i in &st.instances {
-        for (_, v) in parts[index[&i.node]].vertices.iter() { let p = i.xf.apply(v.p); for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); } }
+        let own = parts[index[&i.node]].vertices.iter().map(|(_, v)| v.p).chain(extras[index[&i.node]].iter().flat_map(|t| t.pos.iter().copied()));
+        for q in own { let p = i.xf.apply(q); for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); } }
     }
     if lo[0] > hi[0] { return Ok(None); }
     let diag = norm(sub(hi, lo)).max(1e-9);
@@ -370,17 +377,22 @@ pub fn placed_mesh(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R
         let (pm, nf) = &meshes[index[&i.node]];
         // normalized coordinates: (R p + t - off) * sc
         let xf = Xf { r: i.xf.r.map(|r| mulv(r, sc)), t: mulv(sub(i.xf.t, off), sc) };
-        bake(&mut out, pm, &xf, i.xf.det() < 0.0, &i.xf.normal_rows(), face0);
+        let (mirror, nrows, ex) = (i.xf.det() < 0.0, i.xf.normal_rows(), &extras[index[&i.node]]);
+        bake(&mut out, pm, &xf, mirror, &nrows, face0);
+        bake_sets(&mut out, ex, &xf, mirror, face0 + *nf as u32);
         // an instance's own colour (a styled MAPPED_ITEM on its path, outermost first) overrides the faces'
         match i.path.iter().find_map(|p| im.styles.mapped.get(p)) {
-            Some(&c) => colors.extend(std::iter::repeat(c).take(*nf)),
-            None => colors.extend(crate::step::colors_of(&parts[index[&i.node]], &parts[index[&i.node]].shell_faces().collect::<Vec<_>>(), &im.styles.leaf)),
+            Some(&c) => colors.extend(std::iter::repeat(c).take(*nf + ex.len())),
+            None => {
+                colors.extend(crate::step::colors_of(&parts[index[&i.node]], &parts[index[&i.node]].shell_faces().collect::<Vec<_>>(), &im.styles.leaf));
+                colors.extend(ex.iter().map(|t| im.styles.leaf.get(&t.id).copied().unwrap_or(0)));
+            }
         }
-        face0 += *nf as u32;
-        ranges.push([t0, out.tri.len() - t0, e0, out.edges.len() - e0, f0, *nf]);
+        face0 += (*nf + ex.len()) as u32;
+        ranges.push([t0, out.tri.len() - t0, e0, out.edges.len() - e0, f0, *nf + ex.len()]);
     }
     let tree = tree_json(&st, &ranges);
-    let levels = placed_levels(&st, &parts, &meshes, &index, chord, diag, off, workers);
+    let levels = placed_levels(&st, &parts, &meshes, &extras, &index, chord, diag, off, workers);
     Ok(Some(Placed { tree, mesh: out, levels, diag, off, parts: parts.len(), structure: st, colors }))
 }
 
@@ -389,7 +401,7 @@ pub fn placed_mesh(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R
 /// surface at the simplified vertices (the nearest-vertex normal where that fails), and each instance bakes the part's
 /// level k. A level is kept when it has fewer triangles than the one before; its error is the largest of the parts'.
 #[allow(clippy::too_many_arguments)]
-fn placed_levels(st: &Structure, parts: &[Body], meshes: &[(Mesh, usize)], index: &HashMap<u32, usize>, chord: f64, diag: f64, off: V, workers: usize) -> Vec<PlacedLevel> {
+fn placed_levels(st: &Structure, parts: &[Body], meshes: &[(Mesh, usize)], extras: &[Vec<&crate::tessellated::TriSet>], index: &HashMap<u32, usize>, chord: f64, diag: f64, off: V, workers: usize) -> Vec<PlacedLevel> {
     use crate::simplify::levels_each;
     const N: usize = 10;
     let sc = 1.0 / diag;
@@ -430,7 +442,15 @@ fn placed_levels(st: &Structure, parts: &[Body], meshes: &[(Mesh, usize)], index
                 lv.nrm.push(if mirror { [c[0], c[2], c[1]] } else { c });
             }
             lv.err = lv.err.max(l.err * sc);
-            face0 += meshes[pi].1 as u32;
+            // the triangulated sets are not simplified: every level carries them whole
+            let mut sets = Mesh::default();
+            bake_sets(&mut sets, &extras[pi], &xf, mirror, face0 + meshes[pi].1 as u32);
+            let v0 = lv.pos.len() as u32;
+            lv.pos.extend(sets.pos);
+            lv.tri.extend(sets.tri.iter().map(|t| t.map(|x| x + v0)));
+            lv.tag.extend(sets.face);
+            lv.nrm.extend(sets.nrm);
+            face0 += (meshes[pi].1 + extras[pi].len()) as u32;
         }
         if lv.tri.len() < last { last = lv.tri.len(); out.push(lv); }
     }
@@ -452,6 +472,25 @@ fn bake(out: &mut Mesh, pm: &Mesh, xf: &Xf, mirror: bool, nrows: &[V; 3], face0:
         out.nrm.push(if mirror { [c[0], c[2], c[1]] } else { c });
     }
     for e in &pm.edges { out.edges.push(MeshEdge { id: e.id, kind: e.kind, faces: e.faces.map(|f| if f == u32::MAX { f } else { f + face0 }), pts: e.pts.iter().map(|&p| xf.apply(p)).collect() }); }
+}
+
+/// append the triangulated sets, set k as face `face0 + k`, with their flat normals (`mirror`: reverse the winding)
+fn bake_sets(out: &mut Mesh, sets: &[&crate::tessellated::TriSet], xf: &Xf, mirror: bool, face0: u32) {
+    let with_nrm = out.nrm.len() == out.tri.len();
+    for (k, s) in sets.iter().enumerate() {
+        let v0 = out.pos.len() as u32;
+        out.pos.extend(s.pos.iter().map(|&p| xf.apply(p)));
+        for t in &s.tri {
+            let t = t.map(|i| i + v0);
+            let t = if mirror { [t[0], t[2], t[1]] } else { t };
+            out.tri.push(t);
+            out.face.push(face0 + k as u32);
+            if with_nrm {
+                let [a, b, c] = t.map(|i| out.pos[i as usize]);
+                out.nrm.push([unit(cross(sub(b, a), sub(c, a))).map(|x| x as f32); 3]);
+            }
+        }
+    }
 }
 
 fn json_str(o: &mut String, s: &str) {
