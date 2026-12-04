@@ -12,7 +12,8 @@
 //   14 point     refs curves; count, (f64 offset in segment, i32 segment)[count]
 //   191-193      edge curve: refs p-curves sharing the first's parameter; count n, n x {i16 map, f64 t0 t1
 //                tol, data}, [f64 t0 t1 tol], 4 bytes. Maps: 0 none; 1 identity (t0 t1 tol); 2 affine
-//                (b0 b1); 3 (q - off) / s (b0 b1 s off); 5 table (b0 b1, count N, A[N], B[N])
+//                (b0 b1); 3 (q - off) / s (b0 b1 s off); 5 table (b0 b1, count N, A[N], B[N];
+//                before CXR5 (CGA-V2, CGM-CXR4) N pairs A B)
 //   200 plane    o U V scale[2] box[4], or o, u8 zero mask, non-zero components, scale[2], box[4]
 //   201 cylinder o X Y r u0 u1 v0 v1 su sv; 202 cone o X Y Z a r0 u0 u1 v0 v1 su ...
 //   203 sphere   o A B C r ...; 204 torus o X Y Z R r ...; 231 NURBS knots u v, i16 rational, poles, [weights]

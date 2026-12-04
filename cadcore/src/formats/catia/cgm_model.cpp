@@ -170,6 +170,8 @@ public:
 
 private:
     const Stream& s_;
+    // edge-curve tables (map 5) of the releases before CXR5 (CGA-V2, CGM-CXR4) list (parameter, image) pairs
+    const bool pair_tables_ = s_.version.compare(0, 6, "CGA-V2") == 0 || s_.version.compare(0, 8, "CGM-CXR4") == 0;
     std::vector<std::vector<std::uint32_t>> visible_;
     DecodeOptions opt_;
     std::vector<Obj> objs_;                // by record number
@@ -644,9 +646,10 @@ private:
     struct EdgeMap {
         int map = 0;
         double a0 = 0, a1 = 0, b0 = 0, b1 = 0, s = 0, off = 0;
-        Rd table{{}, false};  // map 5: at m parameters, then their m images
+        Rd table{{}, false};  // map 5: m parameters, then their m images; in pairs (parameter, image) before CXR5
         std::uint32_t m = 0;
-        double entry(std::size_t i) const { Rd r = table; r.k += 8 * i; return r.f64(); }
+        bool pairs = false;
+        double entry(std::size_t i) const { Rd r = table; r.k += 8 * (pairs ? 2 * (i % m) + i / m : i); return r.f64(); }
         double at(double q) const {
             if (map == 2) return a1 != a0 ? b0 + (q - a0) * (b1 - b0) / (a1 - a0) : b0;
             if (map == 3) return (q - off) / s;
@@ -707,6 +710,7 @@ private:
                 } else if (m.map == 5) {
                     m.m = r.count();
                     if (m.m < 2) bad("edge-curve table of fewer than 2 entries", r.at + r.k);
+                    m.pairs = pair_tables_;
                     m.table = r;
                     r.need(16 * std::size_t(m.m));
                     r.k += 16 * std::size_t(m.m);
