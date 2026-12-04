@@ -362,7 +362,9 @@ fn ir_file(f: &str, out: Option<&String>) -> usize {
     let w = match cgm_write::write(&im.body, &cgm_write::Options::default()) { Ok(w) => w, Err(e) => { println!("{:<26} write failed: {e}", base(f)); return 1 } };
     let wr = ms(t);
     if let Some(o) = out { if let Err(e) = std::fs::write(o, &w.bytes) { println!("{o}: {e}"); return 1; } }
+    let tr = Instant::now();
     let m = match Model::read(&w.bytes) { Ok(m) => m, Err(e) => { println!("{:<26} read back failed: {e}", base(f)); return 1 } };
+    let rd = ms(tr);
     let bad = m.bad_surface.iter().chain(&m.bad_pcurve).filter(|x| x.is_some()).count();
     let shells = cgm_mesh::shown_shells(&m, true);
     let bb = cgm_mesh::edge_bbox(&m, &shells);
@@ -375,7 +377,7 @@ fn ir_file(f: &str, out: Option<&String>) -> usize {
     let vol: f64 = b.shells.iter().filter(|(_, s)| s.closed).map(|(_, s)| brep::mesh::volume(b, &s.faces).0).sum();
     let area = brep::mesh::area_of(b, &b.shell_faces().collect::<Vec<_>>()).0;
     let open_body = b.shells.iter().any(|(_, s)| !s.closed);
-    println!("{:<26} {} faces | IR {:.2} MB in {wr:.0} ms | skipped {} | unusable records {bad} | mesh failed {} open edges {} non-manifold {}{} in {mt:.0} ms | volume err {:.1e} area err {:.1e} (chord 1e-4 of the size) | losses: {}",
+    println!("{:<26} {} faces | IR {:.2} MB in {wr:.0} ms (read {rd:.0} ms) | skipped {} | unusable records {bad} | mesh failed {} open edges {} non-manifold {}{} in {mt:.0} ms | volume err {:.1e} area err {:.1e} (chord 1e-4 of the size) | losses: {}",
         base(f), b.faces.len(), w.bytes.len() as f64 / 1e6, w.skipped, mesh.failed.len(), s.open_edges, s.nonmanifold_edges, if open_body { " (body has open shells)" } else { "" },
         (s.volume.abs() - vol).abs() / vol.abs().max(1e-300), (s.area - area).abs() / area.max(1e-300), if w.losses.is_empty() { "none".into() } else { w.losses.to_string() });
     for (id, why) in mesh.failed.iter().take(3) { println!("    face {id}: {}", why.chars().take(160).collect::<String>()); }

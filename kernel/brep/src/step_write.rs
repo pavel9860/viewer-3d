@@ -7,7 +7,7 @@
 //! deviation; nothing is approximated without an entry there. Floats are the shortest text that reads back to the
 //! same bits, entity numbers follow the order of first use: the bytes depend on the body only, not on the number
 //! of workers.
-use crate::convert::{conic_axes, polyline_spline};
+use crate::convert::{conic_axes, euclid, polyline_spline};
 use crate::fit::{fit_curve, fit_surface, Losses};
 use crate::geom::*;
 use crate::nurbs::{BspC, BspS, Crv, CrvKind, Form};
@@ -131,7 +131,7 @@ impl W<'_> {
         }
     }
     fn spline_curve(&mut self, k: &BspC, rg: &Rigid) -> u32 {
-        let pts: Vec<u32> = k.cp.iter().map(|q| self.point(rg.pt([q[0] / q[3], q[1] / q[3], q[2] / q[3]]))).collect();
+        let pts: Vec<u32> = k.cp.iter().map(|q| self.point(rg.pt(euclid(q)))).collect();
         let (mults, knots) = compress(&k.k);
         let knots = knots.into_iter().map(|x| self.t.r(x)).collect();
         let w = if k.cp.iter().any(|q| q[3] != 1.0) { k.cp.iter().map(|q| self.t.r(q[3])).collect() } else { vec![] };
@@ -186,7 +186,7 @@ impl W<'_> {
         })
     }
     fn spline_surface(&mut self, k: &BspS, rg: &Rigid) -> u32 {
-        let pts: Vec<u32> = k.cp.iter().flatten().map(|q| self.point(rg.pt([q[0] / q[3], q[1] / q[3], q[2] / q[3]]))).collect();
+        let pts: Vec<u32> = k.cp.iter().flatten().map(|q| self.point(rg.pt(euclid(q)))).collect();
         let ((um, uk), (vm, vk)) = (compress(&k.ku), compress(&k.kv));
         let (uk, vk) = (uk.into_iter().map(|x| self.t.r(x)).collect(), vk.into_iter().map(|x| self.t.r(x)).collect());
         let w = if k.cp.iter().flatten().any(|q| q[3] != 1.0) { k.cp.iter().flatten().map(|q| self.t.r(q[3])).collect() } else { vec![] };
