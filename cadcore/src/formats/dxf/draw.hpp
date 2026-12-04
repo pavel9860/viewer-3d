@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "cadcore/scene.hpp"
+#include "core/buffer.hpp"
 #include "formats/dxf/document.hpp"
 
 namespace cadcore::formats::autocad {
@@ -14,8 +15,8 @@ namespace cadcore::formats::autocad {
 struct Sink {
     struct Line { Polyline3 pts; Color color; };
     std::vector<Line> lines;
-    std::vector<Vec3> tri_pts;   // 3 per triangle
-    std::vector<Color> tri_colors;  // 1 per triangle
+    std::vector<Vec3, HugeAllocator<Vec3>> tri_pts;   // 3 per triangle
+    std::vector<Color, HugeAllocator<Color>> tri_colors;  // 1 per triangle
     std::vector<Vec3> points;
     std::vector<Color> point_colors;
 
