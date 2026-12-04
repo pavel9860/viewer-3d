@@ -217,6 +217,26 @@ TEST_CASE("CGM compact 2012+: values derived from other records") {
     CHECK(payload(113) == raw().count(2).f64(8).i32(1).f64(8).i32(1).b);
 }
 
+TEST_CASE("CGM compact 2012+: a Hermite curve's range is its knot range, not its stored t0 t1") {
+    // Hermite 105 with knots 0 1 2 whose stored t0 t1 (0, 1) cover the first of two edges along it; edge curve 106 takes
+    // its range from the curve (x bits 0, 1); points 107 / 108 at the end / start of the pair (106, 105) are the knot
+    // range's ends 2 / 0 (a closed curve shared by two edges: the second edge ends at 2, not at the stored t1)
+    Recs t;
+    t.add(200, 100, compact().sint(7 | 8 | 6 << 4 | 0x80 | 5 << 8 | 1 << 11).f64s({0, 10, 0, 5}));
+    t.add(160, 105, compact().sint(5).i32(5).i32(3).u8(0x0c).f64s({0, 1, 2}).i16(3).i16(0).zeros(12).i16(0).f64s({0, 1}).i16(-2));
+    t.add(192, 106, compact().count(1).sint(1).u8(0x0d).u8(0x80 | 1 << 2 | 3));
+    t.add(14, 107, compact().count(2).sint(1).sint(2).u8(0x84));
+    t.add(14, 108, compact().count(2).sint(2).sint(3).u8(0x88));
+    const auto out = cgm::canonical_records(t.s, cgm::CompactLayout{true, true, true});
+    for (const auto& r : out) {
+        CAPTURE(r.error);
+        CHECK(r.error.empty());
+    }
+    CHECK(out[2].c.payload == raw().count(1).i16(0).f64s({0, 2, 0}).le(0, 4).b);
+    CHECK(out[3].c.payload == raw().count(2).f64(2).i32(1).f64(2).i32(1).b);
+    CHECK(out[4].c.payload == raw().count(2).f64(0).i32(1).f64(0).i32(1).b);
+}
+
 TEST_CASE("CGM compact 2012+: lines on a surface without a stored box imply zeros") {
     // NURBS: u knots 5 6, v knots 7 9, 4 poles, trailing block
     W b = compact();
