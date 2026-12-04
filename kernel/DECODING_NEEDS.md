@@ -12,6 +12,10 @@ kind 13, zero-length coedges, the IR tests.
       (57 messages): interior deviation equals the stored tolerance (0.040-0.057; two faces 3.9e-4), and some plane strips
       are 0.038 wide, narrower than the tolerance; CATIA's stored tessellation agrees with the decoded strips. One more part,
       5 faces: stored 0.0048, also 5.7e-4 and 5.9e-4. Decide the field with cadcore before either side changes.
+- [ ] Torus parameter scales: CATIA's torus stores su sv (u / su, v / sv are the angles). They equal R r on every torus
+      but the carriers of offset surfaces (56 in the corpus), whose scales are the base's. The IR torus (kind 4) has none, so
+      cadcore writes those faces as the offset of the base (the same surface, checked point for point). Two IR fields would
+      let it write the carrier.
 - [ ] Fillet (216) evaluated past its v domain: 2 faces of one 2019Fall part have p-curves reaching v = -1.23 on [0, 5];
       their ends and interior agree with the partner coedges within 1e-5, so the decode is consistent. The kernel reports
       "boundary outside the surface domain"; it should evaluate the fillet's extension.

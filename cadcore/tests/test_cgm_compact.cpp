@@ -140,6 +140,12 @@ TEST_CASE("CGM compact: lines, circles, Hermite curves") {
     }
 }
 
+TEST_CASE("CGM compact: offset surfaces (214): d, the carrier's class as an i16, the box") {
+    const W want = raw().f64(2).i16(5).f64s({-1, 1, -2, 2});
+    CHECK(canon(214, 5, raw().sint(1).sint(2).f64(2).i16(5).f64s({-1, 1, -2, 2}), kRaw).payload == want.b);
+    CHECK(canon(214, 5, compact().sint(1).sint(2).f64(2).sint(5).f64s({-1, 1, -2, 2}), kCompact).payload == want.b);
+}
+
 TEST_CASE("CGM compact: expression p-curves (155) and section surfaces (216, 243)") {
     // u = item 1 (linear, one input); v = item 3 of items 2 and 7
     W e = raw().sint(1).f64s({0, 1, 0, 0});

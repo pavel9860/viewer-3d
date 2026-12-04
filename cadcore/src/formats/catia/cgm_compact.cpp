@@ -641,7 +641,12 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             f64s(in, o, 12);
             break;
         case 12: case 210: case 212: c.refs = in.refs(1); o.raw(in.raw(in.left())); break;
-        case 214: c.refs = in.refs(2); o.raw(in.raw(in.left())); break;
+        case 214:  // carrier, base; d, the carrier's class, box
+            c.refs = in.refs(2);
+            o.f64(in.f64());
+            o.i16(in.i16());
+            f64s(in, o, 4);
+            break;
         case 241: case 242: case 244: case 251: c.refs = in.refs(); o.raw(in.raw(in.left())); break;
         default:
             throw DecodeError(ErrorCode::Unsupported, "compact class " + std::to_string(r.type) + " (code " + std::to_string(r.code) + ") not decoded", r.offset);

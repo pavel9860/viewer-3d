@@ -190,8 +190,13 @@ Canonical canonical_2009(const Record& r, bool compact_ints) {
             o.i32(in.i32());
             f64s(in, o, 1);
             break;
+        case 214:  // d, the carrier's class, box
+            o.f64(in.f64());
+            o.i16(in.i16());
+            f64s(in, o, 4);
+            break;
         case 10: case 12: case 100: case 155: case 200: case 201: case 202: case 203: case 204: case 210:
-        case 212: case 214: case 241: case 242: case 244: case 251: case 500: case 502:
+        case 212: case 241: case 242: case 244: case 251: case 500: case 502:
             o.raw(in.raw(in.left()));
             break;
         default:

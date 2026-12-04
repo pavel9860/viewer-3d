@@ -338,9 +338,11 @@ private:
                 vec(9);
                 const double rad = r.f64();
                 r.k += 4 * 8;
-                const double su = r.f64();
+                // u is the arc length divided by the stored scale s: s = 1 on every cylinder but the carriers of offsets,
+                // whose s is r / (the base's r), so that their u is the base's
+                const double s = r.f64();
                 sf.p.push_back(rad);
-                sf.p.push_back(rad * su);
+                sf.p.push_back(rad / s);
                 break;
             }
             case 202: {
@@ -349,6 +351,12 @@ private:
                 vec(14);          // o X Y Z, half-angle, radius at v = 0
                 r.k += 4 * 8;     // u0 u1 v0 v1
                 sf.p.push_back(r.f64());  // su
+                // v scale (1 in every record) and v offset: the point at v is the cone's point at v - offset (the offset is
+                // 0 but on the carriers of offsets, whose v is the base's); the IR's v is the stored v
+                if (r.f64() != 1) bad("cone v scale other than 1", o.at);
+                const double off = r.f64(), ca = std::cos(sf.p[12]), sa = std::sin(sf.p[12]);
+                for (std::size_t c = 0; c < 3; ++c) sf.p[c] -= off * sa * sf.p[9 + c];
+                sf.p[13] -= off * ca;
                 break;
             }
             case 210: {
@@ -373,17 +381,22 @@ private:
                 break;
             }
             case 214: {
-                if (o.refs.size() != 2) bad("offset surface without carrier and base", o.at);
-                // the offset of a plane is the plane its carrier stores, in the carrier's frame (which may be turned against
-                // the base's); curved carriers have parameters of their own, the faces keep the base's
-                if (usable(o.refs[0]) && obj(o.refs[0]).type == 200) {
-                    const std::uint32_t c = surface(o.refs[0]);
-                    surface_[id] = c;
-                    return c;
+                // carrier, base; d, the carrier's class (0 none, 1 cylinder, 2 sphere, 3 torus, 4 cone, 5 plane, 6 fillet,
+                // 8 extrusion), box. The surface is the carrier, in its own parameters; without one, the base offset by d
+                // along its normal. A carrier is that offset in the base's parameters, but a plane may turn its frame
+                if (o.refs.size() != 2 || o.p.size != 42) bad("offset surface layout", o.at);
+                const double d = r.f64();
+                if (r.i16() != 0) {
+                    try {
+                        const std::uint32_t c = surface(o.refs[0]);
+                        surface_[id] = c;
+                        return c;
+                    } catch (const DecodeError& e) {
+                        warn("offset surface written as the offset of its base: its carrier is not decoded (" + std::string(e.what()) + ")", id);
+                    }
                 }
-                const double base = double(surface(o.refs[1]));
                 sf.kind = SurfOffset;
-                sf.p = {base, r.f64()};
+                sf.p = {double(surface(o.refs[1])), d};
                 break;
             }
             case 245: {
@@ -394,8 +407,26 @@ private:
                 vec(12);
                 break;
             }
-            case 203: sf.kind = SurfSphere; vec(12); sf.p.push_back(r.f64()); break;
-            case 204: sf.kind = SurfTorus; vec(14); break;
+            case 203:
+                // o A B C r, box, k: u / k and v / k are the angles. k = r but on the carriers of offsets, whose k is the
+                // base's r, so that their parameters are the base's
+                if (o.p.size / 8 < 18) bad("sphere payload length", o.at);
+                sf.kind = SurfSphere;
+                vec(12);
+                r.k += 5 * 8;
+                sf.p.push_back(r.f64());
+                break;
+            case 204: {
+                // o X Y Z R r, two boxes, su sv: u / su and v / sv are the angles. su sv = R r but on the carriers of offsets
+                // (the base's R r); the IR's torus has no scales of its own
+                if (o.p.size / 8 < 24) bad("torus payload length", o.at);
+                sf.kind = SurfTorus;
+                vec(14);
+                r.k += 8 * 8;
+                const double su = r.f64(), sv = r.f64();
+                if (su != sf.p[12] || sv != sf.p[13]) throw DecodeError(ErrorCode::Unsupported, "torus parameter scales other than its radii (the IR has none)", o.at);
+                break;
+            }
             case 211: {
                 sf.kind = SurfRevolution;
                 vec(12);

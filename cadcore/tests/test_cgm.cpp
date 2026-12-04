@@ -144,33 +144,53 @@ TEST_CASE("CGM edge-curve tables (map 5): (parameter, image) pairs before CXR5, 
     }
 }
 
-TEST_CASE("CGM offset surfaces (214): a plane carrier is the face's surface, a curved one leaves the offset of the base") {
-    // Offset 30 of base 9 by d = 2; carrier 8 is the offset plane with its U turned against the base's (as CATIA stores it in
-    // some parts, where the faces' parameters are the carrier's). A cylinder carrier has parameters of its own radius.
-    const std::initializer_list<double> carrier{0, 0, 2, -1, 0, 0, 0, 1, 0, 1, 1, -100, 100, -100, 100};
-    const std::initializer_list<double> cylinder{0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 0, 6, -1, 1, 1, 1};
-    for (bool plane : {true, false}) {
-        CAPTURE(plane);
-        FixedStream fx;
-        fx.add(8, plane ? 200 : 201, Le().refs({}).f64s(plane ? carrier : cylinder));
-        fx.add(9, plane ? 200 : 201, Le().refs({}).f64s(plane ? kPlaneXY : cylinder));
-        fx.add(30, 214, Le().refs({8, 9}).f64s({2}).u8(0x15).f64s({-100, 100, -100, 100}));
-        table_face(fx, 30);
-        const auto s = fx.bytes("CGM-CXR5/test");
+TEST_CASE("CGM offset surfaces (214): the carrier, in its own parameters, is the surface; class 0 is the offset of the base") {
+    // Offset 30 of base 9 by d, carrier 8 of the class the offset names. A plane carrier may turn its frame against the
+    // base's (U here); a cylinder carrier (r 2) stores s = 2 / 4, so that u is the base's (su 4); a sphere carrier (r 3)
+    // stores the base's k (5); a cone carrier stores a v offset (its point at v is the one at v - 1.5); a torus carrier
+    // stores the base's scales, which the IR cannot hold: the face then has the offset of the base, with a warning.
+    struct Case { const char* name; unsigned type; std::vector<double> carrier, base; double d; int cls; };
+    const std::vector<double> plane_base(kPlaneXY);
+    const std::vector<Case> cases{
+        {"plane", 200, {0, 0, 2, -1, 0, 0, 0, 1, 0, 1, 1, -100, 100, -100, 100}, plane_base, 2, 5},
+        {"cylinder", 201, {0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 6, -1, 1, 0.5, 1, 0}, {0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0, 6, -1, 1, 1, 1, 0}, -2, 1},
+        {"sphere", 203, {0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 3, 3, 0, 6, -1, 1, 5, 0}, {0, 0, 0, 5, 0, 0, 0, 5, 0, 0, 0, 5, 5, 0, 6, -1, 1, 5, 0}, -2, 2},
+        {"cone", 202, {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 0, 6, 0, 1, 7, 1, 1.5, 0, 6}, {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0, 6, 0, 1, 7, 1, 0, 0, 6}, -2, 4},
+        {"torus", 204, {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0, 6, 0, 6, 0, 6, 0, 6, 8, 6, 0}, {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 6, 0, 6, 0, 6, 0, 6, 8, 6, 0}, -2, 3},
+        {"no carrier", 200, {0, 0, 2, -1, 0, 0, 0, 1, 0, 1, 1, -100, 100, -100, 100}, plane_base, 2, 0},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.name);
+        Le carrier, base;
+        carrier.refs({});
+        base.refs({});
+        for (double x : c.carrier) carrier.f64s({x});
+        for (double x : c.base) base.f64s({x});
+        FixedStream f;
+        f.add(8, c.type, carrier);
+        f.add(9, c.type, base);
+        f.add(30, 214, Le().refs({8, 9}).f64s({c.d}).i16(c.cls).f64s({-100, 100, -100, 100}));
+        table_face(f, 30);
+        const auto s = f.bytes("CGM-CXR5/test");
         const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
         CHECK(ir.skipped.empty());
         REQUIRE(ir.faces.size() == 1);
         const auto& sf = ir.surfaces[ir.faces[0].surface];
-        if (plane) {
-            CHECK(sf.kind == cgm::SurfPlane);
-            CHECK(sf.id == 8);
-            CHECK((std::vector<double>(sf.p.begin(), sf.p.begin() + 6) == std::vector<double>{0, 0, 2, -1, 0, 0}));
-        } else {
+        const std::string name = c.name;
+        if (name == "torus" || name == "no carrier") {
             CHECK(sf.kind == cgm::SurfOffset);
             REQUIRE(sf.p.size() == 2);
             CHECK(ir.surfaces[std::size_t(sf.p[0])].id == 9);
-            CHECK(sf.p[1] == 2);
+            CHECK(sf.p[1] == c.d);
+            CHECK(ir.warnings.size() == (name == "torus" ? 1u : 0u));
+            continue;
         }
+        CHECK(sf.id == 8);
+        CHECK(ir.warnings.empty());
+        if (name == "plane") CHECK((std::vector<double>(sf.p.begin(), sf.p.begin() + 6) == std::vector<double>{0, 0, 2, -1, 0, 0}));
+        if (name == "cylinder") CHECK((std::vector<double>(sf.p.begin() + 9, sf.p.end()) == std::vector<double>{2, 4}));
+        if (name == "sphere") CHECK((std::vector<double>(sf.p.begin() + 12, sf.p.end()) == std::vector<double>{5}));
+        if (name == "cone") CHECK((std::vector<double>(sf.p.begin() + 12, sf.p.end()) == std::vector<double>{0, 1.5, 7}));
     }
 }
 
