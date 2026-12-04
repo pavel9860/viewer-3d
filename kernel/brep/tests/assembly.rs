@@ -321,7 +321,7 @@ fn triangulated_shape_is_placed_with_its_instances_and_annotation_sets_are_not()
     place(&mut f, &a, &p, t2, false);
     let raw = f.text().into_bytes();
     let (m, _) = model(&raw, 1).unwrap();
-    let im = brep::step::import(&raw_path(&raw)).unwrap();
+    let im = brep::step::from_bytes(&raw, 1).unwrap();
     assert_eq!(im.tess.iter().filter(|t| t.annotation).map(|t| t.id).collect::<Vec<_>>(), vec![note_set]);
     assert_eq!(im.loose_tess().map(|t| t.id).collect::<Vec<_>>(), vec![shape]);
     let st = structure(&raw, &m).unwrap();
@@ -335,10 +335,4 @@ fn triangulated_shape_is_placed_with_its_instances_and_annotation_sets_are_not()
     assert_eq!(faces, vec![0, 1, 2, 3]);
     assert_eq!(pl.colors.len(), 4);
     assert!(pl.levels.iter().all(|l| l.tri.len() >= 2 && l.nrm.len() == l.tri.len() && l.tag.len() == l.tri.len()));
-}
-
-fn raw_path(raw: &[u8]) -> String {
-    let p = std::env::temp_dir().join(format!("brep_asm_{}.stp", std::process::id()));
-    std::fs::write(&p, raw).unwrap();
-    p.to_string_lossy().into_owned()
 }
