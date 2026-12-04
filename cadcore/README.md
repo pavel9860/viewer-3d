@@ -19,10 +19,12 @@ At most 4 workers; heavy runs under `ulimit -v 8388608`. Keep IR files off a mem
 about 300 MB).
 
 ## Open work
-- CATIA reader: faces the kernel fails on and faces the reader skips (code 28: a hyperbola-like p-curve whose parameter
-  is not established; code 60: a planar surface with frames and pieces); edge tolerance is not in the IR (agree the
-  field with the kernel first); rounded-corner surfaces of the old fixed-width layout (parameter scaling unknown).
-- Tests for the CATIA rules that have none yet (point grammar, edge-curve closing ranges, line zero rule, extrusion
-  offset, ruled v values, product-file rules).
-- Speed: binary DXF decoding grows faster than linear; the 10x target over `tests/fixtures/bench_baseline.tsv`
-  (`cadcli benchsuite --check --speedup 10`) is not met.
+- CATIA reader (all 1,602 local parts, 2026-12-04: 85 kernel failure messages, 71 faces skipped with a reason). Decoder
+  cases still open are listed in `research/cgm/FINDINGS.md` (Status 2026-12-04): V5R12 circle p-curves on NURBS
+  surfaces, edges carrying two 3D curves, a map-5 value against a direct one, one cylinder offset whose two faces
+  contradict the carrier rule. Skipped: code 28 (a hyperbola-like p-curve, scale not established), code 60 (not
+  studied), two single cases. Edge tolerance and torus scales need IR fields agreed with the kernel
+  (`../kernel/DECODING_NEEDS.md`).
+- Speed: the 10x target over `tests/fixtures/bench_baseline.tsv` is not met (best: CATProduct 7.5x; most formats 1-4.6x;
+  OBJ 0.9x). Check: `cadcli benchsuite SAMPLES --check tests/fixtures/bench_baseline.tsv --speedup 10`. The baseline
+  table's date is not recorded: it was taken from a local table dated 2026-11-28, converted to content-hash keys.
