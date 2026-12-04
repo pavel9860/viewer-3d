@@ -87,10 +87,21 @@ impl Ctx<'_> {
     fn gap(&self, x: &[f64; 4]) -> f64 { let (a, b) = self.eval(x); norm(sub(a.p, b.p)) }
     /// sine of the angle between the normals
     fn sin_n(&self, x: &[f64; 4]) -> f64 { let (a, b) = self.eval(x); let (na, nb) = (cross(a.u, a.v), cross(b.u, b.v)); norm(cross(na, nb)) / (norm(na) * norm(nb)) }
+    /// the same surface point past a pole, as parameters inside the domain: where the surface folds over its pole (a
+    /// sphere: the far meridian, u +- half a period, the one that stays in the domain) the point past it is the
+    /// reflected one; where the pole is an apex (a cone) the parameter past it is another sheet, no point of the surface
+    fn past_pole(&self, s: &dyn Surf, x: &[f64; 4], o: usize) -> Option<[f64; 2]> {
+        let (pl, d) = (s.poles(), s.dom());
+        let v = if pl[1] && x[o + 1] > d[3] { 2.0 * d[3] - x[o + 1] } else if pl[0] && x[o + 1] < d[2] { 2.0 * d[2] - x[o + 1] } else { return None };
+        let u = if x[o] + PI <= d[1] || x[o] - PI < d[0] { x[o] + PI } else { x[o] - PI };
+        let (p, q) = (s.ev(x[o], x[o + 1]).p, s.ev(u, v).p);
+        (norm(sub(p, q)) <= 1e-9 * (1.0 + norm(p))).then_some([u, v])
+    }
+    /// the parameters of the same points inside the domain: past a pole the reflected ones (`past_pole`), a periodic
+    /// parameter reduced to its period. A point still outside the domain is outside the window (`violated`)
     fn wrap(&self, x: &mut [f64; 4]) {
         for (s, o) in [(self.a, 0), (self.b, 2)] {
-            let (pl, d) = (s.poles(), s.dom());
-            if pl[1] && x[o + 1] > d[3] { x[o + 1] = 2.0 * d[3] - x[o + 1]; x[o] += PI; } else if pl[0] && x[o + 1] < d[2] { x[o + 1] = 2.0 * d[2] - x[o + 1]; x[o] += PI; }
+            if let Some([u, v]) = self.past_pole(s, x, o) { x[o] = u; x[o + 1] = v; }
             if s.per_u() { x[o] = x[o].rem_euclid(2.0 * PI); }
             if s.per_v() { x[o + 1] = x[o + 1].rem_euclid(2.0 * PI); }
         }
@@ -100,8 +111,10 @@ impl Ctx<'_> {
         for (s, o) in [(self.a, 0), (self.b, 2)] {
             let d = s.dom();
             if !s.per_u() { if x[o] < d[0] { return Some((o, d[0])); } if x[o] > d[1] { return Some((o, d[1])); } }
-            let pl = s.poles();
-            if !s.per_v() { if x[o + 1] < d[2] && !pl[0] { return Some((o + 1, d[2])); } if x[o + 1] > d[3] && !pl[1] { return Some((o + 1, d[3])); } }
+            if !s.per_v() {
+                if x[o + 1] < d[2] && !(s.poles()[0] && self.past_pole(s, x, o).is_some()) { return Some((o + 1, d[2])); }
+                if x[o + 1] > d[3] && !(s.poles()[1] && self.past_pole(s, x, o).is_some()) { return Some((o + 1, d[3])); }
+            }
         }
         None
     }
@@ -235,6 +248,7 @@ impl Ctx<'_> {
                 let (dua, dva) = ls2(a.u, a.v, d);
                 let (dub, dvb) = ls2(b.u, b.v, d);
                 let Some(mut nx) = self.correct([x[0] + dua, x[1] + dva, x[2] + dub, x[3] + dvb], addv(a.p, d), t) else { h *= 0.5; continue };
+                self.wrap(&mut nx);
                 let p = self.a.ev(nx[0], nx[1]).p;
                 let chord = sub(p, pts[pts.len() - 1]);
                 if norm(chord) < 0.5 * h || dot(unit(chord), t) < 0.99 { h *= 0.5; continue; } // jumped branch / turned too fast
@@ -258,7 +272,6 @@ impl Ctx<'_> {
                     if let Some(c) = self.clip(nx) { pts.push(self.a.ev(c[0], c[1]).p); self.rec(c); return (pts, End::Boundary); }
                     h *= 0.5; continue;
                 }
-                self.wrap(&mut nx);
                 if step > 3 && norm(sub(p, start)) < h * 1.01 && dot(sub(start, pts[pts.len() - 1]), t) > 0.0 { pts.push(start); return (pts, End::Closed); }
                 x = nx;
                 pts.push(p); self.rec(nx);
@@ -306,6 +319,7 @@ impl Ctx<'_> {
                 break nx;
             };
             let mut nx = nx;
+            self.wrap(&mut nx);
             if let Some((k, val)) = self.violated(&nx) {
                 // fraction of the step inside the domain; a step running along the bound clips at its end
                 let den = nx[k] - x[k];
@@ -319,7 +333,6 @@ impl Ctx<'_> {
                 pts.push(self.a.ev(c2[0], c2[1]).p); self.rec(c2);
                 return (pts, End::Boundary);
             }
-            self.wrap(&mut nx);
             let np = self.a.ev(nx[0], nx[1]).p;
             if step > 3 && norm(sub(np, start)) < h * 1.01 && dot(sub(start, p), t) > 0.0 { pts.push(start); return (pts, End::Closed); }
             pts.push(np); self.rec(nx);
@@ -462,8 +475,9 @@ pub fn intersect_sag(a: &dyn Surf, b: &dyn Surf, tol: f64, ang: f64, sag: f64) -
             s[k] = val;
         }
         // NaN-safe: a NaN gap must never pass a tolerance test
-        if !(c.gap(&s) <= c.tol) || s.iter().any(|v| !v.is_finite()) || c.violated(&s).is_some() { continue; }
+        if !(c.gap(&s) <= c.tol) || s.iter().any(|v| !v.is_finite()) { continue; }
         c.wrap(&mut s);
+        if c.violated(&s).is_some() { continue; }
         // a seed next to a singular point: snap to it so branch points are found even when seeds miss them
         if c.sin_n(&s) < 1e-3f64.max(c.ang) { if let Some(bp) = c.singular_near(s) { s = bp; } }
         trace_from(s, &mut curves, &mut branches);

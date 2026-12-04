@@ -182,20 +182,39 @@ impl Trim {
         let mut t = Self::header(s, sense);
         let per = t.per;
         for (items, sg) in loops { t.sag = t.sag.max(sg); t.loops.push(items); }
-        // a single loop that crosses a pole line: the crossing to the far side (u +- half a period) is a tie; the
-        // side after the crossing is the one that orients the loop counter-clockwise (the face on its left)
-        if t.loops.len() == 1 && per[0] > 0.0 {
-            let l = &mut t.loops[0];
-            if let Some(j) = (0..l.len()).find(|&i| l[i].uv[l[i].uv.len() - 1] != l[(i + 1) % l.len()].uv[0]) {
-                if j + 1 < l.len() && area(&Self::ring(l)) < 0.0 {
-                    for sh in [-per[0], per[0]] {
-                        for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] += sh; } }
-                        if area(&Self::ring(l)) > 0.0 { break; }
-                        for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] -= sh; } }
+        // the outer loop (the largest) when it crosses a pole line: the crossing to the far side (u +- half a period) is
+        // a tie; the side after the crossing is the one that closes the loop, else the one that orients it
+        // counter-clockwise (the face on its left)
+        if per[0] > 0.0 {
+            let rings: Vec<f64> = t.loops.iter().map(|l| area(&Self::ring(l)).abs()).collect();
+            if let Some(r) = (0..rings.len()).max_by(|&i, &j| rings[i].total_cmp(&rings[j])) {
+                let l = &mut t.loops[r];
+                if let Some(j) = (0..l.len()).find(|&i| l[i].uv[l[i].uv.len() - 1] != l[(i + 1) % l.len()].uv[0]) {
+                    // a lift that comes back a whole period off its start has taken the wrong side at the pole line (the
+                    // jump along it is free, so it absorbs any winding)
+                    if j + 1 < l.len() && !Self::close_at_pole(l, j, per[0]) && area(&Self::ring(l)) < 0.0 {
+                        for sh in [-per[0], per[0]] {
+                            for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] += sh; } }
+                            if area(&Self::ring(l)) > 0.0 { break; }
+                            for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] -= sh; } }
+                        }
                     }
                 }
             }
         }
+        Self::finish(t)
+    }
+    /// moves the items after the pole jump `j` of a loop by the whole periods its lift is off its start: true if it was
+    fn close_at_pole(l: &mut [Item], j: usize, per: f64) -> bool {
+        let (e, f) = (l[l.len() - 1].uv[l[l.len() - 1].uv.len() - 1], l[0].uv[0]);
+        let k = ((f[0] - e[0]) / per).round();
+        if k == 0.0 || (f[0] - e[0] - k * per).abs() > 1e-9 * per || (f[1] - e[1]).abs() > 1e-9 { return false; }
+        for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] += k * per; } }
+        true
+    }
+    /// sheet alignment of the loops, polygons, box and index of a trim whose loops are in place
+    fn finish(mut t: Trim) -> Trim {
+        let per = t.per;
         // loops on periodic surfaces: shift every loop to the sheet of the largest one
         t.poly = t.loops.iter().map(|l| Self::ring(l)).collect();
         if let Some(r) = (0..t.poly.len()).max_by(|&i, &j| area(&t.poly[i]).abs().total_cmp(&area(&t.poly[j]).abs())) {

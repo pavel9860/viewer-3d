@@ -80,11 +80,10 @@ fn closed_form_cases() {
     for k in &c { on_both(&c1, &c2, &k.pts, 1e-6, "crossing equal cylinders"); }
 }
 
-/// BUG (ssi.rs): a cone whose apex is at the end of its v range (v0 = 0) makes the tracer return hundreds of one-point
-/// curves with End::Fail whose points lie outside the cone's domain (measured: 14712 of 15054 curves over 300 random
-/// pairs, all of them in pairs with such a cone; with v0 = 0.5 none), and a plane through the apex gets one of its two
-/// rulings only, starting off-domain
-#[test] #[ignore = "tracer: pairs with a cone whose apex ends its range give junk Fail curves outside the domain"]
+/// a cone whose apex is at the end of its v range: a step past the apex is on the other sheet, not a point of the cone
+/// (the tracer used to fold it back as it does over a sphere's pole and returned hundreds of one-point Fail curves
+/// outside the domain)
+#[test]
 fn cone_with_its_apex_at_the_range_end() {
     let cone = mv(Cone { t: 1.0, v0: 0.0, v1: 3.0 }, id(), [0.0; 3]);
     let plane = mv(Plane { o: [0.0; 3], a: X, b: Z, ext: 4.0 }, id(), [0.0; 3]);

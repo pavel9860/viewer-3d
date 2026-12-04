@@ -39,12 +39,12 @@ fn sphere(r: f64, nu: usize, nv: usize) -> (Vec<f64>, Vec<u32>, Vec<f64>) {
 
 struct Out { color: Vec<u32>, depth: Vec<f32>, id: Vec<i32> }
 
-fn render(v: &[f64], t: &[u32], n: &[f64], cam: Cam, nch: usize, bh: u32) -> Out { render_with(v, t, n, &[], None, cam, nch, bh) }
+fn render(v: &[f64], t: &[u32], n: &[f64], cam: Cam, nch: usize) -> Out { render_with(v, t, n, &[], None, cam, nch) }
 
-/// render with the triangles split into `nch` chunks and rows into bands of `bh`; `nc`: corner normals (snorm), `ed`:
+/// render with the triangles split into `nch` chunks (the frame is drawn tile by tile); `nc`: corner normals (snorm), `ed`:
 /// edge polylines (points, four words per edge)
 #[allow(clippy::too_many_arguments)]
-fn render_with(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], &[u32])>, cam: Cam, nch: usize, _bh: u32) -> Out {
+fn render_with(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], &[u32])>, cam: Cam, nch: usize) -> Out {
     let (nv, nt) = (v.len() / 3, t.len() / 3);
     let c = vec![0.6f32; 3 * nt];
     let m = Mesh { v, t, n, c: &c, nc };
@@ -88,10 +88,10 @@ fn split_independent() {
     let (v, t, n) = sphere(0.8, 40, 23);
     for (k, &(ax, ay, dist, flags)) in [(0.3, 0.2, 2.5, 7), (1.1, -0.7, 1.0, 7), (0.0, 0.0, 0.5, 6), (2.0, 1.0, 3.0, 3)].iter().enumerate() {
         let c = cam(ax, ay, dist, 173, 129, flags);
-        let a = render(&v, &t, &n, c, 1, 16);
-        for (nch, bh) in [(3, 16), (4, 5), (7, 1), (2, 200)] {
-            let b = render(&v, &t, &n, c, nch, bh);
-            assert!(a.color == b.color && a.id == b.id && a.depth == b.depth, "view {k}: {nch} chunks, bands of {bh} rows differ");
+        let a = render(&v, &t, &n, c, 1);
+        for nch in [3, 4, 7, 2] {
+            let b = render(&v, &t, &n, c, nch);
+            assert!(a.color == b.color && a.id == b.id && a.depth == b.depth, "view {k}: {nch} chunks differ");
         }
     }
 }
@@ -102,7 +102,7 @@ fn closed_sphere_has_no_crack() {
     let (w, h, dist) = (201u32, 151u32, 2.5);
     for &(ax, ay) in &[(0.0, 0.0), (0.4, 1.3), (-1.2, 0.5), (1.5707963, 0.0)] {
         let c = cam(ax, ay, dist, w, h, 7);
-        let o = render(&v, &t, &n, c, 3, 16);
+        let o = render(&v, &t, &n, c, 3);
         // the silhouette of the inscribed polyhedron contains the disk of radius r cos(pi / nu) (and of the rings'
         // angular spacing) seen from the eye: every pixel centre well inside must be drawn
         let r_in = 0.8 * (std::f64::consts::PI / 57.0).cos() * (std::f64::consts::PI / 31.0).cos();
@@ -160,7 +160,7 @@ fn smooth_shading_matches_the_gl_shader() {
     let (mut total, mut over) = (0usize, 0usize);
     for &(ax, ay, dist) in &[(0.3, 0.2, 2.5), (1.1, -0.7, 1.6), (-0.5, 2.5, 3.0)] {
         let c = cam(ax, ay, dist, w, h, 1);
-        let o = render_with(&v, &t, &n, &nc, None, c, 3, 16);
+        let o = render_with(&v, &t, &n, &nc, None, c, 3);
         let r = c.r;
         let rt = |p: [f64; 3]| [r[0] * p[0] + r[3] * p[1] + r[6] * p[2], r[1] * p[0] + r[4] * p[1] + r[7] * p[2], r[2] * p[0] + r[5] * p[1] + r[8] * p[2]];
         let eye = rt([-c.t[0], -c.t[1], -c.t[2]]);
@@ -218,13 +218,13 @@ fn smooth_and_edges_do_not_depend_on_the_split() {
     for (k, &(ax, ay, dist)) in [(0.3, 0.2, 2.5), (1.1, -0.7, 1.6), (0.0, 1.0, 2.0)].iter().enumerate() {
         let mut c = cam(ax, ay, dist, 171, 133, 3);
         c.look.bias = 0.02;
-        let a = render_with(&v, &t, &n, &nc, Some((&p, &e)), c, 1, 16);
+        let a = render_with(&v, &t, &n, &nc, Some((&p, &e)), c, 1);
         // edges are drawn: some pixels have the edge colour or its mix with the face colour
         let drawn = a.color.iter().filter(|&&q| q == 0xff00_0000 || q == 0xff7f_007f).count();
         assert!(drawn > 20, "view {k}: only {drawn} edge pixels");
-        for (nch, bh) in [(3, 16), (4, 5), (2, 200)] {
-            let b = render_with(&v, &t, &n, &nc, Some((&p, &e)), c, nch, bh);
-            assert!(a.color == b.color && a.id == b.id && a.depth == b.depth, "view {k}: {nch} chunks, bands of {bh} rows differ");
+        for nch in [3, 4, 2] {
+            let b = render_with(&v, &t, &n, &nc, Some((&p, &e)), c, nch);
+            assert!(a.color == b.color && a.id == b.id && a.depth == b.depth, "view {k}: {nch} chunks differ");
         }
     }
 }
@@ -243,7 +243,7 @@ fn hidden_edges_are_not_drawn() {
     let rows = |ey: f64| ((c.h as f64 / 2.0) - c.f * ey / 3.0) as usize;
     let count = |o: &Out, ey: f64| (rows(ey) - 3..=rows(ey) + 3).map(|r| (0..128).filter(|&x| black(o.color[r * 128 + x])).count()).sum::<usize>();
     let e = [0u32, 2, 0, 0, 2, 2, 0, 0, 4, 2, 0, 0];
-    let o = render_with(&v, &t, &n, &[], Some((&p, &e)), c, 1, 16);
+    let o = render_with(&v, &t, &n, &[], Some((&p, &e)), c, 1);
     assert!(count(&o, 0.0) > 30, "the edge on the surface is missing");
     assert_eq!(count(&o, 0.25), 0, "the edge behind the surface is drawn");
     assert!(count(&o, -0.25) > 30, "the edge in front of the surface is missing");
@@ -261,7 +261,7 @@ fn triangle_order_does_not_change_depth_or_coverage() {
     let n2: Vec<f64> = order.iter().flat_map(|&k| n[3 * k..3 * k + 3].to_vec()).collect();
     for &(ax, ay, dist) in &[(0.3, 0.2, 2.5), (1.1, -0.7, 1.6)] {
         let c = cam(ax, ay, dist, 133, 101, 3);
-        let (a, b) = (render(&v, &t, &n, c, 2, 16), render(&v, &t2, &n2, c, 3, 16));
+        let (a, b) = (render(&v, &t, &n, c, 2), render(&v, &t2, &n2, c, 3));
         assert_eq!(a.depth, b.depth, "depth differs");
         assert!(a.id.iter().zip(&b.id).all(|(x, y)| (*x < 0) == (*y < 0)), "coverage differs");
     }
@@ -270,11 +270,11 @@ fn triangle_order_does_not_change_depth_or_coverage() {
 #[test]
 fn empty_and_degenerate_meshes_render_the_background() {
     let c = cam(0.0, 0.0, 3.0, 64, 48, 3);
-    let o = render(&[], &[], &[], c, 1, 16);
+    let o = render(&[], &[], &[], c, 1);
     assert!(o.id.iter().all(|&i| i < 0));
     // zero-area, behind the camera, and off screen triangles draw nothing
     let v = vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 1.0, 0.0, 9.0, 0.0, 1.0, 9.0, 50.0, 50.0, 0.0, 51.0, 50.0, 0.0, 50.0, 51.0, 0.0];
-    let o = render(&v, &[0, 1, 2, 3, 4, 5, 6, 7, 8], &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], c, 1, 16);
+    let o = render(&v, &[0, 1, 2, 3, 4, 5, 6, 7, 8], &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], c, 1);
     assert!(o.id.iter().all(|&i| i < 0), "{} pixels drawn", o.id.iter().filter(|&&i| i >= 0).count());
 }
 
@@ -290,14 +290,14 @@ fn random_triangles_never_break_the_rasterizer() {
         let t: Vec<u32> = (0..nt as u32 * 3).collect();
         let n: Vec<f64> = (0..nt).flat_map(|_| [0.0, 0.0, 1.0]).collect();
         let c = cam(r.f(), r.f(), 1.0 + 3.0 * (r.f() * 0.5 + 0.5), 97, 61, [3, 7, 0, 1][case % 4]);
-        let (a, b) = (render(&v, &t, &n, c, 1 + case % 3, 16), render(&v, &t, &n, c, 2, 16));
+        let (a, b) = (render(&v, &t, &n, c, 1 + case % 3), render(&v, &t, &n, c, 2));
         assert!(a.color == b.color && a.depth == b.depth && a.id == b.id, "case {case}: not repeatable across chunkings");
         assert!(a.id.iter().all(|&i| i < nt as i32), "case {case}: id out of range");
         assert!(a.depth.iter().all(|d| !d.is_nan()));
     }
     // one clean triangle in front of the camera covers the centre pixel
     let v = vec![-0.5, -0.5, 0.0, 0.5, -0.5, 0.0, 0.0, 0.5, 0.0];
-    let o = render(&v, &[0, 1, 2], &[0.0, 0.0, 1.0], cam(0.0, 0.0, 3.0, 64, 64, 2), 1, 16);
+    let o = render(&v, &[0, 1, 2], &[0.0, 0.0, 1.0], cam(0.0, 0.0, 3.0, 64, 64, 2), 1);
     assert_eq!(o.id[32 * 64 + 32], 0);
 }
 
@@ -335,7 +335,7 @@ fn frame_speed() {
     let (v, t, n) = sphere(0.8, 100, 50);
     assert_eq!(t.len() / 3, 9800);
     let c = cam(0.4, 0.3, 2.5, 640, 480, 3);
-    let o = render(&v, &t, &n, c, 1, 16);
+    let o = render(&v, &t, &n, c, 1);
     assert!(o.id.iter().filter(|&&i| i >= 0).count() > 100_000, "the sphere covers its disk");
-    testkit::speed::assert_speed("raster frame (9800 triangles, 640x480, one thread)", 2.25, || { std::hint::black_box(render(&v, &t, &n, c, 1, 16).color[0]); });
+    testkit::speed::assert_speed("raster frame (9800 triangles, 640x480, one thread)", 2.25, || { std::hint::black_box(render(&v, &t, &n, c, 1).color[0]); });
 }
