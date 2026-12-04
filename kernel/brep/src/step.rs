@@ -53,11 +53,19 @@ impl M {
         Ok((o, x, cross(z, x), z))
     }
 }
-/// knot vector from multiplicities and distinct knots
-pub fn expand(mults: Args, knots: Args) -> R<Vec<f64>> {
-    let mut k = vec![];
-    for (m, v) in mults.nums()?.into_iter().zip(knots.nums()?) { k.extend(std::iter::repeat(v).take(m as usize)); }
-    Ok(k)
+/// knot vector from multiplicities and distinct knots; it must hold `need` = control points + degree + 1 knots, so a
+/// corrupt multiplicity is refused before anything is allocated
+pub fn expand(mults: Args, knots: Args, need: usize) -> R<Vec<f64>> {
+    let bad = |msg: String| Err(Error { at: UNLOCATED, msg });
+    let (ms, ks) = (mults.nums()?, knots.nums()?);
+    if ms.len() != ks.len() { return bad(format!("{} knot multiplicities for {} knots", ms.len(), ks.len())); }
+    let mut total = 0usize;
+    for &m in &ms {
+        if !(m >= 1.0 && m <= need as f64) { return bad(format!("knot multiplicity {m} is outside 1..{need}")); }
+        total += m as usize;
+    }
+    if total != need { return bad(format!("{total} knots stated, {need} needed (control points + degree + 1)")); }
+    Ok(ms.iter().zip(&ks).flat_map(|(&m, &v)| std::iter::repeat(v).take(m as usize)).collect())
 }
 
 pub fn curve(m: &M, id: u32) -> R<Option<Box<dyn Crv>>> { curve_at(m, id, 0) }
@@ -104,11 +112,12 @@ fn bspline_curve(m: &M, id: u32, name: &str) -> R<Option<Box<dyn Crv>>> {
     if deg as usize > MAXP { return Ok(None); } // degrees above MAXP are reported as unsupported
     let k = if name == "B_SPLINE_CURVE_WITH_KNOTS" {
         let (mults, knots) = match m.e.part(id, "B_SPLINE_CURVE_WITH_KNOTS")? { Some(kk) if m.e.part(id, "B_SPLINE_CURVE")?.is_some() => (kk.list(0)?, kk.list(1)?), _ => (a.list(6)?, a.list(7)?) };
-        expand(mults, knots)?
+        expand(mults, knots, pts.len() + deg as usize + 1)?
     } else {
         match derived_knots(name, pts.len(), deg as usize) { Some(k) => k, None => return Ok(None) }
     };
     let w = match m.e.part(id, "RATIONAL_B_SPLINE_CURVE")? { Some(r) => r.list(0)?.nums()?, None => vec![1.0; pts.len()] };
+    if w.len() != pts.len() { return Err(Error { at: UNLOCATED, msg: format!("{} weights for {} control points", w.len(), pts.len()) }); }
     let cp = pts.refs()?.into_iter().zip(&w).map(|(p, w)| { let q = m.pt(p)?; Ok([q[0] * w, q[1] * w, q[2] * w, *w]) }).collect::<R<_>>()?;
     Ok(Some(Box::new(BspC { p: deg as usize, k, cp })))
 }
@@ -154,7 +163,7 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
             if pu as usize > MAXP || pv as usize > MAXP { return Ok(None); }
             let (nu, nv) = (rows.len(), if rows.is_empty() { 0 } else { rows.list(0)?.len() });
             let (ku, kv) = if name == "B_SPLINE_SURFACE_WITH_KNOTS" {
-                match m.e.part(id, "B_SPLINE_SURFACE_WITH_KNOTS")? { Some(kk) if m.e.part(id, "B_SPLINE_SURFACE")?.is_some() => (expand(kk.list(0)?, kk.list(2)?)?, expand(kk.list(1)?, kk.list(3)?)?), _ => (expand(a.list(8)?, a.list(10)?)?, expand(a.list(9)?, a.list(11)?)?) }
+                match m.e.part(id, "B_SPLINE_SURFACE_WITH_KNOTS")? { Some(kk) if m.e.part(id, "B_SPLINE_SURFACE")?.is_some() => (expand(kk.list(0)?, kk.list(2)?, nu + pu as usize + 1)?, expand(kk.list(1)?, kk.list(3)?, nv + pv as usize + 1)?), _ => (expand(a.list(8)?, a.list(10)?, nu + pu as usize + 1)?, expand(a.list(9)?, a.list(11)?, nv + pv as usize + 1)?) }
             } else {
                 match (derived_knots(name, nu, pu as usize), derived_knots(name, nv, pv as usize)) { (Some(u), Some(v)) => (u, v), _ => return Ok(None) }
             };
@@ -508,8 +517,10 @@ pub fn import_subset(raw: &[u8], m: &mut M, model_tol: f64, units: Units, only: 
         build_edge(m, m.e.args_of(edges[i].1), p).map_err(|x| located(x, edges[i].1))
     });
     let mut emap: Vec<Option<Id<Edge>>> = vec![None; ents.len()];
+    // an entity that cannot be built is reported and left out, the rest of the file still imports
+    let mut invalid: Vec<String> = vec![];
     for (((slot, ent), v), eb) in edges.into_iter().zip(ends).zip(built) {
-        let eb = eb?;
+        let eb = eb.unwrap_or_else(|er| { invalid.push(format!("#{}: {er}", ent.id)); EdgeBuild { curve: None, t: [0.0, 0.0], missing: Some("curve (invalid)".into()) } });
         if let Some(k) = eb.missing { *unsupported.entry(k).or_default() += 1; }
         emap[slot] = Some(b.edges.push(Edge { curve: eb.curve.map(Arc::from), v, t: eb.t, tol: tol_of(ent.id), origin: Origin { op: 0, src: ent.id } }));
     }
@@ -518,7 +529,7 @@ pub fn import_subset(raw: &[u8], m: &mut M, model_tol: f64, units: Units, only: 
     let built = map(faces.len(), workers, |i| build_face(m, &b, &emap, m.e.args_of(faces[i].1)).map_err(|x| located(x, faces[i].1)));
     let mut fmap: Vec<Option<Id<Face>>> = vec![None; ents.len()];
     for ((slot, ent), fb) in faces.into_iter().zip(built) {
-        let fb = fb?;
+        let fb = match fb { Ok(x) => x, Err(er) => { invalid.push(format!("#{}: {er}", ent.id)); *unsupported.entry("face (invalid)".into()).or_default() += 1; continue } };
         let mut loops = vec![];
         for ces in fb.loops {
             let coedges = ces.into_iter().map(|(edge, sense)| b.coedges.push(Coedge { edge, sense })).collect();
@@ -533,6 +544,7 @@ pub fn import_subset(raw: &[u8], m: &mut M, model_tol: f64, units: Units, only: 
     let solids = build_solids(&m.e, &shell_of)?;
     let styles = style::read(raw, &m.e);
     let mut warnings = m.u.warnings.clone();
+    warnings.extend(invalid);
     warnings.extend(styles.warnings.iter().cloned());
     let (tess, mut exact) = if only.is_none() { (tessellated::read(m, &mut warnings), Ids::new()) } else { (vec![], Ids::new()) };
     exact.extend(ents.iter().enumerate().filter(|(s, _)| fmap[*s].is_some()).map(|(_, x)| x.id));

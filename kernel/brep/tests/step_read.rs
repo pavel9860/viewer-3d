@@ -449,3 +449,39 @@ fn a_cap_cut_along_a_meridian_has_its_pole_line() {
     let exact = 2.0 * std::f64::consts::PI * r * r;
     assert!((area - exact).abs() < 0.01 * exact, "area {area} of {exact}");
 }
+
+#[test]
+fn malformed_knot_and_weight_lists_are_errors_not_truncated_or_allocated() {
+    let bad = |mults: &str, knots: &str| format!("B_SPLINE_CURVE_WITH_KNOTS('',3,(@P),.UNSPECIFIED.,.F.,.F.,({mults}),({knots}),.UNSPECIFIED.)");
+    let cases = [
+        bad("4,4", "0.,1."),                    // the well-formed control
+        bad("2000000000,4", "0.,1."),           // a multiplicity far beyond any knot vector
+        bad("-1,9", "0.,1."),                   // negative multiplicity
+        bad("0,8", "0.,1."),                    // multiplicity below one
+        bad("4,4", "0.,1.,2."),                 // lists of different lengths
+        bad("4,3", "0.,1."),                    // knot count is not points + degree + 1
+        "(B_SPLINE_CURVE(3,(@P),.UNSPECIFIED.,.F.,.F.) B_SPLINE_CURVE_WITH_KNOTS((4,4),(0.,1.),.UNSPECIFIED.) RATIONAL_B_SPLINE_CURVE((1.,1.,1.)) REPRESENTATION_ITEM(''))".to_string(), // fewer weights than points
+    ];
+    let refs: Vec<&str> = cases.iter().map(|s| s.as_str()).collect();
+    let (m, ids) = one_curve(&refs);
+    assert!(curve(&m, ids[0]).unwrap().is_some(), "the control is a curve");
+    for (i, &id) in ids.iter().enumerate().skip(1) { assert!(curve(&m, id).is_err(), "case {i} must be an error"); }
+}
+
+#[test]
+fn one_invalid_curve_or_surface_is_reported_and_the_rest_of_the_file_imports() {
+    let mut f = File::new();
+    let ctx = mm_file(&mut f);
+    let (shell, _) = f.cube([0.0; 3], 10.0);
+    let p: Vec<u32> = (0..4).map(|i| f.point([i as f64, (i % 2) as f64, 0.0])).collect();
+    let (v0, v1) = (f.add(&format!("VERTEX_POINT('',#{})", p[0])), f.add(&format!("VERTEX_POINT('',#{})", p[3])));
+    let curve = f.add(&format!("B_SPLINE_CURVE_WITH_KNOTS('',3,(#{},#{},#{},#{}),.UNSPECIFIED.,.F.,.F.,(4,3),(0.,1.),.UNSPECIFIED.)", p[0], p[1], p[2], p[3]));
+    let edge = f.add(&format!("EDGE_CURVE('',#{v0},#{v1},#{curve},.T.)"));
+    let surf = f.add(&format!("B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#{},#{}),(#{},#{})),.UNSPECIFIED.,.F.,.F.,.F.,(2,3),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)", p[0], p[1], p[2], p[3]));
+    let face = f.add(&format!("ADVANCED_FACE('',(),#{surf},.T.)"));
+    f.rep(&[shell], ctx);
+    let im = from_bytes_in(&f.bytes(), 1, Units::Model).expect("one bad entity must not fail the file");
+    assert_eq!(im.body.faces.len(), 6);
+    let said = |id: u32| im.report.warnings.iter().any(|w| w.contains(&format!("#{id}")));
+    assert!(said(edge) && said(face), "{:?}", im.report.warnings);
+}
