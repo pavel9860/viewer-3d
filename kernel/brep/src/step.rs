@@ -267,6 +267,14 @@ fn build_edge(m: &M, a: Args, p: [V; 2]) -> R<EdgeBuild> {
         if c.periodic() {
             // the edge runs along the curve when same_sense, else against it; full circles when v0 == v1
             if same { while t1 <= t0 + 1e-12 { t1 += 2.0 * PI; } } else { while t0 <= t1 + 1e-12 { t0 += 2.0 * PI; } }
+        } else {
+            // a closed curve that is not periodic (a circle as a B-spline) has its seam at both ends of the range: a vertex
+            // there is found at either end, and the edge runs on from the end the direction asks for
+            let (a, b) = c.range();
+            if b.is_finite() && a.is_finite() && norm(sub(c.point(a), c.point(b))) < 1e-8 {
+                let at = |t: f64, end: f64| (t - end).abs() <= 1e-9 * (b - a);
+                if same { if at(t0, b) { t0 = a; } if at(t1, a) { t1 = b; } } else { if at(t0, a) { t0 = b; } if at(t1, b) { t1 = a; } }
+            }
         }
         [t0, t1]
     });

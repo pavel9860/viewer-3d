@@ -157,6 +157,9 @@ impl Trim {
             // the first point is the previous edge's last point (the same vertex): identical parameters
             let first = prev;
             let walk_tol = sag(e).min(1e-4);
+            // the loop's first point may lie on a seam (a closed surface has the same point at both ends of its range):
+            // it takes the end its neighbour on this edge is next to
+            if prev.is_none() && p.len() > 1 { prev = Some(t.unwrap(None, t.uv_near_tol(s, p[1], None, walk_tol))); }
             let mut uv: Vec<P2> = p.iter().map(|&q| { let w = t.unwrap(prev, t.uv_near_tol(s, q, prev, walk_tol)); prev = Some(w); w }).collect();
             // a pole has no u of its own: it takes the u of its neighbour along this edge, and the loop runs along
             // the pole line from the previous edge's u to this one
@@ -186,7 +189,17 @@ impl Trim {
         // side after the crossing is the one that orients the loop counter-clockwise (the face on its left)
         if t.loops.len() == 1 && per[0] > 0.0 {
             let l = &mut t.loops[0];
-            if let Some(j) = (0..l.len()).find(|&i| l[i].uv[l[i].uv.len() - 1] != l[(i + 1) % l.len()].uv[0]) {
+            // a loop that winds once around a pole (a cap cut along a meridian that is used in both directions) ends a
+            // period away from where it began: the pole line between the two uses of the meridian takes up that period
+            let (pl, d) = (s.poles(), s.dom());
+            let on_pole = |q: P2| (pl[0] && (q[1] - d[2]).abs() < 1e-9) || (pl[1] && (q[1] - d[3]).abs() < 1e-9);
+            let n = l.len();
+            let drift = l[n - 1].uv.last().unwrap()[0] - l[0].uv[0][0];
+            let k = (drift / per[0]).round();
+            let touch = (0..n - 1).find(|&i| on_pole(*l[i].uv.last().unwrap()) && on_pole(l[i + 1].uv[0]));
+            if let (Some(j), true) = (touch, k != 0.0 && (drift - k * per[0]).abs() < 1e-6 * per[0]) {
+                for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] -= k * per[0]; } }
+            } else if let Some(j) = (0..l.len()).find(|&i| l[i].uv[l[i].uv.len() - 1] != l[(i + 1) % l.len()].uv[0]) {
                 if j + 1 < l.len() && area(&Self::ring(l)) < 0.0 {
                     for sh in [-per[0], per[0]] {
                         for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] += sh; } }

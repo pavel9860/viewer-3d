@@ -385,3 +385,67 @@ fn cone_and_spindle_torus_cover_the_far_side() {
     }
 }
 fn norm_diff(a: [f64; 3], b: [f64; 3]) -> f64 { ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() }
+
+/// a disc bounded by a closed B-spline circle (a closed curve that is not periodic): its seam vertex is both ends of the
+/// parameter range, so the one edge runs the whole range and the face meshes
+#[test]
+fn an_edge_around_a_closed_b_spline_circle_runs_the_whole_range() {
+    let mut f = File::new();
+    let ctx = mm_file(&mut f);
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let r = 5.0;
+    let ring = [[r, 0.0], [r, r], [0.0, r], [-r, r], [-r, 0.0], [-r, -r], [0.0, -r], [r, -r], [r, 0.0]];
+    let pts: Vec<String> = ring.iter().map(|q| format!("#{}", f.point([q[0], q[1], 0.0]))).collect();
+    let weights: Vec<String> = (0..9).map(|i| format!("{:?}", if i % 2 == 1 { w } else { 1.0 })).collect();
+    let circle = f.add(&format!("(BOUNDED_CURVE() B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.T.,.F.) B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(({})) REPRESENTATION_ITEM(''))", pts.join(","), weights.join(",")));
+    let v0 = { let p = f.point([r, 0.0, 0.0]); f.add(&format!("VERTEX_POINT('',#{p})")) };
+    let edge = f.add(&format!("EDGE_CURVE('',#{v0},#{v0},#{circle},.T.)"));
+    let oe = f.add(&format!("ORIENTED_EDGE('',*,*,#{edge},.T.)"));
+    let lp = f.add(&format!("EDGE_LOOP('',(#{oe}))"));
+    let fb = f.add(&format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
+    let (o, z, x) = (f.point([0.0; 3]), f.dir([0.0, 0.0, 1.0]), f.dir([1.0, 0.0, 0.0]));
+    let ax = f.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"));
+    let pl = f.add(&format!("PLANE('',#{ax})"));
+    let face = f.add(&format!("ADVANCED_FACE('',(#{fb}),#{pl},.T.)"));
+    let sh = f.add(&format!("OPEN_SHELL('',(#{face}))"));
+    f.rep(&[sh], ctx);
+    let im = from_bytes_in(&f.bytes(), 1, Units::Model).unwrap();
+    let (_, e) = im.body.edges.iter().next().unwrap();
+    assert!((e.t[1] - e.t[0] - 4.0).abs() < 1e-9, "edge range {:?}", e.t);
+    let faces: Vec<_> = im.body.faces.iter().map(|(i, _)| i).collect();
+    let (mesh, st) = brep::tess::tessellate(&im.body, &faces, &brep::tess::Opts { chord: 1e-3, ..Default::default() }, 1);
+    assert_eq!(st.empty, 0);
+    let area: f64 = mesh.tri.iter().map(|t| { let p = |k: usize| mesh.pos[t[k] as usize]; let c = cross(sub(p(1), p(0)), sub(p(2), p(0))); 0.5 * norm(c) }).sum();
+    assert!((area - std::f64::consts::PI * r * r).abs() < 0.01 * std::f64::consts::PI * r * r, "area {area}");
+}
+
+/// a hemisphere cut along a meridian that its loop uses in both directions: the loop winds once around the pole, and
+/// the pole line between the two uses of the meridian takes up that period
+#[test]
+fn a_cap_cut_along_a_meridian_has_its_pole_line() {
+    let mut f = File::new();
+    let ctx = mm_file(&mut f);
+    let r = 5.0;
+    let axis = |f: &mut File, z: V, x: V| { let (o, z, x) = (f.point([0.0; 3]), f.dir(z), f.dir(x)); f.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})")) };
+    let vertex = |f: &mut File, p: V| { let c = f.point(p); f.add(&format!("VERTEX_POINT('',#{c})")) };
+    let (v0, pole) = (vertex(&mut f, [r, 0.0, 0.0]), vertex(&mut f, [0.0, 0.0, r]));
+    let (a, b) = (axis(&mut f, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), axis(&mut f, [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]));
+    let (c0, c1) = (f.add(&format!("CIRCLE('',#{a},{r:?})")), f.add(&format!("CIRCLE('',#{b},{r:?})")));
+    let equator = f.add(&format!("EDGE_CURVE('',#{v0},#{v0},#{c0},.T.)"));
+    let meridian = f.add(&format!("EDGE_CURVE('',#{v0},#{pole},#{c1},.T.)"));
+    let oe: Vec<String> = [(equator, "T"), (meridian, "T"), (meridian, "F")].iter().map(|(e, s)| format!("#{}", f.add(&format!("ORIENTED_EDGE('',*,*,#{e},.{s}.)")))).collect();
+    let lp = f.add(&format!("EDGE_LOOP('',({}))", oe.join(",")));
+    let fb = f.add(&format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
+    let ax = axis(&mut f, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let sph = f.add(&format!("SPHERICAL_SURFACE('',#{ax},{r:?})"));
+    let face = f.add(&format!("ADVANCED_FACE('',(#{fb}),#{sph},.T.)"));
+    let sh = f.add(&format!("OPEN_SHELL('',(#{face}))"));
+    f.rep(&[sh], ctx);
+    let im = from_bytes_in(&f.bytes(), 1, Units::Model).unwrap();
+    let faces: Vec<_> = im.body.faces.iter().map(|(i, _)| i).collect();
+    let (mesh, st) = brep::tess::tessellate(&im.body, &faces, &brep::tess::Opts { chord: 1e-3, ..Default::default() }, 1);
+    assert_eq!(st.empty, 0);
+    let area: f64 = mesh.tri.iter().map(|t| { let p = |k: usize| mesh.pos[t[k] as usize]; 0.5 * norm(cross(sub(p(1), p(0)), sub(p(2), p(0)))) }).sum();
+    let exact = 2.0 * std::f64::consts::PI * r * r;
+    assert!((area - exact).abs() < 0.01 * exact, "area {area} of {exact}");
+}
