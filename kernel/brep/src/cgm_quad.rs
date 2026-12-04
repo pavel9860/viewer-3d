@@ -74,17 +74,17 @@ impl Quad {
                 let v = dot(w, *z) / sa;
                 let (a, rho) = ang(w, *x, *y);
                 let a = if v * ca < 0.0 { a + PI } else { a };
-                ((rho > 1e-12 * (1.0 + v.abs())).then_some(su * a), v)
+                ((rho > 1e-7 * (1.0 + v.abs())).then_some(su * a), v)
             }
             Inv::Sphere { o, x, y, z, k } => {
                 let w = sub(p, *o);
                 let (a, rho) = ang(w, *x, *y);
-                ((rho > 1e-12 * norm(w)).then_some(k * a), k * dot(w, *z).atan2(rho))
+                ((rho > 1e-7 * norm(w)).then_some(k * a), k * dot(w, *z).atan2(rho))
             }
             Inv::Torus { o, x, y, z, big, r } => {
                 let w = sub(p, *o);
                 let (a, rho) = ang(w, *x, *y);
-                ((rho > 1e-12 * (big + r)).then_some(big * a), r * dot(w, *z).atan2(rho - big))
+                ((rho > 1e-7 * (big + r)).then_some(big * a), r * dot(w, *z).atan2(rho - big))
             }
             Inv::Generic => { let w = self.global(p); let f = self.free(w); return [(!f[0]).then_some(w[0]), (!f[1]).then_some(w[1])]; }
         };

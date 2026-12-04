@@ -346,15 +346,16 @@ fn ir_file(f: &str, out: Option<&String>) -> usize {
     let bb = cgm_mesh::edge_bbox(&m, &shells);
     let size = (0..3).map(|k| bb[k + 3] - bb[k]).fold(0.0, f64::max);
     let t = Instant::now();
-    let mesh = cgm_mesh::tessellate(&m, 1e-3 * size, &shells, WORKERS);
+    let mesh = cgm_mesh::tessellate(&m, 1e-4 * size, &shells, WORKERS);
     let mt = ms(t);
     let s = cgm_mesh::stats(&mesh);
     let b = &im.body;
     let vol: f64 = b.shells.iter().filter(|(_, s)| s.closed).map(|(_, s)| brep::mesh::volume(b, &s.faces).0).sum();
     let area = brep::mesh::area_of(b, &b.shell_faces().collect::<Vec<_>>()).0;
     let open_body = b.shells.iter().any(|(_, s)| !s.closed);
-    println!("{:<26} {} faces | IR {:.2} MB in {wr:.0} ms | skipped {} | unusable records {bad} | mesh failed {} open edges {} non-manifold {}{} in {mt:.0} ms | volume err {:.1e} area err {:.1e} (chord 1e-3 of the size) | losses: {}",
+    println!("{:<26} {} faces | IR {:.2} MB in {wr:.0} ms | skipped {} | unusable records {bad} | mesh failed {} open edges {} non-manifold {}{} in {mt:.0} ms | volume err {:.1e} area err {:.1e} (chord 1e-4 of the size) | losses: {}",
         base(f), b.faces.len(), w.bytes.len() as f64 / 1e6, w.skipped, mesh.failed.len(), s.open_edges, s.nonmanifold_edges, if open_body { " (body has open shells)" } else { "" },
         (s.volume.abs() - vol).abs() / vol.abs().max(1e-300), (s.area - area).abs() / area.max(1e-300), if w.losses.is_empty() { "none".into() } else { w.losses.to_string() });
+    for (id, why) in mesh.failed.iter().take(3) { println!("    face {id}: {}", why.chars().take(160).collect::<String>()); }
     (w.skipped + mesh.failed.len() + bad) as usize
 }

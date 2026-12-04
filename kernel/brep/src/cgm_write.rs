@@ -30,26 +30,37 @@ const SAMPLES: usize = 32;
 const NODES_MAX: usize = 400;
 
 /// a p-curve: IR kind, parameters, parameter range; `dev` is the largest distance from the edge when it is a fit
-struct Pc { kind: u32, p: Vec<f64>, t: [f64; 2], fit_dev: Option<f64> }
+struct Pc { kind: u32, p: Vec<f64>, t: [f64; 2], fit_dev: Option<f64>, off: f64 }
 
 /// the p-curve of an edge, given as `ev(s) = (point, derivative)` for s in [0, 1] (edge direction), on `q`
 fn pcurve(q: &Quad, ev: &dyn Fn(f64) -> (V, V), tol: f64) -> Pc {
+    let (mut pc, off) = pcurve_on(q, ev, tol);
+    pc.off = off;
+    pc
+}
+
+fn pcurve_on(q: &Quad, ev: &dyn Fn(f64) -> (V, V), tol: f64) -> (Pc, f64) {
     let pts: Vec<V> = (0..=SAMPLES).map(|k| ev(k as f64 / SAMPLES as f64).0).collect();
     let uv = q.track(&pts);
     let size = pts.iter().fold(1e-300f64, |m, p| m.max(norm(sub(*p, pts[0]))));
     let exact = 1e-9 * size;
-    // the largest distance of the surface point at the form's parameter nearest each sample from that sample
-    let dev = |at: &dyn Fn(usize) -> [f64; 2]| (0..pts.len()).map(|k| { let w = at(k); norm(sub(q.s.point(w[0], w[1]), pts[k])) }).fold(0.0, f64::max);
+    // an edge need not lie on its surface (file tolerances): the p-curve follows the nearest surface points, and how far
+    // the edge is from them is reported
+    let near_pts: Vec<V> = uv.iter().map(|w| q.s.point(w[0], w[1])).collect();
+    let off = (0..pts.len()).map(|k| norm(sub(near_pts[k], pts[k]))).fold(0.0, f64::max);
+    let off = if off > exact { off } else { 0.0 };
+    // the largest distance of the surface point at the form's parameter from the nearest surface point of each sample
+    let dev = |at: &dyn Fn(usize) -> [f64; 2]| (0..pts.len()).map(|k| { let w = at(k); norm(sub(q.s.point(w[0], w[1]), near_pts[k])) }).fold(0.0, f64::max);
     // a straight line in UV
     let d = [uv[SAMPLES][0] - uv[0][0], uv[SAMPLES][1] - uv[0][1]];
     let len2 = d[0] * d[0] + d[1] * d[1];
     if len2 > 0.0 {
         let frac = |w: [f64; 2]| ((w[0] - uv[0][0]) * d[0] + (w[1] - uv[0][1]) * d[1]) / len2;
         let on = |k: usize| { let f = frac(uv[k]); [uv[0][0] + f * d[0], uv[0][1] + f * d[1]] };
-        if dev(&on) <= exact { return Pc { kind: 1, p: vec![uv[0][0], uv[0][1], d[0], d[1]], t: [0.0, 1.0], fit_dev: None }; }
+        if dev(&on) <= exact { return (Pc { kind: 1, p: vec![uv[0][0], uv[0][1], d[0], d[1]], t: [0.0, 1.0], fit_dev: None, off: 0.0 }, off); }
     }
-    if let Some(c) = plane_circle(q, &uv, exact) { return c; }
-    hermite(q, ev, &uv, tol)
+    if let Some(c) = plane_circle(q, &uv, exact) { return (c, off); }
+    (hermite(q, ev, &uv, tol), off)
 }
 
 /// a circle of the plane's UV (an isotropic plane): kind 2, `t / (r s)` the angle
@@ -74,7 +85,7 @@ fn plane_circle(q: &Quad, uv: &[[f64; 2]], exact: f64) -> Option<Pc> {
     let at = |k: usize| [c[0] + r * ang[k].cos(), c[1] + r * ang[k].sin()];
     let off = (0..uv.len()).map(|k| { let (x, y) = (at(k), uv[k]); (x[0] - y[0]).hypot(x[1] - y[1]) }).fold(0.0, f64::max);
     // the plane's UV is scaled by |a|: the distance in space
-    (monotone && off * dot(a, a).sqrt() <= exact).then(|| Pc { kind: 2, p: vec![c[0], c[1], r, s], t: [ang[0] * r * s, ang[ang.len() - 1] * r * s], fit_dev: None })
+    (monotone && off * dot(a, a).sqrt() <= exact).then(|| Pc { kind: 2, p: vec![c[0], c[1], r, s], t: [ang[0] * r * s, ang[ang.len() - 1] * r * s], fit_dev: None, off: 0.0 })
 }
 
 /// C1 cubic Hermite p-curve over s in [0, 1] (kind 3), nodes added where the sampled distance exceeds `tol`
@@ -114,7 +125,8 @@ fn hermite(q: &Quad, ev: &dyn Fn(f64) -> (V, V), uv0: &[[f64; 2]], tol: f64) -> 
                 let s = data[i].0 + f * (data[i + 1].0 - data[i].0);
                 let mut w = [0.0; 2];
                 h.eval(s, &mut w);
-                e = e.max(norm(sub(q.s.point(w[0], w[1]), ev(s).0)));
+                let near = q.uv_near(ev(s).0, w);
+                e = e.max(norm(sub(q.s.point(w[0], w[1]), q.s.point(near[0], near[1]))));
             }
             worst = worst.max(e);
             if e > tol { bad.push(i); }
@@ -127,16 +139,15 @@ fn hermite(q: &Quad, ev: &dyn Fn(f64) -> (V, V), uv0: &[[f64; 2]], tol: f64) -> 
             p.extend((0..n).map(|i| h.d1[2 * i]));
             p.extend((0..n).map(|i| h.d1[2 * i + 1]));
             p.push(0.0);
-            return Pc { kind: 3, p, t: [0.0, 1.0], fit_dev: Some(worst) };
+            return Pc { kind: 3, p, t: [0.0, 1.0], fit_dev: Some(worst), off: 0.0 };
         }
         let mut next = vec![];
         for i in 0..n {
             next.push((data[i].0, data[i].1));
             if bad.contains(&i) {
+                // continued from the interval's start: the spline between nodes may overshoot where u swings round a pole
                 let s = 0.5 * (data[i].0 + data[i + 1].0);
-                let mut w = [0.0; 2];
-                h.eval(s, &mut w);
-                next.push((s, q.uv_near(ev(s).0, w)));
+                next.push((s, q.uv_near(ev(s).0, data[i].1)));
             }
         }
         nodes = next;
@@ -262,10 +273,11 @@ fn write_face(b: &Body, f: Id<Face>, si: usize, q: &Quad, o: &Options, ir: &mut 
                 let (Some(p), Some(nx)) = (&pcs[(i + n - 1) % n], &pcs[(i + 1) % n]) else { return Err("two collapsed edges in a row".into()) };
                 let (from, to) = (p.traverse(fwd[(i + n - 1) % n]).1, nx.traverse(fwd[(i + 1) % n]).0);
                 let (o, d) = if fwd[i] { (from, to) } else { (to, from) };
-                pcs[i] = Some(Pc { kind: 1, p: vec![o[0], o[1], d[0] - o[0], d[1] - o[1]], t: [0.0, 1.0], fit_dev: None });
+                pcs[i] = Some(Pc { kind: 1, p: vec![o[0], o[1], d[0] - o[0], d[1] - o[1]], t: [0.0, 1.0], fit_dev: None, off: 0.0 });
             }
             for (pc, (_, ei, fwd)) in pcs.into_iter().map(|p| p.unwrap()).zip(items) {
                 if let Some(d) = pc.fit_dev { losses.add("p-curve fitted by a Hermite spline", d); }
+                if pc.off > 0.0 { losses.add("edge off its surface: the p-curve follows the surface points nearest it", pc.off); }
                 ir.pcurves.push((pc.kind, si, pc.p));
                 ir.coedges.push((ir.pcurves.len() - 1, ei, if fwd { 1 } else { -1 }, pc.t[0], pc.t[1]));
             }
@@ -343,7 +355,7 @@ fn align_loop(q: &Quad, pcs: &mut [Pc], fwd: &[bool], ccw: bool) {
     let sign = if ccw { 1.0 } else { -1.0 };
     let a0 = sign * area(pcs);
     let slope: Vec<f64> = runs.iter().map(|run| {
-        let mut t: Vec<Pc> = pcs.iter().map(|p| Pc { kind: p.kind, p: p.p.clone(), t: p.t, fit_dev: None }).collect();
+        let mut t: Vec<Pc> = pcs.iter().map(|p| Pc { kind: p.kind, p: p.p.clone(), t: p.t, fit_dev: None, off: 0.0 }).collect();
         for &i in run { t[i].shift(axis(1)); }
         sign * area(&t) - a0
     }).collect();
@@ -405,7 +417,7 @@ mod tests {
         let hp = std::f64::consts::FRAC_PI_2;
         let mut losses = Losses::default();
         let q = quad(&crate::geom::Sphere { r: 1.0 }, &Rigid::ID, None, 1e-6, &mut losses).unwrap();
-        let line = |u: f64, up: bool| Pc { kind: 1, p: if up { vec![u, -hp, 0.0, 2.0 * hp] } else { vec![u, hp, 0.0, -2.0 * hp] }, t: [0.0, 1.0], fit_dev: None };
+        let line = |u: f64, up: bool| Pc { kind: 1, p: if up { vec![u, -hp, 0.0, 2.0 * hp] } else { vec![u, hp, 0.0, -2.0 * hp] }, t: [0.0, 1.0], fit_dev: None, off: 0.0 };
         let m = 120;
         let mut pcs: Vec<Pc> = (0..m).map(|i| line(i as f64 * 0.05, i % 2 == 0)).collect();
         let t = std::time::Instant::now();
