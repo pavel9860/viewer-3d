@@ -49,6 +49,9 @@ pub fn conic_arc(c: V, a: V, b: V, t0: f64, t1: f64) -> BspC {
 }
 
 /// the polyline as a degree-1 B-spline with its arc-length parameters as knots
+/// the point of a homogeneous pole
+pub fn euclid(q: &[f64; 4]) -> V { [q[0] / q[3], q[1] / q[3], q[2] / q[3]] }
+
 pub fn polyline_spline(p: &PolyC) -> BspC {
     let mut k = vec![p.s[0]];
     k.extend(p.s.iter().copied());

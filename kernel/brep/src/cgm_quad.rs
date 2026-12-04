@@ -5,7 +5,7 @@
 //! rational spline); a surface without closed form is fitted by a B-spline (kind 5) and the deviation is a loss.
 //! Those not given by formula are inverted by Newton steps from the previous point of a curve.
 use crate::cgm::Model;
-use crate::convert::{conic_arc, polyline_spline};
+use crate::convert::{conic_arc, euclid, polyline_spline};
 use crate::fit::{fit_curve, fit_surface, Losses};
 use crate::geom::*;
 use crate::nurbs::{BspC, BspS, Crv, CrvKind, Form};
@@ -121,31 +121,63 @@ impl Quad {
             } else { 0.0 };
             if r > 0.0 { if a == 0 { u = (-r, r) } else { v = (-r, r) } }
         }
-        let mut grid: Vec<([f64; 2], f64)> = vec![];
+        if self.kind == 9 || self.kind == 12 { return self.swept(p, u); }
+        let mut grid: Vec<([f64; 2], f64, usize)> = vec![];
         for i in 0..=32 { for j in 0..=32 {
             let w = [u.0 + (u.1 - u.0) * i as f64 / 32.0, v.0 + (v.1 - v.0) * j as f64 / 32.0];
-            grid.push((w, norm(sub(self.s.point(w[0], w[1]), p))));
+            grid.push((w, norm(sub(self.s.point(w[0], w[1]), p)), j));
         } }
         // the grid is coarse over a wide domain, and the error along one parameter hides the other's: the nearest few
         // cells are each narrowed down on finer grids and refined, the closest result is kept
         grid.sort_by(|a, b| a.1.total_cmp(&b.1));
         let (hu, hv) = ((u.1 - u.0) / 32.0, (v.1 - v.0) / 32.0);
         let dist = |w: [f64; 2]| norm(sub(self.s.point(w[0], w[1]), p));
-        grid.iter().take(4).map(|g| {
+        // (cells next to an apex tie across the whole circle about it: one cell per column of the second parameter)
+        let mut seen = [false; 33];
+        let cand: Vec<_> = grid.iter().filter(|g| !std::mem::replace(&mut seen[g.2], true)).take(4).collect();
+        cand.into_iter().map(|g| {
             let (mut c, mut h) = (g.0, [hu, hv]);
-            for _ in 0..4 {
+            for _ in 0..6 {
                 let mut best = (c, f64::MAX);
-                for i in -8..=8 { for j in -8..=8 {
-                    let w = [c[0] + h[0] * i as f64 / 8.0, c[1] + h[1] * j as f64 / 8.0];
+                for i in -4..=4 { for j in -4..=4 {
+                    let w = [(c[0] + h[0] * i as f64 / 4.0).clamp(u.0, u.1), (c[1] + h[1] * j as f64 / 4.0).clamp(v.0, v.1)];
                     let e = dist(w);
                     if e < best.1 { best = (w, e); }
                 } }
                 c = best.0;
-                h = [h[0] / 4.0, h[1] / 4.0];
+                h = [h[0] / 2.0, h[1] / 2.0];
             }
             // Newton may leave the basin: its result counts only where it is nearer
             let w = uv_refine(self.s.as_ref(), p, c);
             if dist(w) <= dist(c) { (w, dist(w)) } else { (c, dist(c)) }
+        }).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0).unwrap()
+    }
+    /// A surface swept from its profile (revolution, extrusion): the other parameter that is nearest follows from the
+    /// profile's, so only the profile parameter is searched: its samples, then Newton from each local minimum
+    fn swept(&self, p: V, u: (f64, f64)) -> [f64; 2] {
+        let f = |t: f64| -> ([f64; 2], f64) {
+            let c = self.s.point(t, 0.0);
+            if self.kind == 12 {
+                let d = [self.p[0], self.p[1], self.p[2]];
+                let v = dot(sub(p, c), d) / dot(d, d);
+                ([t, v], norm(sub(sub(p, c), mulv(d, v))))
+            } else {
+                let at = |k: usize| [self.p[k], self.p[k + 1], self.p[k + 2]];
+                let (o, x, y, z) = (at(0), at(3), at(6), at(9));
+                let (w, q) = (sub(c, o), sub(p, o));
+                let (a0, a1) = ((dot(w, y)).atan2(dot(w, x)), (dot(q, y)).atan2(dot(q, x)));
+                let (r0, r1) = ((dot(w, x)).hypot(dot(w, y)), (dot(q, x)).hypot(dot(q, y)));
+                ([t, a1 - a0], (r0 - r1).hypot(dot(w, z) - dot(q, z)))
+            }
+        };
+        const N: usize = 128;
+        let g: Vec<([f64; 2], f64)> = (0..=N).map(|i| f(u.0 + (u.1 - u.0) * i as f64 / N as f64)).collect();
+        let mut mins: Vec<usize> = (0..=N).filter(|&i| (i == 0 || g[i].1 <= g[i - 1].1) && (i == N || g[i].1 <= g[i + 1].1)).collect();
+        mins.sort_by(|&a, &b| g[a].1.total_cmp(&g[b].1));
+        let dist = |w: [f64; 2]| norm(sub(self.s.point(w[0], w[1]), p));
+        mins.iter().take(4).map(|&i| {
+            let w = uv_refine(self.s.as_ref(), p, g[i].0);
+            if dist(w) <= dist(g[i].0) { (w, dist(w)) } else { (g[i].0, dist(g[i].0)) }
         }).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0).unwrap()
     }
     /// the copy of `w` in the middle of a domain that spans several periods
@@ -154,6 +186,21 @@ impl Quad {
         for a in 0..2 {
             let (lo, hi) = (d[2 * a], d[2 * a + 1]);
             if self.per[a] > 0.0 && hi - lo < 1e6 && hi - lo > 1.5 * self.per[a] { w[a] = near(w[a], 0.5 * (lo + hi), self.per[a]); }
+        }
+        w
+    }
+    /// Newton cannot move from a point where the surface is singular (the Jacobian has no inverse); a step along the
+    /// parameter that still has a derivative, which is the way out of an apex or a pole along an edge
+    fn leave_pole(&self, p: V, mut w: [f64; 2]) -> [f64; 2] {
+        for _ in 0..8 {
+            let e = self.s.ev1(w[0], w[1]);
+            let (a, b) = (norm(e.u), norm(e.v));
+            if a.min(b) > 1e-9 * a.max(b) { return w; }
+            let (t, k) = if a > b { (e.u, 0) } else { (e.v, 1) };
+            let step = dot(sub(p, e.p), t) / dot(t, t);
+            if step.abs() <= 1e-15 * (1.0 + w[k].abs()) { return w; }
+            let d = self.s.dom();
+            w[k] = (w[k] + step).clamp(d[2 * k], d[2 * k + 1]);
         }
         w
     }
@@ -175,7 +222,7 @@ impl Quad {
         let w = match self.inv {
             Inv::Generic => {
                 // closest point from the previous point's parameters (an edge off its surface still has one)
-                let w = uv_refine(self.s.as_ref(), p, at);
+                let w = uv_refine(self.s.as_ref(), p, self.leave_pole(p, at));
                 let f = self.free(w);
                 [if f[0] { at[0] } else { w[0] }, if f[1] { at[1] } else { w[1] }]
             }
@@ -185,10 +232,27 @@ impl Quad {
     }
     /// parameters of a point with nothing to continue from
     pub fn uv_first(&self, p: V) -> [f64; 2] { let i = self.inverse(p); [i[0].unwrap_or(0.0), i[1].unwrap_or(0.0)] }
-    /// continuous parameters along a run of points
+    /// continuous parameters along a run of points, walked from the sample whose closest point is the best determined (near an
+    /// apex the closest point of a sample is ambiguous between the branches: the samples farther off decide)
     pub fn track(&self, pts: &[V]) -> Vec<[f64; 2]> {
-        let mut at = [0, 1].map(|a| pts.iter().find_map(|&p| self.inverse(p)[a]).unwrap_or(0.0));
-        pts.iter().map(|&p| { at = self.uv_near(p, at); at }).collect()
+        let n = pts.len();
+        let scale = pts.iter().fold(0.0f64, |m, p| m.max(norm(*p))) + 1.0;
+        let first = |a: usize| pts.iter().find_map(|&p| self.inverse(p)[a]).unwrap_or(0.0);
+        let mut best: Option<(f64, usize, [f64; 2])> = None;
+        for k in [n / 2, n / 4, 3 * n / 4, 0, n - 1] {
+            let i = self.inverse(pts[k]);
+            let w = [i[0].unwrap_or_else(|| first(0)), i[1].unwrap_or_else(|| first(1))];
+            let d = norm(sub(self.s.point(w[0], w[1]), pts[k]));
+            if best.map_or(true, |b| d < b.0) { best = Some((d, k, w)); }
+            if d <= 1e-4 * scale { break; }
+        }
+        let (_, k0, w0) = best.unwrap();
+        let mut out = vec![w0; n];
+        let mut at = w0;
+        for k in k0 + 1..n { at = self.uv_near(pts[k], at); out[k] = at; }
+        at = w0;
+        for k in (0..k0).rev() { at = self.uv_near(pts[k], at); out[k] = at; }
+        out
     }
 }
 
@@ -200,7 +264,7 @@ fn spline_data(k: &BspC, rg: &Rigid) -> Vec<f64> {
     let mut d = vec![3.0, k.p as f64, k.k.len() as f64];
     d.extend(&k.k);
     d.extend([k.cp.len() as f64, rat as u8 as f64]);
-    for q in &k.cp { d.extend(rg.pt([q[0] / q[3], q[1] / q[3], q[2] / q[3]])); }
+    for q in &k.cp { d.extend(rg.pt(euclid(q))); }
     if rat { d.extend(k.cp.iter().map(|q| q[3])); }
     d
 }
@@ -214,6 +278,13 @@ fn profile(c: &dyn Crv, rg: &Rigid, tol: f64, losses: &mut Losses) -> Vec<f64> {
             // a whole turn is written as three: the IR profile has no period, a face across the seam needs room both ways
             let w = if t1 - t0 >= TAU - 1e-9 { TAU } else { 0.0 };
             spline_data(&conic_arc(rg.pt(c), mulv(rg.dir(x), a), mulv(rg.dir(y), b), t0 - w, t1 + w), &Rigid::ID)
+        }
+        // a straight piece is the whole line: a face may reach past the piece the file's curve covers
+        CrvKind::Bspline(k) if k.p == 1 && k.cp.len() == 2 && k.cp.iter().all(|q| q[3] == 1.0) => {
+            let (a, b) = (k.cp[0], k.cp[1]);
+            let (t0, t1) = (k.k[1], k.k[k.k.len() - 2]);
+            let d = mulv(sub([b[0], b[1], b[2]], [a[0], a[1], a[2]]), 1.0 / (t1 - t0));
+            cat(&[&[2.0], &rg.pt(sub([a[0], a[1], a[2]], mulv(d, t0))), &rg.dir(d)])
         }
         CrvKind::Bspline(k) => three_turns(k).map_or_else(|| spline_data(k, rg), |t| spline_data(&t, rg)),
         CrvKind::Polyline(p) => spline_data(&polyline_spline(p), rg),
@@ -231,7 +302,7 @@ fn profile(c: &dyn Crv, rg: &Rigid, tol: f64, losses: &mut Losses) -> Vec<f64> {
 fn three_turns(k: &BspC) -> Option<BspC> {
     let (p, n, m) = (k.p, k.cp.len(), k.k.len());
     let (a, b) = (k.k[0], k.k[m - 1]);
-    let eu = |q: &[f64; 4]| [q[0] / q[3], q[1] / q[3], q[2] / q[3]];
+    let eu = euclid;
     let size = k.cp.iter().map(|q| norm(sub(eu(q), eu(&k.cp[0])))).fold(0.0, f64::max);
     let clamped = k.k[p] == a && k.k[m - 1 - p] == b;
     if p == 0 || !clamped || norm(sub(eu(&k.cp[0]), eu(&k.cp[n - 1]))) > 1e-9 * size || (k.cp[0][3] - k.cp[n - 1][3]).abs() > 1e-9 * k.cp[0][3] { return None; }
@@ -255,7 +326,7 @@ fn spline_surface(k: &BspS, rg: &Rigid) -> Vec<f64> {
     let mut d = vec![k.pu as f64, k.pv as f64, nu as f64, nv as f64, rat as u8 as f64];
     d.extend(&k.ku);
     d.extend(&k.kv);
-    for q in k.cp.iter().flatten() { d.extend(rg.pt([q[0] / q[3], q[1] / q[3], q[2] / q[3]])); }
+    for q in k.cp.iter().flatten() { d.extend(rg.pt(euclid(q))); }
     if rat { d.extend(k.cp.iter().flatten().map(|q| q[3])); }
     d
 }
@@ -303,5 +374,29 @@ pub fn quad(s: &dyn Surf, rg: &Rigid, win: Option<[f64; 4]>, tol: f64, losses: &
             losses.add("surface without closed form fitted by a spline", f.dev);
             spline(&f.s)
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nurbs::RevS;
+
+    /// a cone made as a revolution of a straight two-pole profile: the IR profile is the whole line, so a point beyond
+    /// the piece, on either side of the apex, has parameters; and a run of points leaving the apex along the far side
+    /// follows the surface (the first point is the apex, whose angle is free)
+    #[test]
+    fn a_revolved_line_is_the_whole_cone_and_a_walk_from_its_apex_stays_on_it() {
+        let line = BspC { p: 1, k: vec![0.0, 0.0, 1.0, 1.0], cp: vec![[0.0, 0.0, 0.0, 1.0], [0.5, 0.0, 1.0, 1.0]] };
+        let s = RevS { c: Box::new(line), a: [0.0; 3], z: [0.0, 0.0, 1.0] };
+        let q = quad(&s, &Rigid::ID, None, 1e-6, &mut Losses::default()).unwrap();
+        for p in [[0.75, 0.0, 1.5], [-0.25, 0.0, -0.5], [0.0, 0.3, 0.6]] {
+            let w = q.uv_first(p);
+            assert!(norm(sub(q.s.point(w[0], w[1]), p)) < 1e-9, "{p:?} -> {w:?}");
+        }
+        // along the generator at angle pi, from the apex outward
+        let pts: Vec<V> = (0..=8).map(|k| { let t = 0.1 * k as f64; [-0.5 * t, 0.0, t] }).collect();
+        for (p, w) in pts.iter().zip(q.track(&pts)) { assert!(norm(sub(q.s.point(w[0], w[1]), *p)) < 1e-9, "{p:?} -> {w:?}"); }
     }
 }

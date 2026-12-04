@@ -29,17 +29,36 @@ const MAX_NODES: usize = 600;
 /// interior sample positions per interval
 const AT: [f64; 4] = [0.125, 0.375, 0.625, 0.875];
 
+/// Nodes of a 1D fit, bisected where the interval's measured gap exceeds `tol` (`gap` sees the two nodes of an interval
+/// alone, so it is measured once per interval; `at` makes the node at a parameter from the node at the interval's start),
+/// until every interval is within or `limit` nodes are reached; the largest gap is returned with them
+pub fn bisect<N>(mut nodes: Vec<(f64, N)>, limit: usize, tol: f64, at: impl Fn(f64, &N) -> N, gap: impl Fn(&(f64, N), &(f64, N)) -> f64) -> (Vec<(f64, N)>, f64) {
+    let mut err: Vec<Option<f64>> = vec![None; nodes.len() - 1];
+    loop {
+        for i in 0..err.len() { if err[i].is_none() { err[i] = Some(gap(&nodes[i], &nodes[i + 1])); } }
+        let worst = err.iter().flatten().fold(0.0f64, |m, &e| m.max(e));
+        let bad: Vec<usize> = (0..err.len()).filter(|&i| err[i].unwrap() > tol).collect();
+        if bad.is_empty() || nodes.len() + bad.len() > limit { return (nodes, worst); }
+        for &i in bad.iter().rev() {
+            let t = 0.5 * (nodes[i].0 + nodes[i + 1].0);
+            let n = at(t, &nodes[i].1);
+            nodes.insert(i + 1, (t, n));
+            err[i] = None;
+            err.insert(i + 1, None);
+        }
+    }
+}
+
 /// cubic C1 spline through `c` on [t0, t1], within `tol` at the samples when the node limit allows
 pub fn fit_curve(c: &dyn Crv, t0: f64, t1: f64, tol: f64) -> Fit<BspC> {
-    let mut nodes: Vec<f64> = (0..=4).map(|k| t0 + (t1 - t0) * k as f64 / 4.0).collect();
-    loop {
-        let ev: Vec<(V, V)> = nodes.iter().map(|&t| { let e = c.ev(t); (e.0, e.1) }).collect();
-        let s = BspC { p: 3, k: hermite_knots(&nodes), cp: hermite_cps(&nodes, &ev.iter().map(|e| e.0).collect::<Vec<_>>(), &ev.iter().map(|e| e.1).collect::<Vec<_>>()).iter().map(|q| [q[0], q[1], q[2], 1.0]).collect() };
-        let err: Vec<f64> = nodes.windows(2).map(|w| AT.iter().map(|&f| { let t = w[0] + f * (w[1] - w[0]); norm(sub(s.point(t), c.point(t))) }).fold(0.0, f64::max)).collect();
-        let bad: Vec<usize> = (0..err.len()).filter(|&i| err[i] > tol).collect();
-        if bad.is_empty() || nodes.len() + bad.len() > MAX_NODES { return Fit { s, dev: err.into_iter().fold(0.0, f64::max) }; }
-        for &i in bad.iter().rev() { nodes.insert(i + 1, 0.5 * (nodes[i] + nodes[i + 1])); }
-    }
+    let at = |t: f64| { let e = c.ev(t); (e.0, e.1) };
+    let nodes: Vec<(f64, (V, V))> = (0..=4).map(|k| { let t = t0 + (t1 - t0) * k as f64 / 4.0; (t, at(t)) }).collect();
+    let spline = |n: &[(f64, (V, V))]| BspC { p: 3, k: hermite_knots(&n.iter().map(|x| x.0).collect::<Vec<_>>()), cp: hermite_cps(&n.iter().map(|x| x.0).collect::<Vec<_>>(), &n.iter().map(|x| (x.1).0).collect::<Vec<_>>(), &n.iter().map(|x| (x.1).1).collect::<Vec<_>>()).iter().map(|q| [q[0], q[1], q[2], 1.0]).collect() };
+    let (nodes, dev) = bisect(nodes, MAX_NODES, tol, |t, _| at(t), |a, b| {
+        let s = spline(&[a.clone(), b.clone()]);
+        AT.iter().map(|&f| { let t = a.0 + f * (b.0 - a.0); norm(sub(s.point(t), c.point(t))) }).fold(0.0, f64::max)
+    });
+    Fit { s: spline(&nodes), dev }
 }
 
 /// bicubic C1 spline over the window [u0, u1, v0, v1] of `s` (Hermite data with the twist from `ev`)
