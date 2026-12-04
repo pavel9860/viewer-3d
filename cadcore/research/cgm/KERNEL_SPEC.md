@@ -119,8 +119,8 @@ node = code nvals vals[nvals] nkids node[nkids]
 p = base M[9] d[3]        point = M base(u, v) + d   (M row by row)
 ```
 
-`base` is a surface index; the parameters are the base's. Not evaluated by the kernel yet: its faces are reported as
-"surface kind 13" and not meshed (51 faces in one corpus part). Copies of ruled surfaces (243) are written as the moved
+`base` is a surface index; the parameters are the base's. The kernel evaluates it (`CgmAffine` in `kernel/brep/src/cgm.rs`,
+M row by row, exact derivatives). Copies of ruled surfaces (243) are written as the moved
 surface (kind 11) and need nothing new. Open point: whether the stored matrix is row or column major (the off-diagonal
 ones of the corpus are symmetric).
 

@@ -5,9 +5,8 @@ Part, project and archive names are left out on purpose. They must stay out of c
 enforce it, never use `--no-verify`). Find cases by symptom, or by the neutral keys in the local sample manifest.
 
 ## Where things are
-- `origin/main` = `09ac6b3`: the CATIA reader work below, tested.
-- Local `main` adds 117 kernel commits (`e46a653`, from the kernel session) and this hand-off. **Not pushed**: the
-  user decides.
+- `main` = `origin/main`: the CATIA reader work below, tested, plus the kernel session's work (`e46a653`) and this
+  hand-off.
 - Branch `cadcore/cgm-interval`: the same reader work on top of `kernel/next`. Kept for its history; do not merge it,
   `main` already has its content.
 - What the kernel still needs: `kernel/DECODING_NEEDS.md` (the one list; the kernel session owns it).
