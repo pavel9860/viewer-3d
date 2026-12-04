@@ -7,6 +7,7 @@
 //!       import in the file's own units and write the exact B-rep as STEP (AP242, or AP214); prints what was
 //!       approximated (the loss list)
 //!   brep roundtrip FILE.stp|LIST.tsv [--ap214]
+//!   brep ir FILE.stp|LIST.tsv [OUT.cgmir]  (write CGM IR, read it back, mesh it, compare with the body's exact area and volume)
 //!       write each file to memory and read it back: topology counts, geometry deviation, volume, area, validator,
 //!       a second write; read and write times
 //!   brep mesh FILE.stp|LIST.tsv [CHORD] [--out DIR]
@@ -32,6 +33,7 @@ fn main() {
         "check" => files.iter().map(|f| check_file(f)).sum::<usize>(),
         "bool" => { let n = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2); files.iter().map(|f| bool_file(f, n)).sum() }
         "write" => write_file(&args),
+        "ir" => files.iter().map(|f| ir_file(f, args.get(3).filter(|_| !args[2].ends_with(".tsv")))).sum(),
         "roundtrip" => { let ap214 = args.iter().any(|a| a == "--ap214"); files.iter().map(|f| roundtrip_file(f, ap214)).sum() }
         "assembly" => files.iter().map(|f| assembly_file(f, args.get(3).map(|s| s.as_str()))).sum(),
         "mesh" => {
@@ -328,4 +330,31 @@ fn assembly_file(f: &str, gt: Option<&str>) -> usize {
     let extra: usize = rows.values().map(|q| q.len()).sum();
     println!("  ground truth: {total} rows, {matched} matched, {missing} occurrences without a row, {extra} rows without an occurrence, max deviation {worst:.3e}");
     missing + extra + (worst > 1e-9) as usize
+}
+
+/// import, write the CGM IR, read it back through `Model::read`, mesh it and compare with the body's exact volume and area
+fn ir_file(f: &str, out: Option<&String>) -> usize {
+    use brep::{cgm::Model, cgm_mesh, cgm_write};
+    let im = match import_model(f) { Ok(i) => i, Err(e) => { println!("{f}: {e}"); return 1 } };
+    let t = Instant::now();
+    let w = match cgm_write::write(&im.body, &cgm_write::Options::default()) { Ok(w) => w, Err(e) => { println!("{:<26} write failed: {e}", base(f)); return 1 } };
+    let wr = ms(t);
+    if let Some(o) = out { if let Err(e) = std::fs::write(o, &w.bytes) { println!("{o}: {e}"); return 1; } }
+    let m = match Model::read(&w.bytes) { Ok(m) => m, Err(e) => { println!("{:<26} read back failed: {e}", base(f)); return 1 } };
+    let bad = m.bad_surface.iter().chain(&m.bad_pcurve).filter(|x| x.is_some()).count();
+    let shells = cgm_mesh::shown_shells(&m, true);
+    let bb = cgm_mesh::edge_bbox(&m, &shells);
+    let size = (0..3).map(|k| bb[k + 3] - bb[k]).fold(0.0, f64::max);
+    let t = Instant::now();
+    let mesh = cgm_mesh::tessellate(&m, 1e-3 * size, &shells, WORKERS);
+    let mt = ms(t);
+    let s = cgm_mesh::stats(&mesh);
+    let b = &im.body;
+    let vol: f64 = b.shells.iter().filter(|(_, s)| s.closed).map(|(_, s)| brep::mesh::volume(b, &s.faces).0).sum();
+    let area = brep::mesh::area_of(b, &b.shell_faces().collect::<Vec<_>>()).0;
+    let open_body = b.shells.iter().any(|(_, s)| !s.closed);
+    println!("{:<26} {} faces | IR {:.2} MB in {wr:.0} ms | skipped {} | unusable records {bad} | mesh failed {} open edges {} non-manifold {}{} in {mt:.0} ms | volume err {:.1e} area err {:.1e} (chord 1e-3 of the size) | losses: {}",
+        base(f), b.faces.len(), w.bytes.len() as f64 / 1e6, w.skipped, mesh.failed.len(), s.open_edges, s.nonmanifold_edges, if open_body { " (body has open shells)" } else { "" },
+        (s.volume.abs() - vol).abs() / vol.abs().max(1e-300), (s.area - area).abs() / area.max(1e-300), if w.losses.is_empty() { "none".into() } else { w.losses.to_string() });
+    (w.skipped + mesh.failed.len() + bad) as usize
 }

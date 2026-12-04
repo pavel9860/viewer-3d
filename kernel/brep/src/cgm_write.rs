@@ -319,39 +319,43 @@ fn align_loop(q: &Quad, pcs: &mut [Pc], fwd: &[bool], ccw: bool) {
     let mut runs: Vec<Vec<usize>> = vec![vec![]];
     let mut prev_end: Option<[f64; 2]> = None;
     for i in 0..n {
-        let (s, e) = ends(&pcs[i], fwd[i]);
+        let (s, _) = ends(&pcs[i], fwd[i]);
         if let Some(pe) = prev_end {
             if free(s) || free(pe) { runs.push(vec![]); } else {
                 let d = [0, 1].map(|a| if per[a] > 0.0 { ((pe[a] - s[a]) / per[a]).round() * per[a] } else { 0.0 });
-                if d != [0.0, 0.0] { let run = runs.last().unwrap().clone(); let _ = run; pcs[i].shift(d); }
+                if d != [0.0, 0.0] { pcs[i].shift(d); }
             }
         }
         runs.last_mut().unwrap().push(i);
         prev_end = Some(ends(&pcs[i], fwd[i]).1);
-        let _ = e;
     }
     if runs.len() < 2 { return; }
-    // a run's shifts accumulate within it: the junctions inside were chained above by shifting each coedge to the previous
+    // The ring's signed area is linear in the runs' shifts (a shoelace sum with the y values fixed), so each run's
+    // effect is one measured slope; runs are then moved one period at a time, the steepest gain first, until the
+    // orientation is right (at most 2 periods each way, so at most 4 per run).
     let area = |pcs: &[Pc]| {
-        let pts: Vec<[f64; 2]> = (0..n).flat_map(|i| { let c = pcs[i].curve(); let (a, z) = if fwd[i] { (pcs[i].t[0], pcs[i].t[1]) } else { (pcs[i].t[1], pcs[i].t[0]) }; (0..8).map(move |k| c.uv(a + (z - a) * k as f64 / 8.0)).collect::<Vec<_>>() }).collect();
+        let pts: Vec<[f64; 2]> = (0..n).flat_map(|i| { let c = pcs[i].curve(); let (t0, t1) = if fwd[i] { (pcs[i].t[0], pcs[i].t[1]) } else { (pcs[i].t[1], pcs[i].t[0]) }; (0..8).map(move |k| c.uv(t0 + (t1 - t0) * k as f64 / 8.0)).collect::<Vec<_>>() }).collect();
         (0..pts.len()).map(|i| { let (p, r) = (pts[i], pts[(i + 1) % pts.len()]); p[0] * r[1] - r[0] * p[1] }).sum::<f64>()
     };
-    let m = runs.len();
     // runs move along the first periodic parameter
     let a = if per[0] > 0.0 { 0 } else { 1 };
     let axis = |k: i32| { let mut d = [0.0; 2]; d[a] = k as f64 * per[a]; d };
-    let mut best: Option<(i32, Vec<i32>)> = None;
-    let total = 5usize.pow((m - 1) as u32);
-    for code in 0..total {
-        let ks: Vec<i32> = std::iter::once(0).chain((0..m - 1).map(|j| ((code / 5usize.pow(j as u32)) % 5) as i32 - 2)).collect();
+    let sign = if ccw { 1.0 } else { -1.0 };
+    let a0 = sign * area(pcs);
+    let slope: Vec<f64> = runs.iter().map(|run| {
         let mut t: Vec<Pc> = pcs.iter().map(|p| Pc { kind: p.kind, p: p.p.clone(), t: p.t, fit_dev: None }).collect();
-        for (r, run) in runs.iter().enumerate() { for &i in run { t[i].shift(axis(ks[r])); } }
-        if (area(&t) > 0.0) == ccw {
-            let cost = ks.iter().map(|k| k.abs()).sum::<i32>();
-            if best.as_ref().map_or(true, |b| cost < b.0) { best = Some((cost, ks)); }
-        }
+        for &i in run { t[i].shift(axis(1)); }
+        sign * area(&t) - a0
+    }).collect();
+    let (mut f, mut ks) = (a0, vec![0i32; runs.len()]);
+    for _ in 0..4 * runs.len() {
+        if f > 0.0 { break; }
+        // the first run stays; the others move where that gains most
+        let Some((r, d, g)) = (1..runs.len()).flat_map(|r| [-1, 1].map(|d| (r, d, d as f64 * slope[r]))).filter(|&(r, d, g)| g > 0.0 && (ks[r] + d).abs() <= 2).max_by(|x, y| x.2.total_cmp(&y.2)) else { break };
+        ks[r] += d;
+        f += g;
     }
-    if let Some((_, ks)) = best { for (r, run) in runs.iter().enumerate() { for &i in run { pcs[i].shift(axis(ks[r])); } } }
+    for (r, run) in runs.iter().enumerate() { for &i in run { pcs[i].shift(axis(ks[r])); } }
 }
 
 /// the p-curve of an edge on `q`, in the edge's direction
@@ -388,4 +392,27 @@ fn normals_oppose(b: &Body, f: Id<Face>, q: &Quad) -> Option<bool> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// a loop that goes from pole to pole and back many times is placed run by run, not by trying every combination
+    /// of shifts (5^(runs-1))
+    #[test]
+    fn a_loop_touching_the_poles_many_times_is_aligned_in_linear_work() {
+        let hp = std::f64::consts::FRAC_PI_2;
+        let mut losses = Losses::default();
+        let q = quad(&crate::geom::Sphere { r: 1.0 }, &Rigid::ID, None, 1e-6, &mut losses).unwrap();
+        let line = |u: f64, up: bool| Pc { kind: 1, p: if up { vec![u, -hp, 0.0, 2.0 * hp] } else { vec![u, hp, 0.0, -2.0 * hp] }, t: [0.0, 1.0], fit_dev: None };
+        let m = 120;
+        let mut pcs: Vec<Pc> = (0..m).map(|i| line(i as f64 * 0.05, i % 2 == 0)).collect();
+        let t = std::time::Instant::now();
+        align_loop(&q, &mut pcs, &vec![true; m], true);
+        assert!(t.elapsed().as_secs_f64() < 5.0);
+        // every run moved by at most two periods
+        let per = q.per[0];
+        assert!(pcs.iter().enumerate().all(|(i, p)| (p.p[0] - i as f64 * 0.05).abs() <= 2.0 * per + 1e-9));
+    }
 }
