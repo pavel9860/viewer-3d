@@ -140,6 +140,12 @@ TEST_CASE("CGM compact: lines, circles, Hermite curves") {
     }
 }
 
+TEST_CASE("CGM compact: offset surfaces (214): d, the carrier's class as an i16, the box") {
+    const W want = raw().f64(2).i16(5).f64s({-1, 1, -2, 2});
+    CHECK(canon(214, 5, raw().sint(1).sint(2).f64(2).i16(5).f64s({-1, 1, -2, 2}), kRaw).payload == want.b);
+    CHECK(canon(214, 5, compact().sint(1).sint(2).f64(2).sint(5).f64s({-1, 1, -2, 2}), kCompact).payload == want.b);
+}
+
 TEST_CASE("CGM compact: expression p-curves (155) and section surfaces (216, 243)") {
     // u = item 1 (linear, one input); v = item 3 of items 2 and 7
     W e = raw().sint(1).f64s({0, 1, 0, 0});
@@ -217,7 +223,86 @@ TEST_CASE("CGM compact 2012+: values derived from other records") {
     CHECK(payload(113) == raw().count(2).f64(8).i32(1).f64(8).i32(1).b);
 }
 
-TEST_CASE("CGM compact 2012+: lines on a surface without a stored box imply zeros") {
+TEST_CASE("CGM compact 2012+: a Hermite curve's range is its knot range, not its stored t0 t1") {
+    // Hermite 105 with knots 0 1 2 whose stored t0 t1 (0, 1) cover the first of two edges along it; edge curve 106 takes
+    // its range from the curve (x bits 0, 1); points 107 / 108 at the end / start of the pair (106, 105) are the knot
+    // range's ends 2 / 0 (a closed curve shared by two edges: the second edge ends at 2, not at the stored t1)
+    Recs t;
+    t.add(200, 100, compact().sint(7 | 8 | 6 << 4 | 0x80 | 5 << 8 | 1 << 11).f64s({0, 10, 0, 5}));
+    t.add(160, 105, compact().sint(5).i32(5).i32(3).u8(0x0c).f64s({0, 1, 2}).i16(3).i16(0).zeros(12).i16(0).f64s({0, 1}).i16(-2));
+    t.add(192, 106, compact().count(1).sint(1).u8(0x0d).u8(0x80 | 1 << 2 | 3));
+    t.add(14, 107, compact().count(2).sint(1).sint(2).u8(0x84));
+    t.add(14, 108, compact().count(2).sint(2).sint(3).u8(0x88));
+    const auto out = cgm::canonical_records(t.s, cgm::CompactLayout{true, true, true});
+    for (const auto& r : out) {
+        CAPTURE(r.error);
+        CHECK(r.error.empty());
+    }
+    CHECK(out[2].c.payload == raw().count(1).i16(0).f64s({0, 2, 0}).le(0, 4).b);
+    CHECK(out[3].c.payload == raw().count(2).f64(2).i32(1).f64(2).i32(1).b);
+    CHECK(out[4].c.payload == raw().count(2).f64(0).i32(1).f64(0).i32(1).b);
+}
+
+TEST_CASE("CGM compact 2012+: points on four curves (codes from the code byte, then a byte of their own)") {
+    // Point 120 on line 101 (+u, range 2..10), Hermite 105, line 111 (+v, range 0..8) and line 101 again. Code byte 0x01:
+    // curves 1 and 2 stored (bits 4-5, 2-3 = 0), curve 3 the end of its range (bits 0-1 = 1); curve 4 has a byte of its
+    // own (2: the start of its range). A stored value on a line has no segment int, on the Hermite it has one.
+    Recs t;
+    t.add(200, 100, compact().sint(7 | 8 | 6 << 4 | 0x80 | 5 << 8 | 1 << 11).f64s({0, 10, 0, 5}));
+    t.add(150, 101, compact().sint(1).u8(0x02 | 0x10 | 0x08).f64(2));
+    t.add(160, 105, compact().sint(5).i32(5).i32(3).u8(0x0c).f64s({0, 1, 2}).i16(3).i16(0).zeros(12).i16(0).f64s({0, 2}).i16(-2));
+    t.add(150, 111, compact().sint(11).u8(0x01 | 0x10).f64s({0, 8}));
+    t.add(14, 120, compact().count(4).sint(19).sint(15).sint(9).sint(19).u8(0x01).f64(3.5).f64(0.25).sint(2).u8(2));
+    const auto out = cgm::canonical_records(t.s, cgm::CompactLayout{true, true, true});
+    for (const auto& r : out) {
+        CAPTURE(r.error);
+        CHECK(r.error.empty());
+    }
+    CHECK((out[4].c.refs == std::vector<std::uint32_t>{101, 105, 111, 101}));
+    CHECK(out[4].c.payload == raw().count(4).f64(3.5).i32(1).f64(0.25).i32(2).f64(8).i32(1).f64(2).i32(1).b);
+}
+
+TEST_CASE("CGM compact 2012+: an edge curve's closing range (bits of x, stored values, identities)") {
+    // Lines 101 (+u, range 2..10) and 111 (+v, 0..8) on plane 100. Points at the start / end of an edge curve take the
+    // start / end of its closing range.
+    // 130: a scale map; x bit 0: the closing range starts where the first curve does (2), its end is stored (9).
+    // 140: one identity, no header bit 1: its range is the closing range, in its place; x bit 1: the end is the first
+    //      curve's (10), the start is stored (3).
+    // 150: one identity with header bit 1 (identities store no range): the closing range follows, here all of it from the
+    //      first curve (x bits 0 and 1: 2..10); the canonical form has no closing range without other maps.
+    Recs t;
+    t.add(200, 100, compact().sint(7 | 8 | 6 << 4 | 0x80 | 5 << 8 | 1 << 11).f64s({0, 10, 0, 5}));
+    t.add(150, 101, compact().sint(1).u8(0x02 | 0x10 | 0x08).f64(2));
+    t.add(150, 111, compact().sint(11).u8(0x01 | 0x10).f64s({0, 8}));
+    t.add(192, 130, compact().count(2).sint(29).sint(19).u8(0x08).u8(0x80 | 1 << 2 | 1).i16(3).f64s({2, 10, 0, 8, 0, -1, 10}).f64s({9, 0}));
+    t.add(14, 131, compact().count(1).sint(1).u8(0x10));
+    t.add(14, 132, compact().count(1).sint(2).u8(0x20));
+    t.add(192, 140, compact().count(2).sint(39).sint(29).u8(0x08).u8(0x80 | 1 << 2 | 2).i16(1).f64s({0, 8, 0}).f64s({3, 0}));
+    t.add(14, 141, compact().count(1).sint(1).u8(0x10));
+    t.add(14, 142, compact().count(1).sint(2).u8(0x20));
+    t.add(192, 150, compact().count(2).sint(49).sint(39).u8(0x08 | 0x02).u8(0x80 | 1 << 2 | 3).i16(1).f64s({0, 8, 0}).f64(0));
+    t.add(14, 151, compact().count(1).sint(1).u8(0x10));
+    t.add(14, 152, compact().count(1).sint(2).u8(0x20));
+    const auto out = cgm::canonical_records(t.s, cgm::CompactLayout{true, true, true});
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        CAPTURE(t.s.records[i].id);
+        CAPTURE(out[i].error);
+        CHECK(out[i].error.empty());
+    }
+    auto payload = [&](std::uint32_t id) { for (std::size_t i = 0; i < out.size(); ++i) if (t.s.records[i].id == id) return out[i].c.payload; return std::vector<std::uint8_t>{}; };
+    auto at = [](double q) { return raw().count(1).f64(q).i32(1).b; };
+    CHECK(payload(130) == raw().count(1).i16(3).f64s({2, 10, 0, 8, 0, -1, 10}).f64s({2, 9, 0}).le(0, 4).b);
+    CHECK(payload(131) == at(9));
+    CHECK(payload(132) == at(2));
+    CHECK(payload(140) == raw().count(1).i16(1).f64s({0, 8, 0}).f64s({3, 10, 0}).le(0, 4).b);
+    CHECK(payload(141) == at(10));
+    CHECK(payload(142) == at(3));
+    CHECK(payload(150) == raw().count(1).i16(1).f64s({0, 8, 0}).f64s({0, 8, 0}).le(0, 4).b);
+    CHECK(payload(151) == at(10));
+    CHECK(payload(152) == at(2));
+}
+
+TEST_CASE("CGM compact 2012+: lines on a surface imply the box of a plane or cylinder, zeros on other surfaces") {
     // NURBS: u knots 5 6, v knots 7 9, 4 poles, trailing block
     W b = compact();
     b.sint(1).sint(2).u8(0x0c).f64s({5, 6});
@@ -229,6 +314,9 @@ TEST_CASE("CGM compact 2012+: lines on a surface without a stored box imply zero
     t.add(231, 100, b);
     t.add(150, 101, compact().sint(1).u8(0x02 | 0x10 | 0x08).f64(-2));  // +u line: c implied, t0 stored, t1 implied
     t.add(150, 102, compact().sint(2).u8(0x01 | 0x04).f64s({4, 8}));    // +v line: c stored, t0 implied, t1 stored
+    // cylinder 103: origin 0, X = x, Y = y (mask: the other components zero), r 2, box u 1..7, v -3..4, su sv 1, reference u0
+    t.add(201, 103, compact().f64s({0, 0, 0}).u8(0x2e).f64s({1, 1, 2, 1, 7, -3, 4}).u8(7));
+    t.add(150, 104, compact().sint(1).u8(0x02 | 0x10 | 0x08).f64(2));  // +u line: c = v start, t0 stored, t1 = u end
     const auto out = cgm::canonical_records(t.s, cgm::CompactLayout{true, true, true});
     for (const auto& r : out) {
         CAPTURE(r.error);
@@ -236,6 +324,7 @@ TEST_CASE("CGM compact 2012+: lines on a surface without a stored box imply zero
     }
     CHECK(out[1].c.payload == raw().f64s({0, 0, 1, 0, -2, 0}).b);
     CHECK(out[2].c.payload == raw().f64s({4, 0, 0, 1, 0, 8}).b);
+    CHECK(out[4].c.payload == raw().f64s({0, -3, 1, 0, 2, 7}).b);
 }
 
 TEST_CASE("CGM compact 2012+: affine copy of a surface (code 61); a four-byte reference") {

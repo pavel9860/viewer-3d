@@ -12,12 +12,13 @@
 //   14 point     refs curves; count, (f64 offset in segment, i32 segment)[count]
 //   191-193      edge curve: refs p-curves sharing the first's parameter; count n, n x {i16 map, f64 t0 t1
 //                tol, data}, [f64 t0 t1 tol], 4 bytes. Maps: 0 none; 1 identity (t0 t1 tol); 2 affine
-//                (b0 b1); 3 (q - off) / s (b0 b1 s off); 5 table (b0 b1, count N, A[N], B[N])
+//                (b0 b1); 3 (q - off) / s (b0 b1 s off); 5 table (b0 b1, count N, A[N], B[N];
+//                before CXR5 (CGA-V2, CGM-CXR4) N pairs A B)
 //   200 plane    o U V scale[2] box[4], or o, u8 zero mask, non-zero components, scale[2], box[4]
-//   201 cylinder o X Y r u0 u1 v0 v1 su sv; 202 cone o X Y Z a r0 u0 u1 v0 v1 su ...
-//   203 sphere   o A B C r ...; 204 torus o X Y Z R r ...; 231 NURBS knots u v, i16 rational, poles, [weights]
+//   201 cylinder o X Y r u0 u1 v0 v1 s sv ... (u = arc length / s); 202 cone o X Y Z a r0 u0 u1 v0 v1 su sv v-offset ...
+//   203 sphere   o A B C r box[4] k ...; 204 torus o X Y Z R r box[4] box[4] su sv ...; 231 NURBS knots u v, i16 rational, poles, [weights]
 //   210 extrusion refs profile; d[3] v0 v1 ...; 211 revolution refs profile; o X Y Z, box, ints, k ...
-//   214 offset   refs carrier, base; f64 d ...; 212, 241, 242, 244: carriers of their refs[0]
+//   214 offset   refs carrier, base; f64 d, i16 carrier class (0: none), box[4]; the carrier is the surface; 212, 241, 242, 244: carriers of their refs[0]
 //   216 fillet, 243 two-curve sections: i32 n, knot vector, P D1 D2 [n][10 | 6], box ...; 251 refs 243
 //   150 line     o d t0 t1 (6 f64) or o, unused, d, t0, t1, scale; 151 circle c, i32 i32, r t0 t1 s, offset
 //   160 Hermite  knot vector, i32 n, P[2][n], D1[2][n], i16 has2, [D2[2][n]], t0 t1

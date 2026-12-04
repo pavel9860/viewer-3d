@@ -350,3 +350,42 @@ runs unchanged on canonical records. Reference transcoder: `spike/c11.py`.
   curve (its own parameter, extent = first record's a-range) follows the same rule with 'along' = bit 0 of the payload byte.
   Corpus (kernel, failed faces): 874 -> 788, open B-rep edges 4,679 -> 4,497, no part worse; winding faces 440 -> 363.
   The remaining bad coedges (no own-range pair) are open.
+
+## Status 2026-12-04 (all 1,602 local parts, kernel `cgm`)
+Faces 545,204; skipped by the decoder 71 -> 71; failed in the kernel 119 -> 85 messages; open mesh edges 2,433 -> 1,321;
+parts with no failed or skipped face 1,550 -> 1,555; no part worse. Three rules, each explaining every corpus instance:
+- 2012+ Hermite curve (160): the range that points and edge curves use is its knot range, not the stored t0 t1. This was the
+  "edge with t0 == t1 between vertices that are apart" (a closed curve shared by two edges). 68 coedges change; 17 bad ones are
+  fixed and 51 stay the same in 3D.
+- Fixed-width edge-curve tables (map 5): CGA-V2 and CGM-CXR4 store (parameter, image) pairs; CGM-CXR5 and later store all
+  parameters, then all images. 38 tables (2 parts) fit only the pair layout; the 7 CXR5 tables and about 517k later ones fit only
+  the other.
+- Offset surface 214: refs carrier, base; d, an int naming the carrier's class (0 none, 1 cylinder, 2 sphere, 3 torus,
+  4 cone, 5 plane, 6 fillet, 8 extrusion; in all 3,641 records), box. The surface is the carrier, in its own parameters;
+  class 0 (refs[0] an undecoded record in all 442) is the base offset by d. The curved carriers store parameter fields that
+  the decoder used to ignore: a cylinder's s (u = arc length / s; s = 1 on the 72,761 other cylinders stored as f64), a
+  cone's v offset (0 on all 12,742 others), a sphere's k (= r on all 3,410 others), a torus's su sv (= R r on all 10,271
+  others). Read with them, every carrier whose base is not itself an offset is that base's offset point for point (582
+  cylinders, 43 cones, 32 spheres, 56 tori, within 5e-8); a plane carrier may turn its frame (3 of 1,827). CATIA's stored tessellation (faces all of whose coedge ends lie on
+  a stored vertex): the rule matches every face the base offset matches (plane 2,148, cylinder 801, cone 48, sphere 24,
+  torus 57, fillet 79, extrusion 11, class 0 396) plus 16 plane and 2 fillet faces only it matches; it misses 2 cylinder
+  faces of one offset whose stored vertices sit where the old reading (u = arc length * s) puts their ends, while the
+  rule's ends agree with the 16-26 other coedge ends at those vertices (that part's stored tessellation lacks most faces).
+  Tori are written as the offset of the base (the IR torus has no scales, a kernel need), and so are carriers that do not
+  decode (16 extrusions whose profile is an undecoded code-20 record or an edge curve), each with a warning.
+
+Open decoder cases (not decoded; listed so nobody adopts a guess):
+- Code 28 (2D conic-like p-curve, 141 records, 33 faces in 7 parts): ref, then 10 f64: centre (2), a 2D frame (cos sin; -sin
+  cos), a, b, t0, t1. The layout holds in every record. The parameter scale (e.g. t / sqrt(a^2 + b^2), by analogy with the
+  ellipse) is not established by the bytes; the faces keep their skip reason.
+- Code 60 (planar surface with frames, 36 faces in 2 parts): not studied further; skip kept.
+- V5R12 circle p-curves on a NURBS surface (6 faces, 3 parts): the stored centre (5.1, 5.1) on knots [-5.1, 5.1] gives the right
+  ends only when read relative to the knot start. All 24 coedges lie on surfaces with a symmetric domain, so "relative to the
+  knot start" and "relative to the domain middle" cannot be told apart. Not adopted.
+- 2011Spring: CGM edges shared by faces that carry two different 3D curves (2.7 apart); the stored tessellation follows one of
+  them and the failing fillet faces carry the other (4 faces, 1 part). Root cause not found.
+- 2009Fall: a point listing an edge curve and its line gives 4797 through the map-5 table but stores 14823 directly on the line
+  (2 faces). Preferring direct values corpus-wide makes 114 parts worse, so they are not generally usable.
+- One torus face (interior 1.9e-4 off, tolerance unknown) and one revolution face (ends 0.0398 off), in one part stored twice;
+  one fillet face (interior 0.31 off, V5R12). Not traced.
+- Single skips: "point segment 6 outside curve 309" (V5R15), "range of curve class 0 not available" (2012Spring).

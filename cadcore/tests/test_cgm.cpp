@@ -1,6 +1,9 @@
 // CATIA CGMGeom: varint integers, framing, compact transcoding and B-rep decode of corpus parts
 // (skipped when the samples folder is absent).
 #include <cmath>
+#include <cstring>
+#include <initializer_list>
+#include <tuple>
 #include <functional>
 #include <optional>
 #include <filesystem>
@@ -35,6 +38,39 @@ std::uint32_t var(std::vector<std::uint8_t> b) {
     std::size_t k = 0;
     return cgm::varint(ByteView(b.data(), b.size()), k);
 }
+
+// Little-endian bytes of a fixed-width body (u32 counts and references, i16, f64).
+struct Le {
+    std::vector<std::uint8_t> b;
+    Le& u8(unsigned v) { b.push_back(std::uint8_t(v)); return *this; }
+    Le& i16(int v) { u8(unsigned(v) & 0xff); return u8(unsigned(v) >> 8 & 0xff); }
+    Le& u32(std::uint32_t v) { i16(int(v & 0xffff)); return i16(int(v >> 16)); }
+    Le& f64s(std::initializer_list<double> ds) {
+        for (double d : ds) { std::uint64_t v; std::memcpy(&v, &d, 8); u32(std::uint32_t(v)); u32(std::uint32_t(v >> 32)); }
+        return *this;
+    }
+    Le& refs(std::initializer_list<std::uint32_t> ids) { u32(std::uint32_t(ids.size())); for (auto id : ids) u32(id); return *this; }
+};
+
+// A fixed-width dialect stream (CXR4/5, CGA-V2): header with the release string, directory, 21-byte record headers.
+struct FixedStream {
+    std::vector<std::uint8_t> records;
+    void add(std::uint32_t id, unsigned type, const Le& body) {
+        Le h;
+        h.u32(id).i16(int(type)).i16(0xb3).u32(0).u32(std::uint32_t(body.b.size())).u32(0).u8(0);
+        records.insert(records.end(), h.b.begin(), h.b.end());
+        records.insert(records.end(), body.b.begin(), body.b.end());
+    }
+    std::vector<std::uint8_t> bytes(const std::string& version) const {
+        Le s;
+        s.u8(1).u32(0).u32(std::uint32_t(version.size()));
+        s.b.insert(s.b.end(), version.begin(), version.end());
+        s.b.resize(s.b.size() + 29);
+        s.i16(1).i16(0xb3).u32(std::uint32_t(records.size())).u32(68).u32(0).u8(0);
+        s.b.insert(s.b.end(), records.begin(), records.end());
+        return s.b;
+    }
+};
 }  // namespace
 
 TEST_CASE("CGM varint: small values and byte-presence tags") {
@@ -48,26 +84,10 @@ TEST_CASE("CGM varint: small values and byte-presence tags") {
 }
 
 TEST_CASE("CGM fixed-width dialect: header, records, u32 reference counts, rejection of a broken record") {
-    auto u16 = [](std::vector<std::uint8_t>& b, unsigned v) { b.push_back(std::uint8_t(v)); b.push_back(std::uint8_t(v >> 8)); };
-    auto u32 = [&](std::vector<std::uint8_t>& b, std::uint32_t v) { u16(b, v & 0xffff); u16(b, v >> 16); };
-    std::vector<std::uint8_t> records;
-    auto record = [&](std::uint32_t id, unsigned type, const std::vector<std::uint32_t>& body) {
-        u32(records, id); u16(records, type); u16(records, 0xb3); u32(records, 0); u32(records, std::uint32_t(4 * body.size())); u32(records, 0);
-        records.push_back(0);
-        for (std::uint32_t v : body) u32(records, v);
-    };
-    record(1, 513, {1, 2});  // a volume of shell 2
-    record(2, 520, {0, 0, 1});  // a shell without faces: refs 0, count 0, i16 kind, i16
-    std::vector<std::uint8_t> s{1};
-    u32(s, 0);
-    const std::string version = "CGM-CXR5/test";
-    u32(s, std::uint32_t(version.size()));
-    s.insert(s.end(), version.begin(), version.end());
-    s.resize(s.size() + 29);
-    u16(s, 1); u16(s, 0xb3); u32(s, std::uint32_t(records.size())); u32(s, 68); u32(s, 0);
-    s.push_back(0);
-    const std::size_t first = s.size();
-    s.insert(s.end(), records.begin(), records.end());
+    FixedStream fx;
+    fx.add(1, 513, Le().refs({2}));         // a volume of shell 2
+    fx.add(2, 520, Le().refs({}).u32(0).i16(1).i16(0));  // a shell without faces: count 0, i16 kind, i16
+    const auto s = fx.bytes("CGM-CXR5/test");
     const cgm::Stream st = cgm::frame(ByteView(s.data(), s.size()));
     CHECK(st.dialect == cgm::Dialect::Fixed);
     CHECK(st.level == 68);
@@ -77,10 +97,166 @@ TEST_CASE("CGM fixed-width dialect: header, records, u32 reference counts, rejec
     REQUIRE(ir.shells.size() == 1);
     CHECK(ir.shells[0].solid);
     std::vector<std::uint8_t> broken = s;
-    broken[first + 6] = 0;  // the record marker
+    broken[s.size() - fx.records.size() + 6] = 0;  // the first record's marker
     bool rejected = false;
     try { cgm::frame(ByteView(broken.data(), broken.size())); } catch (const DecodeError&) { rejected = true; }
     CHECK(rejected);
+}
+
+namespace {
+// One face on surface `sf` bounded by one coedge on line 12 (ids 11 to 22): edge curve 13 maps line 11's parameter q onto
+// line 12 through a table of two entries stored as 0 10 4 2; its points are at q = 0 and 4.
+void table_face(FixedStream& fx, std::uint32_t sf) {
+    fx.add(11, 150, Le().refs({sf}).f64s({0, 0, 1, 0, 0, 4}));
+    fx.add(12, 150, Le().refs({sf}).f64s({0, 0, 0, 1, 2, 10}));
+    Le ec;
+    ec.refs({11, 12}).u32(2);
+    ec.i16(0).f64s({0, 4, 0});                                     // the first curve
+    ec.i16(5).f64s({0, 4, 0, 10, 2}).u32(2).f64s({0, 10, 4, 2});  // range, image range, table
+    ec.f64s({0, 4, 0}).u32(0);                                     // closing range, 4 bytes
+    fx.add(13, 193, ec);
+    fx.add(14, 14, Le().refs({13}).u32(1).f64s({0}).u32(1));
+    fx.add(15, 14, Le().refs({13}).u32(1).f64s({4}).u32(1));
+    fx.add(16, 510, Le().refs({}));
+    fx.add(17, 510, Le().refs({}));
+    fx.add(18, 511, Le().refs({13, 16, 17, 14, 15}).u8(0x21));
+    fx.add(19, 521, Le().refs({12, 18, sf}).u32(1).i16(0).i16(0).i16(0).i16(1).i16(0).i16(0).i16(0));
+    fx.add(20, 512, Le().refs({sf, 19}).i16(1));
+    fx.add(21, 520, Le().refs({20}).u32(1).i16(0).i16(1).i16(0));
+    fx.add(22, 513, Le().refs({21}));
+}
+const std::initializer_list<double> kPlaneXY{0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, -100, 100, -100, 100};
+}  // namespace
+
+TEST_CASE("CGM edge-curve tables (map 5): (parameter, image) pairs before CXR5, parameters then images from CXR5 on") {
+    // Pairs (0 -> 10, 4 -> 2): the points land on 10 and 2. Parameters 0 10, images 4 2: on 4 and 4 + (4 / 10) (2 - 4) = 3.2.
+    FixedStream fx;
+    fx.add(10, 200, Le().refs({}).f64s(kPlaneXY));
+    table_face(fx, 10);
+    for (const auto& [version, t0, t1] : {std::tuple{"CGM-CXR4/test", 10.0, 2.0}, std::tuple{"CGA-V2R4/test", 10.0, 2.0}, std::tuple{"CGM-CXR5/test", 4.0, 3.2}}) {
+        CAPTURE(version);
+        const auto s = fx.bytes(version);
+        const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+        CHECK(ir.skipped.empty());
+        REQUIRE(ir.coedges.size() == 1);
+        CHECK(std::abs(ir.coedges[0].t0 - t0) < 1e-12);
+        CHECK(std::abs(ir.coedges[0].t1 - t1) < 1e-12);
+    }
+}
+
+TEST_CASE("CGM offset surfaces (214): the carrier, in its own parameters, is the surface; class 0 is the offset of the base") {
+    // Offset 30 of base 9 by d, carrier 8 of the class the offset names. A plane carrier may turn its frame against the
+    // base's (U here); a cylinder carrier (r 2) stores s = 2 / 4, so that u is the base's (su 4); a sphere carrier (r 3)
+    // stores the base's k (5); a cone carrier stores a v offset (its point at v is the one at v - 1.5); a torus carrier
+    // stores the base's scales, which the IR cannot hold: the face then has the offset of the base, with a warning.
+    struct Case { const char* name; unsigned type; std::vector<double> carrier, base; double d; int cls; };
+    const std::vector<double> plane_base(kPlaneXY);
+    const std::vector<Case> cases{
+        {"plane", 200, {0, 0, 2, -1, 0, 0, 0, 1, 0, 1, 1, -100, 100, -100, 100}, plane_base, 2, 5},
+        {"cylinder", 201, {0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 6, -1, 1, 0.5, 1, 0}, {0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0, 6, -1, 1, 1, 1, 0}, -2, 1},
+        {"sphere", 203, {0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 3, 3, 0, 6, -1, 1, 5, 0}, {0, 0, 0, 5, 0, 0, 0, 5, 0, 0, 0, 5, 5, 0, 6, -1, 1, 5, 0}, -2, 2},
+        {"cone", 202, {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 0, 6, 0, 1, 7, 1, 1.5, 0, 6}, {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0, 6, 0, 1, 7, 1, 0, 0, 6}, -2, 4},
+        {"torus", 204, {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0, 6, 0, 6, 0, 6, 0, 6, 8, 6, 0}, {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 6, 0, 6, 0, 6, 0, 6, 8, 6, 0}, -2, 3},
+        {"no carrier", 200, {0, 0, 2, -1, 0, 0, 0, 1, 0, 1, 1, -100, 100, -100, 100}, plane_base, 2, 0},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.name);
+        Le carrier, base;
+        carrier.refs({});
+        base.refs({});
+        for (double x : c.carrier) carrier.f64s({x});
+        for (double x : c.base) base.f64s({x});
+        FixedStream f;
+        f.add(8, c.type, carrier);
+        f.add(9, c.type, base);
+        f.add(30, 214, Le().refs({8, 9}).f64s({c.d}).i16(c.cls).f64s({-100, 100, -100, 100}));
+        table_face(f, 30);
+        const auto s = f.bytes("CGM-CXR5/test");
+        const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+        CHECK(ir.skipped.empty());
+        REQUIRE(ir.faces.size() == 1);
+        const auto& sf = ir.surfaces[ir.faces[0].surface];
+        const std::string name = c.name;
+        if (name == "torus" || name == "no carrier") {
+            CHECK(sf.kind == cgm::SurfOffset);
+            REQUIRE(sf.p.size() == 2);
+            CHECK(ir.surfaces[std::size_t(sf.p[0])].id == 9);
+            CHECK(sf.p[1] == c.d);
+            CHECK(ir.warnings.size() == (name == "torus" ? 1u : 0u));
+            continue;
+        }
+        CHECK(sf.id == 8);
+        CHECK(ir.warnings.empty());
+        if (name == "plane") CHECK((std::vector<double>(sf.p.begin(), sf.p.begin() + 6) == std::vector<double>{0, 0, 2, -1, 0, 0}));
+        if (name == "cylinder") CHECK((std::vector<double>(sf.p.begin() + 9, sf.p.end()) == std::vector<double>{2, 4}));
+        if (name == "sphere") CHECK((std::vector<double>(sf.p.begin() + 12, sf.p.end()) == std::vector<double>{5}));
+        if (name == "cone") CHECK((std::vector<double>(sf.p.begin() + 12, sf.p.end()) == std::vector<double>{0, 1.5, 7}));
+    }
+}
+
+TEST_CASE("CGM extrusions (210): u is the profile's parameter plus the stored offset") {
+    // Extrusion 41 of line 40 (o = (1, 2), d = (1, 0) on plane 10) along z, scale 1, offset 3: its profile is the line moved
+    // by 3 along itself, so that u = 0 is the profile's t = 3. A scale other than 1 is reported, not guessed.
+    for (double scale : {1.0, 2.0}) {
+        CAPTURE(scale);
+        FixedStream fx;
+        fx.add(10, 200, Le().refs({}).f64s(kPlaneXY));
+        fx.add(40, 150, Le().refs({10}).f64s({1, 2, 1, 0, 0, 5}));
+        fx.add(41, 210, Le().refs({40}).f64s({0, 0, 1, -1, 1, scale, 3}));
+        table_face(fx, 41);
+        const auto s = fx.bytes("CGM-CXR5/test");
+        const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+        if (scale != 1) {
+            CHECK(ir.faces.empty());
+            REQUIRE(ir.skipped.size() == 1);
+            CHECK(ir.skipped[0].why.find("profile parameter scale") != std::string::npos);
+            continue;
+        }
+        CHECK(ir.skipped.empty());
+        REQUIRE(ir.faces.size() == 1);
+        const auto& sf = ir.surfaces[ir.faces[0].surface];
+        CHECK(sf.kind == cgm::SurfExtrusion);
+        REQUIRE(sf.p.size() == 4);
+        CHECK((std::vector<double>(sf.p.begin() + 1, sf.p.end()) == std::vector<double>{0, 0, 1}));
+        const auto& profile = ir.pcurves[std::size_t(sf.p[0])];
+        CHECK(profile.kind == cgm::PcLine);
+        CHECK((profile.p == std::vector<double>{4, 2, 1, 0}));
+    }
+}
+
+TEST_CASE("CGM ruled surfaces (243): the stored v values at the two curves map to the IR's 0 and 1") {
+    // Two sections (knots 0 1) with A = (k, 0, 0), B = (k, 0, 4), A' = B' = (1, 0, 0), A'' = B'' = 0. Stored v values 2 (at A)
+    // and 6 (at B): the IR's A (v = 0) is 2 below the stored A along B - A, its B (v = 1) one unit above that. Equal v values
+    // are reported, not decoded; without them the sections are the IR's.
+    for (const auto& w : {std::vector<double>{2, 6}, std::vector<double>{}, std::vector<double>{3, 3}}) {
+        CAPTURE(w.size());
+        Le g;
+        g.refs({}).u32(2).u32(5).u32(0).u32(0).u32(2).u32(0).f64s({0, 1}).u32(6).u32(6);
+        for (double k : {0.0, 1.0}) g.f64s({k, 0, 0, k, 0, 4});
+        for (int k = 0; k < 2; ++k) g.f64s({1, 0, 0, 1, 0, 0});
+        for (int k = 0; k < 2; ++k) g.f64s({0, 0, 0, 0, 0, 0});
+        g.f64s({0, 1, 0, 1});
+        for (double x : w) g.f64s({x});
+        FixedStream fx;
+        fx.add(50, 243, g);
+        table_face(fx, 50);
+        const auto s = fx.bytes("CGM-CXR5/test");
+        const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+        if (w.size() == 2 && w[0] == w[1]) {
+            CHECK(ir.faces.empty());
+            REQUIRE(ir.skipped.size() == 1);
+            CHECK(ir.skipped[0].why.find("ruled surface parameters of its two curves") != std::string::npos);
+            continue;
+        }
+        CHECK(ir.skipped.empty());
+        REQUIRE(ir.faces.size() == 1);
+        const auto& sf = ir.surfaces[ir.faces[0].surface];
+        CHECK(sf.kind == cgm::SurfRuled);
+        REQUIRE(sf.p.size() == 1 + 2 + 36 + 4);
+        const double a = w.empty() ? 0 : -2, b = w.empty() ? 4 : -1;
+        CHECK((std::vector<double>(sf.p.begin() + 3, sf.p.begin() + 15) == std::vector<double>{0, 0, a, 0, 0, b, 1, 0, a, 1, 0, b}));
+        CHECK((std::vector<double>(sf.p.begin() + 15, sf.p.begin() + 27) == std::vector<double>{1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0}));
+    }
 }
 
 TEST_CASE("CGM corpus parts: framing and B-rep decode") {

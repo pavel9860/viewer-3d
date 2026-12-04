@@ -505,7 +505,8 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
         case 160: {
             // knot vector, i16 n, i16 x, P D1, int has2, [D2], t0 t1, i16 -2, [2018Fall+: byte 0]
             c.refs = in.refs(1);
-            const int n = knot_vector(in, o).n;
+            const Knots kv = knot_vector(in, o);
+            const int n = kv.n;
             if (in.i16() != n) bad("Hermite value count", r.offset);
             if (load_u32(o.p.data() + 8, false) != std::uint32_t(in.i16())) bad("Hermite x field", r.offset);
             o.i32(n);
@@ -515,7 +516,9 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             if (has2) f64s(in, o, 2 * std::size_t(n));
             const double t0 = in.f64(), t1 = in.f64();
             o.f64(t0); o.f64(t1);
-            if (cx) cx->range[r.id] = {t0, t1};
+            // the range points and edge curves take their ends from is the knot range, not t0 t1 (which may cover one
+            // edge of several on the curve)
+            if (cx) cx->range[r.id] = kv.range;
             if (in.i16() != -2) bad("Hermite closing value", r.offset);
             if (in.left()) {  // 2018Fall+: 0, or 1, an int (not interpreted) and 0
                 const std::uint8_t more = in.u8();
@@ -638,7 +641,12 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             f64s(in, o, 12);
             break;
         case 12: case 210: case 212: c.refs = in.refs(1); o.raw(in.raw(in.left())); break;
-        case 214: c.refs = in.refs(2); o.raw(in.raw(in.left())); break;
+        case 214:  // carrier, base; d, the carrier's class, box
+            c.refs = in.refs(2);
+            o.f64(in.f64());
+            o.i16(in.i16());
+            f64s(in, o, 4);
+            break;
         case 241: case 242: case 244: case 251: c.refs = in.refs(); o.raw(in.raw(in.left())); break;
         default:
             throw DecodeError(ErrorCode::Unsupported, "compact class " + std::to_string(r.type) + " (code " + std::to_string(r.code) + ") not decoded", r.offset);
