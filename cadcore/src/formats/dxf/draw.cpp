@@ -102,11 +102,11 @@ bool draw_lwpolyline(const Entity& e, Sink& out, Color col) {
     std::vector<Vertex2> v;
     for (const Group* g = e.begin; g != e.end; ++g) {
         switch (g->code) {
-            case 10: v.push_back({{g->num, 0, z}, cw, cw, 0}); break;
-            case 20: if (!v.empty()) v.back().p.y = g->num; break;
-            case 40: if (!v.empty()) v.back().w0 = g->num; break;
-            case 41: if (!v.empty()) v.back().w1 = g->num; break;
-            case 42: if (!v.empty()) v.back().bulge = g->num; break;
+            case 10: v.push_back({{g->num(), 0, z}, cw, cw, 0}); break;
+            case 20: if (!v.empty()) v.back().p.y = g->num(); break;
+            case 40: if (!v.empty()) v.back().w0 = g->num(); break;
+            case 41: if (!v.empty()) v.back().w1 = g->num(); break;
+            case 42: if (!v.empty()) v.back().bulge = g->num(); break;
             default: break;
         }
     }
@@ -226,14 +226,14 @@ bool spline_points(const Entity& e, Polyline3& out, std::vector<std::string>& lo
     for (const Group* g = e.begin; g != e.end; ++g) {
         if (g->code == 100 && g->str == "AcDbHelix") break;  // HELIX: its own 40/41 groups (radius, turns) follow
         switch (g->code) {
-            case 40: knots.push_back(g->num); break;
-            case 41: weights.push_back(g->num); break;
-            case 10: ctrl.push_back({g->num, 0, 0}); break;
-            case 20: if (!ctrl.empty()) ctrl.back().y = g->num; break;
-            case 30: if (!ctrl.empty()) ctrl.back().z = g->num; break;
-            case 11: fit.push_back({g->num, 0, 0}); break;
-            case 21: if (!fit.empty()) fit.back().y = g->num; break;
-            case 31: if (!fit.empty()) fit.back().z = g->num; break;
+            case 40: knots.push_back(g->num()); break;
+            case 41: weights.push_back(g->num()); break;
+            case 10: ctrl.push_back({g->num(), 0, 0}); break;
+            case 20: if (!ctrl.empty()) ctrl.back().y = g->num(); break;
+            case 30: if (!ctrl.empty()) ctrl.back().z = g->num(); break;
+            case 11: fit.push_back({g->num(), 0, 0}); break;
+            case 21: if (!fit.empty()) fit.back().y = g->num(); break;
+            case 31: if (!fit.empty()) fit.back().z = g->num(); break;
             default: break;
         }
     }
@@ -262,16 +262,16 @@ void draw_mesh(const Entity& e, Sink& out, Color col, std::vector<std::string>& 
     enum { None, Verts, Faces, Done } state = None;
     long long expect = 0;
     for (const Group* g = e.begin; g != e.end; ++g) {
-        if (g->code == 92 && state == None) { state = Verts; expect = g->ival; continue; }
+        if (g->code == 92 && state == None) { state = Verts; expect = g->ival(); continue; }
         if (state == Verts) {
-            if (g->code == 10) pts.push_back({g->num, 0, 0});
-            else if (g->code == 20 && !pts.empty()) pts.back().y = g->num;
-            else if (g->code == 30 && !pts.empty()) pts.back().z = g->num;
-            else if (g->code == 93) { state = Faces; expect = g->ival; }
+            if (g->code == 10) pts.push_back({g->num(), 0, 0});
+            else if (g->code == 20 && !pts.empty()) pts.back().y = g->num();
+            else if (g->code == 30 && !pts.empty()) pts.back().z = g->num();
+            else if (g->code == 93) { state = Faces; expect = g->ival(); }
             continue;
         }
         if (state == Faces) {
-            if (g->code == 90 && expect > 0) { faces.push_back(g->ival); --expect; }
+            if (g->code == 90 && expect > 0) { faces.push_back(g->ival()); --expect; }
             else if (g->code != 90) state = Done;
         }
     }
@@ -354,23 +354,23 @@ bool parse_hatch(const Entity& e, HatchData& h, std::vector<std::string>& losses
     auto need = [&](int code) -> double {
         const Group* q = next(code);
         if (!q) throw ParseAbort{};
-        return q->num;
+        return q->num();
     };
     try {
         while (g != end && g->code != 91) {
-            if (g->code == 70) h.solid = g->ival == 1;
+            if (g->code == 70) h.solid = g->ival() == 1;
             ++g;
         }
         if (g == end) return false;
-        const long long paths = g++->ival;
+        const long long paths = g++->ival();
         for (long long pi = 0; pi < paths; ++pi) {
             while (g != end && g->code != 92) ++g;
             if (g == end) throw ParseAbort{};
-            const long long type = g++->ival;
+            const long long type = g++->ival();
             Polyline3 loop;
             if (type & 2) {  // polyline path
                 const Group* hb = next(72);
-                const bool bulges = hb && hb->ival != 0;
+                const bool bulges = hb && hb->ival() != 0;
                 next(73);
                 const long long n = (long long)need(93);
                 std::vector<Vertex2> v;
@@ -378,7 +378,7 @@ bool parse_hatch(const Entity& e, HatchData& h, std::vector<std::string>& losses
                     Vertex2 x;
                     x.p.x = need(10);
                     x.p.y = need(20);
-                    if (bulges) { const Group* b = next(42); x.bulge = b ? b->num : 0; }
+                    if (bulges) { const Group* b = next(42); x.bulge = b ? b->num() : 0; }
                     v.push_back(x);
                 }
                 if (!v.empty()) {
@@ -430,14 +430,14 @@ bool parse_hatch(const Entity& e, HatchData& h, std::vector<std::string>& losses
                         for (long long i = 0; i < nc; ++i) {
                             Vec3 p{need(10), need(20), 0};
                             P.push_back(p);
-                            if (rational) { const Group* w = next(42); W.push_back(w ? w->num : 1); }
+                            if (rational) { const Group* w = next(42); W.push_back(w ? w->num() : 1); }
                         }
                         std::vector<Vec3> fit;
                         Vec3 t0, t1;
                         if (const Group* nf = next(97)) {
-                            for (long long i = 0; i < nf->ival; ++i) fit.push_back({need(11), need(21), 0});
-                            if (next(12)) { t0.x = g[-1].num; t0.y = need(22); }
-                            if (next(13)) { t1.x = g[-1].num; t1.y = need(23); }
+                            for (long long i = 0; i < nf->ival(); ++i) fit.push_back({need(11), need(21), 0});
+                            if (next(12)) { t0.x = g[-1].num(); t0.y = need(22); }
+                            if (next(13)) { t1.x = g[-1].num(); t1.y = need(23); }
                         }
                         bool ok = !P.empty() && sample_nurbs(opts[0], degree, U, P, W);
                         if (!ok && fit.size() >= 2) {  // fit points only: the interpolating spline
@@ -455,15 +455,15 @@ bool parse_hatch(const Entity& e, HatchData& h, std::vector<std::string>& losses
                 loop = chain_edges(edges);
             }
             if (const Group* nsrc = next(97))
-                for (long long k = 0; k < nsrc->ival; ++k) next(330);
+                for (long long k = 0; k < nsrc->ival(); ++k) next(330);
             if (loop.size() >= 3) h.loops.push_back(std::move(loop));
         }
         while (g != end && g->code != 75 && g->code != 78) ++g;
-        if (const Group* st = next(75)) h.style = int(st->ival);
+        if (const Group* st = next(75)) h.style = int(st->ival());
         // pattern definition lines
         while (g != end && g->code != 78) ++g;
         if (g != end) {
-            const long long nl = g++->ival;
+            const long long nl = g++->ival();
             for (long long k = 0; k < nl; ++k) {
                 HatchData::Family f;
                 f.angle = need(53) * kDeg;
@@ -585,15 +585,15 @@ void draw_mline(const Entity& e, const DrawContext& ctx, Sink& out, std::vector<
     int axis = 0;  // 0 none, 11 vertex, 13 miter
     for (const Group* g = e.begin; g != e.end; ++g) {
         switch (g->code) {
-            case 11: verts.push_back({{g->num, 0, 0}, {}, {}}); axis = 11; break;
-            case 21: if (axis == 11 && !verts.empty()) verts.back().p.y = g->num; break;
-            case 31: if (axis == 11 && !verts.empty()) verts.back().p.z = g->num; break;
+            case 11: verts.push_back({{g->num(), 0, 0}, {}, {}}); axis = 11; break;
+            case 21: if (axis == 11 && !verts.empty()) verts.back().p.y = g->num(); break;
+            case 31: if (axis == 11 && !verts.empty()) verts.back().p.z = g->num(); break;
             case 12: axis = 12; break;
-            case 13: if (!verts.empty()) verts.back().miter.x = g->num; axis = 13; break;
-            case 23: if (axis == 13 && !verts.empty()) verts.back().miter.y = g->num; break;
-            case 33: if (axis == 13 && !verts.empty()) verts.back().miter.z = g->num; break;
+            case 13: if (!verts.empty()) verts.back().miter.x = g->num(); axis = 13; break;
+            case 23: if (axis == 13 && !verts.empty()) verts.back().miter.y = g->num(); break;
+            case 33: if (axis == 13 && !verts.empty()) verts.back().miter.z = g->num(); break;
             case 74: if (!verts.empty()) verts.back().params.emplace_back(); axis = 74; break;
-            case 41: if (axis == 74 && !verts.empty() && !verts.back().params.empty()) verts.back().params.back().push_back(g->num); break;
+            case 41: if (axis == 74 && !verts.empty() && !verts.back().params.empty()) verts.back().params.back().push_back(g->num()); break;
             case 75: axis = 75; break;
             default: break;
         }
@@ -713,9 +713,9 @@ bool draw_entity(const Entity& e, const DrawContext& ctx, Sink& out, std::vector
     } else if (t == "LEADER") {
         Polyline3 pts;
         for (const Group* g = e.begin; g != e.end; ++g) {
-            if (g->code == 10) pts.push_back({g->num, 0, 0});
-            else if (g->code == 20 && !pts.empty()) pts.back().y = g->num;
-            else if (g->code == 30 && !pts.empty()) pts.back().z = g->num;
+            if (g->code == 10) pts.push_back({g->num(), 0, 0});
+            else if (g->code == 20 && !pts.empty()) pts.back().y = g->num();
+            else if (g->code == 30 && !pts.empty()) pts.back().z = g->num();
         }
         if (e.integer(72) == 1 && pts.size() >= 2) {  // spline path through the vertices
             std::vector<double> U;

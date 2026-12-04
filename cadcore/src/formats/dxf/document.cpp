@@ -11,8 +11,8 @@ const Group* Entity::find(int code) const {
         if (g->code == code) return g;
     return nullptr;
 }
-double Entity::num(int code, double fallback) const { const Group* g = find(code); return g ? g->num : fallback; }
-long long Entity::integer(int code, long long fallback) const { const Group* g = find(code); return g ? g->ival : fallback; }
+double Entity::num(int code, double fallback) const { const Group* g = find(code); return g ? g->num() : fallback; }
+long long Entity::integer(int code, long long fallback) const { const Group* g = find(code); return g ? g->ival() : fallback; }
 std::string_view Entity::str(int code, std::string_view fallback) const { const Group* g = find(code); return g ? g->str : fallback; }
 Vec3 Entity::point(int code, Vec3 f) const { return {num(code, f.x), num(code + 10, f.y), num(code + 20, f.z)}; }
 
@@ -33,7 +33,7 @@ std::vector<Entity> read_entities(const Group*& p, const Group* end, std::string
     while (p != end && !is0(*p, stop) && !is0(*p, "ENDSEC")) {
         if (p->code != 0) { ++p; continue; }  // stray group between entities
         if (is0(*p, "REPEAT")) {  // R2.x array: the entities up to ENDREP, repeated by ENDREP's grid
-            const std::size_t at = p->offset;
+            const std::size_t at = p->offset();
             ++p;
             while (p != end && p->code != 0) ++p;
             Entity rep;
@@ -82,14 +82,14 @@ void read_header(const Group* p, const Group* end, Document& doc) {
             return nullptr;
         };
         if (var == "$ACADVER") { if (auto g = value(1)) doc.version = std::string(g->str); }
-        else if (var == "$INSUNITS") { if (auto g = value(70)) doc.insunits = int(g->ival); }
-        else if (var == "$DIMASZ") { if (auto g = value(40)) doc.header_dim.asz = g->num; }
-        else if (var == "$DIMSCALE") { if (auto g = value(40)) doc.header_dim.scale = g->num; }
+        else if (var == "$INSUNITS") { if (auto g = value(70)) doc.insunits = int(g->ival()); }
+        else if (var == "$DIMASZ") { if (auto g = value(40)) doc.header_dim.asz = g->num(); }
+        else if (var == "$DIMSCALE") { if (auto g = value(40)) doc.header_dim.scale = g->num(); }
         else if (var == "$DIMLDRBLK") { if (auto g = value(1)) doc.header_dim.ldrblk = std::string(g->str); }
         else if (var == "$EXTMIN" || var == "$EXTMAX") {
             auto x = value(10), y = value(20), z = value(30);
             if (x && y) {
-                Vec3 v{x->num, y->num, z ? z->num : 0};
+                Vec3 v{x->num(), y->num(), z ? z->num() : 0};
                 (var == "$EXTMIN" ? doc.extmin : doc.extmax) = v;
                 doc.has_extents = true;
                 doc.extents_z = z != nullptr;
@@ -157,12 +157,12 @@ void read_objects(const Group* p, const Group* end, Document& doc) {
         for (; p != end && p->code != 0; ++p) {
             switch (p->code) {
                 case 2: name = std::string(p->str); break;
-                case 70: st.flags = int(p->ival); break;
+                case 70: st.flags = int(p->ival()); break;
                 case 71: in_elements = true; break;
-                case 49: st.elements.push_back({p->num, 256}); break;
+                case 49: st.elements.push_back({p->num(), 256}); break;
                 case 62:
-                    if (in_elements && !st.elements.empty()) st.elements.back().aci = int(p->ival);
-                    else if (!in_elements) st.fill_aci = int(p->ival);
+                    if (in_elements && !st.elements.empty()) st.elements.back().aci = int(p->ival());
+                    else if (!in_elements) st.fill_aci = int(p->ival());
                     break;
                 default: break;
             }
@@ -174,7 +174,7 @@ void read_objects(const Group* p, const Group* end, Document& doc) {
 void read_blocks(const Group*& p, const Group* end, Document& doc) {
     while (p != end && !is0(*p, "ENDSEC")) {
         if (!is0(*p, "BLOCK")) { ++p; continue; }
-        const std::size_t at = p->offset;
+        const std::size_t at = p->offset();
         Entity head;
         head.type = "BLOCK";
         head.begin = ++p;
@@ -203,7 +203,7 @@ Document parse_document(const GroupStream& gs) {
     while (p != end) {
         if (is0(*p, "EOF")) break;
         if (!is0(*p, "SECTION")) { ++p; continue; }
-        const std::size_t at = p->offset;
+        const std::size_t at = p->offset();
         ++p;
         if (p == end || p->code != 2) fail(ErrorCode::Malformed, "DXF SECTION without a name", at);
         const std::string_view name = p->str;

@@ -21,13 +21,27 @@ enum class ValueType : std::uint8_t { String, Double, Int, Bool, Binary };
 // The value type of a group code (DXF reference, "Group Code Value Types").
 ValueType value_type(int code);
 
+// One group, 32 bytes (a drawing holds millions): the 8-byte value slot is read through the group code's type.
 struct Group {
-    int code = 0;
-    bool hex = false;      // a binary chunk written as hex text (ASCII files)
     std::string_view str;  // the value text (ASCII, and binary strings); hex text for ASCII binary chunks
-    double num = 0;        // Double values; Int/Bool values converted
-    long long ival = 0;    // Int/Bool values
-    std::size_t offset = 0;
+    union {
+        double d;
+        long long i;
+        std::size_t at;
+    } v{};
+    int code = 0;
+    ValueType type = ValueType::String;  // of the code: how `v` is read
+    bool hex = false;  // a binary chunk written as hex text (ASCII files)
+
+    // Double values; Int/Bool values converted; 0 for text
+    double num() const { return type == ValueType::Double ? v.d : is_int() ? double(v.i) : 0; }
+    // Int/Bool values; 0 for the rest
+    long long ival() const { return is_int() ? v.i : 0; }
+    // Where the group starts in the file: kept for the groups that open an entity, section or block (code 0), whose text value
+    // leaves the slot free
+    std::size_t offset() const { return code == 0 ? v.at : 0; }
+
+    bool is_int() const { return type == ValueType::Int || type == ValueType::Bool; }
 };
 
 // Splits a whole DXF file into groups. Throws DecodeError on a broken stream (a non-numeric

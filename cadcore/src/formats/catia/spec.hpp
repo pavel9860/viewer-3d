@@ -39,6 +39,7 @@
 //   13: byte e7+n (n = 1..8; 485 values), a form byte, n bytes.
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,11 @@ struct SpecStreams {
     std::vector<Stream> streams;          // decoded containers (relations and headers decoded, records parsed)
     std::vector<FailedContainer> failed;  // each container is decoded on its own; residue or an unknown form fails only it
 };
+
+// One container: `body` is the bytes after its item header, `base` its offset in the Data stream (for
+// messages), `big` the writer's byte order; `storage` owns the bytes when they are not the file's. Throws
+// DecodeError when the container does not decode completely.
+Stream parse_spec_container(ByteView body, std::size_t base, bool big, std::shared_ptr<const std::vector<std::uint8_t>> storage = {});
 
 // The SPEC containers of the file's Data stream; empty when the file has none. Throws DecodeError
 // when the Data stream's section layout itself is malformed.
