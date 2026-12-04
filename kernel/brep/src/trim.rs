@@ -157,9 +157,13 @@ impl Trim {
             // the first point is the previous edge's last point (the same vertex): identical parameters
             let first = prev;
             let walk_tol = sag(e).min(1e-4);
-            // the loop's first point may lie on a seam (a closed surface has the same point at both ends of its range):
-            // it takes the end its neighbour on this edge is next to
-            if prev.is_none() && p.len() > 1 { prev = Some(t.unwrap(None, t.uv_near_tol(s, p[1], None, walk_tol))); }
+            // the loop's first point may lie on a seam of a closed surface that is not periodic (the same point at both
+            // ends of its range): then it takes the end its neighbour on this edge is next to
+            if prev.is_none() && p.len() > 1 {
+                let w1 = t.unwrap(None, t.uv_near_tol(s, p[1], None, walk_tol));
+                let (g, n) = (t.unwrap(None, t.uv_near_tol(s, p[0], None, walk_tol)), t.unwrap(Some(w1), t.uv_near_tol(s, p[0], Some(w1), walk_tol)));
+                if (0..2).any(|k| t.per[k] == 0.0 && (g[k] - n[k]).abs() > 0.5 * (d[2 * k + 1] - d[2 * k])) { prev = Some(w1); }
+            }
             let mut uv: Vec<P2> = p.iter().map(|&q| { let w = t.unwrap(prev, t.uv_near_tol(s, q, prev, walk_tol)); prev = Some(w); w }).collect();
             // a pole has no u of its own: it takes the u of its neighbour along this edge, and the loop runs along
             // the pole line from the previous edge's u to this one
