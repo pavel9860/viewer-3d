@@ -124,7 +124,8 @@ impl Quad {
     pub fn uv_near(&self, p: V, at: [f64; 2]) -> [f64; 2] {
         let w = match self.inv {
             Inv::Generic => {
-                let w = uv_from(self.s.as_ref(), p, Some(at), 1e-9 * (1.0 + norm(p)));
+                // closest point from the previous point's parameters (an edge off its surface still has one)
+                let w = uv_refine(self.s.as_ref(), p, at);
                 let f = self.free(w);
                 [if f[0] { at[0] } else { w[0] }, if f[1] { at[1] } else { w[1] }]
             }
