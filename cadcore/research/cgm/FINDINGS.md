@@ -350,3 +350,33 @@ runs unchanged on canonical records. Reference transcoder: `spike/c11.py`.
   curve (its own parameter, extent = first record's a-range) follows the same rule with 'along' = bit 0 of the payload byte.
   Corpus (kernel, failed faces): 874 -> 788, open B-rep edges 4,679 -> 4,497, no part worse; winding faces 440 -> 363.
   The remaining bad coedges (no own-range pair) are open.
+
+## Status 2026-12-04 (all 1,602 local parts, kernel `cgm`)
+Faces 545,204; skipped by the decoder 71 -> 71; failed in the kernel 119 -> 85 messages; open mesh edges 2,433 -> 1,321;
+parts with no failed or skipped face 1,550 -> 1,555; no part worse. Three rules, each explaining every corpus instance:
+- 2012+ Hermite curve (160): the range that points and edge curves use is its knot range, not the stored t0 t1. This was the
+  "edge with t0 == t1 between vertices that are apart" (a closed curve shared by two edges). 68 coedges change; 17 bad ones are
+  fixed and 51 stay the same in 3D.
+- Fixed-width edge-curve tables (map 5): CGA-V2 and CGM-CXR4 store (parameter, image) pairs; CGM-CXR5 and later store all
+  parameters, then all images. 38 tables (2 parts) fit only the pair layout; the 7 CXR5 tables and about 517k later ones fit only
+  the other.
+- Offset surface 214 with a plane carrier (refs[0] of type 200): the face's surface is the carrier plane, in the carrier's frame.
+  1,824 of 1,827 plane offsets have the same frame either way; in the other 3 the carrier frame is turned, and the vertex positions
+  match CATIA's stored tessellation within 5e-6 only with the carrier frame (up to 27 off with the base frame). A curved carrier
+  (201-204, 210) is not used: faces then fail. In some compact files refs[0] is an undecoded code-49 record.
+
+Open decoder cases (not decoded; listed so nobody adopts a guess):
+- Code 28 (2D conic-like p-curve, 141 records, 33 faces in 7 parts): ref, then 10 f64: centre (2), a 2D frame (cos sin; -sin
+  cos), a, b, t0, t1. The layout holds in every record. The parameter scale (e.g. t / sqrt(a^2 + b^2), by analogy with the
+  ellipse) is not established by the bytes; the faces keep their skip reason.
+- Code 60 (planar surface with frames, 36 faces in 2 parts): not studied further; skip kept.
+- V5R12 circle p-curves on a NURBS surface (6 faces, 3 parts): the stored centre (5.1, 5.1) on knots [-5.1, 5.1] gives the right
+  ends only when read relative to the knot start. All 24 coedges lie on surfaces with a symmetric domain, so "relative to the
+  knot start" and "relative to the domain middle" cannot be told apart. Not adopted.
+- 2011Spring: CGM edges shared by faces that carry two different 3D curves (2.7 apart); the stored tessellation follows one of
+  them and the failing fillet faces carry the other (4 faces, 1 part). Root cause not found.
+- 2009Fall: a point listing an edge curve and its line gives 4797 through the map-5 table but stores 14823 directly on the line
+  (2 faces). Preferring direct values corpus-wide makes 114 parts worse, so they are not generally usable.
+- One torus face (interior 1.9e-4 off, tolerance unknown) and one revolution face (ends 0.0398 off), in one part stored twice;
+  one fillet face (interior 0.31 off, V5R12). Not traced.
+- Single skips: "point segment 6 outside curve 309" (V5R15), "range of curve class 0 not available" (2012Spring).
