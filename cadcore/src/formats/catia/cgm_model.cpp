@@ -374,6 +374,13 @@ private:
             }
             case 214: {
                 if (o.refs.size() != 2) bad("offset surface without carrier and base", o.at);
+                // the offset of a plane is the plane its carrier stores, in the carrier's frame (which may be turned against
+                // the base's); curved carriers have parameters of their own, the faces keep the base's
+                if (usable(o.refs[0]) && obj(o.refs[0]).type == 200) {
+                    const std::uint32_t c = surface(o.refs[0]);
+                    surface_[id] = c;
+                    return c;
+                }
                 const double base = double(surface(o.refs[1]));
                 sf.kind = SurfOffset;
                 sf.p = {base, r.f64()};

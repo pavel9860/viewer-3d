@@ -18,7 +18,7 @@
 //   201 cylinder o X Y r u0 u1 v0 v1 su sv; 202 cone o X Y Z a r0 u0 u1 v0 v1 su ...
 //   203 sphere   o A B C r ...; 204 torus o X Y Z R r ...; 231 NURBS knots u v, i16 rational, poles, [weights]
 //   210 extrusion refs profile; d[3] v0 v1 ...; 211 revolution refs profile; o X Y Z, box, ints, k ...
-//   214 offset   refs carrier, base; f64 d ...; 212, 241, 242, 244: carriers of their refs[0]
+//   214 offset   refs carrier, base; f64 d ...; a plane carrier is the surface; 212, 241, 242, 244: carriers of their refs[0]
 //   216 fillet, 243 two-curve sections: i32 n, knot vector, P D1 D2 [n][10 | 6], box ...; 251 refs 243
 //   150 line     o d t0 t1 (6 f64) or o, unused, d, t0, t1, scale; 151 circle c, i32 i32, r t0 t1 s, offset
 //   160 Hermite  knot vector, i32 n, P[2][n], D1[2][n], i16 has2, [D2[2][n]], t0 t1

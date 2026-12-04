@@ -103,14 +103,12 @@ TEST_CASE("CGM fixed-width dialect: header, records, u32 reference counts, rejec
     CHECK(rejected);
 }
 
-TEST_CASE("CGM edge-curve tables (map 5): (parameter, image) pairs before CXR5, parameters then images from CXR5 on") {
-    // A face on plane 10 bounded by one coedge on line 12; edge curve 13 maps line 11's parameter q onto line 12 through a
-    // table of two entries stored as 0 10 4 2. Pairs (0 -> 10, 4 -> 2): the points at q = 0 and 4 land on 10 and 2.
-    // Parameters 0 10, images 4 2: they land on 4 and 4 + (4 / 10) (2 - 4) = 3.2.
-    FixedStream fx;
-    fx.add(10, 200, Le().refs({}).f64s({0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, -100, 100, -100, 100}));
-    fx.add(11, 150, Le().refs({10}).f64s({0, 0, 1, 0, 0, 4}));
-    fx.add(12, 150, Le().refs({10}).f64s({0, 0, 0, 1, 2, 10}));
+namespace {
+// One face on surface `sf` bounded by one coedge on line 12 (ids 11 to 22): edge curve 13 maps line 11's parameter q onto
+// line 12 through a table of two entries stored as 0 10 4 2; its points are at q = 0 and 4.
+void table_face(FixedStream& fx, std::uint32_t sf) {
+    fx.add(11, 150, Le().refs({sf}).f64s({0, 0, 1, 0, 0, 4}));
+    fx.add(12, 150, Le().refs({sf}).f64s({0, 0, 0, 1, 2, 10}));
     Le ec;
     ec.refs({11, 12}).u32(2);
     ec.i16(0).f64s({0, 4, 0});                                     // the first curve
@@ -122,10 +120,19 @@ TEST_CASE("CGM edge-curve tables (map 5): (parameter, image) pairs before CXR5, 
     fx.add(16, 510, Le().refs({}));
     fx.add(17, 510, Le().refs({}));
     fx.add(18, 511, Le().refs({13, 16, 17, 14, 15}).u8(0x21));
-    fx.add(19, 521, Le().refs({12, 18, 10}).u32(1).i16(0).i16(0).i16(0).i16(1).i16(0).i16(0).i16(0));
-    fx.add(20, 512, Le().refs({10, 19}).i16(1));
+    fx.add(19, 521, Le().refs({12, 18, sf}).u32(1).i16(0).i16(0).i16(0).i16(1).i16(0).i16(0).i16(0));
+    fx.add(20, 512, Le().refs({sf, 19}).i16(1));
     fx.add(21, 520, Le().refs({20}).u32(1).i16(0).i16(1).i16(0));
     fx.add(22, 513, Le().refs({21}));
+}
+const std::initializer_list<double> kPlaneXY{0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, -100, 100, -100, 100};
+}  // namespace
+
+TEST_CASE("CGM edge-curve tables (map 5): (parameter, image) pairs before CXR5, parameters then images from CXR5 on") {
+    // Pairs (0 -> 10, 4 -> 2): the points land on 10 and 2. Parameters 0 10, images 4 2: on 4 and 4 + (4 / 10) (2 - 4) = 3.2.
+    FixedStream fx;
+    fx.add(10, 200, Le().refs({}).f64s(kPlaneXY));
+    table_face(fx, 10);
     for (const auto& [version, t0, t1] : {std::tuple{"CGM-CXR4/test", 10.0, 2.0}, std::tuple{"CGA-V2R4/test", 10.0, 2.0}, std::tuple{"CGM-CXR5/test", 4.0, 3.2}}) {
         CAPTURE(version);
         const auto s = fx.bytes(version);
@@ -134,6 +141,36 @@ TEST_CASE("CGM edge-curve tables (map 5): (parameter, image) pairs before CXR5, 
         REQUIRE(ir.coedges.size() == 1);
         CHECK(std::abs(ir.coedges[0].t0 - t0) < 1e-12);
         CHECK(std::abs(ir.coedges[0].t1 - t1) < 1e-12);
+    }
+}
+
+TEST_CASE("CGM offset surfaces (214): a plane carrier is the face's surface, a curved one leaves the offset of the base") {
+    // Offset 30 of base 9 by d = 2; carrier 8 is the offset plane with its U turned against the base's (as CATIA stores it in
+    // some parts, where the faces' parameters are the carrier's). A cylinder carrier has parameters of its own radius.
+    const std::initializer_list<double> carrier{0, 0, 2, -1, 0, 0, 0, 1, 0, 1, 1, -100, 100, -100, 100};
+    const std::initializer_list<double> cylinder{0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 0, 6, -1, 1, 1, 1};
+    for (bool plane : {true, false}) {
+        CAPTURE(plane);
+        FixedStream fx;
+        fx.add(8, plane ? 200 : 201, Le().refs({}).f64s(plane ? carrier : cylinder));
+        fx.add(9, plane ? 200 : 201, Le().refs({}).f64s(plane ? kPlaneXY : cylinder));
+        fx.add(30, 214, Le().refs({8, 9}).f64s({2}).u8(0x15).f64s({-100, 100, -100, 100}));
+        table_face(fx, 30);
+        const auto s = fx.bytes("CGM-CXR5/test");
+        const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+        CHECK(ir.skipped.empty());
+        REQUIRE(ir.faces.size() == 1);
+        const auto& sf = ir.surfaces[ir.faces[0].surface];
+        if (plane) {
+            CHECK(sf.kind == cgm::SurfPlane);
+            CHECK(sf.id == 8);
+            CHECK((std::vector<double>(sf.p.begin(), sf.p.begin() + 6) == std::vector<double>{0, 0, 2, -1, 0, 0}));
+        } else {
+            CHECK(sf.kind == cgm::SurfOffset);
+            REQUIRE(sf.p.size() == 2);
+            CHECK(ir.surfaces[std::size_t(sf.p[0])].id == 9);
+            CHECK(sf.p[1] == 2);
+        }
     }
 }
 
