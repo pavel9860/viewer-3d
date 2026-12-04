@@ -386,7 +386,12 @@ private:
                 // along its normal. A carrier is that offset in the base's parameters, but a plane may turn its frame
                 if (o.refs.size() != 2 || o.p.size != 42) bad("offset surface layout", o.at);
                 const double d = r.f64();
-                if (r.i16() != 0) {
+                if (const int cls = r.i16(); cls != 0) {
+                    // the class names the carrier record's type (checked on every corpus offset)
+                    static constexpr std::uint16_t kCarrier[9] = {0, 201, 203, 204, 202, 200, 216, 0, 210};
+                    if (cls < 0 || cls > 8 || kCarrier[cls] == 0) bad("offset carrier class " + std::to_string(cls), o.at);
+                    if (usable(o.refs[0]) && obj(o.refs[0]).type != kCarrier[cls])
+                        bad("offset carrier class " + std::to_string(cls) + " on a record of type " + std::to_string(obj(o.refs[0]).type), o.at);
                     try {
                         const std::uint32_t c = surface(o.refs[0]);
                         surface_[id] = c;

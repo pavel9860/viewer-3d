@@ -192,6 +192,25 @@ TEST_CASE("CGM offset surfaces (214): the carrier, in its own parameters, is the
         if (name == "sphere") CHECK((std::vector<double>(sf.p.begin() + 12, sf.p.end()) == std::vector<double>{5}));
         if (name == "cone") CHECK((std::vector<double>(sf.p.begin() + 12, sf.p.end()) == std::vector<double>{0, 1.5, 7}));
     }
+    // a class that does not name the carrier's type, or names no type, is a malformed offset: its face is skipped
+    for (const int cls : {1, 7}) {
+        CAPTURE(cls);
+        Le carrier, base;
+        carrier.refs({});
+        base.refs({});
+        for (double x : cases[0].carrier) carrier.f64s({x});
+        for (double x : cases[0].base) base.f64s({x});
+        FixedStream f;
+        f.add(8, 200, carrier);
+        f.add(9, 200, base);
+        f.add(30, 214, Le().refs({8, 9}).f64s({2}).i16(cls).f64s({-100, 100, -100, 100}));
+        table_face(f, 30);
+        const auto s = f.bytes("CGM-CXR5/test");
+        const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+        CHECK(ir.faces.empty());
+        REQUIRE(ir.skipped.size() == 1);
+        CHECK(ir.skipped[0].why.find("offset carrier class") != std::string::npos);
+    }
 }
 
 TEST_CASE("CGM extrusions (210): u is the profile's parameter plus the stored offset") {
