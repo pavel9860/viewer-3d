@@ -57,14 +57,16 @@ fn pcurve_on(q: &Quad, ev: &dyn Fn(f64) -> (V, V), tol: f64) -> (Pc, f64) {
     if len2 > 0.0 {
         let frac = |w: [f64; 2]| ((w[0] - uv[0][0]) * d[0] + (w[1] - uv[0][1]) * d[1]) / len2;
         let on = |k: usize| { let f = frac(uv[k]); [uv[0][0] + f * d[0], uv[0][1] + f * d[1]] };
-        if dev(&on) <= exact { return (Pc { kind: 1, p: vec![uv[0][0], uv[0][1], d[0], d[1]], t: [0.0, 1.0], fit_dev: None, off: 0.0 }, off); }
+        // a line within the tolerance is a fit (listed unless it is exact), and far cheaper than a spline
+        let dl = dev(&on);
+        if dl <= tol { return (Pc { kind: 1, p: vec![uv[0][0], uv[0][1], d[0], d[1]], t: [0.0, 1.0], fit_dev: (dl > exact).then_some(dl), off: 0.0 }, off); }
     }
-    if let Some(c) = plane_circle(q, &uv, exact) { return (c, off); }
+    if let Some(c) = plane_circle(q, &uv, exact, tol) { return (c, off); }
     (hermite(q, ev, &uv, tol), off)
 }
 
 /// a circle of the plane's UV (an isotropic plane): kind 2, `t / (r s)` the angle
-fn plane_circle(q: &Quad, uv: &[[f64; 2]], exact: f64) -> Option<Pc> {
+fn plane_circle(q: &Quad, uv: &[[f64; 2]], exact: f64, tol: f64) -> Option<Pc> {
     let (a, b) = q.plane()?;
     if (dot(a, a) - dot(b, b)).abs() > 1e-12 * dot(a, a) || dot(a, b).abs() > 1e-12 * dot(a, a) { return None; }
     // the circle through the first, middle and last sample
@@ -85,7 +87,8 @@ fn plane_circle(q: &Quad, uv: &[[f64; 2]], exact: f64) -> Option<Pc> {
     let at = |k: usize| [c[0] + r * ang[k].cos(), c[1] + r * ang[k].sin()];
     let off = (0..uv.len()).map(|k| { let (x, y) = (at(k), uv[k]); (x[0] - y[0]).hypot(x[1] - y[1]) }).fold(0.0, f64::max);
     // the plane's UV is scaled by |a|: the distance in space
-    (monotone && off * dot(a, a).sqrt() <= exact).then(|| Pc { kind: 2, p: vec![c[0], c[1], r, s], t: [ang[0] * r * s, ang[ang.len() - 1] * r * s], fit_dev: None, off: 0.0 })
+    let dev = off * dot(a, a).sqrt();
+    (monotone && dev <= tol).then(|| Pc { kind: 2, p: vec![c[0], c[1], r, s], t: [ang[0] * r * s, ang[ang.len() - 1] * r * s], fit_dev: (dev > exact).then_some(dev), off: 0.0 })
 }
 
 /// C1 cubic Hermite p-curve over s in [0, 1] (kind 3), nodes added where the sampled distance exceeds `tol`
@@ -276,7 +279,7 @@ fn write_face(b: &Body, f: Id<Face>, si: usize, q: &Quad, o: &Options, ir: &mut 
                 pcs[i] = Some(Pc { kind: 1, p: vec![o[0], o[1], d[0] - o[0], d[1] - o[1]], t: [0.0, 1.0], fit_dev: None, off: 0.0 });
             }
             for (pc, (_, ei, fwd)) in pcs.into_iter().map(|p| p.unwrap()).zip(items) {
-                if let Some(d) = pc.fit_dev { losses.add("p-curve fitted by a Hermite spline", d); }
+                if let Some(d) = pc.fit_dev { losses.add("p-curve fitted within the tolerance", d); }
                 if pc.off > 0.0 { losses.add("edge off its surface: the p-curve follows the surface points nearest it", pc.off); }
                 ir.pcurves.push((pc.kind, si, pc.p));
                 ir.coedges.push((ir.pcurves.len() - 1, ei, if fwd { 1 } else { -1 }, pc.t[0], pc.t[1]));

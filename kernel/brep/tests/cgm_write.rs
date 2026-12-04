@@ -71,7 +71,7 @@ fn round_to(name: &str, b: &Body, want: (f64, f64)) -> String {
     let oblique = boolean(&plate, &rotate(&cylinder([0.0; 3], 0.6, 2.0, X, Y, Z), [0.0; 3], X, 0.5).unwrap(), Op::Difference, 1).0;
     let loss = round("block and an oblique cylinder", &oblique);
     // the cylinder cuts the plate's faces in curves that are no line or circle in UV: fitted, within the tolerance
-    assert!(loss.contains("p-curve fitted by a Hermite spline") && loss.contains("e-"), "{loss}");
+    assert!(loss.contains("p-curve fitted within the tolerance") && loss.contains("e-"), "{loss}");
     let dev: f64 = loss.split("largest deviation ").nth(1).unwrap().split(')').next().unwrap().parse().unwrap();
     assert!(dev <= 1e-6, "{loss}");
     let edge = plate.edges.ids().next().unwrap();
