@@ -58,6 +58,8 @@ pub trait Surf: Send + Sync {
     fn implicit(&self, _p: V) -> Option<f64> { None }
     /// parameters of a point on (or near) the surface
     fn uv_of(&self, p: V) -> [f64; 2];
+    /// grid cells per direction for the closest-point search: enough to resolve every patch of a piecewise surface
+    fn cells(&self) -> [usize; 2] { [24, 24] }
     /// closed form of elementary surfaces (lets intersections skip the general tracer)
     fn analytic(&self) -> Option<Analytic> { None }
 }
@@ -258,17 +260,32 @@ impl Surf for Window<'_> {
 /// rows of the rotation whose columns are the given axes
 pub fn frame(x: V, y: V, z: V) -> [V; 3] { [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]] }
 
-/// closest-point parameters for surfaces without a closed-form inverse: grid search + Newton
+/// closest-point parameters for surfaces without a closed-form inverse: grid search, then Newton from the best local
+/// minima of the grid distance (a sheet folded close to the point, or a long thin ribbon, has several basins and the
+/// nearest node alone can lie in the wrong one)
+const STARTS: usize = 12;
 pub fn uv_newton(s: &dyn Surf, p: V) -> [f64; 2] {
     let d = s.dom();
-    let n = 24;
-    let mut best = (d[0], d[2], f64::MAX);
-    for i in 0..=n { for j in 0..=n {
-        let (u, v) = (d[0] + (d[1] - d[0]) * i as f64 / n as f64, d[2] + (d[3] - d[2]) * j as f64 / n as f64);
-        let q = norm(sub(s.point(u, v), p));
-        if q < best.2 { best = (u, v, q); }
+    let [nu, nv] = s.cells();
+    let at = |i: usize, j: usize| (d[0] + (d[1] - d[0]) * i as f64 / nu as f64, d[2] + (d[3] - d[2]) * j as f64 / nv as f64);
+    let dist: Vec<f64> = (0..=nu).flat_map(|i| (0..=nv).map(move |j| (i, j))).map(|(i, j)| { let (u, v) = at(i, j); norm(sub(s.point(u, v), p)) }).collect();
+    let g = |i: usize, j: usize| dist[i * (nv + 1) + j];
+    let mut minima: Vec<(f64, usize, usize)> = Vec::new();
+    for i in 0..=nu { for j in 0..=nv {
+        let c = g(i, j);
+        let lower = (i.saturating_sub(1)..=(i + 1).min(nu)).all(|a| (j.saturating_sub(1)..=(j + 1).min(nv)).all(|b| g(a, b) >= c));
+        if lower { minima.push((c, i, j)); }
     } }
-    uv_refine(s, p, [best.0, best.1])
+    minima.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best = (f64::MAX, [d[0], d[2]]);
+    for &(_, i, j) in minima.iter().take(STARTS) {
+        let (u, v) = at(i, j);
+        let uv = uv_refine(s, p, [u, v]);
+        let e = norm(sub(s.point(uv[0], uv[1]), p));
+        if e < best.0 { best = (e, uv); }
+        if e < 1e-9 * (1.0 + norm(p)) { break; }
+    }
+    best.1
 }
 /// Closest-point iteration from a starting guess, clamped to the domain. Gauss-Newton first (first derivatives only:
 /// the second-order terms are scaled by the residual, which is ~0 for a point on the surface, and the NURBS first-order

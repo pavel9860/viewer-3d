@@ -129,6 +129,7 @@ impl Surf for BspS {
     }
     fn dom(&self) -> [f64; 4] { [self.ku[self.pu], self.ku[self.ku.len() - 1 - self.pu], self.kv[self.pv], self.kv[self.kv.len() - 1 - self.pv]] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn cells(&self) -> [usize; 2] { let n = |k: &[f64], p: usize| (4 * k[p..k.len() - p].windows(2).filter(|w| w[1] > w[0]).count()).clamp(24, 96); [n(&self.ku, self.pu), n(&self.kv, self.pv)] }
 }
 
 /// curve with first and second derivative
