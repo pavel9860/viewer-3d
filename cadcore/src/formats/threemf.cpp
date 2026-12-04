@@ -58,8 +58,7 @@ float to_float(std::string_view s, const char* what) {
 long long to_int(std::string_view s, const char* what) {
     s = trim(s);
     long long v = 0;
-    auto r = std::from_chars(s.data(), s.data() + s.size(), v);
-    if (r.ec != std::errc() || r.ptr != s.data() + s.size()) fail(ErrorCode::Malformed, std::string("3MF: bad integer for ") + what + ": '" + std::string(s) + "'");
+    if (text::parse_integer(s.data(), s.data() + s.size(), v) != s.data() + s.size()) fail(ErrorCode::Malformed, std::string("3MF: bad integer for ") + what + ": '" + std::string(s) + "'");
     return v;
 }
 

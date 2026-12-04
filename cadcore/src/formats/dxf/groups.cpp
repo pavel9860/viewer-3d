@@ -67,18 +67,14 @@ bool parse_double(std::string_view s, double& out) {
 }
 
 bool parse_int(std::string_view s, long long& out) {
-    {  // plain "  -123 " forms without the general path
+    {  // plain "  -123 " forms without trimming
         const char* p = s.data();
         const char* const e = p + s.size();
         while (p < e && (*p == ' ' || *p == '\t')) ++p;
-        const bool neg = p < e && *p == '-';
-        p += neg;
-        const char* const d0 = p;
-        unsigned long long v = 0;
-        while (p < e && unsigned(*p - '0') < 10 && p - d0 < 18) v = v * 10 + unsigned(*p++ - '0');
-        const char* const d1 = p;
+        const char* const end = text::parse_integer(p, e, out);
+        p = end ? end : e;
         while (p < e && (*p == ' ' || *p == '\t')) ++p;
-        if (p == e && d1 != d0) { out = neg ? -static_cast<long long>(v) : static_cast<long long>(v); return true; }
+        if (end && p == e) return true;
     }
     s = trim(s);
     if (!s.empty() && s.front() == '+') s.remove_prefix(1);

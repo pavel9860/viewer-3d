@@ -8,6 +8,7 @@
 #include "cadcore/error.hpp"
 #include <charconv>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 #include <functional>
 #include <vector>
@@ -69,6 +70,25 @@ template <class T> const char* parse_real(const char* b, const char* e, T& out) 
         }
     }
     const auto r = std::from_chars(b, e, out, std::chars_format::general);
+    return r.ec == std::errc() ? r.ptr : nullptr;
+}
+
+// Integer at [b, e) ('-' allowed, no '+'): sets out, returns the end or nullptr; the result of std::from_chars. Up to 18 digits
+// that fit T are summed directly (from_chars costs several times as much on the short indices of OBJ, 3MF and DXF);
+// anything else (no digits, more digits, out of range, a sign on an unsigned type) is std::from_chars' to decide.
+template <class T> const char* parse_integer(const char* b, const char* e, T& out) {
+    const char* p = b;
+    const bool neg = p < e && *p == '-';
+    p += neg;
+    const char* const d0 = p;
+    unsigned long long v = 0;
+    while (p < e && unsigned(*p - '0') < 10 && p - d0 < 18) v = v * 10 + unsigned(*p++ - '0');
+    constexpr unsigned long long hi = static_cast<unsigned long long>(std::numeric_limits<T>::max());
+    if (p != d0 && !(p < e && unsigned(*p - '0') < 10) && (neg ? std::is_signed_v<T> && v <= hi + 1 : v <= hi)) {
+        out = neg ? static_cast<T>(0 - v) : static_cast<T>(v);
+        return p;
+    }
+    const auto r = std::from_chars(b, e, out);
     return r.ec == std::errc() ? r.ptr : nullptr;
 }
 
@@ -136,7 +156,7 @@ public:
         if (b < e && *b == '+') ++b;
         const char* end;
         if constexpr (std::is_floating_point_v<T>) end = parse_real(b, e, out);
-        else { auto r = std::from_chars(b, e, out); end = r.ec == std::errc() ? r.ptr : nullptr; }
+        else end = parse_integer(b, e, out);
         if (!end) return false;
         p_ = static_cast<std::size_t>(end - s_.data());
         return true;
@@ -151,9 +171,9 @@ public:
         const char* b = s_.data() + p_;
         const char* e = s_.data() + s_.size();
         if (b < e && *b == '+') ++b;
-        auto r = std::from_chars(b, e, out);
-        if (r.ec != std::errc()) return false;
-        p_ = static_cast<std::size_t>(r.ptr - s_.data());
+        const char* const end = parse_integer(b, e, out);
+        if (!end) return false;
+        p_ = static_cast<std::size_t>(end - s_.data());
         return true;
     }
     long long integer(const char* what) {
