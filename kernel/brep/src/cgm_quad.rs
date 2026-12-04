@@ -48,9 +48,13 @@ impl Quad {
                     if per[a] > 0.0 || hi - lo > 1e6 { return per[a]; }
                     let at = |x: f64, y: f64| if a == 0 { s.point(x, y) } else { s.point(y, x) };
                     let o = 1 - a;
-                    let size = (0..=4).map(|k| norm(sub(at(lo, d[2 * o] + (d[2 * o + 1] - d[2 * o]) * k as f64 / 4.0), at(hi, d[2 * o])))).fold(1e-300f64, f64::max);
-                    let gap = (0..=4).map(|k| { let t = d[2 * o] + (d[2 * o + 1] - d[2 * o]) * k as f64 / 4.0; norm(sub(at(lo, t), at(hi, t))) }).fold(0.0, f64::max);
-                    if gap <= 1e-9 * size { hi - lo } else { 0.0 }
+                    // across the other parameter (its middle, where it is unbounded) the seam closes alike
+                    let ts: Vec<f64> = if d[2 * o + 1] - d[2 * o] > 1e6 { vec![0.0] } else { (0..=4).map(|k| d[2 * o] + (d[2 * o + 1] - d[2 * o]) * k as f64 / 4.0).collect() };
+                    let size = ts.iter().flat_map(|&t| (1..=8).map(move |k| (t, k))).map(|(t, k)| norm(sub(at(lo + (hi - lo) * k as f64 / 8.0, t), at(lo, t)))).fold(1e-300f64, f64::max);
+                    let gap = |w: f64| ts.iter().map(|&t| norm(sub(at(lo, t), at(lo + w, t)))).fold(0.0, f64::max);
+                    // the smallest closing period: a profile written as three turns closes after one
+                    let w = hi - lo;
+                    if gap(w) > 1e-9 * size { 0.0 } else if gap(w / 3.0) <= 1e-9 * size { w / 3.0 } else { w }
                 };
                 [span(0), span(1)]
             }
@@ -86,7 +90,7 @@ impl Quad {
                 let (a, rho) = ang(w, *x, *y);
                 ((rho > 1e-7 * (big + r)).then_some(big * a), r * dot(w, *z).atan2(rho - big))
             }
-            Inv::Generic => { let w = self.global(p); let f = self.free(w); return [(!f[0]).then_some(w[0]), (!f[1]).then_some(w[1])]; }
+            Inv::Generic => { let w = self.middle(self.global(p)); let f = self.free(w); return [(!f[0]).then_some(w[0]), (!f[1]).then_some(w[1])]; }
         };
         [u, Some(v)]
     }
@@ -96,16 +100,62 @@ impl Quad {
         let d = self.s.dom();
         let lim = |a: usize| {
             let (lo, hi) = (d[2 * a], d[2 * a + 1]);
-            if hi - lo < 1e6 { (lo, hi) } else if self.per[a] > 0.0 { (0.0, self.per[a]) } else { let r = 2.0 * norm(p) + 1.0; (-r, r) }
+            if hi - lo < 1e6 { (lo, hi) } else if self.per[a] > 0.0 { (0.0, self.per[a]) } else { (-1e300, 1e300) }
         };
-        let (u, v) = (lim(0), lim(1));
-        let mut best = ([u.0, v.0], f64::MAX);
+        let (mut u, mut v) = (lim(0), lim(1));
+        // an unbounded parameter ranges over what the surface's size about the point allows: how far the point is from the
+        // surface at the other parameter's samples, in steps of the surface's speed along it
+        for a in 0..2 {
+            let r = if [u, v][a].1 > 1e299 {
+                let o = [u, v][1 - a];
+                let o = if o.1 > 1e299 { (0.0, 0.0) } else { o };
+                let (mut far, mut speed) = (0.0f64, f64::MAX);
+                for k in 0..=16 {
+                    let t = o.0 + (o.1 - o.0) * k as f64 / 16.0;
+                    let w = if a == 0 { [0.0, t] } else { [t, 0.0] };
+                    let e = self.s.ev1(w[0], w[1]);
+                    far = far.max(norm(sub(e.p, p)));
+                    speed = speed.min(norm(if a == 0 { e.u } else { e.v }));
+                }
+                if speed > 0.0 && speed.is_finite() { 1.5 * far / speed + 1.0 } else { 2.0 * norm(p) + 1.0 }
+            } else { 0.0 };
+            if r > 0.0 { if a == 0 { u = (-r, r) } else { v = (-r, r) } }
+        }
+        let mut grid: Vec<([f64; 2], f64)> = vec![];
         for i in 0..=32 { for j in 0..=32 {
             let w = [u.0 + (u.1 - u.0) * i as f64 / 32.0, v.0 + (v.1 - v.0) * j as f64 / 32.0];
-            let e = norm(sub(self.s.point(w[0], w[1]), p));
-            if e < best.1 { best = (w, e); }
+            grid.push((w, norm(sub(self.s.point(w[0], w[1]), p))));
         } }
-        uv_refine(self.s.as_ref(), p, best.0)
+        // the grid is coarse over a wide domain, and the error along one parameter hides the other's: the nearest few
+        // cells are each narrowed down on finer grids and refined, the closest result is kept
+        grid.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (hu, hv) = ((u.1 - u.0) / 32.0, (v.1 - v.0) / 32.0);
+        let dist = |w: [f64; 2]| norm(sub(self.s.point(w[0], w[1]), p));
+        grid.iter().take(4).map(|g| {
+            let (mut c, mut h) = (g.0, [hu, hv]);
+            for _ in 0..4 {
+                let mut best = (c, f64::MAX);
+                for i in -8..=8 { for j in -8..=8 {
+                    let w = [c[0] + h[0] * i as f64 / 8.0, c[1] + h[1] * j as f64 / 8.0];
+                    let e = dist(w);
+                    if e < best.1 { best = (w, e); }
+                } }
+                c = best.0;
+                h = [h[0] / 4.0, h[1] / 4.0];
+            }
+            // Newton may leave the basin: its result counts only where it is nearer
+            let w = uv_refine(self.s.as_ref(), p, c);
+            if dist(w) <= dist(c) { (w, dist(w)) } else { (c, dist(c)) }
+        }).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0).unwrap()
+    }
+    /// the copy of `w` in the middle of a domain that spans several periods
+    fn middle(&self, mut w: [f64; 2]) -> [f64; 2] {
+        let d = self.s.dom();
+        for a in 0..2 {
+            let (lo, hi) = (d[2 * a], d[2 * a + 1]);
+            if self.per[a] > 0.0 && hi - lo < 1e6 && hi - lo > 1.5 * self.per[a] { w[a] = near(w[a], 0.5 * (lo + hi), self.per[a]); }
+        }
+        w
     }
     /// which parameters are free at `w`: the surface's derivative along them vanishes
     fn free(&self, w: [f64; 2]) -> [bool; 2] {
@@ -160,8 +210,12 @@ fn profile(c: &dyn Crv, rg: &Rigid, tol: f64, losses: &mut Losses) -> Vec<f64> {
     let (t0, t1) = c.range();
     match c.kind() {
         CrvKind::Form(Form::Line { o, d }) => cat(&[&[2.0], &rg.pt(o), &rg.dir(d)]),
-        CrvKind::Form(Form::Conic { c, x, y, a, b }) => spline_data(&conic_arc(rg.pt(c), mulv(rg.dir(x), a), mulv(rg.dir(y), b), t0, t1), &Rigid::ID),
-        CrvKind::Bspline(k) => spline_data(k, rg),
+        CrvKind::Form(Form::Conic { c, x, y, a, b }) => {
+            // a whole turn is written as three: the IR profile has no period, a face across the seam needs room both ways
+            let w = if t1 - t0 >= TAU - 1e-9 { TAU } else { 0.0 };
+            spline_data(&conic_arc(rg.pt(c), mulv(rg.dir(x), a), mulv(rg.dir(y), b), t0 - w, t1 + w), &Rigid::ID)
+        }
+        CrvKind::Bspline(k) => three_turns(k).map_or_else(|| spline_data(k, rg), |t| spline_data(&t, rg)),
         CrvKind::Polyline(p) => spline_data(&polyline_spline(p), rg),
         CrvKind::Placed { c, r, t } => profile(c, &rg.after(&Rigid { r: *r, t }), tol, losses),
         CrvKind::Opaque => {
@@ -170,6 +224,28 @@ fn profile(c: &dyn Crv, rg: &Rigid, tol: f64, losses: &mut Losses) -> Vec<f64> {
             spline_data(&f.s, rg)
         }
     }
+}
+
+/// a clamped closed spline repeated over three periods (the same curve, parameters shifted), so that a face across the
+/// seam finds its parameters in the IR profile, which has no period
+fn three_turns(k: &BspC) -> Option<BspC> {
+    let (p, n, m) = (k.p, k.cp.len(), k.k.len());
+    let (a, b) = (k.k[0], k.k[m - 1]);
+    let eu = |q: &[f64; 4]| [q[0] / q[3], q[1] / q[3], q[2] / q[3]];
+    let size = k.cp.iter().map(|q| norm(sub(eu(q), eu(&k.cp[0])))).fold(0.0, f64::max);
+    let clamped = k.k[p] == a && k.k[m - 1 - p] == b;
+    if p == 0 || !clamped || norm(sub(eu(&k.cp[0]), eu(&k.cp[n - 1]))) > 1e-9 * size || (k.cp[0][3] - k.cp[n - 1][3]).abs() > 1e-9 * k.cp[0][3] { return None; }
+    let (t, inner) = (b - a, &k.k[p + 1..m - 1 - p]);
+    let mut kn = vec![a; p + 1];
+    kn.extend(inner);
+    let mut cp = k.cp.clone();
+    for c in 1..3 {
+        kn.extend(vec![a + c as f64 * t; p]);
+        kn.extend(inner.iter().map(|x| x + c as f64 * t));
+        cp.extend(&k.cp[1..]);
+    }
+    kn.extend(vec![a + 3.0 * t; p + 1]);
+    Some(BspC { p, k: kn, cp })
 }
 
 /// kind 5 parameters of a B-spline surface

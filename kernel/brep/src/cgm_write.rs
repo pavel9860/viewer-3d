@@ -244,6 +244,7 @@ fn write_face(b: &Body, f: Id<Face>, si: usize, q: &Quad, o: &Options, ir: &mut 
     let mut loops = vec![];
     let (first_coedge, first_pc) = (ir.coedges.len(), ir.pcurves.len());
     let (n_edges, n_verts) = (ir.edges.len(), verts.len());
+    let mut outer: Vec<[f64; 2]> = vec![];
     let mut done = || -> Result<(), String> {
         for (k, l) in fc.loops.iter().enumerate() {
             let start = ir.coedges.len();
@@ -267,7 +268,9 @@ fn write_face(b: &Body, f: Id<Face>, si: usize, q: &Quad, o: &Options, ir: &mut 
             let mut pcs: Vec<Option<Pc>> = items.iter_mut().map(|i| i.0.take()).collect();
             let real: Vec<usize> = (0..pcs.len()).filter(|&i| pcs[i].is_some()).collect();
             let mut aligned: Vec<Pc> = real.iter().map(|&i| pcs[i].take().unwrap()).collect();
-            align_loop(q, &mut aligned, &real.iter().map(|&i| fwd[i]).collect::<Vec<_>>(), (k == 0) == (sense == -1));
+            let dirs: Vec<bool> = real.iter().map(|&i| fwd[i]).collect();
+            align_loop(q, &mut aligned, &dirs, (k == 0) == (sense == -1));
+            if k == 0 { outer = polyline(&aligned, &dirs); } else { place_inside(q, &mut aligned, &dirs, &outer); }
             for (&i, pc) in real.iter().zip(aligned) { pcs[i] = Some(pc); }
             // a collapsed edge (no curve, one vertex) runs from where its predecessor ends to where its successor starts
             for i in 0..pcs.len() {
@@ -319,6 +322,39 @@ impl Pc {
             _ => {}
         }
     }
+}
+
+/// the loop's boundary as a UV polyline
+fn polyline(pcs: &[Pc], fwd: &[bool]) -> Vec<[f64; 2]> {
+    pcs.iter().zip(fwd).flat_map(|(pc, &f)| {
+        let c = pc.curve();
+        (0..16).map(move |k| { let s = k as f64 / 16.0; c.uv(if f { pc.t[0] + s * (pc.t[1] - pc.t[0]) } else { pc.t[1] - s * (pc.t[1] - pc.t[0]) }) })
+    }).collect()
+}
+
+/// Moves an inner loop by whole periods into the outer loop: each loop is chained on its own, and its copies one period
+/// apart are the same boundary, but only one of them lies inside the face.
+fn place_inside(q: &Quad, pcs: &mut [Pc], fwd: &[bool], outer: &[[f64; 2]]) {
+    if outer.len() < 3 || (q.per[0] <= 0.0 && q.per[1] <= 0.0) { return; }
+    let at = pcs[0].traverse(fwd[0]).0;
+    let inside = |w: [f64; 2]| {
+        let mut c = false;
+        for i in 0..outer.len() {
+            let (a, b) = (outer[i], outer[(i + 1) % outer.len()]);
+            if (a[1] > w[1]) != (b[1] > w[1]) && w[0] < a[0] + (w[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) { c = !c; }
+        }
+        c
+    };
+    let r = |a: usize| if q.per[a] > 0.0 { -3i32..=3 } else { 0..=0 };
+    let mut best: Option<(i32, [f64; 2])> = None;
+    for i in r(0) { for j in r(1) {
+        let d = [i as f64 * q.per[0], j as f64 * q.per[1]];
+        if inside([at[0] + d[0], at[1] + d[1]]) {
+            let m = i.abs() + j.abs();
+            if best.map_or(true, |b| m < b.0) { best = Some((m, d)); }
+        }
+    } }
+    if let Some((_, d)) = best { for pc in pcs.iter_mut() { pc.shift(d); } }
 }
 
 /// Moves the p-curves of a loop by whole periods so that they chain, as the mesher chains them: a junction at a free
