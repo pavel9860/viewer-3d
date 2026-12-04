@@ -10,9 +10,11 @@ brep/      the kernel (no dependencies)
              provenance, tolerances), trim (faces in UV), tri (UV triangulation), make (primitives, sweeps), classify (point in body),
              boolean/ (union, intersection, difference: contact solvers, face-pair events, weld, arrangement, pass, rules),
              blend (fillets), sew, check (topology + geometry validator), mesh (exact volume and area), tess, refine, simplify,
-             mesh_attr, mesh_file (levels, normals, edges), p21 + step (STEP import), assembly, cgm + cgm_mesh (CATIA CGM IR to B-rep),
+             mesh_attr, mesh_file (levels, normals, edges, colours), p21 + step + units + style + tessellated + report (STEP import: units,
+             colours, AP242 triangles, unused-entity report), assembly, step_write + step_ent (STEP AP242/AP214 writer), convert + fit
+             (exact forms and spline fits for the writers), roundtrip, cgm + cgm_mesh (CATIA CGM IR to B-rep), cgm_write + cgm_quad (B-rep to IR),
              par (the one thread pool, `par::WORKERS` = 4), fxhash (the one fast hasher), face_cache, xform
-             bins: `brep` (check | bool | assembly | mesh), `cgm` (CGM IR -> meshes)
+             bins: `brep` (check | bool | assembly | mesh | step-report | write | roundtrip | ir), `cgm` (CGM IR -> meshes)
 kcore/     no_std shared math (PRNG, hash, own sin/sqrt, mesh workloads), simd (four f32/i32 lanes: SSE2, wasm simd128, arrays),
              raster (CPU renderer: exact 1/16-px coverage, 64x32 tiles over threads, deferred shading, B-rep edges depth-tested)
 fk/        pure functional modelling layer: text language, op graph, memoised parallel evaluator, JSON report (fk/ARCHITECTURE.md)
@@ -51,3 +53,12 @@ all hand-made cases pass; `step_edges` over 27,782 CATIA STEP edges: 0 misses; `
 
 Resources: at most 4 workers (`brep::par::WORKERS`), 8 GB per process. Results do not depend on the worker count.
 Builds: edition 2024, workspace lints in the root Cargo.toml, release profile `opt-level = 3` (thin lto and codegen-units=1 shrink the binaries by 14 to 20 percent, but no CPU-time gain was measurable above the 10 percent noise of a loaded machine, so the defaults stay).
+
+## Open work
+- CPU renderer: 60 fps at 3840x2160 on 4 threads (<= 16.6 ms per frame). Measured before culling and per-part detail
+  levels: 17 ms (16.6k triangles) to 69 ms (199k). Next by payoff: instancing in the mesh file and the renderer, a tile
+  depth pyramid before the row loops, a tiny-triangle path, cheaper shading. Measure at load average <= 2.
+- Tessellation: edges are sampled 10x finer than faces by default (`tess::Opts::edge_ratio` 0.1): 2-3x the triangles.
+- Waiting for the user: faces that fail after triangulation still emit triangles; presenting the CPU frame through a
+  WebGL texture is not approved; the user judges colours, edges, the preview UI and the detail levels.
+- What decoding and encoding still need from the kernel: `DECODING_NEEDS.md`.
