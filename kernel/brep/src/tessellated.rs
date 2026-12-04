@@ -25,28 +25,33 @@ const FACES: [&str; 4] = ["TRIANGULATED_FACE", "COMPLEX_TRIANGULATED_FACE", "TRI
 
 /// the points a point-number list refers to, as indices into the coordinate list (0-based)
 fn resolve(pn: &[i64], n: usize, i: i64) -> Option<u32> {
-    let k = if pn.is_empty() { i } else { *pn.get((i - 1).max(0) as usize)? };
+    let k = if pn.is_empty() { i } else { *pn.get(usize::try_from(i.checked_sub(1)?).ok()?)? };
     (k >= 1 && k as usize <= n).then(|| (k - 1) as u32)
 }
 
 fn ints(l: Args) -> R<Vec<i64>> { l.nums().map(|v| v.into_iter().map(|x| x as i64).collect()) }
 
-/// the triangles of strips and fans (and plain triangles) as point numbers
-fn triangles(tri: Option<Args>, strips: Option<Args>, fans: Option<Args>) -> R<Vec<[i64; 3]>> {
-    let mut out = vec![];
-    for l in tri.iter().flat_map(|t| (0..t.len()).map(move |i| t.list(i))) { let v = ints(l?)?; if v.len() == 3 { out.push([v[0], v[1], v[2]]); } }
-    for l in strips.iter().flat_map(|t| (0..t.len()).map(move |i| t.list(i))) {
+/// the triangles of strips and fans (and plain triangles) as point numbers, and the number of lists too short or too long
+/// to make triangles
+fn lists(l: Option<Args<'_>>) -> Vec<R<Args<'_>>> { l.into_iter().flat_map(|t| (0..t.len()).map(move |i| t.list(i))).collect() }
+
+fn triangles(tri: Option<Args>, strips: Option<Args>, fans: Option<Args>) -> R<(Vec<[i64; 3]>, usize)> {
+    let (mut out, mut malformed) = (vec![], 0);
+    for l in lists(tri) { let v = ints(l?)?; if v.len() == 3 { out.push([v[0], v[1], v[2]]); } else { malformed += 1; } }
+    for l in lists(strips) {
         let v = ints(l?)?;
+        if v.len() < 3 { malformed += 1; }
         for k in 0..v.len().saturating_sub(2) { out.push(if k % 2 == 0 { [v[k], v[k + 1], v[k + 2]] } else { [v[k + 1], v[k], v[k + 2]] }); }
     }
-    for l in fans.iter().flat_map(|t| (0..t.len()).map(move |i| t.list(i))) {
+    for l in lists(fans) {
         let v = ints(l?)?;
+        if v.len() < 3 { malformed += 1; }
         for k in 1..v.len().saturating_sub(1) { out.push([v[0], v[k], v[k + 1]]); }
     }
-    Ok(out)
+    Ok((out, malformed))
 }
 
-fn read_one(m: &M, x: &Ent, name: &str) -> R<TriSet> {
+fn read_one(m: &M, x: &Ent, name: &str, warnings: &mut Vec<String>) -> R<TriSet> {
     let a = m.e.args_of(x);
     let cid = a.rf(1)?;
     let cl = m.e.args(cid)?.list(2)?;
@@ -59,20 +64,22 @@ fn read_one(m: &M, x: &Ent, name: &str) -> R<TriSet> {
     let complex = name.starts_with("COMPLEX");
     let nrm = a.list(3)?;
     let normals: Vec<V> = (0..nrm.len()).map(|i| { let c = nrm.list(i)?; Ok([c.num(0)?, c.num(1)?, c.num(2)?]) }).collect::<R<_>>()?;
-    let t = if complex { triangles(None, Some(a.list(k + 1)?), Some(a.list(k + 2)?))? } else { triangles(Some(a.list(k + 1)?), None, None)? };
-    let (mut tri, mut bad) = (Vec::with_capacity(t.len()), 0);
+    let (t, malformed) = if complex { triangles(None, Some(a.list(k + 1)?), Some(a.list(k + 2)?))? } else { triangles(Some(a.list(k + 1)?), None, None)? };
+    let (mut tri, mut bad, mut degenerate) = (Vec::with_capacity(t.len()), 0, 0);
     let (mut agree, mut against) = (0usize, 0usize);
     for p in t {
         let idx: Option<Vec<u32>> = p.iter().map(|&i| resolve(&pn, pos.len(), i)).collect();
         let Some(i) = idx else { bad += 1; continue };
         let (q, r, s) = (pos[i[0] as usize], pos[i[1] as usize], pos[i[2] as usize]);
-        if i[0] == i[1] || i[1] == i[2] || i[0] == i[2] { continue; } // degenerate (a repeated point number)
+        if i[0] == i[1] || i[1] == i[2] || i[0] == i[2] { degenerate += 1; continue; } // a repeated point number
         let g = cross(sub(r, q), sub(s, q));
         let n = if normals.len() == 1 { Some(normals[0]) } else if normals.len() == pos.len() { Some(addv(normals[i[0] as usize], addv(normals[i[1] as usize], normals[i[2] as usize]))) } else { None };
         if let Some(n) = n { if dot(g, n) >= 0.0 { agree += 1 } else { against += 1 } }
         tri.push([i[0], i[1], i[2]]);
     }
-    if bad > 0 { return Err(Error { at: x.at as usize, msg: format!("{bad} triangles refer to points outside the coordinate list") }); }
+    let said: Vec<String> = [(bad, "triangles refer to points outside the coordinate list"), (degenerate, "degenerate"), (malformed, "malformed")].iter()
+        .filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
+    if !said.is_empty() { warnings.push(format!("#{}: {}", x.id, said.join(", "))); }
     if against > agree { for t in tri.iter_mut() { t.swap(1, 2); } }
     Ok(TriSet { id: x.id, pos, tri, link, annotation: false })
 }
@@ -84,7 +91,7 @@ pub fn read(m: &M, warnings: &mut Vec<String>) -> Vec<TriSet> {
     if tys.is_empty() { return vec![]; }
     let mut out = vec![];
     for x in e.ents().iter().filter(|x| tys.contains(&x.ty)) {
-        match read_one(m, x, e.name(x.ty)) { Ok(t) => out.push(t), Err(er) => warnings.push(format!("#{}: {er}", x.id)) }
+        match read_one(m, x, e.name(x.ty), warnings) { Ok(t) => out.push(t), Err(er) => warnings.push(format!("#{}: {er}", x.id)) }
     }
     // tessellated solids and shells give their items the link of the exact solid or shell
     for n in ["TESSELLATED_SOLID", "TESSELLATED_SHELL"] {
@@ -92,6 +99,7 @@ pub fn read(m: &M, warnings: &mut Vec<String>) -> Vec<TriSet> {
         for x in e.ents().iter().filter(|x| x.ty == ty) {
             let a = e.args_of(x);
             let (Ok(items), Ok(link)) = (a.list(1).and_then(|l| l.refs()), a.opt_ref(2)) else { continue };
+            let items: HashSet<u32> = items.into_iter().collect();
             for t in out.iter_mut().filter(|t| items.contains(&t.id)) { if t.link.is_none() { t.link = link; } }
         }
     }

@@ -16,17 +16,12 @@
 mod float;
 pub use float::parse as parse_real;
 
-use crate::par;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use crate::fxhash::FxMap;
+use crate::par::map;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
-
-/// `par::map`, run inline when there is too little work to pay for spawning threads
-pub fn map<T: Send>(n: usize, workers: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    if workers <= 1 || n < 2 { (0..n).map(f).collect() } else { par::map(n, workers, f) }
-}
 
 /// parse or model error: byte offset in the file (`UNLOCATED` until the caller knows it) and reason
 #[derive(Clone, Debug, PartialEq)]
@@ -66,18 +61,11 @@ pub const UNCERTAINTY: u32 = 7;
 pub const LENGTH_MEASURE: u32 = 8;
 pub const FACE_SURFACE: u32 = 9;
 
-#[derive(Default)]
-struct Fnv(u64);
-impl Hasher for Fnv {
-    fn write(&mut self, b: &[u8]) { let mut h = self.0 ^ 0xcbf29ce484222325; for &x in b { h = (h ^ x as u64).wrapping_mul(0x100000001b3); } self.0 = h; }
-    fn finish(&self) -> u64 { self.0 }
-}
-type FnvMap<K, V> = HashMap<K, V, BuildHasherDefault<Fnv>>;
 
 /// string interner over slices of the file
-struct Names<'a> { map: FnvMap<&'a [u8], u32>, list: Vec<&'a [u8]> }
+struct Names<'a> { map: FxMap<&'a [u8], u32>, list: Vec<&'a [u8]> }
 impl<'a> Names<'a> {
-    fn seeded() -> Self { let mut n = Names { map: FnvMap::default(), list: vec![] }; for s in SEED { n.id(s.as_bytes()); } n }
+    fn seeded() -> Self { let mut n = Names { map: FxMap::default(), list: vec![] }; for s in SEED { n.id(s.as_bytes()); } n }
     fn id(&mut self, s: &'a [u8]) -> u32 {
         let next = self.list.len() as u32;
         *self.map.entry(s).or_insert_with(|| { self.list.push(s); next })

@@ -5,6 +5,7 @@
 use crate::geom::*;
 use crate::nurbs::*;
 use crate::p21::*;
+use crate::par::{self, map};
 use crate::report::Report;
 use crate::style::{self, Rgba};
 use crate::tessellated::{self, TriSet};
@@ -15,7 +16,6 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-const WORKERS: usize = 4;
 /// `SURFACE_CURVE` chains deeper than this are cyclic or corrupt
 const MAX_CURVE_DEPTH: u32 = 16;
 
@@ -321,7 +321,7 @@ fn build_face(m: &M, b: &Body, emap: &[Option<Id<Edge>>], a: Args) -> R<FaceBuil
 
 /// Import all B-rep faces of a STEP file into one `Body`. Coordinates are normalized to a unit model diagonal
 /// (`diag`, in millimetres, gives the scale back); edges and vertices shared by faces are shared in the body.
-pub fn import(path: &str) -> std::io::Result<Import> { import_with(path, WORKERS) }
+pub fn import(path: &str) -> std::io::Result<Import> { import_with(path, par::WORKERS) }
 
 pub fn import_with(path: &str, workers: usize) -> std::io::Result<Import> {
     let raw = std::fs::read(path)?;

@@ -485,3 +485,21 @@ fn one_invalid_curve_or_surface_is_reported_and_the_rest_of_the_file_imports() {
     let said = |id: u32| im.report.warnings.iter().any(|w| w.contains(&format!("#{id}")));
     assert!(said(edge) && said(face), "{:?}", im.report.warnings);
 }
+
+#[test]
+fn triangles_that_cannot_be_used_are_counted_not_dropped_silently() {
+    let mut f = File::new();
+    let ctx = mm_file(&mut f);
+    let cl = f.add("COORDINATES_LIST('',4,((0.,0.,0.),(1.,0.,0.),(1.,1.,0.),(0.,1.,0.)))");
+    // point numbers are positions in the pnindex (2,3,4): 0, a negative number and 4 (past its end) are out of range
+    let set = f.add(&format!("TRIANGULATED_SURFACE_SET('',#{cl},4,((0.,0.,1.)),(2,3,4),((1,2,3),(0,1,2),(-1,2,3),(1,2,4),(1,1,2),(1,2,3,4)))"));
+    let strips = f.add(&format!("COMPLEX_TRIANGULATED_SURFACE_SET('',#{cl},4,((0.,0.,1.)),(),((1,2),(1,2,3)),((1,2)))"));
+    f.rep(&[set, strips], ctx);
+    let im = from_bytes_in(&f.bytes(), 1, Units::Model).unwrap();
+    let t = |id: u32| im.tess.iter().find(|t| t.id == id).expect("the set is kept with its usable triangles");
+    assert_eq!(t(set).tri, vec![[1, 2, 3]]);
+    assert_eq!(t(strips).tri.len(), 1);
+    let w = |id: u32| im.report.warnings.iter().find(|w| w.contains(&format!("#{id}"))).cloned().unwrap_or_default();
+    assert!(w(set).contains("3 triangles refer to points outside") && w(set).contains("1 degenerate") && w(set).contains("1 malformed"), "{}", w(set));
+    assert!(w(strips).contains("2 malformed"), "{}", w(strips));
+}
