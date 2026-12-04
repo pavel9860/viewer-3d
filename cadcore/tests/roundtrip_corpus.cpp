@@ -72,14 +72,14 @@ double ms_since(std::chrono::steady_clock::time_point t) { return std::chrono::d
 
 int main(int argc, char** argv) {
     std::vector<fs::path> dirs;
-    std::string only, name;
+    std::string encoder_prefix, path_part;
     std::uintmax_t max_bytes = 256u << 10, max_triangles = 30000;
     int jobs = 4;
     bool full = false, profile = false, verbose = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--encoder" && i + 1 < argc) only = argv[++i];
-        else if (a == "--only" && i + 1 < argc) name = argv[++i];
+        if (a == "--encoder" && i + 1 < argc) encoder_prefix = argv[++i];
+        else if (a == "--only" && i + 1 < argc) path_part = argv[++i];
         else if (a == "--max-bytes" && i + 1 < argc) max_bytes = std::uintmax_t(std::atoll(argv[++i]));
         else if (a == "--jobs" && i + 1 < argc) jobs = std::min(4, std::max(1, std::atoi(argv[++i])));
         else if (a == "--max-triangles" && i + 1 < argc) max_triangles = std::uintmax_t(std::atoll(argv[++i]));
@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
             if (e.size() < 2) continue;
             e = e.substr(1);
             std::transform(e.begin(), e.end(), e.begin(), ::tolower);
-            if (!exts.count(e) || it->path().string().find(name) == std::string::npos) continue;
+            if (!exts.count(e) || it->path().string().find(path_part) == std::string::npos) continue;
             Row r;
             r.path = it->path();
             r.bytes = it->file_size();
@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
         }
     std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.path < b.path; });
     std::vector<Pair> pairs = encoder_pairs();
-    pairs.erase(std::remove_if(pairs.begin(), pairs.end(), [&](const Pair& p) { return !only.empty() && p.name.rfind(only, 0) != 0; }), pairs.end());
+    pairs.erase(std::remove_if(pairs.begin(), pairs.end(), [&](const Pair& p) { return !encoder_prefix.empty() && p.name.rfind(encoder_prefix, 0) != 0; }), pairs.end());
     for (Pair& p : pairs) p.check_stable = p.check_repeat = p.check_threads = full;
 
     // Largest files first; scenes under test hold at most kTriangles triangles together (one larger scene runs alone), which

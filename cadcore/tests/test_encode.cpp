@@ -428,7 +428,7 @@ TEST_CASE("encode off: ascii and binary round-trip exactly") {
     check_exact(s0, trip(s0, "off", "binary").scene);
     // one coloured run is the mesh colour, in both variants
     Mesh bm = strip(5, 21, "");
-    bm.groups = {{0, bm.triangle_count(), {5, 6, 7, 255}}};
+    bm.groups = {{0, std::uint32_t(bm.triangle_count()), {5, 6, 7, 255}}};
     Mesh expect = bm;
     expect.groups.clear();
     expect.color = {5, 6, 7, 255};

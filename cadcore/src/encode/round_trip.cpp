@@ -21,7 +21,7 @@ RoundTrip round_trip(const Scene& scene, std::string_view encoder_id, const Enco
     };
     const OutputFile& main = r.encoded.files.front();
     r.decoded = decode(ByteView(main.bytes.data(), main.bytes.size()), main.path, d);
-    for (const compare::Difference& d : compare::differences(scene, r.decoded, compare)) r.diff.push_back(compare::to_string(d));
+    for (const compare::Difference& diff : compare::differences(scene, r.decoded, compare)) r.diff.push_back(compare::to_string(diff));
     return r;
 }
 

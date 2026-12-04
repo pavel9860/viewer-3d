@@ -41,7 +41,7 @@ struct ZipArchive::Impl {
     std::unordered_map<std::string, std::size_t> by_name;  // lower-case name -> first entry of that name
 };
 
-ZipArchive::ZipArchive(ByteView data, unsigned threads) : threads_(threads), impl_(new Impl{data, {}}) {
+ZipArchive::ZipArchive(ByteView data, unsigned threads) : threads_(threads), impl_(new Impl{data, {}, {}}) {
     try {
         if (data.size < 22) fail(ErrorCode::Malformed, "not a zip archive (too short)");
         // End of central directory: last occurrence within the final 22 + 65535 bytes.

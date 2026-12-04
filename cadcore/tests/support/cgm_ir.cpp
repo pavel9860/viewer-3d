@@ -66,7 +66,7 @@ std::string validate_serialized_ir(const std::vector<std::uint8_t>& bytes, const
         if (kind != s.kind || id != s.id || len != s.p.size()) return at("surfaces", i, "head differs from the model");
         for (std::uint32_t k = 0; k < len; ++k) {
             double d;
-            r.f64(d);
+            if (!r.f64(d)) return "truncated parameters";
             if (!(d == s.p[k] || (std::isnan(d) && std::isnan(s.p[k])))) return at("surfaces", i, "parameter " + std::to_string(k) + " differs from the model");
         }
     }
@@ -80,7 +80,7 @@ std::string validate_serialized_ir(const std::vector<std::uint8_t>& bytes, const
         if (kind != c.kind || surface != c.surface || id != c.id || len != c.p.size()) return at("pcurves", i, "head differs from the model");
         for (std::uint32_t k = 0; k < len; ++k) {
             double d;
-            r.f64(d);
+            if (!r.f64(d)) return "truncated parameters";
             if (!(d == c.p[k] || (std::isnan(d) && std::isnan(c.p[k])))) return at("pcurves", i, "parameter " + std::to_string(k) + " differs from the model");
         }
     }
