@@ -255,6 +255,38 @@ impl Crv for PolyC {
         Some(b)
     }
 }
+/// consecutive pieces as one curve: piece i, over [a, b] of its own parameter (a > b runs it backwards), takes
+/// the parameters [i, i + 1]
+pub struct CompC { pub parts: Vec<(Box<dyn Crv>, f64, f64)> }
+impl CompC {
+    /// the piece, its parameter and the parameter's rate at `t`
+    fn at(&self, t: f64) -> (&dyn Crv, f64, f64) {
+        let i = (t.floor().max(0.0) as usize).min(self.parts.len() - 1);
+        let (c, a, b) = &self.parts[i];
+        (c.as_ref(), a + (t - i as f64) * (b - a), b - a)
+    }
+}
+impl Crv for CompC {
+    fn ev(&self, t: f64) -> (V, V, V) { let (c, u, k) = self.at(t); let (p, d, dd) = c.ev(u); (p, mulv(d, k), mulv(dd, k * k)) }
+    fn point(&self, t: f64) -> V { let (c, u, _) = self.at(t); c.point(u) }
+    fn range(&self) -> (f64, f64) { (0.0, self.parts.len() as f64) }
+    fn spans(&self) -> usize { self.parts.iter().map(|p| p.0.spans()).sum() }
+    fn smooth(&self) -> bool { false }
+    /// the joints, and a fixed subdivision of each piece that is not straight
+    fn breaks(&self, t0: f64, t1: f64) -> Option<Vec<f64>> {
+        let (lo, hi) = (t0.min(t1), t0.max(t1));
+        let mut b = vec![lo];
+        for (i, (c, _, _)) in self.parts.iter().enumerate() {
+            let n = if matches!(c.kind(), CrvKind::Form(Form::Line { .. })) { 1 } else { 16 };
+            b.extend((0..n).map(|k| i as f64 + k as f64 / n as f64).filter(|&x| x > lo && x < hi));
+        }
+        b.push(hi);
+        if t0 > t1 { b.reverse(); }
+        Some(b)
+    }
+    fn kind(&self) -> CrvKind<'_> { CrvKind::Opaque }
+}
+
 /// a curve run the other way: p(t) = c(-t), on the negated range
 pub struct RevC(pub Box<dyn Crv>);
 impl Crv for RevC {

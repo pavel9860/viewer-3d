@@ -1,7 +1,7 @@
 //! STEP reading: units, colours, cavities, curve forms, triangulated sets and the entity use report, on small files
 //! written by hand (a cube is a closed shell of six planes).
 use brep::geom::*;
-use brep::step::{curve, from_bytes_in, model, Units};
+use brep::step::{curve, curve_in, from_bytes_in, model, surface, Units};
 
 struct File { ents: Vec<String>, next: u32 }
 impl File {
@@ -502,4 +502,91 @@ fn triangles_that_cannot_be_used_are_counted_not_dropped_silently() {
     let w = |id: u32| im.report.warnings.iter().find(|w| w.contains(&format!("#{id}"))).cloned().unwrap_or_default();
     assert!(w(set).contains("3 triangles refer to points outside") && w(set).contains("1 degenerate") && w(set).contains("1 malformed"), "{}", w(set));
     assert!(w(strips).contains("2 malformed"), "{}", w(strips));
+}
+
+/// a model of unit scale around the entities written by `build`
+fn model_of(build: impl FnOnce(&mut File) -> Vec<u32>) -> (brep::step::M, Vec<u32>) {
+    let mut f = File::new();
+    let ids = build(&mut f);
+    let (mut m, _) = model(&f.bytes(), 1).unwrap();
+    m.sc = 1.0;
+    m.off = [0.0; 3];
+    (m, ids)
+}
+fn frame(f: &mut File, o: V) -> u32 { let (o, z, x) = (f.point(o), f.dir([0.0, 0.0, 1.0]), f.dir([1.0, 0.0, 0.0])); f.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})")) }
+fn close(a: V, b: V) -> bool { norm_diff(a, b) < 1e-9 }
+
+#[test]
+fn a_parabola_arc_between_its_hint_points() {
+    let (m, ids) = model_of(|f| { let ax = frame(f, [0.0; 3]); vec![f.add(&format!("PARABOLA('',#{ax},2.)"))] });
+    // y^2 = 4 F x for F = 2, through the points at t = -1 and t = 2 of (F t^2, 2 F t)
+    let c = curve_in(&m, ids[0], &[[2.0, -4.0, 0.0], [8.0, 8.0, 0.0]]).unwrap().unwrap();
+    let (a, b) = c.range();
+    assert!(close(c.point(a), [2.0, -4.0, 0.0]) && close(c.point(b), [8.0, 8.0, 0.0]));
+    for k in 0..=10 { let p = c.point(a + (b - a) * k as f64 / 10.0); assert!((p[1] * p[1] - 8.0 * p[0]).abs() < 1e-9, "{p:?}"); }
+    assert!(curve(&m, ids[0]).unwrap().is_none(), "without points on it the arc has no extent: reported unsupported");
+}
+
+#[test]
+fn a_hyperbola_arc_between_its_hint_points() {
+    let (m, ids) = model_of(|f| { let ax = frame(f, [0.0; 3]); vec![f.add(&format!("HYPERBOLA('',#{ax},3.,2.)"))] });
+    let at = |t: f64| [3.0 * f64::cosh(t), 2.0 * f64::sinh(t), 0.0];
+    let c = curve_in(&m, ids[0], &[at(-0.5), at(1.5)]).unwrap().unwrap();
+    let (a, b) = c.range();
+    assert!(close(c.point(a), at(-0.5)) && close(c.point(b), at(1.5)));
+    for k in 0..=10 { let p = c.point(a + (b - a) * k as f64 / 10.0); assert!((p[0] * p[0] / 9.0 - p[1] * p[1] / 4.0 - 1.0).abs() < 1e-9, "{p:?}"); }
+}
+
+#[test]
+fn a_composite_curve_runs_its_trimmed_segments_in_order() {
+    let (m, ids) = model_of(|f| {
+        let (o, d) = (f.point([0.0; 3]), f.dir([1.0, 0.0, 0.0]));
+        let v = f.add(&format!("VECTOR('',#{d},1.)"));
+        let line = f.add(&format!("LINE('',#{o},#{v})"));
+        let seg1 = f.add(&format!("TRIMMED_CURVE('',#{line},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(5.)),.T.,.PARAMETER.)"));
+        let ax = frame(f, [5.0, 5.0, 0.0]);
+        let circle = f.add(&format!("CIRCLE('',#{ax},5.)"));
+        let (p0, p1) = (f.point([5.0, 0.0, 0.0]), f.point([10.0, 5.0, 0.0]));
+        let seg2 = f.add(&format!("TRIMMED_CURVE('',#{circle},(#{p0}),(#{p1}),.T.,.CARTESIAN.)"));
+        let (s1, s2) = (f.add(&format!("COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{seg1})")), f.add(&format!("COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{seg2})")));
+        let back = f.add(&format!("COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.F.,#{seg2})"));
+        vec![f.add(&format!("COMPOSITE_CURVE('',(#{s1},#{s2}),.F.)")), f.add(&format!("COMPOSITE_CURVE('',(#{back}),.F.)"))]
+    });
+    let c = curve(&m, ids[0]).unwrap().unwrap();
+    assert_eq!(c.range(), (0.0, 2.0));
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+    for (t, p) in [(0.0, [0.0, 0.0, 0.0]), (0.5, [2.5, 0.0, 0.0]), (1.0, [5.0, 0.0, 0.0]), (1.5, [5.0 + 5.0 * q, 5.0 - 5.0 * q, 0.0]), (2.0, [10.0, 5.0, 0.0])] { assert!(close(c.point(t), p), "t {t}: {:?}", c.point(t)); }
+    // the joint is a break of the curve, so a mesh keeps it
+    assert!(c.breaks(0.0, 2.0).unwrap().contains(&1.0));
+    // a segment used against its sense runs backwards
+    let r = curve(&m, ids[1]).unwrap().unwrap();
+    assert!(close(r.point(0.0), [10.0, 5.0, 0.0]) && close(r.point(1.0), [5.0, 0.0, 0.0]));
+}
+
+#[test]
+fn offset_trimmed_and_degenerate_toroidal_surfaces() {
+    let (m, ids) = model_of(|f| {
+        let ax = frame(f, [0.0; 3]);
+        let (plane, cyl) = (f.add(&format!("PLANE('',#{ax})")), f.add(&format!("CYLINDRICAL_SURFACE('',#{ax},3.)")));
+        vec![f.add(&format!("OFFSET_SURFACE('',#{plane},2.,.F.)")), f.add(&format!("OFFSET_SURFACE('',#{cyl},1.,.F.)")),
+             f.add(&format!("RECTANGULAR_TRIMMED_SURFACE('',#{plane},0.,1.,0.,1.,.T.,.T.)")), f.add(&format!("RECTANGULAR_TRIMMED_SURFACE('',#{plane},0.,1.,0.,1.,.T.,.F.)")),
+             f.add(&format!("DEGENERATE_TOROIDAL_SURFACE('',#{ax},2.,5.,.T.)"))]
+    });
+    let pts = [[0.0, 0.0, 0.0], [4.0, 4.0, 4.0]];
+    let get = |i: usize| surface(&m, ids[i], &pts).unwrap();
+    // the plane's normal is +z, the cylinder's is outward: the offsets move along them
+    let (plane, _) = get(0).unwrap();
+    for (u, v) in [(0.5, 0.5), (-1.0, 2.0)] { assert!((plane.point(u, v)[2] - 2.0).abs() < 1e-9); }
+    let (cyl, _) = get(1).unwrap();
+    for u in [0.3, 2.0, 5.0] { let p = cyl.point(u, 1.0); assert!(((p[0] * p[0] + p[1] * p[1]).sqrt() - 4.0).abs() < 1e-9); }
+    // the trimmed plane is its basis (its loops bound it); trimmed with one direction reversed it is reported, not built
+    assert!(get(2).is_some() && get(3).is_none());
+    // the spindle: points of both parts lie on it and come back to the same point through the inverse
+    let (torus, _) = get(4).unwrap();
+    for (u, v) in [(0.4, 0.3), (2.0, 2.8), (4.0, 3.5)] {
+        let p = torus.point(u, v);
+        assert!(dist(torus.as_ref(), p) < 1e-9);
+        let uv = torus.uv_of(p);
+        assert!(norm_diff(torus.point(uv[0], uv[1]), p) < 1e-9);
+    }
 }

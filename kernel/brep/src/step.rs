@@ -68,9 +68,58 @@ pub fn expand(mults: Args, knots: Args, need: usize) -> R<Vec<f64>> {
     Ok(ms.iter().zip(&ks).flat_map(|(&m, &v)| std::iter::repeat(v).take(m as usize)).collect())
 }
 
-pub fn curve(m: &M, id: u32) -> R<Option<Box<dyn Crv>>> { curve_at(m, id, 0) }
+pub fn curve(m: &M, id: u32) -> R<Option<Box<dyn Crv>>> { curve_at(m, id, 0, &[]) }
 
-fn curve_at(m: &M, id: u32, depth: u32) -> R<Option<Box<dyn Crv>>> {
+/// `curve` for a curve of unbounded extent (a parabola, a hyperbola): `hint` are points of the model on it, the arc runs
+/// over their parameter range
+pub fn curve_in(m: &M, id: u32, hint: &[V]) -> R<Option<Box<dyn Crv>>> { curve_at(m, id, 0, hint) }
+
+/// the arc of the conic `c + x(t) X + y(t) Y` over the parameter range of the hint points as a rational quadratic Bezier
+/// (exact for the parabola and for any hyperbola arc): `end` gives the point at t, `mid` the intersection of the tangents
+/// at both ends and its weight
+fn conic_arc(hint: &[V], t_of: impl Fn(V) -> f64, end: impl Fn(f64) -> V, mid: impl Fn(f64, f64) -> (V, f64)) -> Option<Box<dyn Crv>> {
+    let ts: Vec<f64> = hint.iter().map(|&p| t_of(p)).filter(|t| t.is_finite()).collect();
+    let (t0, t1) = (ts.iter().cloned().fold(f64::MAX, f64::min), ts.iter().cloned().fold(f64::MIN, f64::max));
+    if ts.is_empty() || !(t1 > t0) { return None; }
+    let (m, w) = mid(t0, t1);
+    let cp: Vec<[f64; 4]> = [(end(t0), 1.0), (m, w), (end(t1), 1.0)].iter().map(|&(p, w)| [p[0] * w, p[1] * w, p[2] * w, w]).collect();
+    Some(Box::new(BspC { p: 2, k: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], cp }))
+}
+
+/// a segment of a composite curve: the parent curve with the parameter range it covers, the one that its trimming states
+/// (a trimmed curve, by its master representation) or else its whole range
+fn segment(m: &M, id: u32, depth: u32, hint: &[V]) -> R<Option<(Box<dyn Crv>, f64, f64)>> {
+    let a = m.e.args(id)?;
+    if m.kind(id)? != "TRIMMED_CURVE" {
+        let Some(c) = curve_at(m, id, depth + 1, hint)? else { return Ok(None) };
+        let (r0, r1) = c.range();
+        return Ok((r0.is_finite() && r1.is_finite()).then_some((c, r0, r1)));
+    }
+    let basis = a.rf(1)?;
+    let Some(c) = curve_at(m, basis, depth + 1, hint)? else { return Ok(None) };
+    let angular = matches!(m.kind(basis)?.as_ref(), "CIRCLE" | "ELLIPSE");
+    // each trim is a point, a parameter value, or both
+    let trim = |i: usize| -> R<(Option<f64>, Option<f64>)> {
+        let l = a.list(i)?;
+        let (mut by_point, mut by_value) = (None, None);
+        for k in 0..l.len() {
+            if let Ok(r) = l.rf(k) { by_point = Some(t_of(c.as_ref(), m.pt(r)?)); }
+            else if let Ok((_, v)) = l.typed(k) { by_value = Some(v.num(0)? * if angular { m.rad(id) } else { 1.0 }); }
+        }
+        Ok((by_point, by_value))
+    };
+    let by_parameter = m.e.ty("PARAMETER").map_or(false, |p| a.is_enum(5, p));
+    let pick = |(p, v): (Option<f64>, Option<f64>)| if by_parameter { v.or(p) } else { p.or(v) };
+    let (Some(mut t0), Some(mut t1)) = (pick(trim(2)?), pick(trim(3)?)) else { return Ok(None) };
+    if c.periodic() {
+        // along the basis when the senses agree, else against it
+        let per = 2.0 * PI;
+        if a.is_enum(4, T) { while t1 <= t0 { t1 += per; } } else { while t1 >= t0 { t1 -= per; } }
+    } else if a.is_enum(4, T) != (t1 >= t0) { std::mem::swap(&mut t0, &mut t1); }
+    Ok(Some((c, t0, t1)))
+}
+
+fn curve_at(m: &M, id: u32, depth: u32, hint: &[V]) -> R<Option<Box<dyn Crv>>> {
     let e = m.e.ent(id)?;
     let a = m.e.args_of(e);
     Ok(match m.e.kind(e).as_ref() {
@@ -78,12 +127,40 @@ fn curve_at(m: &M, id: u32, depth: u32) -> R<Option<Box<dyn Crv>>> {
         "CIRCLE" => { let (c, x, y, _) = m.ax2(a.rf(1)?)?; let r = a.num(2)? * m.k(id); Some(Box::new(ConicC { c, x, y, a: r, b: r })) }
         "ELLIPSE" => { let (c, x, y, _) = m.ax2(a.rf(1)?)?; Some(Box::new(ConicC { c, x, y, a: a.num(2)? * m.k(id), b: a.num(3)? * m.k(id) })) }
         // the 3D curve of a surface curve (its p-curves are not needed: faces carry their own surface)
-        "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "BOUNDED_SURFACE_CURVE" if depth < MAX_CURVE_DEPTH => curve_at(m, a.rf(1)?, depth + 1)?,
+        "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "BOUNDED_SURFACE_CURVE" if depth < MAX_CURVE_DEPTH => curve_at(m, a.rf(1)?, depth + 1, hint)?,
         "POLYLINE" => { let pts = a.list(1)?.refs()?.into_iter().map(|p| m.pt(p)).collect::<R<Vec<_>>>()?; if pts.len() < 2 { return Ok(None); } Some(Box::new(PolyC::new(pts))) }
         // the basis curve; a trimmed curve against its basis runs the other way
         "TRIMMED_CURVE" if depth < MAX_CURVE_DEPTH => {
-            let Some(c) = curve_at(m, a.rf(1)?, depth + 1)? else { return Ok(None) };
+            let Some(c) = curve_at(m, a.rf(1)?, depth + 1, hint)? else { return Ok(None) };
             if a.is_enum(4, T) { Some(c) } else { Some(Box::new(RevC(c))) }
+        }
+        // Part 42: the parabola (F t^2, 2 F t) and the hyperbola (a cosh t, b sinh t) in the plane of their placement
+        "PARABOLA" => {
+            let (c, x, y, _) = m.ax2(a.rf(1)?)?;
+            let f = a.num(2)? * m.k(id);
+            if !(f > 0.0) { return Ok(None); }
+            let at = |t: f64| addv(c, addv(mulv(x, f * t * t), mulv(y, 2.0 * f * t)));
+            conic_arc(hint, |p| dot(sub(p, c), y) / (2.0 * f), at, |t0, t1| (addv(c, addv(mulv(x, f * t0 * t1), mulv(y, f * (t0 + t1)))), 1.0))
+        }
+        "HYPERBOLA" => {
+            let (c, x, y, _) = m.ax2(a.rf(1)?)?;
+            let (ha, hb) = (a.num(2)? * m.k(id), a.num(3)? * m.k(id));
+            if !(ha > 0.0 && hb > 0.0) { return Ok(None); }
+            let at = |t: f64| addv(c, addv(mulv(x, ha * t.cosh()), mulv(y, hb * t.sinh())));
+            conic_arc(hint, |p| (dot(sub(p, c), y) / hb).asinh(), at, |t0, t1| {
+                let (mid, h) = (0.5 * (t0 + t1), 0.5 * (t1 - t0));
+                (addv(c, addv(mulv(x, ha * mid.cosh() / h.cosh()), mulv(y, hb * mid.sinh() / h.cosh()))), h.cosh())
+            })
+        }
+        // the segments in order, each over the range it covers; the parameter of segment i runs over [i, i + 1]
+        "COMPOSITE_CURVE" if depth < MAX_CURVE_DEPTH => {
+            let mut parts = vec![];
+            for sid in a.list(1)?.refs()? {
+                let sa = m.e.args(sid)?;
+                let Some((c, t0, t1)) = segment(m, sa.rf(2)?, depth, hint)? else { return Ok(None) };
+                parts.push(if sa.is_enum(1, T) { (c, t0, t1) } else { (c, t1, t0) });
+            }
+            (!parts.is_empty()).then(|| Box::new(CompC { parts }) as Box<dyn Crv>)
         }
         n if is_knotting(n.strip_prefix("RATIONAL_").unwrap_or(n)) => bspline_curve(m, id, n.strip_prefix("RATIONAL_").unwrap_or(n))?,
         _ => None,
@@ -156,7 +233,19 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
             (placed(Box::new(Cone { t, v0, v1 }), x, y, z, apex), "cone")
         }
         "SPHERICAL_SURFACE" => { let (o, x, y, z) = m.ax2(a.rf(1)?)?; (placed(Box::new(Sphere { r: a.num(2)? * m.k(id) }), x, y, z, o), "sphere") }
-        "TOROIDAL_SURFACE" => { let (o, x, y, z) = m.ax2(a.rf(1)?)?; (placed(Box::new(Torus { big: a.num(2)? * m.k(id), r: a.num(3)? * m.k(id) }), x, y, z, o), "torus") }
+        // the surface moved along its normal; the basis is bounded by the same samples
+        "OFFSET_SURFACE" => {
+            let Some((base, _)) = surface(m, a.rf(1)?, pts)? else { return Ok(None) };
+            (Box::new(crate::cgm::CgmOffset { base: Arc::from(base), d: a.num(2)? * m.k(id) }), "offset")
+        }
+        // the basis surface: the face's own loops bound it, the stated parameter window only repeats them. Trimmed with
+        // one parameter direction reversed (senses differ), the normal would flip: not built, and reported
+        "RECTANGULAR_TRIMMED_SURFACE" => {
+            if a.is_enum(6, T) != a.is_enum(7, T) { return Ok(None); }
+            return surface(m, a.rf(1)?, pts);
+        }
+        // minor radius above the major one (a spindle): the torus formula covers both parts, the loops select one
+        "TOROIDAL_SURFACE" | "DEGENERATE_TOROIDAL_SURFACE" => { let (o, x, y, z) = m.ax2(a.rf(1)?)?; (placed(Box::new(Torus { big: a.num(2)? * m.k(id), r: a.num(3)? * m.k(id) }), x, y, z, o), "torus") }
         n if is_knotting(n.strip_prefix("RATIONAL_").unwrap_or(n)) => {
             let name = n.strip_prefix("RATIONAL_").unwrap_or(n);
             let (pu, pv, rows) = match m.e.part(id, "B_SPLINE_SURFACE")? { Some(b) => (b.num(0)?, b.num(1)?, b.list(2)?), None => (a.num(1)?, a.num(2)?, a.list(3)?) };
@@ -185,7 +274,7 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
             (Box::new(BspS { pu: pu as usize, pv: pv as usize, ku, kv, cp }), "bspline")
         }
         "SURFACE_OF_LINEAR_EXTRUSION" => {
-            let Some(c) = curve(m, a.rf(1)?)? else { return Ok(None) };
+            let Some(c) = curve_in(m, a.rf(1)?, pts)? else { return Ok(None) };
             let va = m.e.args(a.rf(2)?)?;
             let d = mulv(m.dir(va.rf(1)?)?, va.num(2)? * m.k(id));
             let (o, l, du) = (c.ev(c.range().0).0, norm(d), unit(d));
@@ -200,7 +289,7 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
             (Box::new(ExtrS { c, d, u0, u1, v0: (lo - margin) / l, v1: (hi + margin) / l }), "extrusion")
         }
         "SURFACE_OF_REVOLUTION" => {
-            let Some(c) = curve(m, a.rf(1)?)? else { return Ok(None) };
+            let Some(c) = curve_in(m, a.rf(1)?, pts)? else { return Ok(None) };
             let ax = m.e.args(a.rf(2)?)?;
             (Box::new(RevS { c, a: m.pt(ax.rf(1)?)?, z: m.dir(ax.rf(2)?)? }), "revolution")
         }
@@ -267,7 +356,7 @@ struct EdgeBuild { curve: Option<Box<dyn Crv>>, t: [f64; 2], missing: Option<Str
 
 fn build_edge(m: &M, a: Args, p: [V; 2]) -> R<EdgeBuild> {
     let cid = a.rf(3)?;
-    let curve = curve(m, cid)?;
+    let curve = curve_in(m, cid, &p)?;
     let missing = if curve.is_none() { Some(format!("curve {}", m.kind(cid)?)) } else { None };
     let same = a.get(4).map(|_| a.is_enum(4, T))?;
     // parameters at the edge's start and end vertex, in edge direction (v0 -> v1)
