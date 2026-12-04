@@ -15,7 +15,7 @@ Status: design, 2026-11-27. Built on `brep` (exact geometry, topology, booleans,
 4. **Parallel.** Two levels: independent graph nodes run at the same time; inside an operation, per face pair /
    per face / per entity work runs on a persistent pool. At most 4 workers on this machine.
 
-## What the earlier spikes established (kernel/spike/bench.rs, real.rs)
+## What the earlier spikes established (kcore/examples/arch_bench)
 
 | Finding | Consequence |
 |---|---|

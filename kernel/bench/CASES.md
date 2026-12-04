@@ -48,7 +48,7 @@ Blends (time = the operation only):
 | `chamfer_box` | box 20³, all 12 edges, distance 2 | (a−2d)³ + 6d(a−2d)² + 6d²(a−2d) + 2d³ = 7568 when the three chamfer planes meet in one corner point (kernels that add a corner patch differ) |
 | `fillet_plate_holes` | `bool_plate_8` result, fillet the 64 top hole edges r 0.5 | none (measured) |
 
-Import and tessellation (CATIA STEP exports listed in `kernel/spike/catia_steps.tsv`, a local file, not committed):
+Import and tessellation (CATIA STEP exports listed in `BREP_STEP_LIST` or `kernel/data/catia_steps.tsv`, a local file, not committed):
 
 | case | parameters |
 |---|---|

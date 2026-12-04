@@ -48,6 +48,10 @@ unsafe fn mesh<'a>(v: *const f64, t: *const u32, n: *const f64, c: *const f32, n
 #[unsafe(no_mangle)] pub extern "C" fn raster_sizes(what: u32) -> usize {
     match what { 0 => core::mem::size_of::<Vtx>(), 1 => core::mem::size_of::<Rec>(), 2 => core::mem::size_of::<Cluster>(), 3 => CL, 4 => kcore::raster::RECS_PER_TRI, 5 => core::mem::size_of::<Seg>(), 6 => core::mem::size_of::<Cam>(), 8 => kcore::raster::TW, 9 => kcore::raster::TH, _ => DESC }
 }
+/// the position of the first triangle vertex index at or above `nv`, or u32::MAX when every index is valid
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_validate(t: *const u32, nv: usize, nt: usize) -> u32 {
+    kcore::raster::bad_index(sl(t, 3 * nt), nv).map_or(u32::MAX, |i| i as u32)
+}
 /// draw order (new -> old triangle index) into `perm`; `keys` is scratch of 16 nt bytes
 #[unsafe(no_mangle)] pub unsafe extern "C" fn raster_order(v: *const f64, t: *const u32, face: *const u32, nv: usize, nt: usize, keys: *mut u128, perm: *mut u32) {
     kcore::raster::order(sl(v, 3 * nv), sl(t, 3 * nt), sl(face, nt), slm(keys, nt), slm(perm, nt))

@@ -17,7 +17,6 @@ fn random_body(r: &mut testkit::Rng, kind: usize, c: V) -> (Body, f64) {
     match kind % 3 {
         0 => { let h = rand_vec(r, 0.5, 1.5); (block(c, h), 8.0 * h[0] * h[1] * h[2]) }
         1 => { let (rad, h) = (range(r, 0.4, 1.2), range(r, 0.5, 1.5)); (cylinder(c, rad, h, X, Y, Z), 2.0 * PI * rad * rad * h) }
-        // turned: the default frame's poles hit a known bug (sphere_box_with_a_pole_in_the_cut_loses_volume)
         _ => { let rad = range(r, 0.6, 1.4); (moved(&sphere(c, rad).unwrap(), &mut rng(r.next())), 4.0 / 3.0 * PI * rad.powi(3)) }
     }
 }
@@ -66,19 +65,17 @@ fn random_block_and_cylinder_pairs_obey_the_identities() {
     assert!(fails.is_empty(), "{} of 40 pairs fail:\n{}", fails.len(), fails.join("\n"));
 }
 
-/// BUG (boolean.rs): about 1 pair in 25 with a sphere (turned randomly) breaks an identity: a difference with negative
-/// volume, a union that is too small, or cut ends that meet nothing (`dangling`); the exact numbers are in the failure list
-#[test] #[ignore = "booleans with spheres break identities in about 1 of 25 random pairs"]
+/// random pairs with a sphere (turned randomly), in all combinations of block, cylinder and sphere
+#[test]
 fn random_pairs_with_spheres_obey_the_identities() {
     let fails: Vec<String> = (100..104).flat_map(|seed| failures(seed, 30, &[0, 1, 2])).collect();
     assert!(fails.is_empty(), "{} of 120 pairs fail:\n{}", fails.len(), fails.join("\n"));
 }
 
-/// BUG (boolean.rs): a unit sphere in its default frame against a box whose edge passes through the sphere and which
-/// removes exactly one pole: V(A^B) comes out 0.445 too small (the result is closed and passes the checker; the
-/// difference is right). The same configuration with the sphere turned is exact. Fails when x^2 + z^2 < 1 at the box
-/// edge (x = -0.6, z = -0.7 here) and one pole is cut away; a lost half cap (area 1.2566) on one hemisphere face.
-#[test] #[ignore = "boolean sphere^box loses volume when a box edge pierces the sphere and one pole is cut away"]
+/// a unit sphere in its default frame against a box whose edge passes through the sphere and which removes exactly one
+/// pole: the hemisphere faces' loops run along the pole line (a lift of the loop to the wrong meridian made the
+/// exact integral of one face wrong)
+#[test]
 fn sphere_box_with_a_pole_in_the_cut_loses_volume() {
     let a = sphere(O, 1.0).unwrap();
     let b = block([2.2, 0.0, 2.15], [2.8, 5.0, 2.85]);

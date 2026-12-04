@@ -83,8 +83,7 @@ impl Mesh<'_> {
     fn edge_info(&mut self, a: usize, c: usize) -> (f64, f64) {
         if let Some(&x) = self.edge.get(&ekey(a, c)) { return x; }
         let m = [(self.uv[a][0] + self.uv[c][0]) / 2.0, (self.uv[a][1] + self.uv[c][1]) / 2.0];
-        let d = (self.ev1)(m);
-        let x = (off(&d, mulv(addv(self.on[a], self.on[c]), 0.5)), 0.0);
+        let x = (off(self.ev1, m, mulv(addv(self.on[a], self.on[c]), 0.5)), 0.0);
         self.edge.insert(ekey(a, c), x);
         x
     }
@@ -99,7 +98,7 @@ impl Mesh<'_> {
         if self.cent.len() < self.tri.len() { self.cent.resize(self.tri.len(), f64::NAN); }
         if self.cent[t].is_nan() {
             let x = self.tri[t];
-            self.cent[t] = off(&(self.ev1)(self.centroid(t)), mulv(addv(addv(self.on[x[0]], self.on[x[1]]), self.on[x[2]]), 1.0 / 3.0));
+            self.cent[t] = off(self.ev1, self.centroid(t), mulv(addv(addv(self.on[x[0]], self.on[x[1]]), self.on[x[2]]), 1.0 / 3.0));
         }
         self.cent[t]
     }
@@ -211,14 +210,23 @@ impl Mesh<'_> {
     }
 }
 
-/// chordal deviation of a facet point `p` from the surface point `d` at the same parameters: the distance along the
-/// surface normal. The full distance would also count the tangential offset of an uneven parametrization (a flat
-/// facet lying exactly in a B-spline surface whose UV midpoint is not the 3D midpoint), which refinement cannot
-/// remove: faces then ran to the triangle budget
-fn off(d: &D2, p: V) -> f64 {
+/// chordal deviation of a facet point `p`: its distance to the surface, found from the surface point at `q` (the
+/// facet point's UV guess) by one step to the foot in the tangent plane and a re-evaluation there, so the result is
+/// the distance to a surface point (never below the true distance) and the tangential offset of an uneven
+/// parametrization is not counted as deviation. Measuring only the offset along the normal at `q` understated the
+/// distance where the foot lies a good way from `q` (a torus: facets 1.3 to 2.7 chords off while reporting the chord)
+fn off(ev1: &dyn Fn(P2) -> D2, q: P2, p: V) -> f64 {
+    let d = ev1(q);
+    let r = sub(p, d.p);
+    let (a, b, c) = (dot(d.u, d.u), dot(d.u, d.v), dot(d.v, d.v));
+    let det = a * c - b * b;
     let n = cross(d.u, d.v);
     let l = norm(n);
-    if l > 0.0 { dot(sub(d.p, p), n).abs() / l } else { norm(sub(d.p, p)) }
+    let normal = if l > 0.0 { dot(r, n).abs() / l } else { norm(r) };
+    if !(det > 1e-300 * a * c) || !(l > 0.0) { return normal; }
+    let (r1, r2) = (dot(r, d.u), dot(r, d.v));
+    let g = [q[0] + (c * r1 - b * r2) / det, q[1] + (a * r2 - b * r1) / det];
+    norm(sub(ev1(g).p, p)).min(norm(r))
 }
 
 /// the metric from an evaluated point
