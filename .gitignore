@@ -15,7 +15,7 @@ __pycache__/
 /README.nn-viewer.md
 /.claude/
 /.git-premerge/
-/kernel/spike/catia_steps.tsv
+/kernel/data/
 
 # private: never committed (checked by tools/private_guard.py)
 /.private-names

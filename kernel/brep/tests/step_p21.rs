@@ -152,10 +152,10 @@ fn numbers_match_str_parse() {
 /// every number token of the CATIA sample files (skipped when the samples are not on this machine)
 #[test]
 fn numbers_match_str_parse_on_the_corpus() {
-    let list = concat!(env!("CARGO_MANIFEST_DIR"), "/../spike/catia_steps.tsv");
-    let Ok(list) = std::fs::read_to_string(list) else { return };
+    let files = testkit::step_files();
+    if files.is_empty() { return; }
     let mut n = 0;
-    for path in list.lines().filter(|l| !l.is_empty()).map(|l| l.rsplit('\t').next().unwrap()) {
+    for path in files {
         let raw = std::fs::read(path).unwrap();
         for tok in raw.split(|&c| !(c.is_ascii_digit() || b".eE+-".contains(&c))).filter(|t| !t.is_empty()) {
             let want = std::str::from_utf8(tok).ok().and_then(std_bits);

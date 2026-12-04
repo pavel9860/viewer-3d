@@ -11,3 +11,12 @@ pub fn range(r: &mut Rng, lo: f64, hi: f64) -> f64 { lo + (r.f() * 0.5 + 0.5) * 
 
 /// uniform integer in [0, n)
 pub fn below(r: &mut Rng, n: usize) -> usize { (r.next() % n.max(1) as u64) as usize }
+
+/// Paths of the real STEP files a test may read: the last tab-separated column of each line of the list named by
+/// `BREP_STEP_LIST`, else of `kernel/data/catia_steps.tsv` (a local, git-ignored list). Empty when there is none:
+/// tests that need real files then skip.
+pub fn step_files() -> Vec<String> {
+    let path = std::env::var("BREP_STEP_LIST").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../data/catia_steps.tsv").to_string());
+    let Ok(list) = std::fs::read_to_string(path) else { return vec![] };
+    list.lines().filter(|l| !l.is_empty()).filter_map(|l| l.rsplit('\t').next()).map(String::from).collect()
+}

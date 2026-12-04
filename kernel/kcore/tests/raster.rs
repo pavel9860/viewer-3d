@@ -339,3 +339,10 @@ fn frame_speed() {
     assert!(o.id.iter().filter(|&&i| i >= 0).count() > 100_000, "the sphere covers its disk");
     testkit::speed::assert_speed("raster frame (9800 triangles, 640x480, one thread)", 2.25, || { std::hint::black_box(render(&v, &t, &n, c, 1).color[0]); });
 }
+
+#[test]
+fn out_of_range_vertex_indices_are_found_before_drawing() {
+    assert_eq!(kcore::raster::bad_index(&[0, 1, 2, 2, 1, 0], 3), None);
+    assert_eq!(kcore::raster::bad_index(&[0, 1, 2, 2, 3, 0], 3), Some(4));
+    assert_eq!(kcore::raster::bad_index(&[], 0), None);
+}
