@@ -14,10 +14,10 @@ const X: V = [1.0, 0.0, 0.0];
 const Y: V = [0.0, 1.0, 0.0];
 const Z: V = [0.0, 0.0, 1.0];
 
-/// (volume, area) of the body's own mesh
+/// (volume, area) of the body's own mesh; the chord keeps every face below the 200,000 triangle budget of the refinement
 fn own(b: &Body) -> (f64, f64) {
     let faces: Vec<Id<Face>> = b.shell_faces().collect();
-    let (m, _) = brep::tess::tessellate(b, &faces, &brep::tess::Opts { chord: 1e-4, ..Default::default() }, 1);
+    let (m, _) = brep::tess::tessellate(b, &faces, &brep::tess::Opts { chord: 5e-4, ..Default::default() }, 1);
     let area = m.tri.iter().map(|t| norm(cross(sub(m.pos[t[1] as usize], m.pos[t[0] as usize]), sub(m.pos[t[2] as usize], m.pos[t[0] as usize]))) / 2.0).sum();
     (brep::tess::mesh_volume(&m), area)
 }
@@ -25,13 +25,13 @@ fn own(b: &Body) -> (f64, f64) {
 /// write, read back, mesh; returns the written losses' text
 fn round(name: &str, b: &Body) -> String { round_to(name, b, own(b)) }
 
-/// the same against the known volume and area (the body's mesh of a torus is off by 10% of its volume)
+/// the same against the known volume and area
 fn round_to(name: &str, b: &Body, want: (f64, f64)) -> String {
     let w = write(b, &Options::default()).unwrap();
     assert_eq!(w.skipped, 0, "{name}: faces not written");
     let m = Model::read(&w.bytes).unwrap_or_else(|e| panic!("{name}: read back: {e}"));
     assert!(m.bad_surface.iter().chain(&m.bad_pcurve).all(|x| x.is_none()), "{name}: unusable records");
-    let mesh = tessellate(&m, 1e-4, &shown_shells(&m, true), 1);
+    let mesh = tessellate(&m, 5e-4, &shown_shells(&m, true), 1);
     assert!(mesh.failed.is_empty(), "{name}: {:?}", mesh.failed);
     let s = stats(&mesh);
     assert_eq!((s.open_edges, s.nonmanifold_edges), (0, 0), "{name}: mesh is not closed");
