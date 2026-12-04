@@ -105,6 +105,23 @@ impl Surf for BspS {
         } }
         [a[0] / a[3], a[1] / a[3], a[2] / a[3]]
     }
+    /// the basis of each u and each v once: the same sums as `point`
+    fn grid(&self, us: &[f64], vs: &[f64]) -> Vec<V> {
+        let d = self.dom();
+        let (nu, nv) = (self.cp.len() - 1, self.cp[0].len() - 1);
+        let bases = |t: &[f64], lo: f64, hi: f64, n: usize, p: usize, k: &[f64]| t.iter().map(|&x| { let x = x.clamp(lo, hi); let s = span(n, p, x, k); (s, basis(s, x, p, k)) }).collect::<Vec<_>>();
+        let (bu, bv) = (bases(us, d[0], d[1], nu, self.pu, &self.ku), bases(vs, d[2], d[3], nv, self.pv, &self.kv));
+        let mut out = Vec::with_capacity(us.len() * vs.len());
+        for (su, cu) in &bu { for (sv, cv) in &bv {
+            let mut a = [0.0; 4];
+            for i in 0..=self.pu { for j in 0..=self.pv {
+                let (w, c) = (cu[i] * cv[j], self.cp[su - self.pu + i][sv - self.pv + j]);
+                for k in 0..4 { a[k] += w * c[k]; }
+            } }
+            out.push([a[0] / a[3], a[1] / a[3], a[2] / a[3]]);
+        } }
+        out
+    }
     fn ev(&self, u: f64, v: f64) -> D2 {
         // defined on its knot range only: evaluate at the clamped parameter
         let d = self.dom();
