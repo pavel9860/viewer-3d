@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <bit>
 #include <cstring>
 #include <string_view>
 
@@ -68,13 +69,23 @@ public:
     double f64le() { std::uint64_t u = u64le(); double d; std::memcpy(&d, &u, 8); return d; }
     float f32be() { std::uint32_t u = u32be(); float f; std::memcpy(&f, &u, 4); return f; }
     double f64be() { std::uint64_t u = load_be<std::uint64_t>(); double d; std::memcpy(&d, &u, 8); return d; }
+    // The bytes before the next NUL (the NUL is consumed); Truncated at the end of the data when there is none.
+    std::string_view cstr() {
+        const void* nul = pos_ < v_.size ? std::memchr(v_.data + pos_, 0, v_.size - pos_) : nullptr;
+        if (!nul) fail(ErrorCode::Truncated, "unexpected end of data", v_.size);
+        const char* const b = reinterpret_cast<const char*>(v_.data + pos_);
+        const std::size_t n = std::size_t(static_cast<const char*>(nul) - b);
+        pos_ += n + 1;
+        return std::string_view(b, n);
+    }
     const std::uint8_t* bytes(std::size_t n) { need(n); const std::uint8_t* p = v_.data + pos_; pos_ += n; return p; }
 
 private:
     template <class T> T load_le() {
         need(sizeof(T));
         T v = 0;
-        for (std::size_t i = 0; i < sizeof(T); ++i) v |= T(v_.data[pos_ + i]) << (8 * i);
+        if constexpr (std::endian::native == std::endian::little) std::memcpy(&v, v_.data + pos_, sizeof(T));
+        else for (std::size_t i = 0; i < sizeof(T); ++i) v |= T(v_.data[pos_ + i]) << (8 * i);
         pos_ += sizeof(T);
         return v;
     }

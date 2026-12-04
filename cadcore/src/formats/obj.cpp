@@ -57,15 +57,21 @@ struct Builder {
     const std::vector<char>& vhas;      // global: the v statement carried a colour
     const std::vector<float>& nrm;      // global normals
     std::vector<std::uint32_t> remap;   // global index -> local index + 1 (0 = unmapped) for the current mesh, no normal
-    std::unordered_map<std::uint64_t, std::uint32_t> with_normal;  // (global index, normal) -> local index + 1
-    std::vector<std::uint32_t> touched;
+    // The first normal a position is used with (one per position on a smooth mesh): its local index + 1; later normals of
+    // the same position go through `with_normal` (global index, normal) -> local index + 1
+    struct First { std::uint32_t normal = 0, slot = 0; };
+    std::vector<First> first;
+    std::unordered_map<std::uint64_t, std::uint32_t> with_normal;
+    std::vector<std::uint32_t> touched, touched_first;
     Mesh* mesh = nullptr;
     std::size_t cur = 0;                // index of `mesh` in scene.meshes (the vector may reallocate)
     Color group_color{200, 200, 200, 255};
 
     void begin(std::string name) {
         for (auto g : touched) remap[g] = 0;
+        for (auto g : touched_first) first[g] = {};
         touched.clear();
+        touched_first.clear();
         with_normal.clear();
         finish_mesh();
         scene.meshes.emplace_back();
@@ -104,12 +110,15 @@ struct Builder {
         if (!mesh->normals.empty()) mesh->normals.resize(mesh->vertex_count() * 3, 0.0f);
     }
     std::uint32_t local(std::uint32_t g, std::uint32_t n) {
-        if (remap.size() < pos.size() / 3) remap.resize(pos.size() / 3, 0);
-        std::uint32_t& slot = n ? with_normal[std::uint64_t(g) << 32 | n] : remap[g];
+        if (remap.size() < pos.size() / 3) remap.resize(pos.size() / 3, 0), first.resize(pos.size() / 3);
+        First& f = first[g];
+        const bool is_first = n && f.slot == 0;
+        std::uint32_t& slot = !n ? remap[g] : is_first || f.normal == n ? f.slot : with_normal[std::uint64_t(g) << 32 | n];
         if (slot == 0) {
             add_vertex(*mesh, g, n);
             slot = std::uint32_t(mesh->vertex_count());
             if (!n) touched.push_back(g);
+            else if (is_first) { f.normal = n; touched_first.push_back(g); }
         }
         return slot - 1;
     }
@@ -138,7 +147,7 @@ Scene decode(ByteView d, const DecodeOptions& opt) {
     std::vector<std::uint8_t> vcol;
     std::vector<char> vhas;
     std::unordered_map<std::string, Material> materials;
-    Builder b{scene, pos, vcol, vhas, nrm, {}, {}, {}};
+    Builder b{scene, pos, vcol, vhas, nrm, {}, {}, {}, {}, {}};
     std::vector<std::uint32_t> poly_normals;
     std::ptrdiff_t points_mesh = -1;  // scene.meshes index of the point-cloud mesh of the current object
     std::vector<std::uint32_t> poly;

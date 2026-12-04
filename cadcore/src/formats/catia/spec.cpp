@@ -267,8 +267,9 @@ void property_tables(Cur& c, Names& name) {
     ++c.k;
 }
 
-// One SPEC container (the bytes after its item header).
-Stream container(ByteView v, std::size_t base, bool big, std::shared_ptr<const std::vector<std::uint8_t>> storage) {
+}  // namespace
+
+Stream parse_spec_container(ByteView v, std::size_t base, bool big, std::shared_ptr<const std::vector<std::uint8_t>> storage) {
     Stream s;
     s.offset = base;
     s.storage = std::move(storage);
@@ -351,8 +352,6 @@ Stream container(ByteView v, std::size_t base, bool big, std::shared_ptr<const s
     return s;
 }
 
-}  // namespace
-
 SpecStreams parse_spec_streams(ByteView file) {
     SpecStreams out;
     const auto data = read_data_stream(file);
@@ -364,7 +363,7 @@ SpecStreams parse_spec_streams(ByteView file) {
                                                  std::memcmp(body.data, "OSMN", 4) == 0);
             if ((it.tag != 4 && it.tag != 5) || !spec) continue;
             try {
-                out.streams.push_back(container(body, it.offset, data->big, data->bytes));
+                out.streams.push_back(parse_spec_container(body, it.offset, data->big, data->bytes));
             } catch (const DecodeError& e) {
                 out.failed.push_back({it.offset, body.size, body.find("_PartNumber", 0, body.size) != ByteView::npos, e.code(), e.message(), e.offset()});
             }

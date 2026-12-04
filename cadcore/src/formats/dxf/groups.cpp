@@ -50,6 +50,10 @@ std::string_view without_bom(std::string_view t) {
     return t;
 }
 
+// A group takes 8.5 bytes or more in ASCII files and about 10 in binary ones (125 + 2 drawings of 20 kB and up): reserving
+// for that many avoids growing (a copy of every group, and fresh pages for both arrays) in all but denser files.
+constexpr std::size_t kBytesPerGroup = 8;
+
 constexpr std::string_view kSentinel{"AutoCAD Binary DXF\r\n\x1a\0", 22};
 
 bool in(int c, int lo, int hi) { return c >= lo && c <= hi; }
@@ -63,18 +67,14 @@ bool parse_double(std::string_view s, double& out) {
 }
 
 bool parse_int(std::string_view s, long long& out) {
-    {  // plain "  -123 " forms without the general path
+    {  // plain "  -123 " forms without trimming
         const char* p = s.data();
         const char* const e = p + s.size();
         while (p < e && (*p == ' ' || *p == '\t')) ++p;
-        const bool neg = p < e && *p == '-';
-        p += neg;
-        const char* const d0 = p;
-        unsigned long long v = 0;
-        while (p < e && unsigned(*p - '0') < 10 && p - d0 < 18) v = v * 10 + unsigned(*p++ - '0');
-        const char* const d1 = p;
+        const char* const end = text::parse_integer(p, e, out);
+        p = end ? end : e;
         while (p < e && (*p == ' ' || *p == '\t')) ++p;
-        if (p == e && d1 != d0) { out = neg ? -static_cast<long long>(v) : static_cast<long long>(v); return true; }
+        if (end && p == e) return true;
     }
     s = trim(s);
     if (!s.empty() && s.front() == '+') s.remove_prefix(1);
@@ -108,16 +108,16 @@ template <class Out> bool read_ascii_range(std::string_view t, std::size_t base,
         if (!lines.next(value)) fail(ErrorCode::Truncated, "DXF group code without a value", base + at);
         Group g;
         g.code = int(code);
-        g.offset = base + at;
+        g.type = value_type(g.code);
+        if (g.code == 0) g.v.at = base + at;
         g.str = value;
-        switch (value_type(g.code)) {
+        switch (g.type) {
             case ValueType::Double:
-                if (!parse_double(value, g.num)) fail(ErrorCode::Malformed, "DXF group " + std::to_string(code) + ": not a number", base + at);
+                if (!parse_double(value, g.v.d)) fail(ErrorCode::Malformed, "DXF group " + std::to_string(code) + ": not a number", base + at);
                 break;
             case ValueType::Int:
             case ValueType::Bool:
-                if (!parse_int(value, g.ival)) fail(ErrorCode::Malformed, "DXF group " + std::to_string(code) + ": not an integer", base + at);
-                g.num = double(g.ival);
+                if (!parse_int(value, g.v.i)) fail(ErrorCode::Malformed, "DXF group " + std::to_string(code) + ": not an integer", base + at);
                 break;
             case ValueType::Binary:
                 g.str = trim(value);
@@ -144,7 +144,7 @@ GroupStream read_ascii(ByteView data, unsigned threads) {
     constexpr double kNsPerByte = 4;  // groups read and typed (measured: 10 MB in about 40 ms on one thread)
     const std::size_t parts = pieces_for(t.size(), kNsPerByte, threads, 4);
     if (parts == 1) {
-        gs.groups.reserve(t.size() / 16 + 16);
+        gs.groups.reserve(t.size() / kBytesPerGroup + 16);
         gs.saw_eof = read_ascii_range(t, base, 0, t.size(), true, gs.groups);
         return gs;
     }
@@ -225,30 +225,29 @@ GroupStream read_binary(ByteView data) {
     // R12 and older: one-byte codes. The first group is always "0 SECTION": with one-byte codes
     // its string starts right after the code byte.
     const bool short_codes = data.size > kSentinel.size() + 1 && data[kSentinel.size() + 1] == 'S';
+    gs.groups.reserve(data.size / kBytesPerGroup + 16);
     Reader r(data, kSentinel.size());
     while (r.remaining() > 0) {
-        Group g;
-        g.offset = r.pos();
+        Group& g = gs.groups.emplace_back();
+        const std::size_t at = r.pos();
         if (short_codes) {
             const std::uint8_t c = r.u8();
             g.code = c == 255 ? int(std::int16_t(r.u16le())) : int(c);
         } else {
             g.code = int(std::int16_t(r.u16le()));
         }
-        switch (value_type(g.code)) {
-            case ValueType::String: {
-                const std::size_t start = r.pos();
-                while (r.u8() != 0) {}
-                g.str = data.sub(start, r.pos() - 1 - start).text();
+        g.type = value_type(g.code);
+        switch (g.type) {
+            case ValueType::String:
+                if (g.code == 0) g.v.at = at;
+                g.str = r.cstr();
                 break;
-            }
-            case ValueType::Double: g.num = r.f64le(); break;
-            case ValueType::Bool: g.ival = r.u8(); g.num = double(g.ival); break;
+            case ValueType::Double: g.v.d = r.f64le(); break;
+            case ValueType::Bool: g.v.i = r.u8(); break;
             case ValueType::Int:
-                if (in(g.code, 90, 99) || in(g.code, 420, 429) || in(g.code, 440, 459) || g.code == 1071) g.ival = std::int32_t(r.u32le());
-                else if (in(g.code, 160, 169)) g.ival = static_cast<long long>(r.u64le());
-                else g.ival = std::int16_t(r.u16le());
-                g.num = double(g.ival);
+                if (in(g.code, 90, 99) || in(g.code, 420, 429) || in(g.code, 440, 459) || g.code == 1071) g.v.i = std::int32_t(r.u32le());
+                else if (in(g.code, 160, 169)) g.v.i = static_cast<long long>(r.u64le());
+                else g.v.i = std::int16_t(r.u16le());
                 break;
             case ValueType::Binary: {
                 const std::size_t n = r.u8();
@@ -256,7 +255,6 @@ GroupStream read_binary(ByteView data) {
                 break;
             }
         }
-        gs.groups.push_back(g);
         if (g.code == 0 && g.str == "EOF") { gs.saw_eof = true; break; }
     }
     return gs;

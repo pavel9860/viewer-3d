@@ -26,7 +26,7 @@ struct Entity {
     bool has(int code) const { return find(code) != nullptr; }
     // Point from codes c, c+10, c+20 (x, y, z); missing coordinates take `fallback`'s.
     Vec3 point(int code, Vec3 fallback = {}) const;
-    std::size_t offset() const { return begin ? begin[-1].offset : 0; }
+    std::size_t offset() const { return begin ? begin[-1].offset() : 0; }
 };
 
 struct Layer {

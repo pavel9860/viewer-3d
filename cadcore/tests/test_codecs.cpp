@@ -203,3 +203,35 @@ TEST_CASE("inflate_parallel equals inflate on large real streams, also when corr
     CAPTURE(compared);
     CHECK(same == compared);
 }
+
+TEST_CASE("text::parse_integer gives exactly std::from_chars results") {
+    long mismatches = 0;
+    auto check_as = [&](const std::string& t, auto zero) {
+        using T = decltype(zero);
+        T a = 7, b = 7;
+        const char* e = t.data() + t.size();
+        const char* p1 = text::parse_integer(t.data(), e, a);
+        const auto r = std::from_chars(t.data(), e, b);
+        const bool ok = (p1 == nullptr) == (r.ec != std::errc()) && (!p1 || (p1 == r.ptr && a == b));
+        if (!ok) { ++mismatches; CAPTURE(t); CHECK(ok); }
+    };
+    auto check = [&](const std::string& t) {
+        check_as(t, 0ll);
+        check_as(t, 0);
+        check_as(t, std::uint32_t(0));
+        check_as(t, std::int16_t(0));
+        check_as(t, std::uint8_t(0));
+    };
+    for (const char* t : {"0", "-0", "7", "-7", "+7", "", "-", "x", "12x", "-12 ", "255", "256", "-128", "-129", "32767", "32768", "-32768", "-32769", "2147483647",
+                          "2147483648", "-2147483648", "-2147483649", "4294967295", "4294967296", "999999999999999999", "1000000000000000000", "9223372036854775807",
+                          "9223372036854775808", "-9223372036854775808", "-9223372036854775809", "123456789012345678901234567890"})
+        check(t);
+    std::uint64_t st = 0x9E3779B97F4A7C15ull;
+    auto rnd = [&] { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return st; };
+    for (int i = 0; i < 100000; ++i) {
+        std::string t = rnd() & 1 ? "-" : "";
+        for (int k = int(rnd() % 21) + 1; k > 0; --k) t += char('0' + rnd() % 10);
+        if (rnd() % 8 == 0) t += "x";
+        check(t);
+    }
+}

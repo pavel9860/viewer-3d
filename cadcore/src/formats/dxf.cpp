@@ -150,9 +150,9 @@ private:
         if (e.integer(71, 1) == 0) return;
         std::vector<Vec3> v;
         for (const Group* g = e.begin; g != e.end; ++g) {
-            if (g->code == 10) v.push_back({g->num, 0, 0});
-            else if (g->code == 20 && !v.empty()) v.back().y = g->num;
-            else if (g->code == 30 && !v.empty()) v.back().z = g->num;
+            if (g->code == 10) v.push_back({g->num(), 0, 0});
+            else if (g->code == 20 && !v.empty()) v.back().y = g->num();
+            else if (g->code == 30 && !v.empty()) v.back().z = g->num();
         }
         if (v.size() < 2) return;
         DimStyle d = doc_.header_dim;
@@ -167,10 +167,10 @@ private:
             if (!(g->code == 1000 && g->str == "DSTYLE")) continue;
             for (const Group* q = g + 1; q + 1 < e.end && q->code != 1001; ++q) {
                 if (q->code != 1070) continue;
-                const long long code = q->ival;
+                const long long code = q->ival();
                 const Group* val = q + 1;
-                if (code == 41 && val->code == 1040) d.asz = val->num;
-                else if (code == 40 && val->code == 1040) d.scale = val->num;
+                if (code == 41 && val->code == 1040) d.asz = val->num();
+                else if (code == 40 && val->code == 1040) d.scale = val->num();
                 else if (code == 341 && val->code == 1005) d.ldrblk = upper_key(val->str);
                 ++q;
             }
@@ -258,9 +258,9 @@ private:
         std::vector<Vec3> pts;
         std::vector<double> m;
         for (const Group* g = f.begin; g != f.end; ++g) {
-            if (g->code == 10) pts.push_back({g->num, 0, 0});
-            else if (g->code == 20 && !pts.empty()) pts.back().y = g->num;
-            else if (g->code == 40) m.push_back(g->num);
+            if (g->code == 10) pts.push_back({g->num(), 0, 0});
+            else if (g->code == 20 && !pts.empty()) pts.back().y = g->num();
+            else if (g->code == 40) m.push_back(g->num());
         }
         const bool plain_plane = f.num(210) == 0 && f.num(220) == 0 && f.num(230, 1) == 1 && f.num(11) == 0 && f.num(21) == 0 && f.num(31) == 0;
         const bool identity2 = m.size() >= 24 && m[12] == 1 && m[13] == 0 && m[14] == 0 && m[15] == 0 && m[16] == 0 && m[17] == 1 && m[18] == 0 &&
