@@ -109,6 +109,17 @@ pub fn seg_dist(a: P2, b: P2, c: P2, d: P2) -> f64 {
     pt_seg(a, c, d).min(pt_seg(b, c, d)).min(pt_seg(c, a, b)).min(pt_seg(d, a, b))
 }
 
+/// a parameter direction without a period whose two range ends are the same curve (a seam); sampled at three places
+fn closed_unperiodic(s: &dyn Surf, per: [f64; 2]) -> bool {
+    let d = s.dom();
+    let size = norm(sub(s.point(d[0], d[2]), s.point(0.5 * (d[0] + d[1]), 0.5 * (d[2] + d[3]))));
+    (0..2).any(|k| per[k] == 0.0 && [0.25, 0.5, 0.75].iter().all(|f| {
+        let w = d[2 - 2 * k] + f * (d[3 - 2 * k] - d[2 - 2 * k]);
+        let at = |x: f64| if k == 0 { s.point(x, w) } else { s.point(w, x) };
+        norm(sub(at(d[2 * k]), at(d[2 * k + 1]))) <= 1e-6 * size
+    }))
+}
+
 impl Trim {
     pub fn new(b: &Body, s: &dyn Surf, sense: bool, loops: &[Vec<(Id<Edge>, bool)>]) -> Trim { Self::with_sag(b, s, sense, loops, SAG) }
     /// edges sampled at the topology tolerance (`topo_sag`)
@@ -157,6 +168,13 @@ impl Trim {
             // the first point is the previous edge's last point (the same vertex): identical parameters
             let first = prev;
             let walk_tol = sag(e).min(1e-4);
+            // the loop's first point may lie on a seam of a closed surface that is not periodic (the same point at both
+            // ends of its range): then it takes the end its neighbour on this edge is next to
+            if prev.is_none() && p.len() > 1 && closed_unperiodic(s, t.per) {
+                let w1 = t.unwrap(None, t.uv_near_tol(s, p[1], None, walk_tol));
+                let (g, n) = (t.unwrap(None, t.uv_near_tol(s, p[0], None, walk_tol)), t.unwrap(Some(w1), t.uv_near_tol(s, p[0], Some(w1), walk_tol)));
+                if (0..2).any(|k| t.per[k] == 0.0 && (g[k] - n[k]).abs() > 0.5 * (d[2 * k + 1] - d[2 * k])) { prev = Some(w1); }
+            }
             let mut uv: Vec<P2> = p.iter().map(|&q| { let w = t.unwrap(prev, t.uv_near_tol(s, q, prev, walk_tol)); prev = Some(w); w }).collect();
             // a pole has no u of its own: it takes the u of its neighbour along this edge, and the loop runs along
             // the pole line from the previous edge's u to this one
@@ -189,7 +207,17 @@ impl Trim {
             let rings: Vec<f64> = t.loops.iter().map(|l| area(&Self::ring(l)).abs()).collect();
             if let Some(r) = (0..rings.len()).max_by(|&i, &j| rings[i].total_cmp(&rings[j])) {
                 let l = &mut t.loops[r];
-                if let Some(j) = (0..l.len()).find(|&i| l[i].uv[l[i].uv.len() - 1] != l[(i + 1) % l.len()].uv[0]) {
+                // a cap cut along a meridian that is used in both directions has no jump at the pole (the loop returns
+                // along the same meridian) and ends a period away from where it began: the pole line takes up that period
+                let (pl, d) = (s.poles(), s.dom());
+                let on_pole = |q: P2| (pl[0] && (q[1] - d[2]).abs() < 1e-9) || (pl[1] && (q[1] - d[3]).abs() < 1e-9);
+                let n = l.len();
+                let drift = l[n - 1].uv.last().unwrap()[0] - l[0].uv[0][0];
+                let k = (drift / per[0]).round();
+                let touch = (0..n - 1).find(|&i| on_pole(*l[i].uv.last().unwrap()) && on_pole(l[i + 1].uv[0]));
+                if let (Some(j), true) = (touch, k != 0.0 && (drift - k * per[0]).abs() < 1e-6 * per[0]) {
+                    for it in l[j + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] -= k * per[0]; } }
+                } else if let Some(j) = (0..l.len()).find(|&i| l[i].uv[l[i].uv.len() - 1] != l[(i + 1) % l.len()].uv[0]) {
                     // a lift that comes back a whole period off its start has taken the wrong side at the pole line (the
                     // jump along it is free, so it absorbs any winding)
                     if j + 1 < l.len() && !Self::close_at_pole(l, j, per[0]) && area(&Self::ring(l)) < 0.0 {

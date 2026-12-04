@@ -121,3 +121,13 @@ fn with_shell(a: &Body, b: &Body, flip: bool) -> Body {
     assert!(one.entities > 3 * 2048, "{} instances: several render chunks", one.entities);
     for workers in [2, 4] { assert!(write(&b, &Options { workers, ..Default::default() }).unwrap().bytes == one.bytes, "{workers} workers"); }
 }
+
+/// bodies of different size are different: the unmatched faces and edges count as topology differences
+#[test] fn compare_notices_unmatched_faces() {
+    let b = block([1.0, 2.0, 3.0], [1.0, 2.0, 0.5]);
+    assert_eq!(compare(&b, &b, 1).topology, 0);
+    let mut cut = b.clone();
+    let (sid, _) = cut.shells.iter().next().unwrap();
+    cut.shells.get_mut(sid).faces.pop();
+    for (x, y) in [(&b, &cut), (&cut, &b)] { assert!(compare(x, y, 1).topology > 0, "a missing face is not a match"); }
+}

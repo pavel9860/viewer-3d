@@ -58,6 +58,8 @@ pub trait Surf: Send + Sync {
     fn implicit(&self, _p: V) -> Option<f64> { None }
     /// parameters of a point on (or near) the surface
     fn uv_of(&self, p: V) -> [f64; 2];
+    /// grid cells per direction for the closest-point search: enough to resolve every patch of a piecewise surface
+    fn cells(&self) -> [usize; 2] { [24, 24] }
     /// closed form of elementary surfaces (lets intersections skip the general tracer)
     fn analytic(&self) -> Option<Analytic> { None }
     /// what the surface is, for writers (no default: a new surface states its form, or `Opaque`)
@@ -167,13 +169,24 @@ impl Surf for Torus {
     fn dom(&self) -> [f64; 4] { [0.0, 2.0 * PI, 0.0, 2.0 * PI] }
     fn per_u(&self) -> bool { true }
     fn per_v(&self) -> bool { true }
-    fn implicit(&self, p: V) -> Option<f64> { let w = (p[0] * p[0] + p[1] * p[1]).sqrt() - self.big; Some(((w * w + p[2] * p[2]).sqrt() - self.r).abs()) }
-    fn analytic(&self) -> Option<Analytic> { Some(Analytic::Torus { c: [0.0; 3], axis: [0.0, 0.0, 1.0], big: self.big, r: self.r }) }
+    fn implicit(&self, p: V) -> Option<f64> { Some(self.side(p).2) }
+    fn analytic(&self) -> Option<Analytic> { (self.r <= self.big).then(|| Analytic::Torus { c: [0.0; 3], axis: [0.0, 0.0, 1.0], big: self.big, r: self.r }) }
     fn kind(&self) -> SurfKind<'_> { SurfKind::Torus { c: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], big: self.big, r: self.r } }
-    fn uv_of(&self, p: V) -> [f64; 2] { let w = (p[0] * p[0] + p[1] * p[1]).sqrt() - self.big; [p[1].atan2(p[0]).rem_euclid(2.0 * PI), p[2].atan2(w).rem_euclid(2.0 * PI)] }
+    fn uv_of(&self, p: V) -> [f64; 2] { let (s, w, _) = self.side(p); [(s * p[1]).atan2(s * p[0]).rem_euclid(2.0 * PI), p[2].atan2(w).rem_euclid(2.0 * PI)] }
+}
+impl Torus {
+    /// (side, w, distance to the tube circle): with r > big (spindle torus) the radius big + r cos v goes negative, so a
+    /// point at distance rho from the axis is also reached at u + pi (side -1)
+    fn side(&self, p: V) -> (f64, f64, f64) {
+        let rho = (p[0] * p[0] + p[1] * p[1]).sqrt();
+        let at = |s: f64| { let w = s * rho - self.big; (s, w, ((w * w + p[2] * p[2]).sqrt() - self.r).abs()) };
+        let a = at(1.0);
+        if self.r > self.big { let b = at(-1.0); if b.2 < a.2 { return b; } }
+        a
+    }
 }
 
-/// cone with apex at the origin: p = v (t cos u, t sin u, 1), v in [v0, v1]
+/// double cone with apex at the origin: p = v (t cos u, t sin u, 1), v in [v0, v1]; v < 0 is the nappe of the other side
 pub struct Cone { pub t: f64, pub v0: f64, pub v1: f64 }
 impl Surf for Cone {
     fn ev(&self, u: f64, v: f64) -> D2 {
@@ -182,10 +195,11 @@ impl Surf for Cone {
     }
     fn dom(&self) -> [f64; 4] { [0.0, 2.0 * PI, self.v0, self.v1] }
     fn per_u(&self) -> bool { true }
-    fn implicit(&self, p: V) -> Option<f64> { let a = self.t.atan(); Some(((p[0] * p[0] + p[1] * p[1]).sqrt() * a.cos() - p[2] * a.sin()).abs()) }
+    fn implicit(&self, p: V) -> Option<f64> { let a = self.t.abs().atan(); Some(((p[0] * p[0] + p[1] * p[1]).sqrt() * a.cos() - p[2].abs() * a.sin()).abs()) }
     /// apex at the origin; for v < 0 the surface lies on the -z nappe (v0 < 0 < v1 would span both nappes)
     fn analytic(&self) -> Option<Analytic> { (self.v0 >= 0.0 || self.v1 <= 0.0).then(|| Analytic::Cone { apex: [0.0; 3], axis: if self.v1 <= 0.0 { [0.0, 0.0, -1.0] } else { [0.0, 0.0, 1.0] }, half_angle: self.t.abs().atan() }) }
-    fn uv_of(&self, p: V) -> [f64; 2] { [p[1].atan2(p[0]).rem_euclid(2.0 * PI), p[2]] }
+    /// the nappe where v t < 0 is the same surface at u + pi
+    fn uv_of(&self, p: V) -> [f64; 2] { let s = if p[2] * self.t < 0.0 { -1.0 } else { 1.0 }; [(s * p[1]).atan2(s * p[0]).rem_euclid(2.0 * PI), p[2]] }
     /// the apex (v = 0) is a pole when it is an end of the range
     fn poles(&self) -> [bool; 2] { [self.v0 == 0.0 && self.v1 > 0.0, self.v1 == 0.0 && self.v0 < 0.0] }
     fn kind(&self) -> SurfKind<'_> { SurfKind::Cone { apex: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], t: self.t } }
@@ -301,17 +315,32 @@ impl Surf for Window<'_> {
 /// rows of the rotation whose columns are the given axes
 pub fn frame(x: V, y: V, z: V) -> [V; 3] { [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]] }
 
-/// closest-point parameters for surfaces without a closed-form inverse: grid search + Newton
+/// closest-point parameters for surfaces without a closed-form inverse: grid search, then Newton from the best local
+/// minima of the grid distance (a sheet folded close to the point, or a long thin ribbon, has several basins and the
+/// nearest node alone can lie in the wrong one)
+const STARTS: usize = 12;
 pub fn uv_newton(s: &dyn Surf, p: V) -> [f64; 2] {
     let d = s.dom();
-    let n = 24;
-    let mut best = (d[0], d[2], f64::MAX);
-    for i in 0..=n { for j in 0..=n {
-        let (u, v) = (d[0] + (d[1] - d[0]) * i as f64 / n as f64, d[2] + (d[3] - d[2]) * j as f64 / n as f64);
-        let q = norm(sub(s.point(u, v), p));
-        if q < best.2 { best = (u, v, q); }
+    let [nu, nv] = s.cells();
+    let at = |i: usize, j: usize| (d[0] + (d[1] - d[0]) * i as f64 / nu as f64, d[2] + (d[3] - d[2]) * j as f64 / nv as f64);
+    let dist: Vec<f64> = (0..=nu).flat_map(|i| (0..=nv).map(move |j| (i, j))).map(|(i, j)| { let (u, v) = at(i, j); norm(sub(s.point(u, v), p)) }).collect();
+    let g = |i: usize, j: usize| dist[i * (nv + 1) + j];
+    let mut minima: Vec<(f64, usize, usize)> = Vec::new();
+    for i in 0..=nu { for j in 0..=nv {
+        let c = g(i, j);
+        let lower = (i.saturating_sub(1)..=(i + 1).min(nu)).all(|a| (j.saturating_sub(1)..=(j + 1).min(nv)).all(|b| g(a, b) >= c));
+        if lower { minima.push((c, i, j)); }
     } }
-    uv_refine(s, p, [best.0, best.1])
+    minima.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best = (f64::MAX, [d[0], d[2]]);
+    for &(_, i, j) in minima.iter().take(STARTS) {
+        let (u, v) = at(i, j);
+        let uv = uv_refine(s, p, [u, v]);
+        let e = norm(sub(s.point(uv[0], uv[1]), p));
+        if e < best.0 { best = (e, uv); }
+        if e < 1e-9 * (1.0 + norm(p)) { break; }
+    }
+    best.1
 }
 /// Closest-point iteration from a starting guess, clamped to the domain. Gauss-Newton first (first derivatives only:
 /// the second-order terms are scaled by the residual, which is ~0 for a point on the surface, and the NURBS first-order

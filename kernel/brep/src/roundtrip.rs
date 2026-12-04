@@ -43,6 +43,7 @@ pub fn compare(a: &Body, b: &Body, workers: usize) -> Cmp {
     let (ea, eb) = (edge_order(a), edge_order(b));
     let ix = |o: &[Id<Edge>]| o.iter().enumerate().map(|(i, e)| (*e, i)).collect::<HashMap<_, _>>();
     let (ia, ib) = (ix(&ea), ix(&eb));
+    c.topology += ea.len().abs_diff(eb.len());
     for (&x, &y) in ea.iter().zip(&eb) {
         let (x, y) = (a.edges.get(x), b.edges.get(y));
         for k in 0..2 { c.vertex_dev = c.vertex_dev.max(norm(sub(a.vertices.get(x.v[k]).p, b.vertices.get(y.v[k]).p))); }
@@ -56,10 +57,11 @@ pub fn compare(a: &Body, b: &Body, workers: usize) -> Cmp {
         }
     }
     let (fa, fb): (Vec<_>, Vec<_>) = (a.shell_faces().collect(), b.shell_faces().collect());
+    c.topology += fa.len().abs_diff(fb.len());
     for (&f, &g) in fa.iter().zip(&fb) {
         let (x, y) = (a.faces.get(f), b.faces.get(g));
         let (la, lb) = (a.face_loops(f), b.face_loops(g));
-        let same = x.sense == y.sense && la.len() == lb.len() && la.iter().zip(&lb).all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(u, v)| u.1 == v.1 && ia[&u.0] == ib[&v.0]));
+        let same = x.sense == y.sense && la.len() == lb.len() && la.iter().zip(&lb).all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(u, v)| u.1 == v.1 && ia.get(&u.0).is_some_and(|i| ib.get(&v.0) == Some(i))));
         if !same { c.topology += 1; }
         // samples inside the middle of the first surface's window
         let d = x.surface.dom();
