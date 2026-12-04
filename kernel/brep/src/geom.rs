@@ -60,6 +60,9 @@ pub trait Surf: Send + Sync {
     fn uv_of(&self, p: V) -> [f64; 2];
     /// grid cells per direction for the closest-point search: enough to resolve every patch of a piecewise surface
     fn cells(&self) -> [usize; 2] { [24, 24] }
+    /// the points at the parameters `us` x `vs` (row i = u i, column j = v j); a surface that evaluates a grid cheaper
+    /// than point by point (a spline reuses the basis of each parameter) overrides it, with the same points
+    fn grid(&self, us: &[f64], vs: &[f64]) -> Vec<V> { us.iter().flat_map(|&u| vs.iter().map(move |&v| self.point(u, v))).collect() }
     /// closed form of elementary surfaces (lets intersections skip the general tracer)
     fn analytic(&self) -> Option<Analytic> { None }
     /// what the surface is, for writers (no default: a new surface states its form, or `Opaque`)
@@ -322,8 +325,10 @@ const STARTS: usize = 12;
 pub fn uv_newton(s: &dyn Surf, p: V) -> [f64; 2] {
     let d = s.dom();
     let [nu, nv] = s.cells();
-    let at = |i: usize, j: usize| (d[0] + (d[1] - d[0]) * i as f64 / nu as f64, d[2] + (d[3] - d[2]) * j as f64 / nv as f64);
-    let dist: Vec<f64> = (0..=nu).flat_map(|i| (0..=nv).map(move |j| (i, j))).map(|(i, j)| { let (u, v) = at(i, j); norm(sub(s.point(u, v), p)) }).collect();
+    let us: Vec<f64> = (0..=nu).map(|i| d[0] + (d[1] - d[0]) * i as f64 / nu as f64).collect();
+    let vs: Vec<f64> = (0..=nv).map(|j| d[2] + (d[3] - d[2]) * j as f64 / nv as f64).collect();
+    let at = |i: usize, j: usize| (us[i], vs[j]);
+    let dist: Vec<f64> = s.grid(&us, &vs).into_iter().map(|q| norm(sub(q, p))).collect();
     let g = |i: usize, j: usize| dist[i * (nv + 1) + j];
     let mut minima: Vec<(f64, usize, usize)> = Vec::new();
     for i in 0..=nu { for j in 0..=nv {
