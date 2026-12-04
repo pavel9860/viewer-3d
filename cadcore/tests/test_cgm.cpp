@@ -174,6 +174,36 @@ TEST_CASE("CGM offset surfaces (214): a plane carrier is the face's surface, a c
     }
 }
 
+TEST_CASE("CGM extrusions (210): u is the profile's parameter plus the stored offset") {
+    // Extrusion 41 of line 40 (o = (1, 2), d = (1, 0) on plane 10) along z, scale 1, offset 3: its profile is the line moved
+    // by 3 along itself, so that u = 0 is the profile's t = 3. A scale other than 1 is reported, not guessed.
+    for (double scale : {1.0, 2.0}) {
+        CAPTURE(scale);
+        FixedStream fx;
+        fx.add(10, 200, Le().refs({}).f64s(kPlaneXY));
+        fx.add(40, 150, Le().refs({10}).f64s({1, 2, 1, 0, 0, 5}));
+        fx.add(41, 210, Le().refs({40}).f64s({0, 0, 1, -1, 1, scale, 3}));
+        table_face(fx, 41);
+        const auto s = fx.bytes("CGM-CXR5/test");
+        const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+        if (scale != 1) {
+            CHECK(ir.faces.empty());
+            REQUIRE(ir.skipped.size() == 1);
+            CHECK(ir.skipped[0].why.find("profile parameter scale") != std::string::npos);
+            continue;
+        }
+        CHECK(ir.skipped.empty());
+        REQUIRE(ir.faces.size() == 1);
+        const auto& sf = ir.surfaces[ir.faces[0].surface];
+        CHECK(sf.kind == cgm::SurfExtrusion);
+        REQUIRE(sf.p.size() == 4);
+        CHECK((std::vector<double>(sf.p.begin() + 1, sf.p.end()) == std::vector<double>{0, 0, 1}));
+        const auto& profile = ir.pcurves[std::size_t(sf.p[0])];
+        CHECK(profile.kind == cgm::PcLine);
+        CHECK((profile.p == std::vector<double>{4, 2, 1, 0}));
+    }
+}
+
 TEST_CASE("CGM corpus parts: framing and B-rep decode") {
     std::vector<std::uint8_t> keep;
     const auto st = stream("cgm.part.1", keep);

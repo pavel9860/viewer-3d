@@ -237,6 +237,25 @@ TEST_CASE("CGM compact 2012+: a Hermite curve's range is its knot range, not its
     CHECK(out[4].c.payload == raw().count(2).f64(0).i32(1).f64(0).i32(1).b);
 }
 
+TEST_CASE("CGM compact 2012+: points on four curves (codes from the code byte, then a byte of their own)") {
+    // Point 120 on line 101 (+u, range 2..10), Hermite 105, line 111 (+v, range 0..8) and line 101 again. Code byte 0x01:
+    // curves 1 and 2 stored (bits 4-5, 2-3 = 0), curve 3 the end of its range (bits 0-1 = 1); curve 4 has a byte of its
+    // own (2: the start of its range). A stored value on a line has no segment int, on the Hermite it has one.
+    Recs t;
+    t.add(200, 100, compact().sint(7 | 8 | 6 << 4 | 0x80 | 5 << 8 | 1 << 11).f64s({0, 10, 0, 5}));
+    t.add(150, 101, compact().sint(1).u8(0x02 | 0x10 | 0x08).f64(2));
+    t.add(160, 105, compact().sint(5).i32(5).i32(3).u8(0x0c).f64s({0, 1, 2}).i16(3).i16(0).zeros(12).i16(0).f64s({0, 2}).i16(-2));
+    t.add(150, 111, compact().sint(11).u8(0x01 | 0x10).f64s({0, 8}));
+    t.add(14, 120, compact().count(4).sint(19).sint(15).sint(9).sint(19).u8(0x01).f64(3.5).f64(0.25).sint(2).u8(2));
+    const auto out = cgm::canonical_records(t.s, cgm::CompactLayout{true, true, true});
+    for (const auto& r : out) {
+        CAPTURE(r.error);
+        CHECK(r.error.empty());
+    }
+    CHECK((out[4].c.refs == std::vector<std::uint32_t>{101, 105, 111, 101}));
+    CHECK(out[4].c.payload == raw().count(4).f64(3.5).i32(1).f64(0.25).i32(2).f64(8).i32(1).f64(2).i32(1).b);
+}
+
 TEST_CASE("CGM compact 2012+: lines on a surface without a stored box imply zeros") {
     // NURBS: u knots 5 6, v knots 7 9, 4 poles, trailing block
     W b = compact();
