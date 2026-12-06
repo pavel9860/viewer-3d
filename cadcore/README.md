@@ -19,12 +19,11 @@ At most 4 workers; heavy runs under `ulimit -v 8388608`. Keep IR files off a mem
 about 300 MB).
 
 ## Open work
-- CATIA reader (all 1,602 local parts, 2026-12-04: 85 kernel failure messages, 71 faces skipped with a reason). Decoder
-  cases still open are listed in `research/cgm/FINDINGS.md` (Status 2026-12-04): V5R12 circle p-curves on NURBS
-  surfaces, edges carrying two 3D curves, a map-5 value against a direct one, one cylinder offset whose two faces
-  contradict the carrier rule. Skipped: code 28 (a hyperbola-like p-curve, scale not established), code 60 (not
-  studied), two single cases. Edge tolerance and torus scales need IR fields agreed with the kernel
-  (`../kernel/DECODING_NEEDS.md`).
+- CATIA reader (all 1,602 local parts, 2026-12-06: 85 kernel failure messages, 63 faces skipped with a reason). Decoder
+  cases still open are listed in `research/cgm/FINDINGS.md` (Status 2026-12-04 and 2026-12-06): V5R12 circle p-curves on
+  NURBS surfaces (lead: the NURBS's stored box), edges carrying two 3D curves, a map-5 value against a direct one.
+  Skipped: bent planes (code 60) and extrusions of hyperbolas, which need IR kinds; one single case. Edge tolerance, torus
+  scales and the two kinds are proposed in `research/cgm/KERNEL_SPEC.md` (Proposed) for the kernel to decide.
 - Speed: the 10x target over `tests/fixtures/bench_baseline.tsv` is not met (best: CATProduct 7.5x; most formats 1-4.6x;
   OBJ 0.9x). Check: `cadcli benchsuite SAMPLES --check tests/fixtures/bench_baseline.tsv --speedup 10`. The baseline
   table's date is not recorded: it was taken from a local table dated 2026-11-28, converted to content-hash keys.

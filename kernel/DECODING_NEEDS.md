@@ -11,14 +11,18 @@ kind 13, zero-length coedges, the IR tests.
       edge's 3D curve is that far from the p-curve's image. Evidence (2026-12-04, 1,602 parts): one 2015Fall part, 30 faces
       (57 messages): interior deviation equals the stored tolerance (0.040-0.057; two faces 3.9e-4), and some plane strips
       are 0.038 wide, narrower than the tolerance; CATIA's stored tessellation agrees with the decoded strips. One more part,
-      5 faces: stored 0.0048, also 5.7e-4 and 5.9e-4. Decide the field with cadcore before either side changes.
+      5 faces: stored 0.0048, also 5.7e-4 and 5.9e-4. Decide the field with cadcore before either side changes: proposal P1 in
+      `cadcore/research/cgm/KERNEL_SPEC.md` (Proposed, 2026-12-06).
 - [ ] Torus parameter scales: CATIA's torus stores su sv (u / su, v / sv are the angles). They equal R r on every torus
       but the carriers of offset surfaces (56 in the corpus), whose scales are the base's. The IR torus (kind 4) has none, so
       cadcore writes those faces as the offset of the base (the same surface, checked point for point). Two IR fields would
-      let it write the carrier.
+      let it write the carrier: proposal P2 (KERNEL_SPEC.md, Proposed).
 - [ ] Fillet (216) evaluated past its v domain: 2 faces of one 2019Fall part have p-curves reaching v = -1.23 on [0, 5];
       their ends and interior agree with the partner coedges within 1e-5, so the decode is consistent. The kernel reports
       "boundary outside the surface domain"; it should evaluate the fillet's extension.
+- [ ] New kinds proposed (KERNEL_SPEC.md, Proposed): P3 surface kind 14, a plane bent about its normal (CGM code 60;
+      36 faces skipped in 2 parts, none shown); P4 p-curve kind 6, a hyperbola in its own parameter (26 faces of extrusions
+      of hyperbolas skipped in 7 parts).
 - [ ] Faces still failing on all 1,602 local parts (2026-12-04): 85 kernel messages. 37 faces are the two items above; the
       rest are decoder cases cadcore owns (listed in `cadcore/research/cgm/FINDINGS.md`, Status 2026-12-04).
 
