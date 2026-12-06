@@ -124,6 +124,22 @@ M row by row, exact derivatives). Copies of ruled surfaces (243) are written as 
 surface (kind 11) and need nothing new. Open point: whether the stored matrix is row or column major (the off-diagonal
 ones of the corpus are symmetric).
 
+## Torus with its own angle scales (kind 4, 16 values; agreed 2026-12-06)
+
+```
+p = o[3] X[3] Y[3] Z[3] R r su sv      p = o + (R + r cos b)(cos a X + sin a Y) + r sin b Z, a = u / su, b = v / sv
+```
+
+14 values remain valid and mean su = R, sv = r. cadcore writes 16 values only where the bytes establish su and sv.
+
+## Edge tolerances (optional section; agreed 2026-12-06)
+
+After the skipped records, optionally: `"TOLS"`, u32 n, then n x (u32 edge index, f64 tolerance in model units),
+little-endian, edges in increasing order, each tolerance > 0 and finite. Every edge that stores a tolerance is listed
+(the decoder knows no model default; the kernel applies its own threshold). No section: no tolerant edges. The magic
+stays `"CGMIR\0\0\2"`. Meaning: a coedge may deviate from its edge's 3D image up to the tolerance, and the points
+shared between faces are their consensus within it.
+
 # IR v3 (proposal): 3D vertices, 3D edge curves, optional p-curves
 
 Not implemented. Why: STEP, IGES, SAT, Parasolid and OCCT BREP give edges as 3D curves between 3D vertices; p-curves
