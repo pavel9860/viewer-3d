@@ -417,7 +417,12 @@ not transcode (every part): codes 49 (448), 28 (170), 21 (29), 60 (20), 3, 72, 1
   pattern. Evidence: no stored tessellation (all 36 faces are in bodies CATIA does not show); every partner coedge (plane
   lines 1e-14, NURBS lines, Hermite p-curves on offsets: 110 partner curves; 16 coedges whose edge curves nest are not checked) lies on the surface within the stored tolerance of its
   edge curve (7e-6 .. 3.8e-4, equal to it). The IR has no such kind: skipped with the reason (Proposed P3).
-- V5R12 circle p-curves on NURBS (open, lead): the NURBS (231) of all 3 parts store after their weights 4 i16 (1), a box
-  0 10.2 0 10.2 and 1 0 1 0, against knots -5.1 .. 5.1; every p-curve on them (circles, lines, Hermite curves) lies in
-  [0, 10.2], so the p-curves use the box, not the knots (the knot-start reading of 2026-12-04 is this box). Not adopted
-  until every varint NURBS whose box differs from its knots is checked (2012+ boxes are not the p-curves' space).
+- V5R12 circle p-curves on NURBS (open): the varint NURBS (231) store after their weights 4 i16 and a box (0 10.2 0 10.2 on
+  knots -5.1 .. 5.1 here). The box is not the p-curves' space: of the 840 varint NURBS records (117 parts), 89 carry p-curves
+  (line ends, Hermite and B-spline poles); none of them lies in the box and outside the knots, and on these surfaces too the lines (u = +-5) and
+  Hermite curves (poles -5 .. 5) are in the knots. Only the circles' centres (5.1, 5.1) are off. Circle p-curves on a NURBS
+  occur 12 times in the corpus (these 3 parts, 4 each, all on symmetric knots; none in the 2012+ parts), so "relative to
+  the knot start" and "relative to the domain middle" still cannot be told apart. Not decoded; skip kept.
+- Not traced on 2026-12-06 (unchanged since 2026-12-04): two 3D curves on shared edges (2011Spring, 4 faces), the map-5
+  value against the direct one (2009Fall, 2 faces), the torus, revolution and fillet faces, "point segment 6 outside curve
+  309" (V5R15), and the 2 code-21 records of 2009Fall (another layout).
