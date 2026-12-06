@@ -269,6 +269,13 @@ std::string percent_decode(std::string_view s) {
 
 // ---- buffers, views, accessors ------------------------------------------------------------------
 
+// A glTF buffer's bytes: a view into the GLB binary chunk of the input (not copied), or owned (external
+// file, data URI, zero-filled meshopt fallback).
+struct Buffer {
+    std::vector<std::uint8_t> owned;
+    ByteView bytes;
+};
+
 struct BufferView {
     std::size_t buffer = 0, offset = 0, length = 0, stride = 0;
     std::vector<std::uint8_t> decoded;  // meshopt-decompressed contents
@@ -277,7 +284,7 @@ struct BufferView {
 
 class Document {
 public:
-    Document(const Value& root, std::vector<std::vector<std::uint8_t>> buffers) : root_(root), buffers_(std::move(buffers)) {
+    Document(const Value& root, std::vector<Buffer> buffers) : root_(root), buffers_(std::move(buffers)) {
         const auto& views = array_of(root, "bufferViews");
         views_.resize(views.size());
         for (std::size_t i = 0; i < views.size(); ++i) {
@@ -288,7 +295,7 @@ public:
             bv.offset = uint_member(views[i], "byteOffset", w, false);
             bv.length = uint_member(views[i], "byteLength", w, true);
             bv.stride = uint_member(views[i], "byteStride", w, false);
-            if (bv.offset > buffers_[bv.buffer].size() || bv.length > buffers_[bv.buffer].size() - bv.offset)
+            if (bv.offset > buffers_[bv.buffer].bytes.size || bv.length > buffers_[bv.buffer].bytes.size - bv.offset)
                 bad(w + " extends past the end of buffer " + std::to_string(bv.buffer));
         }
     }
@@ -307,16 +314,18 @@ public:
         }
         fail(ErrorCode::Malformed, "glTF: Draco stream of bufferView " + std::to_string(view) + " was not decoded");
     }
-    const std::vector<std::vector<std::uint8_t>>& buffers() const { return buffers_; }
+    const std::vector<Buffer>& buffers() const { return buffers_; }
 
     ByteView view_bytes(std::size_t i) const {
         const BufferView& bv = views_.at(i);
         if (bv.has_decoded) return ByteView(bv.decoded.data(), bv.decoded.size());
-        return ByteView(buffers_[bv.buffer].data() + bv.offset, bv.length);
+        return ByteView(buffers_[bv.buffer].bytes.data + bv.offset, bv.length);
     }
 
-    // Accessor values as doubles (exact for every glTF component type), sparse substitution applied.
-    std::vector<double> values(std::size_t ai, int* ncomp_out) const {
+    // Accessor values as T, sparse substitution applied: each component converted to double (exact for every
+    // glTF component type, normalisation applied) and then to T, written straight into the result. The
+    // component type is dispatched once per accessor, not per value.
+    template <class T> std::vector<T> values(std::size_t ai, int* ncomp_out) const {
         const auto& accs = array_of(root_, "accessors");
         const std::string w = "accessors[" + std::to_string(ai) + "]";
         const Value& a = accs.at(ai);
@@ -330,15 +339,16 @@ public:
         if (count > (std::size_t(1) << 31)) bad(w + ".count is implausible");
         const Value* norm = opt(a, "normalized", Type::Bool, w);
         const bool normalized = norm && norm->boolean;
-        std::vector<double> out(count * std::size_t(nc), 0.0);
-        auto convert = [&](const std::uint8_t* p) -> double {
+        std::vector<T> out(count * std::size_t(nc), T(0));
+        // Calls fill(convert) with the converter of this component type.
+        auto with_converter = [&](auto&& fill) {
             switch (ct) {
-                case 5120: { std::int8_t v; std::memcpy(&v, p, 1); return normalized ? std::max(v / 127.0, -1.0) : double(v); }
-                case 5121: return normalized ? p[0] / 255.0 : double(p[0]);
-                case 5122: { std::int16_t v; std::memcpy(&v, p, 2); return normalized ? std::max(v / 32767.0, -1.0) : double(v); }
-                case 5123: { std::uint16_t v; std::memcpy(&v, p, 2); return normalized ? v / 65535.0 : double(v); }
-                case 5125: { std::uint32_t v; std::memcpy(&v, p, 4); return double(v); }
-                default: { float v; std::memcpy(&v, p, 4); return double(v); }
+                case 5120: fill([&](const std::uint8_t* p) { const auto v = std::int8_t(p[0]); return normalized ? std::max(v / 127.0, -1.0) : double(v); }); break;
+                case 5121: fill([&](const std::uint8_t* p) { return normalized ? p[0] / 255.0 : double(p[0]); }); break;
+                case 5122: fill([&](const std::uint8_t* p) { const auto v = load_le<std::int16_t>(p); return normalized ? std::max(v / 32767.0, -1.0) : double(v); }); break;
+                case 5123: fill([&](const std::uint8_t* p) { const auto v = load_le<std::uint16_t>(p); return normalized ? v / 65535.0 : double(v); }); break;
+                case 5125: fill([](const std::uint8_t* p) { return double(load_le<std::uint32_t>(p)); }); break;
+                default: fill([](const std::uint8_t* p) { return double(load_le<float>(p)); }); break;
             }
         };
         if (const Value* bvv = a.get("bufferView")) {
@@ -348,8 +358,10 @@ public:
             const std::size_t stride = views_[vi].stride ? views_[vi].stride : elem;
             const std::size_t off = uint_member(a, "byteOffset", w, false);
             if (count && (off > data.size || stride * (count - 1) + elem > data.size - off)) bad(w + " reads past the end of its buffer view");
-            for (std::size_t i = 0; i < count; ++i)
-                for (int k = 0; k < nc; ++k) out[i * std::size_t(nc) + std::size_t(k)] = convert(data.data + off + i * stride + std::size_t(k) * cs);
+            with_converter([&](auto convert) {
+                for (std::size_t i = 0; i < count; ++i)
+                    for (int k = 0; k < nc; ++k) out[i * std::size_t(nc) + std::size_t(k)] = T(convert(data.data + off + i * stride + std::size_t(k) * cs));
+            });
         }
         if (const Value* sp = opt(a, "sparse", Type::Object, w)) {
             const std::string ws = w + ".sparse";
@@ -364,31 +376,28 @@ public:
             const ByteView id = view_bytes(iv), vd = view_bytes(vv);
             const std::size_t ioff = uint_member(idx, "byteOffset", ws, false), voff = uint_member(vals, "byteOffset", ws, false);
             if (ioff > id.size || scount * ics > id.size - ioff || voff > vd.size || scount * cs * std::size_t(nc) > vd.size - voff) bad(ws + " reads past its buffer views");
-            for (std::size_t s = 0; s < scount; ++s) {
-                std::uint32_t target = 0;
-                const std::uint8_t* ip = id.data + ioff + s * ics;
-                if (ics == 1) target = ip[0];
-                else if (ics == 2) { std::uint16_t t; std::memcpy(&t, ip, 2); target = t; }
-                else std::memcpy(&target, ip, 4);
-                if (target >= count) bad(ws + " index out of range");
-                for (int k = 0; k < nc; ++k) out[target * std::size_t(nc) + std::size_t(k)] = convert(vd.data + voff + (s * std::size_t(nc) + std::size_t(k)) * cs);
-            }
+            with_converter([&](auto convert) {
+                for (std::size_t s = 0; s < scount; ++s) {
+                    std::uint32_t target = 0;
+                    const std::uint8_t* ip = id.data + ioff + s * ics;
+                    if (ics == 1) target = ip[0];
+                    else if (ics == 2) target = load_le<std::uint16_t>(ip);
+                    else target = load_le<std::uint32_t>(ip);
+                    if (target >= count) bad(ws + " index out of range");
+                    for (int k = 0; k < nc; ++k) out[target * std::size_t(nc) + std::size_t(k)] = T(convert(vd.data + voff + (s * std::size_t(nc) + std::size_t(k)) * cs));
+                }
+            });
         }
         *ncomp_out = nc;
         return out;
     }
 
-    std::vector<float> floats(std::size_t ai, int* nc) const {
-        const std::vector<double> d = values(ai, nc);
-        return std::vector<float>(d.begin(), d.end());
-    }
-
-    // floats() decoded once per accessor: primitives commonly share one vertex buffer.
+    // values<float>() decoded once per accessor: primitives commonly share one vertex buffer.
     const std::vector<float>& cached_floats(std::size_t ai, int* nc) const {
         auto it = float_cache_.find(ai);
         if (it == float_cache_.end()) {
             int n = 0;
-            std::vector<float> v = floats(ai, &n);
+            std::vector<float> v = values<float>(ai, &n);
             it = float_cache_.emplace(ai, std::make_pair(std::move(v), n)).first;
         }
         *nc = it->second.second;
@@ -400,20 +409,17 @@ public:
         const std::int64_t ct = need(array_of(root_, "accessors").at(ai), "componentType", Type::Number, w).integer;
         if (ct != 5121 && ct != 5123 && ct != 5125) bad(w + " is used as indices but is not an unsigned integer type");
         int nc = 0;
-        const std::vector<double> d = values(ai, &nc);
+        std::vector<std::uint32_t> out = values<std::uint32_t>(ai, &nc);  // unsigned integer components: exact
         if (nc != 1) bad(w + " is used as indices but is not SCALAR");
-        std::vector<std::uint32_t> out(d.size());
-        for (std::size_t i = 0; i < d.size(); ++i) {
-            if (d[i] >= double(vertex_count)) bad("index value " + std::to_string(std::uint64_t(d[i])) + " >= vertex count " + std::to_string(vertex_count) + " (" + w + ")");
-            out[i] = std::uint32_t(d[i]);
-        }
+        for (const std::uint32_t i : out)
+            if (i >= vertex_count) bad("index value " + std::to_string(i) + " >= vertex count " + std::to_string(vertex_count) + " (" + w + ")");
         return out;
     }
 
 private:
     mutable std::map<std::size_t, std::pair<std::vector<float>, int>> float_cache_;
     const Value& root_;
-    std::vector<std::vector<std::uint8_t>> buffers_;
+    std::vector<Buffer> buffers_;
     std::vector<BufferView> views_;
 };
 
@@ -459,8 +465,8 @@ void decode_meshopt_views(Document& doc) {
         const std::size_t buf = as_index(need(*mo, "buffer", Type::Number, w), doc.buffers().size(), w + ".buffer");
         const std::size_t off = uint_member(*mo, "byteOffset", w, false), len = uint_member(*mo, "byteLength", w, true);
         const std::size_t stride = uint_member(*mo, "byteStride", w, true), count = uint_member(*mo, "count", w, true);
-        const auto& src = doc.buffers()[buf];
-        if (off > src.size() || len > src.size() - off) bad(w + " source range outside buffer");
+        const ByteView src = doc.buffers()[buf].bytes;
+        if (off > src.size || len > src.size - off) bad(w + " source range outside buffer");
         using codec::meshopt::Filter;
         using codec::meshopt::Mode;
         const std::string ms(need(*mo, "mode", Type::String, w).str());
@@ -478,7 +484,7 @@ void decode_meshopt_views(Document& doc) {
             else if (fs != "NONE") bad(w + ".filter '" + fs + "' is unknown");
         }
         BufferView& bv = doc.views()[i];
-        bv.decoded = codec::meshopt::decode(ByteView(src.data() + off, len), count, stride, mode, filter);
+        bv.decoded = codec::meshopt::decode(ByteView(src.data + off, len), count, stride, mode, filter);
         bv.has_decoded = true;
         if (!bv.stride) bv.stride = stride;
     }
@@ -706,14 +712,16 @@ Matrix4 node_transform(const Value& n, const std::string& w) {
 
 // ---- top level ----------------------------------------------------------------------------------
 
-std::vector<std::vector<std::uint8_t>> load_buffers(const Value& root, std::vector<std::uint8_t>& bin, bool have_bin, const DecodeOptions& o) {
-    std::vector<std::vector<std::uint8_t>> buffers;
+std::vector<Buffer> load_buffers(const Value& root, ByteView bin, bool have_bin, const DecodeOptions& o) {
+    std::vector<Buffer> buffers;
     const auto& bufs = array_of(root, "buffers");
     for (std::size_t i = 0; i < bufs.size(); ++i) {
         const std::string w = "buffers[" + std::to_string(i) + "]";
         if (!bufs[i].is(Type::Object)) bad(w + " is not an object");
         const std::size_t len = uint_member(bufs[i], "byteLength", w, true);
-        std::vector<std::uint8_t> data;
+        Buffer b;
+        std::vector<std::uint8_t>& data = b.owned;
+        bool view_bin = false;
         if (const Value* uri = opt(bufs[i], "uri", Type::String, w)) {
             const std::string_view u = uri->str();
             if (u.rfind("data:", 0) == 0) {
@@ -727,7 +735,7 @@ std::vector<std::vector<std::uint8_t>> load_buffers(const Value& root, std::vect
                 data = std::move(*bytes);
             }
         } else if (i == 0 && have_bin) {
-            data = std::move(bin);
+            view_bin = true;
         } else {
             // EXT/KHR_meshopt_compression fallback buffer: only referenced by compressed views, never loaded.
             const Value* ex = bufs[i].get("extensions");
@@ -736,9 +744,11 @@ std::vector<std::vector<std::uint8_t>> load_buffers(const Value& root, std::vect
             if (!(fb && fb->is(Type::Bool) && fb->boolean)) bad(w + " has no uri and is not the GLB binary chunk");
             data.assign(len, 0);
         }
-        if (data.size() < len) bad(w + " holds " + std::to_string(data.size()) + " bytes but byteLength is " + std::to_string(len));
-        data.resize(len);
-        buffers.push_back(std::move(data));
+        const std::size_t have = view_bin ? bin.size : data.size();
+        if (have < len) bad(w + " holds " + std::to_string(have) + " bytes but byteLength is " + std::to_string(len));
+        data.resize(view_bin ? 0 : len);
+        b.bytes = ByteView(view_bin ? bin.data : data.data(), len);
+        buffers.push_back(std::move(b));
     }
     return buffers;
 }
@@ -746,7 +756,7 @@ std::vector<std::vector<std::uint8_t>> load_buffers(const Value& root, std::vect
 Scene decode(ByteView d, const DecodeOptions& o) {
     Scene scene;
     std::string_view json_text;
-    std::vector<std::uint8_t> bin;
+    ByteView bin;  // the GLB binary chunk, read in place
     bool have_bin = false;
     if (d.starts_with("glTF")) {
         scene.format = "glb";
@@ -760,8 +770,7 @@ Scene decode(ByteView d, const DecodeOptions& o) {
         if (r.pos() + 8 <= length) {
             const std::uint32_t blen = r.u32le(), btype = r.u32le();
             if (btype == 0x004E4942) {
-                const std::uint8_t* p = r.bytes(blen);
-                bin.assign(p, p + blen);
+                bin = ByteView(r.bytes(blen), blen);
                 have_bin = true;
             }
         }
@@ -868,9 +877,9 @@ Scene decode(ByteView d, const DecodeOptions& o) {
             const Value& attrs = need(*inst, "attributes", Type::Object, w + ".EXT_mesh_gpu_instancing");
             std::vector<double> T, R, S;
             int c = 0;
-            if (const Value* a = attrs.get("TRANSLATION")) T = doc.values(as_index(*a, nacc, w + ".TRANSLATION"), &c);
-            if (const Value* a = attrs.get("ROTATION")) R = doc.values(as_index(*a, nacc, w + ".ROTATION"), &c);
-            if (const Value* a = attrs.get("SCALE")) S = doc.values(as_index(*a, nacc, w + ".SCALE"), &c);
+            if (const Value* a = attrs.get("TRANSLATION")) T = doc.values<double>(as_index(*a, nacc, w + ".TRANSLATION"), &c);
+            if (const Value* a = attrs.get("ROTATION")) R = doc.values<double>(as_index(*a, nacc, w + ".ROTATION"), &c);
+            if (const Value* a = attrs.get("SCALE")) S = doc.values<double>(as_index(*a, nacc, w + ".SCALE"), &c);
             const std::size_t count = !T.empty() ? T.size() / 3 : !R.empty() ? R.size() / 4 : S.size() / 3;
             if ((!T.empty() && T.size() / 3 != count) || (!R.empty() && R.size() / 4 != count) || (!S.empty() && S.size() / 3 != count))
                 bad(w + " instancing attributes have different counts");
