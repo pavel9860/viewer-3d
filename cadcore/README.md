@@ -25,6 +25,18 @@ about 300 MB).
   contradict the carrier rule. Skipped: code 28 (a hyperbola-like p-curve, scale not established), code 60 (not
   studied), two single cases. Edge tolerance and torus scales need IR fields agreed with the kernel
   (`../kernel/DECODING_NEEDS.md`).
-- Speed: the 10x target over `tests/fixtures/bench_baseline.tsv` is not met (best: CATProduct 7.5x; most formats 1-4.6x;
-  OBJ 0.9x). Check: `cadcli benchsuite SAMPLES --check tests/fixtures/bench_baseline.tsv --speedup 10`. The baseline
-  table's date is not recorded: it was taken from a local table dated 2026-11-28, converted to content-hash keys.
+- Speed: the 10x target over the first cadcore commit is not met (see "Speed baseline").
+
+## Speed baseline
+`tests/fixtures/bench_baseline.tsv` holds the decode times of commit `774acb4` (2026-11-23 10:28, the first
+cadcore commit: the closest to the 2026-11-22 baseline date; encoders first exist in `562d90c`, 2026-11-28),
+keyed by file content, with the calibration time of the machine. It is made by
+```bash
+python3 -I cadcore/tools/bench_old_new.py --samples SAMPLES --work SCRATCH --build build --rounds 3 \
+    --write-baseline cadcore/tests/fixtures/bench_baseline.tsv
+```
+which builds the old library from `git archive` in SCRATCH, compiles `tools/benchsuite.cpp` (public API only)
+against it, and runs it and the current `cadcli benchsuite` on every sample file, old and new alternating per
+64 MB chunk for 3 rounds (decode, and with `--encode` every encoder on the STL/OBJ/PLY/OFF files), 1 and 4
+threads; it prints per format the old and new sums of the minimum wall and CPU times and the round-to-round
+spread. Check the current build against it: `cadcli benchsuite SAMPLES --check --speedup 10` (from the repo root).
