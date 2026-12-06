@@ -92,7 +92,8 @@ endif()
 if(CADCORE_TESTS AND NOT EMSCRIPTEN)
   add_subdirectory(testgen)
 
-  add_executable(cadcli tools/cadcli.cpp)
+  add_executable(cadcli tools/cadcli.cpp tools/benchsuite.cpp tools/host.cpp)
+  target_compile_options(cadcli PRIVATE ${CADCORE_WARNINGS})
   target_link_libraries(cadcli PRIVATE cadcore cadcore_testgen)
   target_include_directories(cadcli PRIVATE src)  # debug commands read internal CATIA structures
 

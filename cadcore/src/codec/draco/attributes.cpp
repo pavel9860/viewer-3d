@@ -893,14 +893,14 @@ void AttributeDecoder::decode_portable(Dec& d, Attr& a) {
             switch (a.data_type) {
                 case 1: v = std::int8_t(b[0]); break;
                 case 2: case 11: v = b[0]; break;
-                case 3: { std::int16_t x; std::memcpy(&x, b, 2); v = x; break; }
-                case 4: { std::uint16_t x; std::memcpy(&x, b, 2); v = x; break; }
-                case 5: { std::int32_t x; std::memcpy(&x, b, 4); v = x; break; }
-                case 6: { std::uint32_t x; std::memcpy(&x, b, 4); v = x; break; }
-                case 7: { std::int64_t x; std::memcpy(&x, b, 8); v = double(x); break; }
-                case 8: { std::uint64_t x; std::memcpy(&x, b, 8); v = double(x); break; }
-                case 9: { float x; std::memcpy(&x, b, 4); v = x; break; }
-                case 10: { double x; std::memcpy(&x, b, 8); v = x; break; }
+                case 3: v = double(load_le<std::int16_t>(b)); break;
+                case 4: v = double(load_le<std::uint16_t>(b)); break;
+                case 5: v = double(load_le<std::int32_t>(b)); break;
+                case 6: v = double(load_le<std::uint32_t>(b)); break;
+                case 7: v = double(load_le<std::int64_t>(b)); break;
+                case 8: v = double(load_le<std::uint64_t>(b)); break;
+                case 9: v = double(load_le<float>(b)); break;
+                case 10: v = double(load_le<double>(b)); break;
                 default: break;
             }
             a.values[i] = v;

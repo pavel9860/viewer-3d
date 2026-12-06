@@ -32,10 +32,8 @@ public:
     std::uint8_t u8() { need(1); return s_.data[p_++]; }
     std::uint32_t u32() {
         need(4);
-        std::uint32_t v;
-        std::memcpy(&v, s_.data + p_, 4);  // little-endian hosts only (x86, wasm)
         p_ += 4;
-        return v;
+        return load_le<std::uint32_t>(s_.data + p_ - 4);
     }
     std::uint32_t count() {  // P1g: one byte, or ff + u32le
         const std::uint8_t v = u8();
@@ -286,8 +284,7 @@ std::vector<TessBody> decode_tessellation(ByteView s, Generation generation) {
         }
         // Geometry and polyline nodes are framed: ff u32le length, 7 bytes before the tag.
         if (n < 7 || s[n - 7] != 0xff) bad("geometry node without framing", n);
-        std::uint32_t framed;
-        std::memcpy(&framed, s.data + n - 6, 4);
+        const std::uint32_t framed = load_le<std::uint32_t>(s.data + n - 6);
         const std::uint64_t end = n - 7 + std::uint64_t(framed);
         if (end > s.size) bad("framed node beyond the stream", n);
         r.seek(n + kTokenAt + 5);
