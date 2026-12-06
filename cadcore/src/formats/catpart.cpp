@@ -348,23 +348,12 @@ std::optional<FaceList> find_face_list(Span s, std::size_t start, std::size_t li
     return std::nullopt;
 }
 
-// The warning for a part with no stored tessellation: what its CGMGeom stream holds (faces: records of class
-// 512; bodies: class 500), which only decode_brep (cadcore/brep.hpp) turns into geometry.
+// The warning for a part with no stored tessellation: whether it has a CGMGeom stream, which only decode_brep
+// (cadcore/brep.hpp) turns into geometry.
 std::string exact_brep_only(ByteView file) {
-    namespace cgm = formats::catia::cgm;
-    auto found = cgm::locate_stream(file);
-    const auto& st = found.data;
-    if (!st) return "no stored tessellation and no exact B-rep: " + found.why;
-    std::size_t faces = 0, bodies = 0;
-    try {
-        for (const auto& r : cgm::frame(ByteView(st->data(), st->size())).records) {
-            faces += r.type == 512;
-            bodies += r.type == 500;
-        }
-    } catch (const DecodeError& e) {
-        return std::string("exact B-rep only: its stream is not framed (") + e.what() + "); decode with decode_brep";
-    }
-    return "exact B-rep only: " + std::to_string(faces) + " faces in " + std::to_string(bodies) + " bodies; decode with decode_brep";
+    const auto found = formats::catia::cgm::locate_stream(file);
+    if (!found.data) return "no stored tessellation and no exact B-rep: " + found.why;
+    return "exact B-rep only; decode with decode_brep";
 }
 
 Scene decode(ByteView d, const DecodeOptions& options) {
