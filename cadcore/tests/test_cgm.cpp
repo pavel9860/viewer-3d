@@ -278,6 +278,54 @@ TEST_CASE("CGM ruled surfaces (243): the stored v values at the two curves map t
     }
 }
 
+TEST_CASE("CGM hyperbola p-curves (154): t is the coordinate along Y; the IR's rational quadratic meets the coedge ends") {
+    // Hyperbola 12 on plane 10: c (1, 2), X (0, 1), Y (-1, 0), a 3, b 2, range -5 .. 1.5; one edge curve of it alone, points at
+    // t = -4 and 1. The coedge's IR parameters put the rational quadratic on c + a sqrt(1 + (t / b)^2) X + t Y.
+    // An extrusion of it and a bent plane (246) are reported, not decoded.
+    const double c[2] = {1, 2}, X[2] = {0, 1}, Y[2] = {-1, 0}, a = 3, b = 2;
+    for (const char* surface : {"plane", "extrusion", "bent plane"}) {
+        CAPTURE(surface);
+        const std::string kind = surface;
+        FixedStream fx;
+        fx.add(10, 200, Le().refs({}).f64s(kPlaneXY));
+        std::uint32_t sf = 10;
+        if (kind == "extrusion") { fx.add(40, 154, Le().refs({10}).f64s({1, 2, 0, 1, -1, 0, a, b, -5, 1.5})); fx.add(41, 210, Le().refs({40}).f64s({0, 0, 1, -1, 1, 1, 0})); sf = 41; }
+        if (kind == "bent plane") { fx.add(41, 246, Le().refs({10})); sf = 41; }
+        fx.add(12, 154, Le().refs({sf}).f64s({1, 2, 0, 1, -1, 0, a, b, -5, 1.5}));
+        fx.add(13, 193, Le().refs({12}).u32(1).i16(0).f64s({-5, 1.5, 0}).u32(0));
+        fx.add(14, 14, Le().refs({13}).u32(1).f64s({-4}).u32(1));
+        fx.add(15, 14, Le().refs({13}).u32(1).f64s({1}).u32(1));
+        fx.add(16, 510, Le().refs({}));
+        fx.add(17, 510, Le().refs({}));
+        fx.add(18, 511, Le().refs({13, 16, 17, 14, 15}).u8(0x21));
+        fx.add(19, 521, Le().refs({12, 18, sf}).u32(1).i16(0).i16(0).i16(0).i16(1).i16(0).i16(0).i16(0));
+        fx.add(20, 512, Le().refs({sf, 19}).i16(1));
+        fx.add(21, 520, Le().refs({20}).u32(1).i16(0).i16(1).i16(0));
+        fx.add(22, 513, Le().refs({21}));
+        const auto s = fx.bytes("CGM-CXR5/test");
+        const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+        if (kind != "plane") {
+            CHECK(ir.faces.empty());
+            REQUIRE(ir.skipped.size() == 1);
+            CHECK(ir.skipped[0].why.find(kind == "extrusion" ? "extrusion of a hyperbola" : "no IR surface kind") != std::string::npos);
+            continue;
+        }
+        CHECK(ir.skipped.empty());
+        REQUIRE(ir.coedges.size() == 1);
+        const auto& pc = ir.pcurves[ir.coedges[0].pcurve];
+        REQUIRE(pc.kind == cgm::PcBSpline);
+        REQUIRE(pc.p.size() == 19);  // degree 2, 6 knots, 3 poles, rational
+        const auto at = [&](double w, int k) {  // rational quadratic Bezier on knots 0 0 0 1 1 1
+            const double B[3] = {(1 - w) * (1 - w), 2 * w * (1 - w), w * w};
+            double num = 0, den = 0;
+            for (int i = 0; i < 3; ++i) { num += B[i] * pc.p[16 + i] * pc.p[10 + 2 * i + k]; den += B[i] * pc.p[16 + i]; }
+            return num / den;
+        };
+        for (const auto& [w, t] : {std::pair{ir.coedges[0].t0, -4.0}, std::pair{ir.coedges[0].t1, 1.0}, std::pair{0.0, -5.0}, std::pair{1.0, 1.5}})
+            for (int k = 0; k < 2; ++k) CHECK(std::abs(at(w, k) - (c[k] + a * std::sqrt(1 + t * t / (b * b)) * X[k] + t * Y[k])) < 1e-12);
+    }
+}
+
 TEST_CASE("CGM corpus parts: framing and B-rep decode") {
     std::vector<std::uint8_t> keep;
     const auto st = stream("cgm.part.1", keep);

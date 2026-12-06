@@ -389,3 +389,35 @@ Open decoder cases (not decoded; listed so nobody adopts a guess):
 - One torus face (interior 1.9e-4 off, tolerance unknown) and one revolution face (ends 0.0398 off), in one part stored twice;
   one fillet face (interior 0.31 off, V5R12). Not traced.
 - Single skips: "point segment 6 outside curve 309" (V5R15), "range of curve class 0 not available" (2012Spring).
+
+## Status 2026-12-06 (all 1,602 local parts, kernel `cgm`)
+Faces 545,204 -> 545,212; skipped by the decoder 71 -> 63; failed in the kernel 85 -> 85 messages; open mesh edges
+1,321 -> 1,314; parts with no failed or skipped face 1,555 -> 1,556; no part worse. Census of the compact records that did
+not transcode (every part): codes 49 (448), 28 (170), 21 (29), 60 (20), 3, 72, 19, 20, 77, 73, 69, 83, 68 (a few each).
+- Code 28 = class 154, hyperbola p-curve: ref (fixed arity), c[2], X[2], Y[2] (det 1 in all), a, b, t0, t1; all 170
+  records (14 parts) consume exactly; every one lies on a plane. The parameter is the coordinate along Y:
+  (u, v) = c + a sqrt(1 + (t / b)^2) X + t Y. Ground truth, CATIA's stored tessellation (12 parts with a stored mesh):
+  of the 171 point parameters (14) on these curves, 61 land on a stored vertex (within 2e-3) under this rule; under
+  t = b sinh(t' / k) for k = 1, a, b, sqrt(a^2 + b^2), t = a sinh, or an ellipse reading, at most 6 (near t = 0). Of the 110
+  others, 90 are on curves with no stored vertex on their locus (faces not shown) and 20 on curves whose stored vertices
+  cover only part of the range, ending at a stored value (the shown edge is shorter). Record ends: 106 of 328 hit under the
+  rule, at most 12 otherwise. The IR has no hyperbola: it is written as the rational quadratic of its range (weights
+  1, cosh h, 1) and each coedge's parameters are mapped to it (tanh((s - s_mid) / 2) = (2 w - 1) tanh(h / 2), s = asinh(t /
+  b)), exact. Extrusions of a hyperbola are skipped with the reason (26 faces, 7 parts): their face p-curves (Hermite,
+  oblique lines) use the hyperbola's t, which the IR cannot keep (KERNEL_SPEC.md, Proposed P4).
+- Code 21 = class 120, 3D Hermite curve: no refs; knot vector, i16 n (no x field, unlike 160), P D1 [3][n], i16 has2,
+  [D2], t0 t1, -2, the 2018Fall+ tail of 160. All 27 records of 2011+ layouts (9 parts, raw and compact integers) consume
+  exactly; the 2 of 2009Fall do not (another layout; still reported). It is the profile of an extrusion and the first curve
+  of edge curves: the 2012Spring single skip ("range of curve class 0 not available") is decoded.
+- Code 60 (class number unknown; 246 here), a plane bent about its normal: counted ref (the base plane), box u0 v0 u1 v1, 4
+  ints (1), f64 pi, ints 1 2, f64 R, f64 pi, int 1, frame A (X Y Z o), int 1, frame B, the box again, 4 ints (1). All 20
+  records (2 parts, 2015Fall) consume exactly; the constants are the same in all. Geometry: the face's (u, v) are the bent
+  shape in the base plane's parameters (its p-curves are arcs about the bend centre); q = A(base(u, v)), (rho, phi) the
+  polar coordinates of q.xy, point = B(rho, R phi, q.z) (R = 11, the neutral radius of a 10..12 sheet bend): the flat
+  pattern. Evidence: no stored tessellation (all 36 faces are in bodies CATIA does not show); every partner coedge (plane
+  lines 1e-14, NURBS lines, Hermite p-curves on offsets: 110 partner curves; 16 coedges whose edge curves nest are not checked) lies on the surface within the stored tolerance of its
+  edge curve (7e-6 .. 3.8e-4, equal to it). The IR has no such kind: skipped with the reason (Proposed P3).
+- V5R12 circle p-curves on NURBS (open, lead): the NURBS (231) of all 3 parts store after their weights 4 i16 (1), a box
+  0 10.2 0 10.2 and 1 0 1 0, against knots -5.1 .. 5.1; every p-curve on them (circles, lines, Hermite curves) lies in
+  [0, 10.2], so the p-curves use the box, not the knots (the knot-start reading of 2026-12-04 is this box). Not adopted
+  until every varint NURBS whose box differs from its knots is checked (2012+ boxes are not the p-curves' space).

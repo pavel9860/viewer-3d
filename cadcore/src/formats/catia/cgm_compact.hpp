@@ -10,6 +10,8 @@
 //   150, 200, 201 masked or implied components; 151 optional ints; 160 adds i16 n x and int -2
 //   130 / 170    (codes 22 / 33) tail int a, int b, f64 0 L 1 0, u8 c, int -2
 //   155          items: u8 0x41, int code, [1, 4: varint inputs], values, children
+//   120          (code 21) 3D Hermite: as 160 without refs and without the x field; 154 (code 28) ref, 10 f64;
+//   246          (code 60) counted ref, box, 4 ints, f64, 2 ints, 2 f64, int, 12 f64, int, 12 f64, box, 4 ints
 // 2012+ streams (08 b5 75) omit values that equal parameters of other records (boxes, curve ranges);
 // canonical_records resolves them in passes.
 #pragma once
