@@ -169,13 +169,14 @@ pub fn orientation_fix(m: &Mesh) -> Option<Vec<bool>> {
 /// per vertex, the point most of the given coedges' ends at it lie at (within `tol`, the first such point on a tie);
 /// no entry for a vertex where no two ends agree. A coedge's range starts at its edge's first vertex.
 pub fn vertex_points(m: &Model, coedges: &[usize], tol: f64) -> HashMap<usize, V> {
-    let mut ends: HashMap<usize, Vec<V>> = HashMap::new();
+    // each end carries its edge's stored tolerance: two ends agree within `tol`, or the sum of their edges' tolerances
+    let mut ends: HashMap<usize, Vec<(V, f64)>> = HashMap::new();
     for &c in coedges {
         let ce = &m.coedges[c];
-        for k in 0..2 { let p = m.point(ce, ce.t[k]); if p.iter().all(|x| x.is_finite()) { ends.entry(m.edges[ce.edge][k]).or_default().push(p); } }
+        for k in 0..2 { let p = m.point(ce, ce.t[k]); if p.iter().all(|x| x.is_finite()) { ends.entry(m.edges[ce.edge][k]).or_default().push((p, m.edge_tol(ce.edge))); } }
     }
     ends.into_iter().filter_map(|(v, ps)| {
-        let (n, p) = ps.iter().map(|&p| (ps.iter().filter(|&&q| norm(sub(p, q)) <= tol).count(), p)).fold((0, [0.0; 3]), |b, x| if x.0 > b.0 { x } else { b });
+        let (n, p) = ps.iter().map(|&(p, tp)| (ps.iter().filter(|&&(q, tq)| norm(sub(p, q)) <= tol.max(tp + tq)).count(), p)).fold((0, [0.0; 3]), |b, x| if x.0 > b.0 { x } else { b });
         (n >= 2).then_some((v, p))
     }).collect()
 }
@@ -469,11 +470,13 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     }
     if rings.is_empty() { return fail(fo, "no loop with 3 points".into()); }
     // the face's own p-curves must put its boundary on the shared edge points (within the chord tolerance)
-    let off = rings.iter().flat_map(|r| r.0.iter().zip(&r.1)).map(|(q, &i)| norm(sub(s.ev(q[0], q[1]).p, cx.p[i as usize]))).fold(0.0, f64::max);
+    // (a coedge may lie off the shared points up to its edge's stored tolerance: tolerant CATIA geometry)
+    let allowed = |i: u32| cx.on_edge.get(&i).map_or(0.0, |es| es.iter().map(|&e| m.edge_tol(e)).fold(0.0, f64::max)).max(sag);
+    let (off, excess) = rings.iter().flat_map(|r| r.0.iter().zip(&r.1)).map(|(q, &i)| { let d = norm(sub(s.ev(q[0], q[1]).p, cx.p[i as usize])); (d, d / allowed(i)) }).fold((0.0, 0.0), |a: (f64, f64), x| (a.0.max(x.0), a.1.max(x.1)));
     if off > sag && std::env::var("BREP_FACE").ok().and_then(|x| x.parse::<u32>().ok()) == Some(face.id) {
         for (ri, r) in rings.iter().enumerate() { for (k, q) in r.0.iter().enumerate() { let a = s.ev(q[0], q[1]).p; let b = cx.p[r.1[k] as usize]; eprintln!("off ring {ri} {k} idx {} uv {:?} surface {:?} mesh {:?} d {:.3e}", r.1[k], q, a, b, norm(sub(a, b))); } }
     }
-    if off > sag { return fail(fo, format!("boundary {off:.3e} off the shared edge points (p-curves disagree with the neighbouring faces)")); }
+    if excess > 1.0 { return fail(fo, format!("boundary {off:.3e} off the shared edge points (p-curves disagree with the neighbouring faces)")); }
     // The mesh points of the boundary are the shared edge points, which the face's own p-curves reach only within the
     // tolerance. Triangles thinner than that offset would turn over in 3D, so the boundary's UV is moved to where the
     // shared points lie on this surface (Gauss-Newton from the p-curve's UV).
@@ -754,7 +757,8 @@ mod tests {
             pcurve_kinds: vec![1; n], pcurves: pcs.into_iter().map(|p| (0, Arc::new(p))).collect(), vertices: edges.iter().flatten().max().map_or(0, |v| v + 1), edges,
             coedges: coedges.into_iter().map(|(pcurve, edge, sense, t)| Coedge { pcurve, edge, sense, t }).collect(),
             faces: loop_of.map_or(vec![], |l| vec![Face { surface: 0, sense: 1, loops: vec![l], id: 1 }]),
-            shells: vec![Shell { id: 1, solid: true, faces: vec![(0, 1)] }], bodies: vec![], skipped: vec![], bad_surface: vec![None], bad_pcurve: vec![None; n],
+            shells: vec![Shell { id: 1, solid: true, faces: vec![(0, 1)] }], bad_surface: vec![None], bad_pcurve: vec![None; n],
+            ..Default::default()
         }
     }
 
@@ -961,5 +965,39 @@ mod tests {
         let sph = CgmSphere { o: [0.0; 3], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], c: [0.0, 0.0, 1.0], k: 1.0 };
         let pole = [0.7, std::f64::consts::FRAC_PI_2];
         assert_eq!(project_uv(&sph, pole, [0.0, 1e-6, 1.0]), pole);
+    }
+
+    /// two faces over the same four edges, the second on a plane 0.04 above the first: its coedges lie 0.04 off the
+    /// shared edge points (those of the first face). Reported as a mismatch without a stored tolerance, meshed with 0.05.
+    fn pillow(tol: f64, h: f64) -> Model {
+        let mut m = model(vec![PCurve::Line { o: [0.0, 0.0], d: [1.0, 0.0] }, PCurve::Line { o: [1.0, 0.0], d: [0.0, 1.0] }, PCurve::Line { o: [1.0, h], d: [-1.0, 0.0] }, PCurve::Line { o: [0.0, h], d: [0.0, -1.0] }],
+            vec![[0, 1], [1, 2], [2, 3], [3, 0]], (0..4).map(|k| (k, k, 1, [0.0, if k % 2 == 0 { 1.0 } else { h }])).collect(), Some(0..4));
+        m.surfaces.push(Arc::new(CgmPlane { o: [0.0, 0.0, 0.04], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0] }));
+        m.surface_kinds.push(1);
+        m.bad_surface.push(None);
+        for k in 0..4 { let pc = m.pcurves[k].1.clone(); m.pcurves.push((1, pc)); m.pcurve_kinds.push(1); m.bad_pcurve.push(None); m.coedges.push(Coedge { pcurve: 4 + k, edge: k, sense: 1, t: [0.0, if k % 2 == 0 { 1.0 } else { h }] }); }
+        m.faces.push(Face { surface: 1, sense: -1, loops: vec![4..8], id: 2 });
+        m.shells[0].faces.push((1, 1));
+        if tol > 0.0 { m.tol = vec![tol; 4]; }
+        m
+    }
+
+    /// a strip 0.03 wide, narrower than the 0.05 tolerance of its edges (CATIA's tolerant geometry), still meshes
+    #[test]
+    fn a_strip_narrower_than_the_edge_tolerance_meshes() {
+        let m = tessellate(&pillow(0.05, 0.03), 1e-3, &[0], 1);
+        assert!(m.failed.is_empty(), "{:?}", m.failed);
+        assert!(m.tris.len() >= 4);
+    }
+
+    #[test]
+    fn a_coedge_off_its_edge_by_less_than_the_edge_tolerance_meshes() {
+        let bad = tessellate(&pillow(0.0, 1.0), 1e-3, &[0], 1);
+        assert!(bad.failed.iter().any(|f| f.1.contains("off the shared edge points")), "{:?}", bad.failed);
+        let ok = tessellate(&pillow(0.05, 1.0), 1e-3, &[0], 1);
+        assert!(ok.failed.is_empty(), "{:?}", ok.failed);
+        // below the deviation the tolerance does not cover it
+        let low = tessellate(&pillow(0.01, 1.0), 1e-3, &[0], 1);
+        assert!(low.failed.iter().any(|f| f.1.contains("off the shared edge points")), "{:?}", low.failed);
     }
 }
