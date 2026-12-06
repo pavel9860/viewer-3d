@@ -114,14 +114,21 @@ def main():
                     if kind == "decode" and r == 0 and side == "old":
                         calib["old"].append(float(run([exe, "calibrate"], capture_output=True, text=True).stdout.split()[1]))
                     roots = ["--roots", a.samples] if ext == "catproduct" else []  # linked parts are looked up under the roots
-                    if os.path.exists(rawfile):
-                        os.remove(rawfile)
-                    subprocess.run([exe, "benchsuite", "--list", listfile, "--raw", rawfile, "--threads", a.threads, "--budget-ms", a.budget_ms]
-                                   + (["--encode"] if kind == "encode" else []) + roots, preexec_fn=limit_memory, stdout=subprocess.DEVNULL)
+                    for attempt in range(3):  # a run killed from outside (shared machine) is repeated
+                        if os.path.exists(rawfile):
+                            os.remove(rawfile)
+                        rc = subprocess.run([exe, "benchsuite", "--list", listfile, "--raw", rawfile, "--threads", a.threads, "--budget-ms", a.budget_ms]
+                                            + (["--encode"] if kind == "encode" else []) + roots, preexec_fn=limit_memory, stdout=subprocess.DEVNULL).returncode
+                        if rc >= 0:
+                            break
+                        print(f"{side} {kind} {ext}: killed by signal {-rc}, repeated", file=sys.stderr, flush=True)
                     with open(rawfile) if os.path.exists(rawfile) else open(os.devnull) as f:
                         out = f.read()
                     for line in out.splitlines():
-                        k, path, enc, var, t, nbytes, wall, cpu, extra = line.split("\t")
+                        fields = line.split("\t")
+                        if len(fields) != 9:
+                            continue  # the cut last line of a killed run
+                        k, path, enc, var, t, nbytes, wall, cpu, extra = fields
                         rows[(side, k, path, enc, var, int(t))].append((float(wall), float(cpu), int(nbytes), int(extra)))
             print(f"{kind} {ext}: {len(part)} files", file=sys.stderr, flush=True)
     if a.raw:
