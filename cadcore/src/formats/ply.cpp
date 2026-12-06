@@ -73,12 +73,12 @@ public:
         switch (t) {
             case T::I8: return double(std::int8_t(b[0]));
             case T::U8: return double(b[0]);
-            case T::I16: { std::int16_t v; std::memcpy(&v, b, 2); return double(v); }
-            case T::U16: { std::uint16_t v; std::memcpy(&v, b, 2); return double(v); }
-            case T::I32: { std::int32_t v; std::memcpy(&v, b, 4); return double(v); }
-            case T::U32: { std::uint32_t v; std::memcpy(&v, b, 4); return double(v); }
-            case T::F32: { float v; std::memcpy(&v, b, 4); return double(v); }
-            case T::F64: { double v; std::memcpy(&v, b, 8); return v; }
+            case T::I16: return double(load_le<std::int16_t>(b));
+            case T::U16: return double(load_le<std::uint16_t>(b));
+            case T::I32: return double(load_le<std::int32_t>(b));
+            case T::U32: return double(load_le<std::uint32_t>(b));
+            case T::F32: return double(load_le<float>(b));
+            case T::F64: return double(load_le<double>(b));
         }
         return 0;
     }

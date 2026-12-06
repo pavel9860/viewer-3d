@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstring>
 #include <string_view>
+#include <type_traits>
 
 #include "cadcore/error.hpp"
 
@@ -15,12 +16,33 @@ namespace cadcore {
 // values), then compares the whole needle.
 std::size_t find_bytes(const std::uint8_t* hay, std::size_t n, const std::uint8_t* needle, std::size_t m);
 
-// Unchecked loads in a given byte order (callers check bounds).
-inline std::uint16_t load_u16(const std::uint8_t* p, bool big) { return big ? std::uint16_t(p[0] << 8 | p[1]) : std::uint16_t(p[1] << 8 | p[0]); }
-inline std::uint32_t load_u32(const std::uint8_t* p, bool big) {
-    return big ? std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3]
-               : std::uint32_t(p[3]) << 24 | std::uint32_t(p[2]) << 16 | std::uint32_t(p[1]) << 8 | p[0];
+// Unchecked loads in a given byte order (callers check bounds): the one implementation of byte-order
+// reads; Reader and the format decoders use these.
+template <class T> T load_le(const std::uint8_t* p) {
+    if constexpr (std::is_floating_point_v<T>) {
+        return std::bit_cast<T>(load_le<std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>>(p));
+    } else if constexpr (std::endian::native == std::endian::little) {
+        T v;
+        std::memcpy(&v, p, sizeof(T));
+        return v;
+    } else {
+        T v = 0;
+        for (std::size_t i = 0; i < sizeof(T); ++i) v |= T(T(p[i]) << (8 * i));
+        return v;
+    }
 }
+template <class T> T load_be(const std::uint8_t* p) {
+    if constexpr (std::is_floating_point_v<T>) {
+        return std::bit_cast<T>(load_be<std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>>(p));
+    } else {
+        T v = 0;
+        for (std::size_t i = 0; i < sizeof(T); ++i) v = T(v << 8) | T(p[i]);
+        return v;
+    }
+}
+inline std::uint16_t load_u16(const std::uint8_t* p, bool big) { return big ? load_be<std::uint16_t>(p) : load_le<std::uint16_t>(p); }
+inline std::uint32_t load_u32(const std::uint8_t* p, bool big) { return big ? load_be<std::uint32_t>(p) : load_le<std::uint32_t>(p); }
+inline double load_f64(const std::uint8_t* p, bool big) { return big ? load_be<double>(p) : load_le<double>(p); }
 
 struct ByteView {
     const std::uint8_t* data = nullptr;
@@ -65,10 +87,10 @@ public:
     std::uint64_t u64le() { return load_le<std::uint64_t>(); }
     std::uint16_t u16be() { return load_be<std::uint16_t>(); }
     std::uint32_t u32be() { return load_be<std::uint32_t>(); }
-    float f32le() { std::uint32_t u = u32le(); float f; std::memcpy(&f, &u, 4); return f; }
-    double f64le() { std::uint64_t u = u64le(); double d; std::memcpy(&d, &u, 8); return d; }
-    float f32be() { std::uint32_t u = u32be(); float f; std::memcpy(&f, &u, 4); return f; }
-    double f64be() { std::uint64_t u = load_be<std::uint64_t>(); double d; std::memcpy(&d, &u, 8); return d; }
+    float f32le() { return load_le<float>(); }
+    double f64le() { return load_le<double>(); }
+    float f32be() { return load_be<float>(); }
+    double f64be() { return load_be<double>(); }
     // The bytes before the next NUL (the NUL is consumed); Truncated at the end of the data when there is none.
     std::string_view cstr() {
         const void* nul = pos_ < v_.size ? std::memchr(v_.data + pos_, 0, v_.size - pos_) : nullptr;
@@ -83,16 +105,13 @@ public:
 private:
     template <class T> T load_le() {
         need(sizeof(T));
-        T v = 0;
-        if constexpr (std::endian::native == std::endian::little) std::memcpy(&v, v_.data + pos_, sizeof(T));
-        else for (std::size_t i = 0; i < sizeof(T); ++i) v |= T(v_.data[pos_ + i]) << (8 * i);
+        const T v = cadcore::load_le<T>(v_.data + pos_);
         pos_ += sizeof(T);
         return v;
     }
     template <class T> T load_be() {
         need(sizeof(T));
-        T v = 0;
-        for (std::size_t i = 0; i < sizeof(T); ++i) v = T(v << 8) | T(v_.data[pos_ + i]);
+        const T v = cadcore::load_be<T>(v_.data + pos_);
         pos_ += sizeof(T);
         return v;
     }
