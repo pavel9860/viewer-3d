@@ -4,6 +4,7 @@
 //                   sequences of shells and loops stay raw
 //   150 line        int form: 0 o d t0 t1; 1 o.x t0 t1, d = (0, 1); 2 o.y t0 t1, d = (1, 0)
 //   160 Hermite     compact integers: an int equal to the knot vector's b after the value count; int -2 last
+//   120 3D Hermite  as 160 without its reference and without the repeat of b, P D1 [3][n]
 //   130, 170        knot vector, [int rational (130)], poles, tail (cgm_compact_io.hpp)
 //   191-193         an i32 after the maps; A B A B curve lists add two ints
 //   521 loop        int c always; c != 0: 4 f64, 4 ints, u8, 24 bytes
@@ -149,6 +150,18 @@ Canonical canonical_2009(const Record& r, bool compact_ints) {
             const std::int32_t has2 = in.i16();
             o.i16(has2);
             if (has2) f64s(in, o, 2 * std::size_t(n));
+            f64s(in, o, 2);
+            if (in.i16() != -2) bad("Hermite closing value", r.offset);
+            break;
+        }
+        case 120: {  // 3D Hermite: knot vector, int n (no repeat of b), P D1 [3][n], i16 has2, [D2], t0 t1, int -2
+            const int n = knot_vector(in, o).n;
+            if (in.i32() != n) bad("3D Hermite value count differs from the knot count", r.offset);
+            o.i16(n);
+            f64s(in, o, 6 * std::size_t(n));
+            const std::int32_t has2 = in.i16();
+            o.i16(has2);
+            if (has2) f64s(in, o, 3 * std::size_t(n));
             f64s(in, o, 2);
             if (in.i16() != -2) bad("Hermite closing value", r.offset);
             break;

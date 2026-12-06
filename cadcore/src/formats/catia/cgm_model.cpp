@@ -52,7 +52,7 @@ struct Rd {
 };
 
 struct KnotVector {
-    int degree = 0, first = 0;
+    int degree = 0, first = 0, before = 0;  // before: the knots before parameter 0 (segment numbers count from there)
     std::vector<double> knots;
     std::vector<int> mults;
     std::size_t poles() const { std::size_t n = 0; for (int m : mults) n += std::size_t(m); return n - std::size_t(degree) - 1; }
@@ -69,7 +69,7 @@ KnotVector knot_vector(Rd& r) {
     r.i32();
     kv.first = r.i32();
     const int n = r.i32();
-    r.i32();
+    kv.before = r.i32();
     if (n < 2 || n > 100000) bad("knot count out of range", r.at + r.k);
     for (int i = 0; i < n; ++i) kv.knots.push_back(r.f64());
     for (int i = 0; i < n; ++i) kv.mults.push_back(r.i32());
@@ -836,8 +836,9 @@ private:
             if (o.type == 170) r.i16();
             const KnotVector kv = knot_vector(r);
             // segment numbers are shifted by the knot vector's offset field (by a positive one on Hermite curves only)
-            const std::int32_t j = span + (o.type == 160 ? kv.first : std::min(kv.first, 0));
-            if (j < 1 || std::size_t(j) >= kv.knots.size()) bad("point segment " + std::to_string(span) + " outside curve " + std::to_string(c) + " (first " + std::to_string(kv.first) + ", " + std::to_string(kv.knots.size()) + " knots)", at);
+            // and count from the knot at parameter 0 (`before` knots precede it)
+            const std::int32_t j = span + (o.type == 160 ? kv.first : std::min(kv.first, 0)) + kv.before;
+            if (j < 1 || std::size_t(j) >= kv.knots.size()) bad("point segment " + std::to_string(span) + " outside curve " + std::to_string(c) + " (first " + std::to_string(kv.first) + ", before " + std::to_string(kv.before) + ", " + std::to_string(kv.knots.size()) + " knots)", at);
             return kv.knots[std::size_t(j) - 1];
         }
         throw DecodeError(ErrorCode::Unsupported, "point segment " + std::to_string(span) + " on curve type " + std::to_string(o.type), at);
