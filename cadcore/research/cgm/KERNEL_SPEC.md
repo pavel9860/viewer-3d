@@ -38,7 +38,9 @@ p(u, v) = c + (sin(th - f) (p1 - c) + sin f (p2 - c)) / sin th,   f = th (v - v0
 ```
 
 - p1 and p2 are the contact points and c is the centre; |p1 - c| = |p2 - c| = r. th is the arc angle.
-- v = v0 is on p1 and v = v1 is on p2. v1 is the radius in every sample seen.
+- v = v0 is on p1 and v = v1 is on p2. cadcore writes (v0, v1) = (0, rho), rho the fillet's v scale (the radius on
+  constant fillets; FINDINGS.md, Status 2026-12-07). A face may reach past them (v < 0 or v > rho, up to 2 rho in the
+  corpus): the formula then gives the same circle's extension, which the kernel should evaluate.
 - The face's p-curves are on a 241 carrier, whose parameters are the fillet's (cadcore resolves carriers).
 - Evidence:
   - On plug.CATPart, every fillet has between 93 and 109 stored vertices on its surface (tolerance 1e-4 of
@@ -46,8 +48,8 @@ p(u, v) = c + (sin(th - f) (p1 - c) + sin f (p2 - c)) / sin th,   f = th (v - v0
   - Fillet points along each constant-v edge lie on the neighbouring plane or cylinder within 3.8e-6, and
     the swapped orientation (1 - v) fails.
   - Between knots, |p1 - c| and |p2 - c| agree, and the p1-c-p2 angle matches th, to 1.6e-5.
-- Not verified: whether f is linear in v. The surface's shape does not depend on that choice, but interior
-  trimming curves in v would. No case in the corpus could distinguish it.
+- f is linear in v: on 3 fillets whose faces cross v (2 variable-radius fillets of a 2011Spring part, one V5R12 fillet),
+  the neighbouring faces' points lie on the section circle at angle th v / rho (ratio 1.000 to 3 decimals).
 
 ## P-curve kind 4: B-spline (CGM class 170, compact code 33)
 

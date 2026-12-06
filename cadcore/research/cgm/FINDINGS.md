@@ -426,3 +426,30 @@ not transcode (every part): codes 49 (448), 28 (170), 21 (29), 60 (20), 3, 72, 1
 - Not traced on 2026-12-06 (unchanged since 2026-12-04): two 3D curves on shared edges (2011Spring, 4 faces), the map-5
   value against the direct one (2009Fall, 2 faces), the torus, revolution and fillet faces, "point segment 6 outside curve
   309" (V5R15), and the 2 code-21 records of 2009Fall (another layout).
+
+## Status 2026-12-07 (all 1,602 local parts, kernel `cgm`, against the 2026-12-06 merge)
+Faces 545,212 -> 545,213; skipped by the decoder 63 -> 62; failed in the kernel 85 -> 80 messages; open mesh edges
+1,314 -> 1,058; parts with no failed or skipped face 1,556 -> 1,558; no part worse.
+- Point segment numbers count from the knot at parameter 0: j = span + (Hermite: a; others: min(a, 0)) + b, b the knot
+  vector's 5th field (knots before parameter 0; 0 in all but 7 parts, all Hermite curves: b = 4, 2, -2). On those 7 parts
+  17 of the 24 point parameters equal their curve's stored t0 or t1 and all 24 lie in [t0, t1]; without b none equals t0
+  or t1 and 12 fall outside. Root cause of two open cases: the V5R15 single skip ("point segment 6 outside curve 309", b
+  = -2) and the 2009Fall "map-5 vs direct value" faces (b = 4: the point's direct value on the line was right, its value
+  on the Hermite curve was read in the wrong segment; the map-5 table was never at fault). Both decode; 0 failed faces.
+- 2009Fall code 21 (3D Hermite): an empty reference list, the 2009Fall knot vector (5 ints), int n (no repeat of b, unlike
+  160), P D1 [3][n], i16 has2, [D2], t0 t1, int -2. Both records (one part) consume exactly; t0 t1 equal the knot range.
+- Fillet (216) v scale: the 31-byte tail of varint and 2011 streams starts with rho, and the arc angle is th v / rho from
+  v = 0 (p1) to v = rho (p2); the box is the face's extent, not the scale. Of the 1,167 fillets with this tail, 1,162 have
+  the box [0, rho] (no change); the other 5: 2 variable-radius fillets of a 2011Spring part (box v 0..2 rho; the
+  neighbouring faces' points lie on the section circle at angle 2 th at v = 2 rho, ratio 2.000 along both trimming
+  curves), 2 small fillets of that part (no face checked against neighbours), and one V5R12 fillet (box -0.7..1.96, rho
+  0.7 = r: the neighbours' points at v = 0 and 0.7 are p1 and p2). The IR's (v0, v1) are now (0, rho). Root cause of
+  two open cases: the "two 3D curves on shared edges" (2011Spring, 4 faces: the edges were right, the fillet's v scale
+  wrong; its 2 plane faces now pass, its 2 fillet faces reach v = 2 rho and fail the kernel's domain check, a kernel need)
+  and the V5R12 fillet face (interior 0.31: passes). Other tails (2012+, 27, 47 and 55 bytes) are left as they were: in
+  the 55-byte tail the first f64 is not the scale (18 fillets have a box width of 0.25..0.42 of it, and the faces on them
+  pass the kernel's shared-edge check with the box as the scale).
+- Torus and revolution faces of one 2011Spring part (stored twice): not a decoding error found. In both, CATIA's stored
+  Hermite p-curve values (at knots, no interpolation) cross the face's own straight boundary: the torus face's curve
+  reaches u = 235.592 against its line u = 235.619 (edge tolerance 8.4e-6), the revolution face's curve v = 184.385
+  against its line v = 184.159. The loops self-intersect in CATIA's own parameters; the bytes do not say why.

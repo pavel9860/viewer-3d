@@ -449,6 +449,15 @@ private:
             case 216:
                 sf.kind = SurfFillet;
                 sections(r, 10, o.at, sf.p);
+                // The 31-byte tail of varint and 2011 streams (f64 rho, i32, f64, f64, 3 bytes) starts with the v scale: the
+                // arc angle is th v / rho from v = 0 (contact point 1) to v = rho (contact point 2); the box is the face's
+                // extent. The IR's (v0, v1) are the scale's ends, (0, rho). Other tails (2012+) have no such field.
+                if (r.left() == 31) {
+                    const double rho = r.f64();
+                    if (!(std::isfinite(rho) && rho > 0)) bad("fillet v scale", o.at);
+                    sf.p[sf.p.size() - 2] = 0;
+                    sf.p.back() = rho;
+                }
                 break;
             case 243: case 251: {
                 // 251: its 243's surface and parameters (its other reference, a guide p-curve, is not needed)
