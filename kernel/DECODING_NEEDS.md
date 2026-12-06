@@ -18,13 +18,14 @@ kind 13, zero-length coedges, the IR tests.
       cadcore writes those faces as the offset of the base (the same surface, checked point for point). Two IR fields would
       let it write the carrier: proposal P2 (KERNEL_SPEC.md, Proposed).
 - [ ] Fillet (216) evaluated past its v domain: 2 faces of one 2019Fall part have p-curves reaching v = -1.23 on [0, 5];
-      their ends and interior agree with the partner coedges within 1e-5, so the decode is consistent. The kernel reports
-      "boundary outside the surface domain"; it should evaluate the fillet's extension.
+      their ends and interior agree with the partner coedges within 1e-5, so the decode is consistent. Since 2026-12-07
+      the IR's v0 v1 of varint and 2011 fillets are their v scale (0, rho) and the face may reach past it: 2 more faces (one
+      2011Spring part) reach v = 2 rho. The kernel reports "boundary outside the surface domain"; it should evaluate the
+      fillet's extension (the same formula; KERNEL_SPEC.md kind 10).
 - [ ] New kinds proposed (KERNEL_SPEC.md, Proposed): P3 surface kind 14, a plane bent about its normal (CGM code 60;
       36 faces skipped in 2 parts, none shown); P4 p-curve kind 6, a hyperbola in its own parameter (26 faces of extrusions
       of hyperbolas skipped in 7 parts).
-- [ ] Faces still failing on all 1,602 local parts (2026-12-04): 85 kernel messages. 37 faces are the two items above; the
-      rest are decoder cases cadcore owns (listed in `cadcore/research/cgm/FINDINGS.md`, Status 2026-12-04).
+- [ ] Faces still failing on all 1,602 local parts (2026-12-07): 80 kernel messages (FINDINGS.md, Status 2026-12-07).
 
 ## Other exact formats (IGES, SAT, Parasolid, OCCT BREP, 3DM)
 Blocked until the user decides to build IR v3 (a proposal in `KERNEL_SPEC.md`).

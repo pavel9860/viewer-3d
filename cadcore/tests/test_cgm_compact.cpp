@@ -203,6 +203,18 @@ TEST_CASE("CGM compact 2009Fall: absolute references, line forms, B-spline closi
     r.type = 170;
     r.body = ByteView(bs.b.data(), bs.b.size());
     CHECK(cgm::canonical_2009(r, true).payload == raw().i16(0).i32(1).i32(0).i32(0).i32(2).i32(0).f64s({0, 1}).i32(2).i32(2).zeros(4).i16(1).i16(1).f64s({0, 1, 1, 0}).u8(0).b);
+    // 120 (code 21): no references, knot vector, int n (no repeat of b, unlike 160), P D1 [3][n], i16 has2, D2, t0 t1, -2
+    W h = compact().count(0).i32(5).i32(0).i32(0).i32(2).i32(0).f64s({0, 4}).i32(6).i32(6).i32(2).zeros(12).i16(1).zeros(6).f64s({0, 4}).i16(-2);
+    r.type = 120;
+    r.body = ByteView(h.b.data(), h.b.size());
+    const auto c3 = cgm::canonical_2009(r, true);
+    CHECK(c3.refs.empty());
+    CHECK(c3.payload == raw().i32(5).i32(0).i32(0).i32(2).i32(0).f64s({0, 4}).i32(6).i32(6).i16(2).zeros(12).i16(1).zeros(6).f64s({0, 4}).b);
+    h.b.back() = 0x01;  // closing value 0, not -2
+    r.body = ByteView(h.b.data(), h.b.size());
+    bool threw = false;
+    try { cgm::canonical_2009(r, true); } catch (const DecodeError&) { threw = true; }
+    CHECK(threw);
 }
 
 TEST_CASE("CGM compact 2012+: values derived from other records") {

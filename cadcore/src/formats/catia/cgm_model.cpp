@@ -52,7 +52,7 @@ struct Rd {
 };
 
 struct KnotVector {
-    int degree = 0, first = 0;
+    int degree = 0, first = 0, before = 0;  // before: the knots before parameter 0 (segment numbers count from there)
     std::vector<double> knots;
     std::vector<int> mults;
     std::size_t poles() const { std::size_t n = 0; for (int m : mults) n += std::size_t(m); return n - std::size_t(degree) - 1; }
@@ -69,7 +69,7 @@ KnotVector knot_vector(Rd& r) {
     r.i32();
     kv.first = r.i32();
     const int n = r.i32();
-    r.i32();
+    kv.before = r.i32();
     if (n < 2 || n > 100000) bad("knot count out of range", r.at + r.k);
     for (int i = 0; i < n; ++i) kv.knots.push_back(r.f64());
     for (int i = 0; i < n; ++i) kv.mults.push_back(r.i32());
@@ -449,6 +449,15 @@ private:
             case 216:
                 sf.kind = SurfFillet;
                 sections(r, 10, o.at, sf.p);
+                // The 31-byte tail of varint and 2011 streams (f64 rho, i32, f64, f64, 3 bytes) starts with the v scale: the
+                // arc angle is th v / rho from v = 0 (contact point 1) to v = rho (contact point 2); the box is the face's
+                // extent. The IR's (v0, v1) are the scale's ends, (0, rho). Other tails (2012+) have no such field.
+                if (r.left() == 31) {
+                    const double rho = r.f64();
+                    if (!(std::isfinite(rho) && rho > 0)) bad("fillet v scale", o.at);
+                    sf.p[sf.p.size() - 2] = 0;
+                    sf.p.back() = rho;
+                }
                 break;
             case 243: case 251: {
                 // 251: its 243's surface and parameters (its other reference, a guide p-curve, is not needed)
@@ -836,8 +845,9 @@ private:
             if (o.type == 170) r.i16();
             const KnotVector kv = knot_vector(r);
             // segment numbers are shifted by the knot vector's offset field (by a positive one on Hermite curves only)
-            const std::int32_t j = span + (o.type == 160 ? kv.first : std::min(kv.first, 0));
-            if (j < 1 || std::size_t(j) >= kv.knots.size()) bad("point segment " + std::to_string(span) + " outside curve " + std::to_string(c) + " (first " + std::to_string(kv.first) + ", " + std::to_string(kv.knots.size()) + " knots)", at);
+            // and count from the knot at parameter 0 (`before` knots precede it)
+            const std::int32_t j = span + (o.type == 160 ? kv.first : std::min(kv.first, 0)) + kv.before;
+            if (j < 1 || std::size_t(j) >= kv.knots.size()) bad("point segment " + std::to_string(span) + " outside curve " + std::to_string(c) + " (first " + std::to_string(kv.first) + ", before " + std::to_string(kv.before) + ", " + std::to_string(kv.knots.size()) + " knots)", at);
             return kv.knots[std::size_t(j) - 1];
         }
         throw DecodeError(ErrorCode::Unsupported, "point segment " + std::to_string(span) + " on curve type " + std::to_string(o.type), at);
