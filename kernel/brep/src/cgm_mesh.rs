@@ -1000,4 +1000,55 @@ mod tests {
         let low = tessellate(&pillow(0.01, 1.0), 1e-3, &[0], 1);
         assert!(low.failed.iter().any(|f| f.1.contains("off the shared edge points")), "{:?}", low.failed);
     }
+
+    /// IR bytes (v2) of one face on the last surface: surfaces (kind, values), p-curves (kind, surface, values), edges
+    /// by vertex, the face's coedges (p-curve, edge, sense, range)
+    fn ir(surfaces: &[(u32, Vec<f64>)], pcs: &[(u32, usize, Vec<f64>)], edges: &[[u32; 2]], coedges: &[(u32, u32, i32, [f64; 2])]) -> Vec<u8> {
+        let mut b = b"CGMIR\0\0\x02".to_vec();
+        let u = |b: &mut Vec<u8>, xs: &[u32]| for x in xs { b.extend(x.to_le_bytes()); };
+        let f = |b: &mut Vec<u8>, xs: &[f64]| for x in xs { b.extend(x.to_le_bytes()); };
+        let nv = edges.iter().flatten().max().unwrap() + 1;
+        u(&mut b, &[surfaces.len() as u32, pcs.len() as u32, nv, edges.len() as u32, coedges.len() as u32, 1, 1, 1, 0, 0]);
+        for (k, p) in surfaces { u(&mut b, &[*k, 0, p.len() as u32]); f(&mut b, p); }
+        for (k, s, p) in pcs { u(&mut b, &[*k, *s as u32, 0, p.len() as u32]); f(&mut b, p); }
+        for e in edges { u(&mut b, &[e[0], e[1], 0]); }
+        for (pc, e, s, t) in coedges { u(&mut b, &[*pc, *e, *s as u32, 0]); f(&mut b, t); }
+        u(&mut b, &[0, coedges.len() as u32, surfaces.len() as u32 - 1, 1, 0, 1, 0, 0, 1, 1, 0, 1]);
+        b
+    }
+
+    /// kind 14 read from an IR: a square of the base plane's (u, v) bent about an axis meshes with the area of the
+    /// unrolled sheet, R times the integral of 1 / rho
+    #[test]
+    fn a_bent_plane_face_read_from_an_ir_meshes() {
+        let id = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let r = 11.0;
+        let bent = [vec![0.0], id.to_vec(), vec![5.0, 0.0, 0.0], id.to_vec(), vec![0.0; 3], vec![r]].concat();
+        let sq = [(1, 0, vec![0.0, 0.0, 1.0, 0.0]), (1, 0, vec![1.0, 0.0, 0.0, 1.0]), (1, 0, vec![1.0, 1.0, -1.0, 0.0]), (1, 0, vec![0.0, 1.0, 0.0, -1.0])];
+        let ce: Vec<_> = (0..4).map(|i| (i, i, 1, [0.0, 1.0])).collect();
+        let bytes = ir(&[(1, vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]), (14, bent)], &sq.iter().map(|p| (p.0, 1, p.2.clone())).collect::<Vec<_>>(), &[[0, 1], [1, 2], [2, 3], [3, 0]], &ce);
+        let m = Model::read(&bytes).unwrap();
+        assert_eq!((m.surface_kinds.clone(), m.bad_surface.clone()), (vec![1, 14], vec![None, None]));
+        let mesh = tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
+        let n = 400;
+        let want: f64 = (0..n * n).map(|k| { let (u, v) = ((k / n) as f64 + 0.5, (k % n) as f64 + 0.5); r / (5.0 + u / n as f64).hypot(v / n as f64) / (n * n) as f64 }).sum();
+        let area = stats(&mesh).area;
+        assert!((area - want).abs() < 2e-3 * want, "{area} vs {want}");
+    }
+
+    /// kind 6 read from an IR: the face between the hyperbola x^2 - y^2 = 1 (t in -1..1) and the line x = sqrt 2
+    #[test]
+    fn a_hyperbola_pcurve_bounds_a_face() {
+        let s2 = 2f64.sqrt();
+        let pcs = [(1, 0, vec![s2, -1.0, 0.0, 1.0]), (6, 0, vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0])];
+        let bytes = ir(&[(1, vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])], &pcs, &[[0, 1], [0, 1]], &[(0, 0, 1, [0.0, 2.0]), (1, 1, -1, [-1.0, 1.0])]);
+        let m = Model::read(&bytes).unwrap();
+        assert_eq!((m.pcurve_kinds.clone(), m.bad_pcurve.clone()), (vec![1, 6], vec![None, None]));
+        let mesh = tessellate(&m, 1e-4, &[0], 1);
+        assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
+        let want = s2 - 1f64.asinh();
+        let area = stats(&mesh).area;
+        assert!((area - want).abs() < 1e-3 * want, "{area} vs {want}");
+    }
 }

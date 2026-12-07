@@ -13,9 +13,9 @@ kind 13, zero-length coedges, the IR tests.
       5 faces of 2 local parts still fail with "boundary off the shared edge points".
 - [ ] Torus scales (P2; kernel side done 2026-12-07): kind 4 reads 16 values (o X Y Z R r su sv); the IR writer writes 16
       only where the scales differ from R, r. Waiting for cadcore to write the carriers of offset surfaces that way.
-- [ ] New kinds proposed (KERNEL_SPEC.md, Proposed): P3 surface kind 14, a plane bent about its normal (CGM code 60;
-      36 faces skipped in 2 parts, none shown); P4 p-curve kind 6, a hyperbola in its own parameter (26 faces of extrusions
-      of hyperbolas skipped in 7 parts). Kernel to implement, then cadcore writes them.
+- [ ] New kinds (KERNEL_SPEC.md, Proposed): P3 surface kind 14, a plane bent about its normal (CGM code 60; 36 faces
+      skipped in 2 parts, none shown); P4 p-curve kind 6, a hyperbola in its own parameter (26 faces of extrusions of
+      hyperbolas skipped in 7 parts). Kernel side done, waiting for cadcore to write them.
 - [ ] Faces still failing on all 1,602 local parts (2026-12-07): 80 kernel messages before the fillet extension
       (FINDINGS.md, Status 2026-12-07); the fillet item is done (the 2011Spring and 2019Fall faces mesh).
 

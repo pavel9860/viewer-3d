@@ -127,6 +127,8 @@ pub enum PCurve {
     Hermite(Hermite),
     Bspline(Bspline),
     Expr(Expr, Expr),
+    /// (u, v) = c + a sqrt(1 + (t / b)^2) X + t Y (kernel spec, kind 6)
+    Hyperbola { c: [f64; 2], x: [f64; 2], y: [f64; 2], a: f64, b: f64 },
 }
 impl PCurve {
     pub fn uv(&self, t: f64) -> [f64; 2] {
@@ -137,6 +139,7 @@ impl PCurve {
             PCurve::Hermite(h) => h.eval(t, &mut o),
             PCurve::Bspline(b) => b.eval(t, &mut o),
             PCurve::Expr(u, v) => return [u.at(t), v.at(t)],
+            PCurve::Hyperbola { c, x, y, a, b } => { let w = a * (1.0 + (t / b) * (t / b)).sqrt(); return [c[0] + w * x[0] + t * y[0], c[1] + w * x[1] + t * y[1]]; }
         }
         o
     }
@@ -394,6 +397,34 @@ impl Surf for CgmAffine {
     fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
 }
 
+/// p = B(rho, R phi, z) with (rho, phi, z) the cylindrical coordinates of q = A(base(u, v)): a plane bent about its
+/// normal (kernel spec, kind 14; CGM code 60); a, b are the frames X Y Z o of A and B, the parameters are the base's.
+/// Singular on the axis (rho = 0), where the derivatives are not finite.
+pub struct CgmBent { pub base: Arc<dyn Surf>, pub a: [V; 4], pub b: [V; 4], pub r: f64 }
+impl Surf for CgmBent {
+    fn ev(&self, u: f64, v: f64) -> D2 {
+        let lin3 = |f: &[V; 4], w: V| lin(f[3], &[(f[0], w[0]), (f[1], w[1]), (f[2], w[2])]);
+        let m3 = |f: &[V; 4], w: V| lin(ZERO, &[(f[0], w[0]), (f[1], w[1]), (f[2], w[2])]);
+        let e = self.base.ev(u, v);
+        let (q, qu, qv) = (lin3(&self.a, e.p), m3(&self.a, e.u), m3(&self.a, e.v));
+        let (quu, quv, qvv) = (m3(&self.a, e.uu), m3(&self.a, e.uv), m3(&self.a, e.vv));
+        let (x, y, r2) = (q[0], q[1], q[0] * q[0] + q[1] * q[1]);
+        let (rho, r4) = (r2.sqrt(), r2 * r2);
+        // f = (rho, R phi, z): first derivative along d, second along (d, e) plus the first along dd
+        let d1 = |d: V| [(x * d[0] + y * d[1]) / rho, self.r * (x * d[1] - y * d[0]) / r2, d[2]];
+        let d2 = |d: V, e: V, dd: V| {
+            let (n, m) = (d1(dd), [(d[0] * e[0] + d[1] * e[1]) / rho - (x * d[0] + y * d[1]) * (x * e[0] + y * e[1]) / (rho * r2), 0.0, 0.0]);
+            let phi = (2.0 * x * y * (d[0] * e[0] - d[1] * e[1]) + (y * y - x * x) * (d[0] * e[1] + d[1] * e[0])) / r4;
+            addv(n, [m[0], self.r * phi, 0.0])
+        };
+        let b = |w: V| m3(&self.b, w);
+        D2 { p: lin3(&self.b, [rho, self.r * y.atan2(x), q[2]]), u: b(d1(qu)), v: b(d1(qv)), uu: b(d2(qu, qu, quu)), uv: b(d2(qu, qv, quv)), vv: b(d2(qv, qv, qvv)) }
+    }
+    fn dom(&self) -> [f64; 4] { self.base.dom() }
+    fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
+}
+
 pub struct Coedge { pub pcurve: usize, pub edge: usize, pub sense: i32, pub t: [f64; 2] }
 pub struct Face { pub surface: usize, pub sense: i32, pub loops: Vec<std::ops::Range<usize>>, pub id: u32 }
 /// `solid`: bounds a volume; otherwise a sheet (open surfaces, reference planes)
@@ -517,6 +548,7 @@ pub(crate) fn pcurve(kind: u32, p: &[f64]) -> Result<PCurve, String> {
             if i != p.len() { return Err(bad()); }
             PCurve::Expr(u, v)
         }
+        6 if p.len() == 8 && p[7] != 0.0 => PCurve::Hyperbola { c: [p[0], p[1]], x: [p[2], p[3]], y: [p[4], p[5]], a: p[6], b: p[7] },
         _ => return Err(bad()),
     })
 }
@@ -604,6 +636,12 @@ impl Model {
                 if p.len() != 13 { return Err("affine copy parameters".into()); }
                 let base = m.surfaces.get(p[0] as usize).ok_or("affine base not before it")?.clone();
                 Arc::new(CgmAffine { base, m: [v3(p, 1), v3(p, 4), v3(p, 7)], d: v3(p, 10) })
+            }
+            14 => {
+                if p.len() != 26 || p[25] == 0.0 { return Err("bent plane parameters".into()); }
+                let base = m.surfaces.get(p[0] as usize).ok_or("bent plane base not before it")?.clone();
+                let f = |i: usize| [v3(p, i), v3(p, i + 3), v3(p, i + 6), v3(p, i + 9)];
+                Arc::new(CgmBent { base, a: f(1), b: f(13), r: p[25] })
             }
             9 => {
                 if p.len() < 14 { return Err("revolution parameters".into()); }
@@ -794,6 +832,7 @@ mod tests {
             ("scaled torus", Arc::new(CgmTorus { o: [0.0; 3], x, y, z, big: 5.0, r: 1.5, su: 2.0, sv: 0.7 })),
             ("offset", Arc::new(CgmOffset { base: Arc::new(CgmCyl { o: [0.0; 3], x, y, z, r: 2.0, su: 2.0 }), d: 0.5 })),
             ("affine", Arc::new(CgmAffine { base: Arc::new(CgmCone { o: [0.0; 3], x, y, z, a: 0.4, r0: 1.5, su: 2.0 }), m: ASYM, d: [1.0, -2.0, 0.5] })),
+            ("bent plane", Arc::new(CgmBent { base: Arc::new(CgmCyl { o: [0.0; 3], x, y, z, r: 2.0, su: 2.0 }), a: [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [5.0, 1.0, 0.5]], b: [x, y, z, [1.0, -2.0, 3.0]], r: 11.0 })),
         ];
         for (name, s) in &surfs {
             for (u, v) in [(0.3, 0.2), (1.7, -0.4), (-2.2, 0.9)] {
@@ -867,5 +906,47 @@ mod tests {
         assert!(Model::read(&with(&[(0, f64::NAN)])).is_err());
         let mut junk = b.clone(); junk.extend(b"XXXX");
         assert!(Model::read(&junk).is_err());
+    }
+
+    /// kind 14: with a cylinder (radius 2, u = 2 angle) about the bend axis as the base the sheet unrolls to the plane
+    /// x = 2, y = R u / 2; the base plane (u, c, v) goes to (hypot(u, c), R atan2(c, u), v); A and B place the frames
+    #[test]
+    fn a_bent_plane_unrolls_its_radius_to_a_length() {
+        let mut m = model();
+        let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let pk = |base: f64, a: [V; 3], ao: V, b: [V; 3], bo: V, r: f64| -> Vec<f64> { [vec![base], a.concat(), ao.to_vec(), b.concat(), bo.to_vec(), vec![r]].concat() };
+        m.surfaces.push(Arc::new(CgmCyl { o: [0.0; 3], x: id[0], y: id[1], z: id[2], r: 2.0, su: 2.0 }));
+        let s = m.surface_from(14, &pk(0.0, id, [0.0; 3], id, [0.0; 3], 11.0)).unwrap();
+        for (u, v) in [(0.3, 0.5), (1.9, -1.0), (-2.5, 4.0)] { assert!(close(s.ev(u, v).p, [2.0, 11.0 * u / 2.0, v]), "{:?}", s.ev(u, v).p); }
+        m.surfaces.push(Arc::new(CgmPlane { o: [0.0; 3], u: id[0], v: id[2] }));
+        // A: (u, v) -> (u, 3, v) through its origin; B: x -> z, y -> x, z -> y, then moved
+        let s = m.surface_from(14, &pk(1.0, id, [0.0, 3.0, 0.0], [id[2], id[0], id[1]], [1.0, 2.0, 3.0], 11.0)).unwrap();
+        for (u, v) in [(0.0, 0.0), (4.0, 1.0), (-4.0, -2.0)] {
+            let (rho, phi) = (f64::hypot(u, 3.0), f64::atan2(3.0, u));
+            assert!(close(s.ev(u, v).p, [1.0 + 11.0 * phi, 2.0 + v, 3.0 + rho]), "{:?}", s.ev(u, v).p);
+        }
+        let ok = pk(1.0, id, [0.0; 3], id, [0.0; 3], 11.0);
+        assert!(m.surface_from(14, &ok[..25]).is_err() && m.surface_from(14, &[ok.clone(), vec![0.0]].concat()).is_err());
+        let mut bad = ok.clone(); bad[25] = 0.0;
+        assert!(m.surface_from(14, &bad).is_err(), "no neutral radius");
+        bad = ok; bad[0] = 5.0;
+        assert!(m.surface_from(14, &bad).is_err(), "a base that is not an earlier surface");
+    }
+
+    /// kind 6: (u, v) = c + a sqrt(1 + (t / b)^2) X + t Y; with X, Y orthonormal the coordinates (x, y) along them satisfy (x / a)^2 - (y / b)^2 = 1, y = t
+    #[test]
+    fn a_hyperbola_pcurve_satisfies_its_equation() {
+        let (a, b) = (1.5, 0.8);
+        let p = [1.0, -2.0, 0.6, 0.8, -0.8, 0.6, a, b];
+        let c = pcurve(6, &p).unwrap();
+        for t in [-3.0, -0.2, 0.0, 0.9, 5.0] {
+            let q = c.uv(t);
+            let (d0, d1) = (q[0] - 1.0, q[1] + 2.0);
+            let (x, y) = (0.6 * d0 + 0.8 * d1, -0.8 * d0 + 0.6 * d1);
+            assert!(((x / a).powi(2) - (y / b).powi(2) - 1.0).abs() < 1e-12 && (y - t).abs() < 1e-12, "t {t}: {q:?}");
+        }
+        assert!(pcurve(6, &p[..7]).is_err() && pcurve(6, &[p.to_vec(), vec![0.0]].concat()).is_err());
+        let mut z = p; z[7] = 0.0;
+        assert!(pcurve(6, &z).is_err(), "b = 0");
     }
 }

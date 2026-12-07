@@ -172,6 +172,10 @@ q = A(base(u, v)); rho = hypot(q.x, q.y), phi = atan2(q.y, q.x); p = B(rho, R ph
   decoded surface within its edge's stored tolerance (P1). The constants pi, 1, 2, pi, 1 and the four ints 1 are the same
   in all records; their role is not established, so cadcore would require them as stored.
 
+Kernel decision (2026-12-07, implemented): accepted as below; `p` is 26 values (base index, A, B, R), R nonzero, any
+other count is an error. The kernel reads and evaluates it (exact derivatives); the IR writer never writes it (a kernel
+surface without a closed form is fitted by a B-spline, as for kind 13).
+
 ## P4. Hyperbola p-curve (CGM 154 / compact code 28; new p-curve kind 6)
 
 ```
@@ -182,6 +186,8 @@ p = c[2] X[2] Y[2] a b        (u, v) = c + a sqrt(1 + (t / b)^2) X + t Y
   hyperbola (26 faces, 7 parts): their face p-curves (Hermite, oblique lines) use the hyperbola's own t, so the profile
   must keep it. With kind 6 both are written directly.
 - Evidence: CATIA's stored tessellation, see FINDINGS.md (Status 2026-12-06).
+
+Kernel decision (2026-12-07, implemented): accepted as below; 8 values, b nonzero, any other count is an error.
 
 # IR v3 (proposal): 3D vertices, 3D edge curves, optional p-curves
 
