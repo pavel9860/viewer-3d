@@ -193,56 +193,6 @@ struct Builder {
 // number of pieces. One piece applies each statement as soon as it is read. Indices are resolved when applied: a
 // negative index counts back from the vertices read so far, which a piece knows only relative to its own start.
 
-// The cursor of a piece: the rules of text::Cursor with '#' comments, on raw pointers.
-struct Scan {
-    const char* p;
-    const char* e;
-    const char* base;  // start of the text, for offsets
-    std::size_t offset() const { return std::size_t(p - base); }
-    void spaces() { while (p < e && text::is_space(*p)) ++p; }
-    bool eol() { spaces(); return p >= e || *p == '\n' || *p == '#'; }
-    void next_line() {
-        if (p < e && *p == '\n') {  // usually there already
-            ++p;
-            return;
-        }
-        const void* nl = std::memchr(p, '\n', std::size_t(e - p));
-        p = nl ? static_cast<const char*>(nl) + 1 : e;
-    }
-    template <class T> bool number(T& out) {
-        spaces();
-        const char* b = p;
-        if (b < e && *b == '+') ++b;
-        const char* end;
-        if constexpr (std::is_floating_point_v<T>) end = text::parse_real(b, e, out);
-        else end = text::parse_integer(b, e, out);
-        if (!end) return false;
-        p = end;
-        return true;
-    }
-    template <class T> T need(const char* what) {
-        T v{};
-        if (!number(v)) fail(ErrorCode::Malformed, std::string(std::is_floating_point_v<T> ? "expected number for " : "expected integer for ") + what, offset());
-        return v;
-    }
-    std::string_view token() {
-        spaces();
-        const char* b = p;
-        while (p < e && !text::is_space(*p) && *p != '\n' && *p != '#') ++p;
-        return {b, std::size_t(p - b)};
-    }
-    // The rest of the line before a comment, trailing blanks trimmed; moves to the next line.
-    std::string_view rest_of_line() {
-        spaces();
-        const char* b = p;
-        while (p < e && *p != '\n' && *p != '#') ++p;
-        const char* end = p;
-        while (end > b && text::is_space(end[-1])) --end;
-        next_line();
-        return {b, std::size_t(end - b)};
-    }
-};
-
 // A statement other than v and vn.
 struct Statement {
     enum Kind : std::uint8_t { Face, Line, Points, Object, Material, Library } kind;
@@ -378,7 +328,7 @@ private:
     std::string_view text(const Statement& st) const { return src_.substr(st.at, st.count); }
     // Offset after the k-th vertex index of the index statement at `line` (where a sequential reader stops at a bad index).
     std::size_t index_offset(std::size_t line, std::size_t k) const {
-        Scan s{src_.data() + line, src_.data() + src_.size(), src_.data()};
+        text::Scan s{src_.data() + line, src_.data() + src_.size(), src_.data()};
         s.token();
         for (std::size_t i = 0;; ++i) {
             long long v;
@@ -408,7 +358,7 @@ private:
 // handed to statement(st) once read (its indices are pc.idx[at..], at = pc.idx.size() before it). After an error,
 // a statement cut by it is handed over too (st.cut) and the error is kept in pc.error.
 template <class OnStatement> void scan_piece(std::string_view text, std::size_t begin, std::size_t end, Piece& pc, OnStatement&& statement) {
-    Scan s{text.data() + begin, text.data() + end, text.data()};
+    text::Scan s{text.data() + begin, text.data() + end, text.data()};
     std::vector<long long> parts;  // normal parts of the statement being read
     Statement st{};
     bool open = false;  // st is being read

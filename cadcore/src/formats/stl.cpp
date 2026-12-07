@@ -13,6 +13,7 @@
 //   Several solids per file become several meshes; loops with more than three
 //   vertices are fan-triangulated.
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include <functional>
@@ -69,34 +70,37 @@ Scene decode_binary(ByteView d, unsigned threads) {
     mesh.positions.resize(std::size_t(n) * 9);
     mesh.indices.resize(std::size_t(n) * 3);
     mesh.triangle_normals.resize(std::size_t(n) * 3);
-    std::vector<std::uint16_t> attrs(n);
-    // records: 12 bytes normal, 36 bytes vertices,
-    // u16 attribute; all n lie inside the data (checked above)
+    // records: 12 bytes normal, 36 bytes vertices, u16 attribute; all n lie inside the data (checked above). What
+    // the facet normals and attributes hold is gathered in the same pass, per range.
+    constexpr unsigned kNormal = 1, kBit15Set = 2, kBit15Clear = 4;
+    std::atomic<unsigned> seen{0};
     parallel_for(n, 1 << 16, threads, [&](std::size_t b0, std::size_t e0) {
+        std::uint32_t normal_bits = 0;
+        unsigned attr_or = 0, attr_and = 0x8000;
         for (std::size_t i = b0; i < e0; ++i) {
             const std::uint8_t* rec = d.data + 84 + i * 50;
             std::memcpy(&mesh.positions[i * 9], rec + 12, 36);  // little-endian hosts only (x86, wasm)
             std::memcpy(&mesh.triangle_normals[i * 3], rec, 12);
-            attrs[i] = load_le<std::uint16_t>(rec + 48);
+            for (int k = 0; k < 3; ++k) normal_bits |= load_le<std::uint32_t>(rec + 4 * k) << 1;  // -0 is zero too
+            attr_or |= rec[49];
+            attr_and &= unsigned(rec[49]) << 8;
             const auto v = std::uint32_t(i * 3);
             mesh.indices[i * 3] = v;
             mesh.indices[i * 3 + 1] = v + 1;
             mesh.indices[i * 3 + 2] = v + 2;
         }
+        seen.fetch_or((normal_bits ? kNormal : 0) | (attr_or & 0x80 ? kBit15Set : 0) | (attr_and ? 0 : kBit15Clear), std::memory_order_relaxed);
     });
-    if (std::all_of(mesh.triangle_normals.begin(), mesh.triangle_normals.end(), [](float v) { return v == 0.0f; })) mesh.triangle_normals.clear();
-    bool any_viscam = false, any_materialise = false;
-    for (auto at : attrs) {
-        any_viscam |= (at & 0x8000) != 0;
-        any_materialise |= materialise && (at & 0x8000) == 0;
-    }
+    if (!(seen & kNormal)) mesh.triangle_normals.clear();
+    const bool any_viscam = seen & kBit15Set, any_materialise = materialise && (seen & kBit15Clear);
     if (any_materialise || (!materialise && any_viscam)) {
         // A facet colour is a property of the face: runs of equal colour become face groups (one run: the mesh colour).
         const Color object = mesh.color;
         for (std::uint32_t i = 0; i < n; ++i) {
+            const auto attr = load_le<std::uint16_t>(d.data + 84 + std::size_t(i) * 50 + 48);
             Color c = object;
-            if (materialise && !(attrs[i] & 0x8000)) c = rgb555(attrs[i], false);
-            if (!materialise && (attrs[i] & 0x8000)) c = rgb555(attrs[i], true);
+            if (materialise && !(attr & 0x8000)) c = rgb555(attr, false);
+            if (!materialise && (attr & 0x8000)) c = rgb555(attr, true);
             if (!mesh.groups.empty() && mesh.groups.back().color == c) ++mesh.groups.back().count;
             else mesh.groups.push_back({i, 1, c});
         }
@@ -117,13 +121,13 @@ struct Op {
     std::vector<float> normals;          // per triangle
     std::vector<std::uint32_t> indices;  // into this op's positions
     std::size_t skipped = 0;             // facets with fewer than 3 vertices
+    bool any_normal = false;             // a normal is not 0 0 0
 };
 
 // Parses [begin, end) of the text, which starts and ends at a keyword line.
 std::vector<Op> parse_range(std::string_view text, std::size_t begin, std::size_t end) {
     std::vector<Op> ops;
-    text::Cursor c(text.substr(begin, end - begin), begin);
-    c.set_hash_comments(true);
+    text::Scan c{text.data() + begin, text.data() + end, text.data()};
     float loop[3 * 64];
     bool reserved = false;
     auto facets = [&]() -> Op& {
@@ -132,6 +136,7 @@ std::vector<Op> parse_range(std::string_view text, std::size_t begin, std::size_
             if (!reserved) {  // only the first run of the range: a run is as long as its solid, which is not known here
                 const std::size_t facets_guess = (end - begin) / 200;  // ~250 bytes per written facet
                 ops.back().positions.reserve(facets_guess * 9);
+                ops.back().normals.reserve(facets_guess * 3);
                 ops.back().indices.reserve(facets_guess * 3);
                 reserved = true;
             }
@@ -145,28 +150,28 @@ std::vector<Op> parse_range(std::string_view text, std::size_t begin, std::size_
             ops.push_back({Op::Solid, std::string(c.rest_of_line()), {}, {}, {}, 0});
         } else if (kw == "facet") {
             float normal[3] = {0, 0, 0};
-            if (c.token() == "normal")
+            if (c.keyword("normal"))
                 for (float& v : normal)
-                    if (!c.try_number(v)) break;
+                    if (!c.number(v)) break;
             c.next_line();
-            if (c.token_any() != "outer") fail(ErrorCode::Malformed, "expected 'outer loop'", c.offset());
+            if (!c.keyword_any("outer")) fail(ErrorCode::Malformed, "expected 'outer loop'", c.offset());
             c.next_line();
             int nv = 0;
             while (true) {
-                std::string_view t = c.token_any();
-                if (t == "vertex") {
+                if (c.keyword_any("vertex")) {
                     if (nv == 64) fail(ErrorCode::Malformed, "facet loop with more than 64 vertices", c.offset());
-                    for (int k = 0; k < 3; ++k) loop[nv * 3 + k] = c.number<float>("vertex coordinate");
+                    for (int k = 0; k < 3; ++k) loop[nv * 3 + k] = c.need<float>("vertex coordinate");
                     ++nv;
-                } else if (t == "endloop") {
+                } else if (c.keyword_any("endloop")) {
                     break;
                 } else {
                     fail(ErrorCode::Malformed, "unexpected token in facet loop", c.offset());
                 }
             }
-            if (c.token_any() != "endfacet") fail(ErrorCode::Malformed, "expected 'endfacet'", c.offset());
+            if (!c.keyword_any("endfacet")) fail(ErrorCode::Malformed, "expected 'endfacet'", c.offset());
             Op& f = facets();
             if (nv < 3) { ++f.skipped; continue; }
+            f.any_normal |= normal[0] != 0 || normal[1] != 0 || normal[2] != 0;
             const auto base = static_cast<std::uint32_t>(f.positions.size() / 3);
             f.positions.insert(f.positions.end(), loop, loop + nv * 3);
             for (int k = 2; k < nv; ++k) f.normals.insert(f.normals.end(), normal, normal + 3);
@@ -215,6 +220,7 @@ Scene decode_ascii(ByteView d, unsigned threads) {
     struct Place { Op* op; std::size_t mesh, pos_at, idx_at; std::uint32_t base; };
     std::vector<Place> places;
     std::vector<std::pair<std::size_t, std::size_t>> sizes;  // per mesh: floats, indices
+    std::vector<char> normals;                               // per mesh: a facet normal is not 0 0 0
     std::optional<std::size_t> mesh;
     for (auto& ops : results)
         for (auto& op : ops) {
@@ -222,6 +228,7 @@ Scene decode_ascii(ByteView d, unsigned threads) {
                 scene.meshes.emplace_back();
                 scene.meshes.back().name = std::move(op.name);
                 sizes.push_back({0, 0});
+                normals.push_back(0);
                 mesh = scene.meshes.size() - 1;
             } else if (op.kind == Op::End) {
                 mesh.reset();
@@ -229,18 +236,20 @@ Scene decode_ascii(ByteView d, unsigned threads) {
                 if (!mesh) {  // tolerate a missing "solid" line
                     scene.meshes.emplace_back();
                     sizes.push_back({0, 0});
+                    normals.push_back(0);
                     mesh = scene.meshes.size() - 1;
                 }
                 auto& [nf, ni] = sizes[*mesh];
                 places.push_back({&op, *mesh, nf, ni, std::uint32_t(nf / 3)});
                 nf += op.positions.size();
                 ni += op.indices.size();
+                normals[*mesh] |= op.any_normal;
                 for (std::size_t k = 0; k < op.skipped; ++k) scene.warnings.push_back("facet with fewer than 3 vertices skipped");
             }
         }
     for (std::size_t m = 0; m < scene.meshes.size(); ++m) {
         scene.meshes[m].positions.resize(sizes[m].first);
-        scene.meshes[m].triangle_normals.resize(sizes[m].second);
+        if (normals[m]) scene.meshes[m].triangle_normals.resize(sizes[m].second);
         scene.meshes[m].indices.resize(sizes[m].second);
     }
     std::vector<std::function<void()>> copies;
@@ -248,13 +257,11 @@ Scene decode_ascii(ByteView d, unsigned threads) {
         copies.push_back([&scene, p] {
             Mesh& m = scene.meshes[p.mesh];
             std::copy(p.op->positions.begin(), p.op->positions.end(), m.positions.begin() + std::ptrdiff_t(p.pos_at));
-            std::copy(p.op->normals.begin(), p.op->normals.end(), m.triangle_normals.begin() + std::ptrdiff_t(p.idx_at));
+            if (!m.triangle_normals.empty()) std::copy(p.op->normals.begin(), p.op->normals.end(), m.triangle_normals.begin() + std::ptrdiff_t(p.idx_at));
             for (std::size_t k = 0; k < p.op->indices.size(); ++k) m.indices[p.idx_at + k] = p.base + p.op->indices[k];
         });
     run_all(copies, threads);
     if (scene.meshes.empty()) fail(ErrorCode::Malformed, "ASCII STL without solids");
-    for (Mesh& m : scene.meshes)
-        if (std::all_of(m.triangle_normals.begin(), m.triangle_normals.end(), [](float v) { return v == 0.0f; })) m.triangle_normals.clear();
     return scene;
 }
 

@@ -9,6 +9,7 @@
 #include <random>
 #include <string>
 
+#include "cadcore/decode.hpp"
 #include "cadcore/error.hpp"
 #include "codec/inflate.hpp"
 #include "formats/zip.hpp"
@@ -158,6 +159,31 @@ TEST_CASE("text::parse_real gives exactly std::from_chars results") {
     }
     CHECK(mismatches == 0);
     CHECK(checked > 900000);
+}
+
+TEST_CASE("ASCII STL: keywords across lines, a facet without normal, comments, CRLF; errors") {
+    auto decode_stl = [](const std::string& t) { return decode(ByteView(t.data(), t.size()), "a.stl"); };
+    const Scene s = decode_stl("solid a\r\nfacet\r\nouter loop # c\r\n vertex 0 0 0 vertex 1 0 0\n\n\tvertex 0 1 0 endloop\n"
+                               "endfacet facet normal 0 0 -1\nouter loop\nvertex 0 0 1\nvertex 1 0 1\nvertex 0 1 1\nendloop\nendfacet\n"
+                               "endsolid a\n");
+    REQUIRE(s.meshes.size() == 1);
+    const Mesh& m = s.meshes[0];
+    CHECK(m.triangle_count() == 2);
+    CHECK((m.positions == std::vector<float>{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1}));
+    CHECK((m.triangle_normals == std::vector<float>{0, 0, 0, 0, 0, -1}));
+    CHECK(decode_stl("solid a\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n")
+              .meshes[0].triangle_normals.empty());  // all normals 0 0 0: none
+    for (const char* bad : {"solid a\nfacet\nouterloop\n", "solid a\nfacet\nouter loop\nvertexx 0 0 0\n", "solid a\nfacet\nouter loop\nvertex 0 0\nendloop\n",
+                            "solid a\nfacet\nouter loop\nvertex 0 0 0\nendloop\nendfacets\n"}) {
+        bool threw = false;
+        try {
+            decode_stl(bad);
+        } catch (const DecodeError&) {
+            threw = true;
+        }
+        CAPTURE(bad);
+        CHECK(threw);
+    }
 }
 
 TEST_CASE("crc32_combine joins the CRCs of two parts at every split") {

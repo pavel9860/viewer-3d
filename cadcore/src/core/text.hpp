@@ -21,8 +21,13 @@ inline constexpr double kPow10[23] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  
 // The value m * 10^exp10 (negated when neg) when Clinger's fast path converts it exactly: m below 2^53 and a power of
 // ten whose magnitude is at most 22 make one correctly rounded multiply or divide. A float goes through that double;
 // double rounding can only differ from direct rounding when the double is exactly halfway between two floats, which is
-// refused like everything outside the fast path (false: std::from_chars decides).
+// refused like everything outside the fast path (false: std::from_chars decides). Zero digits are a signed zero at
+// any exponent.
 template <class T> bool clinger(std::uint64_t m, int exp10, bool neg, T& out) {
+    if (m == 0) {
+        out = neg ? -T(0) : T(0);
+        return true;
+    }
     if (m > (std::uint64_t(1) << 53) || exp10 < -22 || exp10 > 22) return false;
     double v = double(m);
     v = exp10 < 0 ? v / kPow10[-exp10] : v * kPow10[exp10];
@@ -126,6 +131,16 @@ template <class T> const char* parse_real(const char* b, const char* e, T& out) 
         return parse_real_general(b, e, out);
     }
     p = exponent_part(p, e, exp10);
+    if constexpr (std::is_same_v<T, float>) {
+        // Digits and power of ten exact as floats (below 2^24, 10^10 = 2^10 * 5^10 < 2^34): one correctly rounded
+        // float multiply or divide (cheaper than the double path; most text floats have at most 7 digits).
+        static constexpr float kPow10f[11] = {1e0f, 1e1f, 1e2f, 1e3f, 1e4f, 1e5f, 1e6f, 1e7f, 1e8f, 1e9f, 1e10f};
+        if (m < (1u << 24) && exp10 >= -10 && exp10 <= 10) {
+            const float v = exp10 < 0 ? float(m) / kPow10f[-exp10] : float(m) * kPow10f[exp10];
+            out = neg ? -v : v;
+            return p;
+        }
+    }
     if (clinger(m, exp10, neg, out)) return p;
     if constexpr (std::is_same_v<T, float>)  // every digit is in m here
         if (m > (std::uint64_t(1) << 53) && float_from_wide(m, exp10, neg, out)) return p;
@@ -259,6 +274,75 @@ private:
     std::size_t p_;
     std::size_t base_;
     bool hash_ = false;
+};
+
+// Cursor with the rules of Cursor and '#' comments, on raw pointers (the hot loops of the OBJ and ASCII STL decoders).
+struct Scan {
+    const char* p;
+    const char* e;
+    const char* base;  // start of the text, for offsets
+    std::size_t offset() const { return std::size_t(p - base); }
+    void spaces() { while (p < e && is_space(*p)) ++p; }
+    bool eol() { spaces(); return p >= e || *p == '\n' || *p == '#'; }
+    void next_line() {
+        if (p < e && *p == '\n') {  // usually there already
+            ++p;
+            return;
+        }
+        const void* nl = std::memchr(p, '\n', std::size_t(e - p));
+        p = nl ? static_cast<const char*>(nl) + 1 : e;
+    }
+    // Spaces, newlines and comments.
+    void blank() {
+        while (p < e) {
+            if (is_space(*p) || *p == '\n') ++p;
+            else if (*p == '#') next_line();
+            else break;
+        }
+    }
+    template <class T> bool number(T& out) {
+        spaces();
+        const char* b = p;
+        if (b < e && *b == '+') ++b;
+        const char* end;
+        if constexpr (std::is_floating_point_v<T>) end = parse_real(b, e, out);
+        else end = parse_integer(b, e, out);
+        if (!end) return false;
+        p = end;
+        return true;
+    }
+    template <class T> T need(const char* what) {
+        T v{};
+        if (!number(v)) fail(ErrorCode::Malformed, std::string(std::is_floating_point_v<T> ? "expected number for " : "expected integer for ") + what, offset());
+        return v;
+    }
+    std::string_view token_any() { blank(); return token(); }
+    // The next token on the line is `k` (compared in place): consumed; else only spaces are. keyword_any: across lines.
+    bool keyword_any(std::string_view k) { blank(); return keyword(k); }
+    bool keyword(std::string_view k) {
+        spaces();
+        if (std::size_t(e - p) < k.size() || std::memcmp(p, k.data(), k.size()) != 0) return false;
+        const char* q = p + k.size();
+        if (q < e && !is_space(*q) && *q != '\n' && *q != '#') return false;
+        p = q;
+        return true;
+    }
+    std::string_view token() {
+        spaces();
+        const char* b = p;
+        while (p < e && !is_space(*p) && *p != '\n' && *p != '#') ++p;
+        return {b, std::size_t(p - b)};
+    }
+    // The rest of the line before a comment, trailing blanks trimmed; moves to the next line.
+    std::string_view rest_of_line() {
+        spaces();
+        const char* b = p;
+        while (p < e && *p != '\n' && *p != '#') ++p;
+        const char* end = p;
+        while (end > b && is_space(end[-1])) --end;
+        next_line();
+        return {b, std::size_t(end - b)};
+    }
 };
 
 // Text of a buffer as UTF-8: strips a UTF-8 BOM, transcodes UTF-16 LE/BE (with BOM).
