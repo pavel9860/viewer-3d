@@ -53,9 +53,7 @@ std::vector<Chunk> attribute_record(ByteView body, std::size_t base) {
 
 std::uint32_t le32(ByteView f, std::size_t at) {
     if (at + 4 > f.size) fail(ErrorCode::Truncated, "CATIA object stream ends early", at);
-    std::uint32_t x;
-    std::memcpy(&x, f.data + at, 4);
-    return x;
+    return load_le<std::uint32_t>(f.data + at);
 }
 
 // Bounded tagged record: 7c <tag> <u32 len> (len counts from the 7c).

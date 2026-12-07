@@ -68,10 +68,10 @@ if(HAS_ENCODE)
   set_tests_properties(roundtrip_corpus_full PROPERTIES LABELS "corpus;roundtrip_full" TIMEOUT 1800)
 endif()
 
-# Speed goal: every format at least 10x faster than the recorded baseline (per machine, untracked, keyed
-# by file content: samples/local/bench_baseline.tsv). A tracked target, not a gate: the table is printed
+# Speed goal: every format at least 10x faster than the recorded baseline (tests/fixtures/bench_baseline.tsv,
+# commit 774acb4 timed by tools/bench_old_new.py). A tracked target, not a gate: the table is printed
 # with every run of the perf label and the test passes (SPEED_STRICT=1 makes a missed target fail);
-# skipped when the baseline is missing.
+# skipped when the samples are missing.
 add_test(NAME speed_target COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/speed_target.sh $<TARGET_FILE:cadcli> ${CADCORE_SAMPLES_DIR} 10)
 set_tests_properties(speed_target PROPERTIES LABELS "perf;speed" TIMEOUT 1800 SKIP_RETURN_CODE 77)
 

@@ -4,7 +4,6 @@
 //   cadcli gen OUT_DIR             write every canonical test part in every format
 //   cadcli corpus DIR... [--json]  decode every file with a known extension, report per format;
 //                                  files under */invalid/* or *MUSTFAIL* are expected to fail
-//   cadcli bench FILE [N]          decode N times, print MB/s
 //   cadcli compare A B TOL         match world triangles (or points) of A and B within TOL
 //   cadcli triangles FILE          print world triangles, one per line
 //   cadcli viewmesh FILE OUT.mesh  the viewer's mesh file with the instance tree (web/preview.html opens it)
@@ -17,9 +16,8 @@
 //   cadcli roundtrip PATH... [--max-mb N] [--threads N]
 //                                  for every file an encoder exists for: decode, encode (every variant), decode again,
 //                                  compare with the first decode; prints the mismatches and a summary per variant
-//   cadcli benchsuite DIR... [--write BASE.tsv] [--check BASE.tsv] [--speedup K] [--threads A,B]
-//                                  min-of-5 decode time of every file; --write records a baseline,
-//                                  --check fails when a file got > 1.5x (+2 ms) slower than its baseline
+//   cadcli benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write BASE.tsv] [--check BASE.tsv] [--speedup K]
+//                                  decode (or encode) time of every file per format; see tools/benchsuite.cpp
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -49,18 +47,15 @@
 #include "formats/dxf/groups.hpp"
 #include "formats/dxf/geometry.hpp"
 #include "testgen/testgen.hpp"
+#include "host.hpp"
+
+int benchsuite(int argc, char** argv);  // benchsuite.cpp
 
 namespace fs = std::filesystem;
 using namespace cadcore;
 
-static std::vector<std::uint8_t> read_file(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary | std::ios::ate);
-    if (!f) return {};
-    std::vector<std::uint8_t> b(std::size_t(f.tellg()));
-    f.seekg(0);
-    f.read(reinterpret_cast<char*>(b.data()), std::streamsize(b.size()));
-    return b;
-}
+using cadtools::options_for;
+using cadtools::read_file;
 
 static std::string json_escape(const std::string& s) {
     std::string o;
@@ -69,62 +64,6 @@ static std::string json_escape(const std::string& s) {
         else if (static_cast<unsigned char>(c) < 0x20) o += ' ';
         else o += c;
     }
-    return o;
-}
-
-// Folders whose CATIA documents may be linked from the file being decoded (default: its own).
-static std::vector<fs::path> g_document_roots;
-static bool g_corpus_roots = false;  // corpus mode: roots are the corpus arguments
-
-// CATIA document id -> path, built once over g_document_roots (first 2 MB of each file).
-static const std::map<std::string, fs::path>& document_index() {
-    static std::map<std::string, fs::path> index;
-    static std::vector<fs::path> built_for;
-    if (built_for == g_document_roots) return index;
-    index.clear();
-    built_for = g_document_roots;
-    std::vector<char> head(2u << 20);
-    for (const fs::path& root : g_document_roots) {
-        std::error_code ec;
-        for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
-            if (ec) break;
-            if (!it->is_regular_file(ec)) continue;
-            std::string e = it->path().extension().string();
-            std::transform(e.begin(), e.end(), e.begin(), ::tolower);
-            if (e != ".catpart" && e != ".catproduct") continue;
-            std::ifstream f(it->path(), std::ios::binary);
-            f.read(head.data(), std::streamsize(head.size()));
-            const auto id = catia_document_id(ByteView(head.data(), std::size_t(f.gcount())));
-            if (id) index.emplace(*id, fs::absolute(it->path(), ec).lexically_normal());  // first found wins
-        }
-    }
-    return index;
-}
-
-static DecodeOptions options_for(const fs::path& file) {
-    DecodeOptions o;
-    const fs::path dir = file.parent_path();
-    o.load_resource = [dir](std::string_view rel) -> std::optional<std::vector<std::uint8_t>> {
-        std::string r(rel);
-        std::replace(r.begin(), r.end(), '\\', '/');
-        // percent-decoding for URIs such as "my%20file.bin"
-        std::string dec;
-        for (std::size_t i = 0; i < r.size(); ++i) {
-            if (r[i] == '%' && i + 2 < r.size()) { dec += char(std::stoi(r.substr(i + 1, 2), nullptr, 16)); i += 2; }
-            else dec += r[i];
-        }
-        fs::path p = fs::path(dec).is_absolute() ? fs::path(dec) : dir / dec;
-        std::error_code ec;
-        if (!fs::is_regular_file(p, ec)) return std::nullopt;
-        return read_file(p);
-    };
-    if (!g_corpus_roots) g_document_roots = {dir.empty() ? fs::path(".") : dir};
-    o.locate_document = [](std::string_view id) -> std::optional<std::string> {
-        const auto& idx = document_index();
-        const auto it = idx.find(std::string(id));
-        if (it == idx.end()) return std::nullopt;
-        return it->second.string();  // absolute or root-relative; load_resource accepts both
-    };
     return o;
 }
 
@@ -219,9 +158,7 @@ static int cmd_corpus(int argc, char** argv) {
         for (auto e : d->info().extensions) exts.insert(std::string(e));
     std::vector<fs::path> files;
     std::map<std::string, std::pair<std::string, std::string>> expect;
-    g_document_roots.clear();
-    g_corpus_roots = true;
-    for (int i = 2; i < argc; ++i) g_document_roots.push_back(fs::path(argv[i]).lexically_normal());
+    cadtools::set_document_roots({argv + 2, argv + argc});
     for (int i = 2; i < argc; ++i) {
         for (auto& [k, v] : load_expectations(argv[i])) expect[k] = v;
         for (auto it = fs::recursive_directory_iterator(argv[i], fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
@@ -280,20 +217,6 @@ static int cmd_corpus(int argc, char** argv) {
                 total.negative_accepted, total.internal);
     std::printf("unexpected outcomes: %d\n", unexpected);
     return unexpected ? 1 : 0;
-}
-
-static int cmd_bench(int argc, char** argv) {
-    if (argc < 3) return 2;
-    fs::path p = argv[2];
-    int n = argc > 3 ? std::atoi(argv[3]) : 10;
-    auto bytes = read_file(p);
-    auto opts = options_for(p);
-    auto t0 = std::chrono::steady_clock::now();
-    std::size_t tris = 0;
-    for (int i = 0; i < n; ++i) tris = decode(ByteView(bytes.data(), bytes.size()), p.filename().string(), opts).triangle_count();
-    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / n;
-    std::printf("%s: %.2f ms/decode, %.1f MB/s, %zu triangles\n", p.filename().string().c_str(), s * 1e3, bytes.size() / 1e6 / s, tris);
-    return 0;
 }
 
 static int cmd_compare(int argc, char** argv) {
@@ -452,10 +375,10 @@ static int cmd_ply(int argc, char** argv) {
 // points as dots) on a dark background, `px` wide.
 static int cmd_svg(int argc, char** argv) {
     if (argc < 4) return 2;
-    const fs::path p = argv[2];
+    const fs::path path = argv[2];
     const double px = argc > 4 ? std::atof(argv[4]) : 900;
-    auto bytes = read_file(p);
-    const Scene s = decode(ByteView(bytes.data(), bytes.size()), p.filename().string(), options_for(p));
+    auto bytes = read_file(path);
+    const Scene s = decode(ByteView(bytes.data(), bytes.size()), path.filename().string(), options_for(path));
     struct Shape { int kind; std::vector<double> xy; Color c; };  // 0 triangle, 1 polyline, 2 point
     std::vector<Shape> shapes;
     double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
@@ -644,203 +567,12 @@ static int cmd_dxfcheck(int argc, char** argv) {
     return outside ? 1 : 0;
 }
 
-// 64-bit content hash (8 bytes per step, multiply-xorshift mixing) of a file: baseline lines are keyed
-// by it and the size, so a baseline file names no file and survives renames. Not cryptographic.
-static std::uint64_t content_hash(const std::vector<std::uint8_t>& b) {
-    std::uint64_t h = 0x9E3779B97F4A7C15ull ^ b.size();
-    std::size_t i = 0;
-    for (; i + 8 <= b.size(); i += 8) {
-        std::uint64_t w;
-        std::memcpy(&w, b.data() + i, 8);
-        h = (h ^ w) * 0xFF51AFD7ED558CCDull;
-        h ^= h >> 32;
-    }
-    std::uint64_t tail = 0;
-    std::memcpy(&tail, b.data() + i, b.size() - i);
-    h = (h ^ tail) * 0xC4CEB9FE1A85EC53ull;
-    return h ^ (h >> 29);
-}
-
-static std::string baseline_key(const std::vector<std::uint8_t>& bytes) {
-    char buf[40];
-    std::snprintf(buf, sizeof buf, "%016llx\t%zu", static_cast<unsigned long long>(content_hash(bytes)), bytes.size());
-    return buf;
-}
-
 // cadcli hash FILE...: the baseline key (content hash and size) of each file.
 static int cmd_hash(int argc, char** argv) {
-    for (int i = 2; i < argc; ++i) std::printf("%s\t%s\n", baseline_key(read_file(argv[i])).c_str(), argv[i]);
+    for (int i = 2; i < argc; ++i) std::printf("%s\t%s\n", cadtools::content_key(read_file(argv[i])).c_str(), argv[i]);
     return 0;
 }
 
-// Fixed work for machine calibration: a memory-bound part (copies of a buffer larger than the caches)
-// and a latency-bound part (a dependent integer chain). The baseline stores its time; a check divides
-// the current/baseline ratio out of every timing, so a loaded or slower machine does not read as a
-// regression (or a speed-up).
-static double calibration_ms() {
-    static std::vector<std::uint8_t> a(32u << 20, 1), b(32u << 20);
-    double best = 1e30;
-    for (int rep = 0; rep < 5; ++rep) {
-        const auto t0 = std::chrono::steady_clock::now();
-        for (int k = 0; k < 4; ++k) {
-            std::memcpy(b.data(), a.data(), a.size());
-            a[std::size_t(k)] = b[std::size_t(k) * 4099];  // keeps the copies observable
-        }
-        volatile std::uint64_t sink;
-        std::uint64_t x = 88172645463325252ull;
-        for (int i = 0; i < 40'000'000; ++i) x = x * 6364136223846793005ull + (x >> 29);
-        sink = x;
-        (void)sink;
-        best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-    }
-    return best;
-}
-
-static double process_cpu_ms() {
-    timespec ts;
-    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
-    return double(ts.tv_sec) * 1e3 + double(ts.tv_nsec) * 1e-6;
-}
-
-// cadcli benchsuite DIR... [--write [BASE.tsv]] [--check [BASE.tsv]] [--speedup K] [--threads A,B,...]
-// Min of 5 decodes per file and thread count: wall time and process CPU time. A baseline line is
-// "content hash, bytes, min ms" (no paths or names; the default file is samples/local/bench_baseline.tsv,
-// untracked) with the wall time of the run with the most threads, plus the calibration time of the
-// machine that recorded it;
-// --check scales every baseline time by calibration_now / calibration_then, compares the run with
-// the most threads against it, and fails a file that is > 1.5x (+2 ms) slower or, with --speedup,
-// a format whose total is not K times faster.
-static constexpr const char* kDefaultBaseline = "samples/local/bench_baseline.tsv";
-
-static int cmd_benchsuite(int argc, char** argv) {
-    std::vector<std::string> dirs;
-    std::string write_to, check_against;
-    std::vector<unsigned> thread_counts{1, 4};
-    double speedup = 0;
-    for (int i = 2; i < argc; ++i) {
-        const std::string a = argv[i];
-        // --write / --check take an optional file name (ending in .tsv)
-        auto optional_file = [&](std::string& dst) { dst = i + 1 < argc && std::string(argv[i + 1]).ends_with(".tsv") ? argv[++i] : kDefaultBaseline; };
-        if (a == "--write") optional_file(write_to);
-        else if (a == "--check") optional_file(check_against);
-        else if (a == "--speedup" && i + 1 < argc) speedup = std::atof(argv[++i]);
-        else if (a == "--threads" && i + 1 < argc) {
-            thread_counts.clear();
-            std::stringstream ss(argv[++i]);
-            for (std::string t; std::getline(ss, t, ',');) thread_counts.push_back(unsigned(std::atoi(t.c_str())));
-        } else dirs.push_back(a);
-    }
-    if (thread_counts.empty()) return 2;
-    std::set<std::string> exts;
-    for (const Decoder* d : decoders())
-        for (auto e : d->info().extensions) exts.insert(std::string(e));
-    std::vector<fs::path> files;
-    g_document_roots.clear();
-    g_corpus_roots = true;
-    for (const auto& d : dirs) {
-        g_document_roots.push_back(fs::path(d).lexically_normal());
-        for (auto it = fs::recursive_directory_iterator(d, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
-            if (!it->is_regular_file()) continue;
-            std::string e = it->path().extension().string();
-            if (e.size() < 2) continue;
-            e = e.substr(1);
-            std::transform(e.begin(), e.end(), e.begin(), ::tolower);
-            if (exts.count(e)) files.push_back(it->path().lexically_normal());
-        }
-    }
-    std::sort(files.begin(), files.end());
-    std::map<std::string, double> base;
-    double base_calibration = 0;
-    if (!check_against.empty()) {
-        std::ifstream f(check_against);
-        if (!f) { std::fprintf(stderr, "cannot read %s\n", check_against.c_str()); return 2; }
-        std::string line;
-        while (std::getline(f, line)) {
-            if (line.rfind("# calibration_ms\t", 0) == 0) base_calibration = std::stod(line.substr(17));
-            if (line.empty() || line[0] == '#') continue;
-            const auto t1 = line.find('\t'), t2 = line.find('\t', t1 + 1);
-            base[line.substr(0, t2)] = std::stod(line.substr(t2 + 1));  // key: "hash<TAB>bytes"
-        }
-    }
-    const double calibration = calibration_ms();
-    const double scale = base_calibration > 0 ? calibration / base_calibration : 1.0;  // > 1: this machine is slower now
-    if (!check_against.empty()) {
-        if (base_calibration > 0) std::printf("calibration %.1f ms (baseline %.1f ms): baseline times scaled by %.2f\n", calibration, base_calibration, scale);
-        else std::printf("calibration %.1f ms; the baseline holds none: times are not scaled\n", calibration);
-    }
-    struct Agg { double bytes = 0, wall_s = 0, cpu_s = 0, base_ms = 0, now_ms = 0; int n = 0; };
-    std::map<std::string, std::vector<Agg>> by_ext;  // per thread count
-    std::ofstream out;
-    if (!write_to.empty()) {
-        out.open(write_to);
-        out << "# content hash\tbytes\tmin_ms (cadcli benchsuite, min of 5 decodes, run with the most threads)\n# calibration_ms\t" << calibration << "\n";
-    }
-    int regressions = 0, compared = 0;
-    for (const auto& p : files) {
-        const auto bytes = read_file(p);
-        std::string e = p.extension().string().substr(1);
-        std::transform(e.begin(), e.end(), e.begin(), ::tolower);
-        std::vector<double> wall(thread_counts.size(), 1e30), cpu(thread_counts.size(), 1e30);
-        bool ok = true;
-        for (int rep = 0; rep < 5 && ok; ++rep)  // interleaved over thread counts: slow phases of the machine hit all of them
-            for (std::size_t k = 0; k < thread_counts.size() && ok; ++k) {
-                auto opts = options_for(p);
-                opts.threads = thread_counts[k];
-                const double c0 = process_cpu_ms();
-                const auto t0 = std::chrono::steady_clock::now();
-                try {
-                    (void)decode(ByteView(bytes.data(), bytes.size()), p.filename().string(), opts);
-                } catch (const std::exception&) {
-                    ok = false;  // failures are the corpus command's business
-                }
-                wall[k] = std::min(wall[k], std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-                cpu[k] = std::min(cpu[k], process_cpu_ms() - c0);
-            }
-        if (!ok) continue;
-        auto& aggs = by_ext[e];
-        aggs.resize(thread_counts.size());
-        const std::string key = baseline_key(bytes);
-        const auto it = base.find(key);
-        for (std::size_t k = 0; k < thread_counts.size(); ++k) {
-            Agg& a = aggs[k];
-            a.bytes += double(bytes.size());
-            a.wall_s += wall[k] * 1e-3;
-            a.cpu_s += cpu[k] * 1e-3;
-            ++a.n;
-            if (it != base.end()) {
-                a.base_ms += it->second * scale;
-                a.now_ms += wall[k];
-            }
-        }
-        if (out) out << key << '\t' << wall.back() << '\n';
-        if (it != base.end()) {
-            ++compared;
-            if (wall.back() > 1.5 * it->second * scale + 2.0) {
-                ++regressions;
-                std::printf("SLOWER %s: %.2f ms (baseline %.2f ms scaled)\n", p.string().c_str(), wall.back(), it->second * scale);
-            }
-        }
-    }
-    int slow_formats = 0;
-    std::printf("\n%-10s %6s %9s", "ext", "files", "MB");
-    for (unsigned t : thread_counts) std::printf(" | %2uT MB/s  cpu MB/s  speedup", t);
-    std::printf("\n");
-    for (const auto& [e, aggs] : by_ext) {
-        std::printf("%-10s %6d %9.1f", e.c_str(), aggs[0].n, aggs[0].bytes / 1e6);
-        bool short_ = false;
-        for (std::size_t k = 0; k < aggs.size(); ++k) {
-            const Agg& a = aggs[k];
-            const double f = a.now_ms > 0 && a.base_ms > 0 ? a.base_ms / a.now_ms : 0;
-            std::printf(" | %9.1f %9.1f %7.2fx", a.bytes / 1e6 / a.wall_s, a.bytes / 1e6 / a.cpu_s, f);
-            if (k + 1 == aggs.size()) short_ = speedup > 0 && f < speedup;
-        }
-        slow_formats += short_;
-        std::printf("%s\n", short_ ? "  BELOW TARGET" : "");
-    }
-    if (speedup > 0) std::printf("speedup target %.1fx (vs the run with %u threads): %d formats below\n", speedup, thread_counts.back(), slow_formats);
-    if (!check_against.empty()) std::printf("compared %d files with the baseline: %d slower\n", compared, regressions);
-    return regressions || slow_formats ? 1 : 0;
-}
 
 // Scene node tree: names, children, meshes, polylines, non-identity transforms.
 static int cmd_tree(int argc, char** argv) {
@@ -1156,20 +888,19 @@ int main(int argc, char** argv) {
     if (cmd == "roundtrip") return cmd_roundtrip(argc, argv);
     if (cmd == "gen") return cmd_gen(argc, argv);
     if (cmd == "corpus") return cmd_corpus(argc, argv);
-    if (cmd == "bench") return cmd_bench(argc, argv);
     if (cmd == "compare") return cmd_compare(argc, argv);
     if (cmd == "triangles") return cmd_triangles(argc, argv);
     if (cmd == "ply") return cmd_ply(argc, argv);
     if (cmd == "viewmesh") return cmd_viewmesh(argc, argv);
     if (cmd == "svg") return cmd_svg(argc, argv);
     if (cmd == "dxfcheck") return cmd_dxfcheck(argc, argv);
-    if (cmd == "benchsuite") return cmd_benchsuite(argc, argv);
+    if (cmd == "benchsuite") return benchsuite(argc, argv);
     if (cmd == "hash") return cmd_hash(argc, argv);
     if (cmd == "tree") return cmd_tree(argc, argv);
     if (cmd == "objects") return cmd_objects(argc, argv);
     if (cmd == "streams") return cmd_streams(argc, argv);
     if (cmd == "cgm") return cmd_cgm(argc, argv);
     if (cmd == "cgmrec") return cmd_cgmrec(argc, argv);
-    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | bench FILE [N] | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite DIR... [--write F] [--check F] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw]\n");
+    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw]\n");
     return 2;
 }

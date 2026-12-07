@@ -77,7 +77,7 @@ Scene decode_binary(ByteView d, unsigned threads) {
             const std::uint8_t* rec = d.data + 84 + i * 50;
             std::memcpy(&mesh.positions[i * 9], rec + 12, 36);  // little-endian hosts only (x86, wasm)
             for (int k = 0; k < 3; ++k) std::memcpy(&mesh.normals[i * 9 + std::size_t(k) * 3], rec, 12);
-            attrs[i] = std::uint16_t(rec[48] | rec[49] << 8);
+            attrs[i] = load_le<std::uint16_t>(rec + 48);
             const auto v = std::uint32_t(i * 3);
             mesh.indices[i * 3] = v;
             mesh.indices[i * 3 + 1] = v + 1;

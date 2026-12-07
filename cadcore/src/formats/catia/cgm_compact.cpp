@@ -93,6 +93,15 @@ void sections(In& in, Out& o, int m) {
     o.raw(in.raw(in.left()));
 }
 
+// Hermite curves (2D 160, 3D 120) end with int -2; 2018Fall+ adds 0, or 1, an int (not interpreted) and 0.
+void hermite_close(In& in, std::size_t at) {
+    if (in.i16() != -2) bad("Hermite closing value", at);
+    if (!in.left()) return;
+    const std::uint8_t more = in.u8();
+    if (more > 1) bad("Hermite closing byte", at);
+    if (more) { in.i32(); if (in.u8() != 0) bad("Hermite closing byte", at); }
+}
+
 // Poles (dim f64 each, [weights]) after a knot vector; `rational` read for 3D curves only.
 void poles(In& in, Out& o, std::size_t np, int dim, bool rational, std::size_t at, const char* what) {
     const std::size_t m = np * std::size_t(dim + (rational ? 1 : 0));
@@ -519,12 +528,37 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             // the range points and edge curves take their ends from is the knot range, not t0 t1 (which may cover one
             // edge of several on the curve)
             if (cx) cx->range[r.id] = kv.range;
-            if (in.i16() != -2) bad("Hermite closing value", r.offset);
-            if (in.left()) {  // 2018Fall+: 0, or 1, an int (not interpreted) and 0
-                const std::uint8_t more = in.u8();
-                if (more > 1) bad("Hermite closing byte", r.offset);
-                if (more) { in.i32(); if (in.u8() != 0) bad("Hermite closing byte", r.offset); }
-            }
+            hermite_close(in, r.offset);
+            break;
+        }
+        case 120: {  // 3D Hermite (code 21), no refs: knot vector, i16 n, P D1 [3][n], i16 has2, [D2[3][n]], t0 t1, closing as 160
+            const Knots kv = knot_vector(in, o);
+            if (in.i16() != kv.n) bad("3D Hermite value count", r.offset);
+            o.i16(kv.n);
+            f64s(in, o, 6 * std::size_t(kv.n));
+            const int has2 = in.i16();
+            o.i16(has2);
+            if (has2) f64s(in, o, 3 * std::size_t(kv.n));
+            f64s(in, o, 2);
+            if (cx) cx->range[r.id] = kv.range;
+            hermite_close(in, r.offset);
+            break;
+        }
+        case 154: {  // hyperbola p-curve (code 28): ref, c[2], X[2], Y[2], a, b, t0, t1
+            c.refs = in.refs(1);
+            f64s(in, o, 10);
+            if (cx) cx->range[r.id] = {load_f64_le(o.p.data() + 64), load_f64_le(o.p.data() + 72)};
+            break;
+        }
+        case 246: {
+            // plane bent about an axis normal to it (code 60): base plane, box, 4 ints, f64, 2 ints, 2 f64, int, frame A (X Y Z
+            // o), int, frame B, box, 4 ints (FINDINGS.md)
+            c.refs = in.refs();
+            if (c.refs.size() != 1) bad("bent plane references", r.offset);
+            const auto ints = [&](int n) { for (int i = 0; i < n; ++i) o.i32(in.i32()); };
+            f64s(in, o, 4); ints(4); f64s(in, o, 1); ints(2); f64s(in, o, 2); ints(1);
+            f64s(in, o, 12); ints(1); f64s(in, o, 12);
+            f64s(in, o, 4); ints(4);
             break;
         }
         case 130: {  // no refs: knot vector, int rational, poles[3], [weights], tail

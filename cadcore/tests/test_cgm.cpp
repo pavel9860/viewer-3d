@@ -278,6 +278,117 @@ TEST_CASE("CGM ruled surfaces (243): the stored v values at the two curves map t
     }
 }
 
+TEST_CASE("CGM points: segment numbers count from the knot at parameter 0 (the knot vector's 5th field: knots before it)") {
+    // Hermite 12 (u = t, v = 0) on knots 9 14 18 22 26 with 5th field -2: segment 4 starts at 14 (knot 2), segment 6 at 22.
+    FixedStream fx;
+    fx.add(10, 200, Le().refs({}).f64s(kPlaneXY));
+    Le h;
+    h.refs({10}).u32(5).u32(0).u32(0).u32(5).u32(std::uint32_t(-2)).f64s({9, 14, 18, 22, 26});
+    h.u32(6).u32(3).u32(3).u32(3).u32(6).i16(5).i16(-2);
+    h.f64s({9, 14, 18, 22, 26, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0}).i16(0).f64s({14, 23}).i16(-2);
+    fx.add(12, 160, h);
+    fx.add(13, 193, Le().refs({12}).u32(1).i16(0).f64s({14, 23, 0}).u32(0));
+    fx.add(14, 14, Le().refs({13}).u32(1).f64s({0}).u32(4));
+    fx.add(15, 14, Le().refs({13}).u32(1).f64s({1}).u32(6));
+    fx.add(16, 510, Le().refs({}));
+    fx.add(17, 510, Le().refs({}));
+    fx.add(18, 511, Le().refs({13, 16, 17, 14, 15}).u8(0x21));
+    fx.add(19, 521, Le().refs({12, 18, 10}).u32(1).i16(0).i16(0).i16(0).i16(1).i16(0).i16(0).i16(0));
+    fx.add(20, 512, Le().refs({10, 19}).i16(1));
+    fx.add(21, 520, Le().refs({20}).u32(1).i16(0).i16(1).i16(0));
+    fx.add(22, 513, Le().refs({21}));
+    const auto s = fx.bytes("CGM-CXR5/test");
+    const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+    CHECK(ir.skipped.empty());
+    REQUIRE(ir.coedges.size() == 1);
+    CHECK(ir.coedges[0].t0 == 14);
+    CHECK(ir.coedges[0].t1 == 23);
+}
+
+TEST_CASE("CGM fillets (216): a 31-byte tail's first f64 is the v scale (IR v0 v1 = 0, rho); the box is the face's extent") {
+    // Fillet 41 (2 sections, box u 0..1, v -0.7..1.3) with tail rho 0.7; a face bounded by a line v = 0.5 on it. Without the
+    // 31-byte tail the box stays.
+    for (const bool tail : {true, false}) {
+        CAPTURE(tail);
+        FixedStream fx;
+        Le f;
+        f.refs({}).u32(2).u32(5).u32(0).u32(0).u32(2).u32(0).f64s({0, 1}).u32(6).u32(6);
+        for (int i = 0; i < 60; ++i) f.f64s({0.0});
+        f.f64s({0, 1, -0.7, 1.3});
+        if (tail) f.f64s({0.7}).u32(std::uint32_t(-1)).f64s({-0.7, 1.4}).u8(1).u8(0).u8(0);
+        fx.add(41, 216, f);
+        fx.add(12, 150, Le().refs({41}).f64s({0, 0.5, 1, 0, 0, 1}));
+        fx.add(13, 193, Le().refs({12}).u32(1).i16(0).f64s({0, 1, 0}).u32(0));
+        fx.add(14, 14, Le().refs({13}).u32(1).f64s({0}).u32(1));
+        fx.add(15, 14, Le().refs({13}).u32(1).f64s({1}).u32(1));
+        fx.add(16, 510, Le().refs({}));
+        fx.add(17, 510, Le().refs({}));
+        fx.add(18, 511, Le().refs({13, 16, 17, 14, 15}).u8(0x21));
+        fx.add(19, 521, Le().refs({12, 18, 41}).u32(1).i16(0).i16(0).i16(0).i16(1).i16(0).i16(0).i16(0));
+        fx.add(20, 512, Le().refs({41, 19}).i16(1));
+        fx.add(21, 520, Le().refs({20}).u32(1).i16(0).i16(1).i16(0));
+        fx.add(22, 513, Le().refs({21}));
+        const auto s = fx.bytes("CGM-CXR5/test");
+        const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+        CHECK(ir.skipped.empty());
+        REQUIRE(ir.surfaces.size() == 1);
+        const auto& p = ir.surfaces[0].p;
+        REQUIRE(ir.surfaces[0].kind == cgm::SurfFillet);
+        CHECK(p[p.size() - 4] == 0);
+        CHECK(p[p.size() - 3] == 1);
+        CHECK(p[p.size() - 2] == (tail ? 0 : -0.7));
+        CHECK(p[p.size() - 1] == (tail ? 0.7 : 1.3));
+    }
+}
+
+TEST_CASE("CGM hyperbola p-curves (154): t is the coordinate along Y; the IR's rational quadratic meets the coedge ends") {
+    // Hyperbola 12 on plane 10: c (1, 2), X (0, 1), Y (-1, 0), a 3, b 2, range -5 .. 1.5; one edge curve of it alone, points at
+    // t = -4 and 1. The coedge's IR parameters put the rational quadratic on c + a sqrt(1 + (t / b)^2) X + t Y.
+    // An extrusion of it and a bent plane (246) are reported, not decoded.
+    const double c[2] = {1, 2}, X[2] = {0, 1}, Y[2] = {-1, 0}, a = 3, b = 2;
+    for (const char* surface : {"plane", "extrusion", "bent plane"}) {
+        CAPTURE(surface);
+        const std::string kind = surface;
+        FixedStream fx;
+        fx.add(10, 200, Le().refs({}).f64s(kPlaneXY));
+        std::uint32_t sf = 10;
+        if (kind == "extrusion") { fx.add(40, 154, Le().refs({10}).f64s({1, 2, 0, 1, -1, 0, a, b, -5, 1.5})); fx.add(41, 210, Le().refs({40}).f64s({0, 0, 1, -1, 1, 1, 0})); sf = 41; }
+        if (kind == "bent plane") { fx.add(41, 246, Le().refs({10})); sf = 41; }
+        fx.add(12, 154, Le().refs({sf}).f64s({1, 2, 0, 1, -1, 0, a, b, -5, 1.5}));
+        fx.add(13, 193, Le().refs({12}).u32(1).i16(0).f64s({-5, 1.5, 0}).u32(0));
+        fx.add(14, 14, Le().refs({13}).u32(1).f64s({-4}).u32(1));
+        fx.add(15, 14, Le().refs({13}).u32(1).f64s({1}).u32(1));
+        fx.add(16, 510, Le().refs({}));
+        fx.add(17, 510, Le().refs({}));
+        fx.add(18, 511, Le().refs({13, 16, 17, 14, 15}).u8(0x21));
+        fx.add(19, 521, Le().refs({12, 18, sf}).u32(1).i16(0).i16(0).i16(0).i16(1).i16(0).i16(0).i16(0));
+        fx.add(20, 512, Le().refs({sf, 19}).i16(1));
+        fx.add(21, 520, Le().refs({20}).u32(1).i16(0).i16(1).i16(0));
+        fx.add(22, 513, Le().refs({21}));
+        const auto s = fx.bytes("CGM-CXR5/test");
+        const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
+        if (kind != "plane") {
+            CHECK(ir.faces.empty());
+            REQUIRE(ir.skipped.size() == 1);
+            CHECK(ir.skipped[0].why.find(kind == "extrusion" ? "extrusion of a hyperbola" : "no IR surface kind") != std::string::npos);
+            continue;
+        }
+        CHECK(ir.skipped.empty());
+        REQUIRE(ir.coedges.size() == 1);
+        const auto& pc = ir.pcurves[ir.coedges[0].pcurve];
+        REQUIRE(pc.kind == cgm::PcBSpline);
+        REQUIRE(pc.p.size() == 19);  // degree 2, 6 knots, 3 poles, rational
+        const auto at = [&](double w, int k) {  // rational quadratic Bezier on knots 0 0 0 1 1 1
+            const double B[3] = {(1 - w) * (1 - w), 2 * w * (1 - w), w * w};
+            double num = 0, den = 0;
+            for (int i = 0; i < 3; ++i) { num += B[i] * pc.p[16 + i] * pc.p[10 + 2 * i + k]; den += B[i] * pc.p[16 + i]; }
+            return num / den;
+        };
+        for (const auto& [w, t] : {std::pair{ir.coedges[0].t0, -4.0}, std::pair{ir.coedges[0].t1, 1.0}, std::pair{0.0, -5.0}, std::pair{1.0, 1.5}})
+            for (int k = 0; k < 2; ++k) CHECK(std::abs(at(w, k) - (c[k] + a * std::sqrt(1 + t * t / (b * b)) * X[k] + t * Y[k])) < 1e-12);
+    }
+}
+
 TEST_CASE("CGM corpus parts: framing and B-rep decode") {
     std::vector<std::uint8_t> keep;
     const auto st = stream("cgm.part.1", keep);

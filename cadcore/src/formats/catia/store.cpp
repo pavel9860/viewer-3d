@@ -12,17 +12,15 @@ constexpr std::size_t kHeader = 32;
 constexpr std::uint32_t kMaxName = 1024;
 constexpr std::uint32_t kMaxSegments = 1u << 20;
 
-std::uint32_t be32(const std::uint8_t* p) { return (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3]; }
-std::uint16_t be16(const std::uint8_t* p) { return std::uint16_t((p[0] << 8) | p[1]); }
 
 [[noreturn]] void bad(const std::string& what, std::size_t at) { fail(ErrorCode::Malformed, "CATIA store: " + what, at); }
 
 // UTF-16BE name of `bytes` bytes ending in 00 00; empty when it is not a printable BMP name.
 std::string utf16_name(const std::uint8_t* p, std::uint32_t bytes) {
-    if (bytes < 4 || bytes % 2 || be16(p + bytes - 2) != 0) return {};
+    if (bytes < 4 || bytes % 2 || load_be<std::uint16_t>(p + bytes - 2) != 0) return {};
     std::string out;
     for (std::uint32_t i = 0; i + 2 < bytes; i += 2) {
-        const std::uint16_t c = be16(p + i);
+        const std::uint16_t c = load_be<std::uint16_t>(p + i);
         if (c < 0x20 || c == 0x7f || (c >= 0xd800 && c <= 0xdfff)) return {};
         if (c < 0x80) out += char(c);
         else if (c < 0x800) { out += char(0xc0 | (c >> 6)); out += char(0x80 | (c & 0x3f)); }
@@ -38,17 +36,17 @@ std::string utf16_name(const std::uint8_t* p, std::uint32_t bytes) {
 bool segment_table(const std::uint8_t* r, std::uint32_t len, std::uint32_t size, std::size_t store_end, std::vector<Segment>& out) {
     for (std::uint32_t n = 0; n <= kMaxSegments && 26 + 4 + std::uint64_t(20) * n <= len; ++n) {  // 0: an empty stream
         const std::uint8_t* t = r + len - 4 - 20 * std::size_t(n);
-        if (be32(t) != n) continue;
+        if (load_be<std::uint32_t>(t) != n) continue;
         std::vector<Segment> segs(n);
         std::vector<bool> seen(n, false);
         bool ok = true, numbered = false;
         for (std::uint32_t k = 0; k < n && ok; ++k) {
             const std::uint8_t* e = t + 4 + 20 * std::size_t(k);
-            const Segment s{be32(e), be32(e + 4), be32(e + 12)};
-            const std::uint32_t ordinal = be32(e + 16);
+            const Segment s{load_be<std::uint32_t>(e), load_be<std::uint32_t>(e + 4), load_be<std::uint32_t>(e + 12)};
+            const std::uint32_t ordinal = load_be<std::uint32_t>(e + 16);
             if (k == 0) numbered = ordinal != 0;
             const std::uint32_t slot = numbered ? ordinal - 1 : k;
-            ok = be32(e + 8) == s.length && std::uint64_t(s.offset) + s.length <= store_end && (ordinal != 0) == numbered && slot < n && !seen[slot];
+            ok = load_be<std::uint32_t>(e + 8) == s.length && std::uint64_t(s.offset) + s.length <= store_end && (ordinal != 0) == numbered && slot < n && !seen[slot];
             if (ok) { seen[slot] = true; segs[slot] = s; }
         }
         std::uint64_t logical = 0;
@@ -81,7 +79,7 @@ Store read_store(ByteView file, std::size_t origin) {
     // as the current one at bytes 8..15: catalogs are written alternately). It is not needed to
     // locate streams and is not read; it may lie at or past the end of a file that shrank since.
     if (!std::all_of(h + 16, h + 24, [](std::uint8_t b) { return b == 0xff; })) {
-        const std::uint32_t boff = be32(h + 16), blen = be32(h + 20);
+        const std::uint32_t boff = load_be<std::uint32_t>(h + 16), blen = load_be<std::uint32_t>(h + 20);
         constexpr char kBlock[] = "CATIA_V5 CB0001";
         const bool past_end = origin + std::uint64_t(boff) >= file.size;
         if (!past_end && (blen < sizeof kBlock || origin + std::uint64_t(boff) + blen > file.size || std::memcmp(h + boff, kBlock, sizeof kBlock) != 0))
@@ -90,21 +88,21 @@ Store read_store(ByteView file, std::size_t origin) {
     Store st;
     st.origin = origin;
     st.version = h[6] - '0';
-    const std::uint32_t off = be32(h + 8), len = be32(h + 12);
+    const std::uint32_t off = load_be<std::uint32_t>(h + 8), len = load_be<std::uint32_t>(h + 12);
     if (off < kHeader || origin + std::uint64_t(off) + len > file.size) bad("catalog outside the file", origin + 8);
     const std::uint8_t* c = h + off;
     const std::size_t store_end = file.size - origin;  // segment offsets are relative to the origin; a catalog may be followed by segments
     std::size_t p = 0;
     while (p + 4 <= len) {
-        const std::uint32_t nl = be32(c + p);
+        const std::uint32_t nl = load_be<std::uint32_t>(c + p);
         if (nl >= 4 && nl <= kMaxName && p + 4 + nl + 26 <= len) {
             std::string name = utf16_name(c + p + 4, nl);
             const std::size_t r = p + 4 + nl;
-            const std::uint32_t rl = name.empty() ? 0 : be32(c + r);
-            const std::uint16_t kind = rl ? be16(c + r + 8) : 0;
+            const std::uint32_t rl = name.empty() ? 0 : load_be<std::uint32_t>(c + r);
+            const std::uint16_t kind = rl ? load_be<std::uint16_t>(c + r + 8) : 0;
             if (rl >= 26 && r + rl <= len && (kind == 1 || kind == 2)) {
                 if (kind == 2) {
-                    StreamInfo s{std::move(name), be32(c + r + 4), be32(c + r + 14), {}};
+                    StreamInfo s{std::move(name), load_be<std::uint32_t>(c + r + 4), load_be<std::uint32_t>(c + r + 14), {}};
                     if (!segment_table(c + r, rl, s.size, store_end, s.segments))
                         bad("stream '" + s.name + "' has no valid segment table", origin + off + r);
                     st.streams.push_back(std::move(s));
