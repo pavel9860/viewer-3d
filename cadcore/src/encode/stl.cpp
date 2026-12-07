@@ -11,8 +11,9 @@
 //   With no colour at all (everything the default colour) the header is the plain name and the attributes are 0.
 // ASCII: "solid name", per triangle facet normal / outer loop / 3 vertex / endloop / endfacet, "endsolid name";
 //   one solid per mesh. Floats are written as the shortest decimal text that reads back as the same float.
-// Normals: STL stores one normal per facet. A mesh with normals writes the normal of each triangle's first corner
-//   (exact when the three agree, as in every decoded STL); without normals the facet normal is 0 0 0 ("compute it").
+// Normals: STL stores one normal per facet. A mesh with triangle normals writes them; one with vertex normals writes the
+//   normal of each triangle's first corner (exact when the three agree); without normals the facet normal is 0 0 0
+//   ("compute it").
 // Not storable, returned as losses: tree, transforms (applied), per-vertex normals that differ within a triangle, polylines, point
 // clouds, face-group ranges, vertex sharing is expanded (no loss: the corners keep their values),
 // ASCII colours, facet alpha, per-vertex colours that differ within a triangle.
@@ -28,10 +29,10 @@ namespace {
 
 struct Tri {
     const float* p[3];
-    const float* normal;  // the stored normal of the first corner, or null
+    const float* normal;  // the normal of the first corner, or null
 };
 
-// The stored normal of the triangle's first corner; 0 0 0 without normals, which readers take as "compute it" (and
+// The normal of the triangle's first corner; 0 0 0 without normals, which readers take as "compute it" (and
 // which the decoder reads back as "no normals", so scenes without normals round-trip exactly).
 void facet_normal(const Tri& t, float out[3]) {
     if (t.normal) std::memcpy(out, t.normal, 12);
@@ -67,20 +68,21 @@ Collected gather(const Scene& scene, Losses& losses) {
     for (std::size_t i = 0; i < c.parts.meshes.size(); ++i) {
         const Mesh& m = *c.parts.meshes[i].mesh;
         if (!m.normals.empty() && m.topology == Topology::Triangles) {
+            const Part& p = c.parts.meshes[i];
             for (std::size_t t = 0; t < m.triangle_count() && !normals; ++t)
                 for (std::size_t k = 1; k < 3; ++k)
-                    if (std::memcmp(&c.parts.meshes[i].normals()[std::size_t(c.parts.meshes[i].index(t, 0)) * 3], &c.parts.meshes[i].normals()[std::size_t(c.parts.meshes[i].index(t, k)) * 3], 12) != 0) normals = 1;
+                    if (std::memcmp(p.corner_normal(t, 0), p.corner_normal(t, k), 12) != 0) normals = 1;
         }
         const GroupLoss gl = group_loss(m);
         inexact += gl.inexact;
         boundaries += gl.boundaries;
         if (m.topology == Topology::Points) { ++points; continue; }
-        if (!m.normals.empty()) {
+        if (m.has_normals()) {
             ++c.with_normals;
             const Part& p = c.parts.meshes[i];
             bool zero = true;
             for (std::size_t t = 0; t < m.triangle_count() && zero; ++t) {
-                const float* n = &p.normals()[std::size_t(p.index(t, 0)) * 3];
+                const float* n = p.corner_normal(t, 0);
                 zero = n[0] == 0.0f && n[1] == 0.0f && n[2] == 0.0f;
             }
             c.zero_normals += zero;
@@ -101,7 +103,7 @@ Tri tri_of(const Part& p, std::size_t t) {
     const Mesh& m = *p.mesh;
     const float* pos = p.positions().data();
     return {{pos + std::size_t(p.index(t, 0)) * 3, pos + std::size_t(p.index(t, 1)) * 3, pos + std::size_t(p.index(t, 2)) * 3},
-            m.normals.empty() ? nullptr : p.normals().data() + std::size_t(p.index(t, 0)) * 3};
+            m.has_normals() ? p.corner_normal(t, 0) : nullptr};
 }
 
 // Calls fn(part, local triangle, global triangle) for the global triangles [begin, end), in order.

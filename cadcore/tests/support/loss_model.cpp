@@ -66,22 +66,6 @@ void set_groups(Mesh& m, const std::vector<Run>& runs) {
     for (const Run& r : runs) m.groups.push_back({r.first, r.count, r.color});
 }
 
-// Every triangle with its own three vertices (positions, normals, colours follow).
-void unshare(Mesh& m) {
-    Mesh out = m;
-    out.positions.clear();
-    out.normals.clear();
-    out.colors.clear();
-    for (std::size_t i = 0; i < m.indices.size(); ++i) {
-        const std::size_t v = m.indices[i];
-        out.positions.insert(out.positions.end(), &m.positions[v * 3], &m.positions[v * 3] + 3);
-        if (!m.normals.empty()) out.normals.insert(out.normals.end(), &m.normals[v * 3], &m.normals[v * 3] + 3);
-        if (!m.colors.empty()) out.colors.insert(out.colors.end(), &m.colors[v * 4], &m.colors[v * 4] + 4);
-        out.indices[i] = std::uint32_t(i);
-    }
-    m = std::move(out);
-}
-
 bool is_bare(const Mesh& m) { return m.topology == Topology::Triangles && m.indices.empty() && !m.positions.empty(); }
 
 // Rebuilds the polylines of the reachable nodes through `fn` (one polyline in, any number out).
@@ -137,7 +121,7 @@ bool edit_facet_colours(Ctx& c, const std::function<Color(Color)>& edit) {
 
 bool facet_normals_zero(const Mesh& m) {
     for (std::size_t t = 0; t < m.triangle_count(); ++t) {
-        const float* n = &m.normals[std::size_t(m.indices[t * 3]) * 3];
+        const float* n = m.corner_normal(t, 0);
         if (n[0] != 0.0f || n[1] != 0.0f || n[2] != 0.0f) return false;
     }
     return true;
@@ -295,7 +279,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
         {"normals", [](Ctx& c, std::string& problem) {
              if (c.is("ply") || c.is("off")) {  // one vertex list: meshes without normals get 0 0 0
                  std::size_t with = 0;
-                 for (std::uint32_t mi : c.instances) with += !c.s.meshes[mi].normals.empty();
+                 for (std::uint32_t mi : c.instances) with += c.s.meshes[mi].has_normals();
                  return with > 0 && with < c.instances.size();
              }
              if (!c.is("stl")) return problem = "normals is not a loss of this format", false;
@@ -305,22 +289,26 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
                  if (m.topology == Topology::Points || m.normals.empty()) continue;
                  bool differs = false;
                  for (std::size_t t = 0; t < m.triangle_count() && !differs; ++t)
-                     for (std::size_t k = 1; k < 3; ++k)
-                         differs |= std::memcmp(&m.normals[std::size_t(m.indices[t * 3]) * 3], &m.normals[std::size_t(m.indices[t * 3 + k]) * 3], 12) != 0;
+                     for (std::size_t k = 1; k < 3; ++k) differs |= std::memcmp(m.corner_normal(t, 0), m.corner_normal(t, k), 12) != 0;
                  if (!differs) continue;
-                 unshare(m);
-                 for (std::size_t t = 0; t < m.triangle_count(); ++t)
-                     for (std::size_t k = 1; k < 3; ++k) std::memcpy(&m.normals[(t * 3 + k) * 3], &m.normals[t * 3 * 3], 12);
+                 std::vector<float> facets;
+                 for (std::size_t t = 0; t < m.triangle_count(); ++t) facets.insert(facets.end(), m.corner_normal(t, 0), m.corner_normal(t, 0) + 3);
+                 m.normals.clear();
+                 m.triangle_normals = std::move(facets);
                  r = true;
              }
              // facet normals of 0 0 0 mean "unset": binary reads one mesh (all zero = no normals), ASCII one per solid
              std::vector<std::uint32_t> with;
              for (std::uint32_t mi : c.meshes)
-                 if (c.s.meshes[mi].topology != Topology::Points && !c.s.meshes[mi].normals.empty()) with.push_back(mi);
+                 if (c.s.meshes[mi].topology != Topology::Points && c.s.meshes[mi].has_normals()) with.push_back(mi);
              bool all_zero = !with.empty();
              for (std::uint32_t mi : with) all_zero &= facet_normals_zero(c.s.meshes[mi]);
              for (std::uint32_t mi : with)
-                 if (c.variant == "ascii" ? facet_normals_zero(c.s.meshes[mi]) : all_zero) { c.s.meshes[mi].normals.clear(); r = true; }
+                 if (c.variant == "ascii" ? facet_normals_zero(c.s.meshes[mi]) : all_zero) {
+                     c.s.meshes[mi].normals.clear();
+                     c.s.meshes[mi].triangle_normals.clear();
+                     r = true;
+                 }
              return r;
          }},
         {"polylines", [](Ctx& c, std::string& problem) {

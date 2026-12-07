@@ -30,7 +30,13 @@ struct FaceGroup {
 struct Mesh {
     std::string name;
     std::vector<float> positions;       // x, y, z per vertex
-    std::vector<float> normals;         // optional, parallel to positions
+    // Normals are optional and bound in one of two ways (a mesh holds at most one of the two arrays):
+    //  - normals: x, y, z per vertex, parallel to positions (smooth shading: OBJ, PLY, OFF, glTF, CATIA);
+    //  - triangle_normals: x, y, z per triangle, 3 floats per 3 indices (one normal per facet: STL).
+    // The normal of corner c of triangle t is the triangle's when triangle_normals is set, else its vertex's
+    // (corner_normal). Point clouds have per-vertex normals only.
+    std::vector<float> normals;
+    std::vector<float> triangle_normals;
     std::vector<std::uint8_t> colors;   // optional per-vertex RGBA
     std::vector<std::uint32_t> indices; // 3 per triangle
     std::vector<FaceGroup> groups;      // optional per-face colours / picking ranges
@@ -40,6 +46,11 @@ struct Mesh {
 
     std::size_t vertex_count() const { return positions.size() / 3; }
     std::size_t triangle_count() const { return indices.size() / 3; }
+    bool has_normals() const { return !normals.empty() || !triangle_normals.empty(); }
+    // x, y, z of the normal of corner c (0..2) of triangle t; the mesh must have normals.
+    const float* corner_normal(std::size_t t, std::size_t c) const {
+        return triangle_normals.empty() ? &normals[std::size_t(indices[t * 3 + c]) * 3] : &triangle_normals[t * 3];
+    }
 };
 
 struct Polyline {

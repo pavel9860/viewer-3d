@@ -180,9 +180,22 @@ TEST_CASE("encode stl: binary size law, header and facet normals") {
     m.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1};
     std::memcpy(&nz, encode(flat_scene({m}), "stl").files.front().bytes.data() + 84 + 8, 4);
     CHECK(nz == 1.0f);
+    // vertex normals that agree within each triangle come back as the triangle's normal: equal corner by corner
     const Scene sn = flat_scene({m});
-    check_exact(sn, trip(sn, "stl").scene);
-    check_exact(sn, trip(sn, "stl", "ascii").scene);
+    compare::CompareOptions corners = exact_round_trip();
+    corners.expand_vertices = true;
+    for (const char* variant : {"binary", "ascii"}) {
+        const Scene back = trip(sn, "stl", variant).scene;
+        CHECK(back.meshes.at(0).normals.empty());
+        CHECK((back.meshes.at(0).triangle_normals == std::vector<float>{0, 0, 1}));
+        check_exact(sn, back, corners);
+    }
+    // triangle normals are what STL stores: exact
+    m.normals.clear();
+    m.triangle_normals = {0.6f, 0, 0.8f};
+    const Scene st = flat_scene({m});
+    check_exact(st, trip(st, "stl").scene);
+    check_exact(st, trip(st, "stl", "ascii").scene);
 }
 
 TEST_CASE("encode stl: object colour and per-facet colours round-trip exactly") {
@@ -459,6 +472,40 @@ TEST_CASE("encode off: normals keyword and losses") {
     CHECK(has_loss(r.encoded, "polylines"));
     CHECK(r.scene.polylines.empty());
     CHECK(r.scene.triangle_count() == 2);
+}
+
+TEST_CASE("encode: triangle normals in formats that bind normals to vertices or corners") {
+    // a strip shares vertices between triangles of different normals
+    Mesh m = strip(3, 1, "flat");
+    for (std::size_t t = 0; t < m.triangle_count(); ++t) m.triangle_normals.insert(m.triangle_normals.end(), {float(t), 0.5f, -1.0f});
+    const Scene s = flat_scene({m});
+    compare::CompareOptions corners = exact_round_trip();
+    corners.expand_vertices = true;
+    // OBJ: one vn per triangle, faces reference it
+    const Round o = trip(s, "obj");
+    const std::string obj = text_of(o.encoded.files[0]);
+    std::size_t vn = 0;
+    for (std::size_t at = obj.find("\nvn "); at != std::string::npos; at = obj.find("\nvn ", at + 1)) ++vn;
+    CHECK(vn == m.triangle_count());
+    CHECK(o.encoded.losses.empty());
+    check_exact(s, o.scene, corners);
+    // PLY, OFF: a vertex whose triangles disagree is split, one copy per normal; every corner keeps its normal
+    for (const auto& [id, variant] : {std::pair<const char*, const char*>{"ply", "ascii"}, {"ply", "binary-le"}, {"off", "ascii"}, {"off", "binary"}}) {
+        CAPTURE(id);
+        CAPTURE(variant);
+        const Round r = trip(s, id, variant);
+        CHECK(!has_loss(r.encoded, "normals"));
+        CHECK(r.scene.meshes.at(0).vertex_count() > m.vertex_count());
+        CHECK(r.scene.meshes.at(0).vertex_count() <= m.indices.size());
+        check_exact(compare::flatten(s), compare::flatten(r.scene), corners);
+    }
+    // an STL mesh (three own vertices per triangle) needs no split
+    Mesh soup1 = soup(4, 2, "soup");
+    soup1.triangle_normals.assign(soup1.triangle_count() * 3, 0.0f);
+    for (std::size_t t = 0; t < soup1.triangle_count(); ++t) soup1.triangle_normals[t * 3 + 2] = float(t + 1);
+    const Round r = trip(flat_scene({soup1}), "ply", "ascii");
+    CHECK(r.scene.meshes.at(0).vertex_count() == soup1.vertex_count());
+    check_exact(compare::flatten(flat_scene({soup1})), compare::flatten(r.scene), corners);
 }
 
 // --- threads ------------------------------------------------------------------------------------

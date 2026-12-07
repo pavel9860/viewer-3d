@@ -96,6 +96,11 @@ void validate(const Scene& scene) {
         if (m.positions.size() % 3) fail(EncodeErrorCode::InvalidScene, at + "positions is not a multiple of 3");
         const std::size_t nv = m.vertex_count();
         if (!m.normals.empty() && m.normals.size() != m.positions.size()) fail(EncodeErrorCode::InvalidScene, at + "normals do not parallel positions");
+        if (!m.triangle_normals.empty()) {
+            if (!m.normals.empty()) fail(EncodeErrorCode::InvalidScene, at + "both vertex and triangle normals");
+            if (m.topology == Topology::Points) fail(EncodeErrorCode::InvalidScene, at + "point cloud with triangle normals");
+            if (m.triangle_normals.size() != m.indices.size()) fail(EncodeErrorCode::InvalidScene, at + "triangle_normals is not 3 floats per triangle");
+        }
         if (!m.colors.empty() && m.colors.size() != nv * 4) fail(EncodeErrorCode::InvalidScene, at + "colors is not 4 bytes per vertex");
         if (m.topology == Topology::Points) {
             if (!m.indices.empty()) fail(EncodeErrorCode::InvalidScene, at + "point cloud with indices");
@@ -134,13 +139,59 @@ void bake(const Matrix4& t, Part& p) {
         const auto r = apply(t, &m.positions[i]);
         for (int k = 0; k < 3; ++k) p.baked_positions[i + std::size_t(k)] = float(r[std::size_t(k)]);
     }
-    if (m.normals.empty()) return;
     const NormalMap map(t);
-    p.baked_normals.resize(m.normals.size());
-    for (std::size_t i = 0; i + 2 < m.normals.size(); i += 3) {
-        const auto v = map(&m.normals[i]);
-        for (int r = 0; r < 3; ++r) p.baked_normals[i + std::size_t(r)] = v[std::size_t(r)];
-    }
+    auto normals = [&](const std::vector<float>& in, std::vector<float>& out) {
+        out.resize(in.size());
+        for (std::size_t i = 0; i + 2 < in.size(); i += 3) {
+            const auto v = map(&in[i]);
+            for (int r = 0; r < 3; ++r) out[i + std::size_t(r)] = v[std::size_t(r)];
+        }
+    };
+    normals(m.normals, p.baked_normals);
+    normals(m.triangle_normals, p.baked_triangle_normals);
+}
+
+// Per-vertex normals for a part with per-triangle normals, for formats that bind normals to vertices: a vertex takes
+// the normal of the first triangle using it, and a vertex used by triangles of different normals is split (a copy per
+// normal, appended after the part's vertices), so every corner keeps its normal. Unused vertices get 0 0 0.
+struct VertexNormals {
+    std::vector<float> normals;            // per vertex, the part's vertices then the copies
+    std::vector<std::uint32_t> copy_of;    // the source vertex of each copy
+    std::vector<std::uint32_t> indices;    // 3 per triangle, local to the part (corners in written order)
+};
+
+VertexNormals vertex_normals(const Part& p) {
+    constexpr std::uint32_t kNone = 0xFFFFFFFFu;
+    const Mesh& m = *p.mesh;
+    const std::size_t nv = m.vertex_count();
+    const std::vector<float>& tn = p.triangle_normals();
+    VertexNormals out;
+    out.normals.assign(nv * 3, 0.0f);
+    out.indices.resize(m.indices.size());
+    std::vector<std::uint32_t> next(nv, kNone);  // per vertex and copy: the next copy of the same source vertex
+    std::vector<char> set(nv, 0);
+    for (std::size_t t = 0; t < m.triangle_count(); ++t)
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::uint32_t v = p.index(t, k);
+            const float* n = &tn[t * 3];
+            std::uint32_t s = v;
+            if (!set[v]) {
+                set[v] = 1;
+                std::memcpy(&out.normals[std::size_t(v) * 3], n, 12);
+            } else {
+                std::uint32_t last = v;
+                while (s != kNone && std::memcmp(&out.normals[std::size_t(s) * 3], n, 12) != 0) last = s, s = next[s];
+                if (s == kNone) {
+                    s = std::uint32_t(nv + out.copy_of.size());
+                    out.copy_of.push_back(v);
+                    out.normals.insert(out.normals.end(), n, n + 3);
+                    next.push_back(kNone);
+                    next[last] = s;
+                }
+            }
+            out.indices[t * 3 + k] = s;
+        }
+    return out;
 }
 
 }  // namespace
@@ -279,7 +330,7 @@ Merged merge(const Parts& parts, Losses& losses) {
         const Mesh& m = *p.mesh;
         named += !m.name.empty();
         (m.topology == Topology::Points ? point_parts : triangle_parts) += 1;
-        with_normals += !m.normals.empty();
+        with_normals += m.has_normals();
         with_colors += has_vertex_colors(m);
         if (m.topology == Topology::Triangles && m.triangle_count() > 0 && (!m.groups.empty() || !(m.color == kDefaultColor))) ++face_colored;
     }
@@ -298,19 +349,28 @@ Merged merge(const Parts& parts, Losses& losses) {
         const Mesh& m = *p.mesh;
         const std::uint32_t base = std::uint32_t(out.xyz.size() / 3);
         const std::size_t nv = m.vertex_count();
+        const VertexNormals split = m.triangle_normals.empty() ? VertexNormals{} : vertex_normals(p);
         out.xyz.insert(out.xyz.end(), p.positions().begin(), p.positions().end());
+        for (std::uint32_t v : split.copy_of) out.xyz.insert(out.xyz.end(), &p.positions()[std::size_t(v) * 3], &p.positions()[std::size_t(v) * 3] + 3);
         if (with_normals) {
-            if (m.normals.empty()) out.normals.insert(out.normals.end(), nv * 3, 0.0f);
+            if (!m.triangle_normals.empty()) out.normals.insert(out.normals.end(), split.normals.begin(), split.normals.end());
+            else if (m.normals.empty()) out.normals.insert(out.normals.end(), nv * 3, 0.0f);
             else out.normals.insert(out.normals.end(), p.normals().begin(), p.normals().end());
         }
         if (with_colors) {
-            if (has_vertex_colors(m)) out.rgba.insert(out.rgba.end(), m.colors.begin(), m.colors.end());
-            else
-                for (std::size_t i = 0; i < nv; ++i) out.rgba.insert(out.rgba.end(), {m.color.r, m.color.g, m.color.b, m.color.a});
+            if (has_vertex_colors(m)) {
+                out.rgba.insert(out.rgba.end(), m.colors.begin(), m.colors.end());
+                for (std::uint32_t v : split.copy_of) out.rgba.insert(out.rgba.end(), &m.colors[std::size_t(v) * 4], &m.colors[std::size_t(v) * 4] + 4);
+            } else {
+                for (std::size_t i = 0; i < nv + split.copy_of.size(); ++i) out.rgba.insert(out.rgba.end(), {m.color.r, m.color.g, m.color.b, m.color.a});
+            }
         }
         if (m.topology == Topology::Triangles) {
-            for (std::size_t t = 0; t < m.triangle_count(); ++t)
-                for (std::size_t k = 0; k < 3; ++k) out.indices.push_back(base + p.index(t, k));
+            if (!m.triangle_normals.empty())
+                for (std::uint32_t i : split.indices) out.indices.push_back(base + i);
+            else
+                for (std::size_t t = 0; t < m.triangle_count(); ++t)
+                    for (std::size_t k = 0; k < 3; ++k) out.indices.push_back(base + p.index(t, k));
             if (face_colors) {
                 bool exact;
                 const GroupLoss gl = group_loss(m);

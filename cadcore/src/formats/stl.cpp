@@ -4,8 +4,8 @@
 //   (normal f32x3, 3 vertices f32x3, u16 attribute). A file is binary when its
 //   size is exactly 84 + 50 n; ASCII files can also start with "solid", so the
 //   size law takes precedence.
-// Normals: the facet normal becomes the normal of its three vertices; a mesh whose facet normals are all
-//   zero (many writers leave them unset) has no normals.
+// Normals: the facet normal is the triangle's normal (Mesh::triangle_normals; a loop of n vertices gives its n - 2
+//   triangles its normal); a mesh whose facet normals are all zero (many writers leave them unset) has none.
 // Colour: Materialise writes "COLOR=r g b a" in the header, and a facet attribute
 //   with bit 15 clear carries its own RGB555 colour. VisCAM/SolidView set bit 15
 //   to mark a valid per-facet RGB555 colour (blue in the low bits). Facet colours become face groups.
@@ -68,15 +68,15 @@ Scene decode_binary(ByteView d, unsigned threads) {
     if (materialise) mesh.color = Color{d[color_at + 6], d[color_at + 7], d[color_at + 8], d[color_at + 9]};
     mesh.positions.resize(std::size_t(n) * 9);
     mesh.indices.resize(std::size_t(n) * 3);
-    mesh.normals.resize(std::size_t(n) * 9);
+    mesh.triangle_normals.resize(std::size_t(n) * 3);
     std::vector<std::uint16_t> attrs(n);
-    // records: 12 bytes normal (recomputed from the vertices by consumers), 36 bytes vertices,
+    // records: 12 bytes normal, 36 bytes vertices,
     // u16 attribute; all n lie inside the data (checked above)
     parallel_for(n, 1 << 16, threads, [&](std::size_t b0, std::size_t e0) {
         for (std::size_t i = b0; i < e0; ++i) {
             const std::uint8_t* rec = d.data + 84 + i * 50;
             std::memcpy(&mesh.positions[i * 9], rec + 12, 36);  // little-endian hosts only (x86, wasm)
-            for (int k = 0; k < 3; ++k) std::memcpy(&mesh.normals[i * 9 + std::size_t(k) * 3], rec, 12);
+            std::memcpy(&mesh.triangle_normals[i * 3], rec, 12);
             attrs[i] = load_le<std::uint16_t>(rec + 48);
             const auto v = std::uint32_t(i * 3);
             mesh.indices[i * 3] = v;
@@ -84,7 +84,7 @@ Scene decode_binary(ByteView d, unsigned threads) {
             mesh.indices[i * 3 + 2] = v + 2;
         }
     });
-    if (std::all_of(mesh.normals.begin(), mesh.normals.end(), [](float v) { return v == 0.0f; })) mesh.normals.clear();
+    if (std::all_of(mesh.triangle_normals.begin(), mesh.triangle_normals.end(), [](float v) { return v == 0.0f; })) mesh.triangle_normals.clear();
     bool any_viscam = false, any_materialise = false;
     for (auto at : attrs) {
         any_viscam |= (at & 0x8000) != 0;
@@ -114,7 +114,7 @@ struct Op {
     enum Kind { Solid, Facets, End } kind;
     std::string name;
     std::vector<float> positions;
-    std::vector<float> normals;          // parallel to positions
+    std::vector<float> normals;          // per triangle
     std::vector<std::uint32_t> indices;  // into this op's positions
     std::size_t skipped = 0;             // facets with fewer than 3 vertices
 };
@@ -169,7 +169,7 @@ std::vector<Op> parse_range(std::string_view text, std::size_t begin, std::size_
             if (nv < 3) { ++f.skipped; continue; }
             const auto base = static_cast<std::uint32_t>(f.positions.size() / 3);
             f.positions.insert(f.positions.end(), loop, loop + nv * 3);
-            for (int k = 0; k < nv; ++k) f.normals.insert(f.normals.end(), normal, normal + 3);
+            for (int k = 2; k < nv; ++k) f.normals.insert(f.normals.end(), normal, normal + 3);
             for (int k = 1; k + 1 < nv; ++k) f.indices.insert(f.indices.end(), {base, base + std::uint32_t(k), base + std::uint32_t(k) + 1});
         } else if (kw == "endsolid") {
             c.next_line();
@@ -240,7 +240,7 @@ Scene decode_ascii(ByteView d, unsigned threads) {
         }
     for (std::size_t m = 0; m < scene.meshes.size(); ++m) {
         scene.meshes[m].positions.resize(sizes[m].first);
-        scene.meshes[m].normals.resize(sizes[m].first);
+        scene.meshes[m].triangle_normals.resize(sizes[m].second);
         scene.meshes[m].indices.resize(sizes[m].second);
     }
     std::vector<std::function<void()>> copies;
@@ -248,13 +248,13 @@ Scene decode_ascii(ByteView d, unsigned threads) {
         copies.push_back([&scene, p] {
             Mesh& m = scene.meshes[p.mesh];
             std::copy(p.op->positions.begin(), p.op->positions.end(), m.positions.begin() + std::ptrdiff_t(p.pos_at));
-            std::copy(p.op->normals.begin(), p.op->normals.end(), m.normals.begin() + std::ptrdiff_t(p.pos_at));
+            std::copy(p.op->normals.begin(), p.op->normals.end(), m.triangle_normals.begin() + std::ptrdiff_t(p.idx_at));
             for (std::size_t k = 0; k < p.op->indices.size(); ++k) m.indices[p.idx_at + k] = p.base + p.op->indices[k];
         });
     run_all(copies, threads);
     if (scene.meshes.empty()) fail(ErrorCode::Malformed, "ASCII STL without solids");
     for (Mesh& m : scene.meshes)
-        if (std::all_of(m.normals.begin(), m.normals.end(), [](float v) { return v == 0.0f; })) m.normals.clear();
+        if (std::all_of(m.triangle_normals.begin(), m.triangle_normals.end(), [](float v) { return v == 0.0f; })) m.triangle_normals.clear();
     return scene;
 }
 

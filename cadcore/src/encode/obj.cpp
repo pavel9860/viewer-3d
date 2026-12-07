@@ -1,7 +1,8 @@
 // Wavefront OBJ + MTL encoder. The format rules are the ones src/formats/obj.cpp reads.
 //
 // One "o name" object per mesh, with its own "v" lines (so object-local vertex numbering is explicit),
-// optionally "vn" lines (one per vertex, faces then use v//vn), and triangular "f" faces.
+// optionally "vn" lines (one per vertex, or one per triangle for triangle normals; faces then use v//vn), and
+// triangular "f" faces.
 // Vertex colours use the common extension "v x y z r g b" with r, g, b as 0..1 floats.
 // Face colours: every face group (and every gap between groups, in the mesh colour) is one "usemtl"
 // segment; a material is "newmtl cRRGGBBAA" with "Kd r g b" (0..1) and "d alpha" in <base_name>.mtl,
@@ -94,11 +95,12 @@ public:
             // A mesh without triangles is written as points: its vertices are all a reader can tell.
             const bool points = m.topology == Topology::Points || m.indices.empty();
             if (points && m.topology == Topology::Triangles && nv > 0) losses.add("topology", "a mesh without triangles is written as points and reads back as a point cloud");
-            const bool normals = !m.normals.empty() && !points;
+            const bool normals = m.has_normals() && !points, per_triangle = !m.triangle_normals.empty();
             if (!m.normals.empty() && points) losses.add("point-normals", "the normals of point clouds are not stored (OBJ's p statement has no normal index)");
+            const std::size_t nn = !normals ? 0 : per_triangle ? m.triangle_count() : nv;
             if (normals) {
-                const auto& nrm = p.normals();
-                file.add(format_ranges(nv, 64, options.threads, [&](std::size_t b, std::size_t e, TextBuf& out) {
+                const auto& nrm = per_triangle ? p.triangle_normals() : p.normals();
+                file.add(format_ranges(nn, 64, options.threads, [&](std::size_t b, std::size_t e, TextBuf& out) {
                     for (std::size_t i = b; i < e; ++i) {
                         char* d = put_text(out.reserve(kVertexLineMax), "vn");
                         for (int k = 0; k < 3; ++k) d = put_float(put_char(d, ' '), nrm[i * 3 + std::size_t(k)]);
@@ -131,7 +133,7 @@ public:
                             for (std::size_t k = 0; k < 3; ++k) {
                                 const std::uint64_t local = p.index(t, k);
                                 d = put_uint(put_char(d, ' '), vbase + local + 1);
-                                if (normals) d = put_uint(put_text(d, "//"), nbase + local + 1);
+                                if (normals) d = put_uint(put_text(d, "//"), nbase + (per_triangle ? t : local) + 1);
                             }
                             out.commit(put_char(d, '\n'));
                         }
@@ -139,7 +141,7 @@ public:
                 }
             }
             vbase += nv;
-            if (normals) nbase += nv;
+            nbase += nn;
         }
 
         // Polylines: each polyline's points as v lines, then its l statement.

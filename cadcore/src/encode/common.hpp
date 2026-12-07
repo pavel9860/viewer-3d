@@ -128,12 +128,18 @@ struct Part {
     bool identity = true;                  // world transform is the identity: the mesh's own arrays are used
     std::vector<float> baked_positions;    // when !identity
     std::vector<float> baked_normals;
+    std::vector<float> baked_triangle_normals;
     bool flip = false;                     // mirrored transform: the winding is reversed (corners 1 and 2 swap)
     std::uint32_t index(std::size_t triangle, std::size_t corner) const {
         return mesh->indices[triangle * 3 + (flip && corner ? 3 - corner : corner)];
     }
     const std::vector<float>& positions() const { return identity ? mesh->positions : baked_positions; }
     const std::vector<float>& normals() const { return identity ? mesh->normals : baked_normals; }
+    const std::vector<float>& triangle_normals() const { return identity ? mesh->triangle_normals : baked_triangle_normals; }
+    // x, y, z of the normal of corner c of triangle t as written (Mesh::corner_normal in world space); needs normals.
+    const float* corner_normal(std::size_t t, std::size_t c) const {
+        return mesh->triangle_normals.empty() ? &normals()[std::size_t(index(t, c)) * 3] : &triangle_normals()[t * 3];
+    }
 };
 struct Line {
     std::vector<float> points;
@@ -178,7 +184,7 @@ bool has_vertex_colors(const Mesh& mesh);
 // All meshes as one indexed triangle list (PLY and OFF hold exactly one).
 struct Merged {
     std::vector<float> xyz;
-    std::vector<float> normals;            // empty when no part has normals; else 0 0 0 for vertices without
+    std::vector<float> normals;            // per vertex: empty when no part has normals; else 0 0 0 for vertices without
     std::vector<std::uint8_t> rgba;        // empty when no part has vertex colours; else the mesh colour for parts without
     std::vector<std::uint32_t> indices;
     std::vector<Color> face_colors;        // one per triangle; empty when every face has the default colour

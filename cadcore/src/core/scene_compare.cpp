@@ -157,10 +157,11 @@ void compare_triangle_sets(Diff& d, const std::string& path, const Mesh& a, cons
     }
 }
 
-// One vertex of each mesh: position, normal, colour (a missing array must be missing on both sides, checked by the caller).
+// One vertex of each mesh: position, normal (na, nb: the corner's normals, null when not compared), colour (a missing
+// array must be missing on both sides, checked by the caller).
 // Returns false (after reporting) when they differ. `at()` names the corner; called on a difference only.
 template <class At>
-bool compare_vertex(Diff& d, At&& at, const Mesh& a, std::size_t va, const Mesh& b, std::size_t vb, const CompareOptions& o, bool normals, bool colors) {
+bool compare_vertex(Diff& d, At&& at, const Mesh& a, std::size_t va, const Mesh& b, std::size_t vb, const CompareOptions& o, const float* na, const float* nb, bool colors) {
     if (3 * va + 2 >= a.positions.size() || 3 * vb + 2 >= b.positions.size()) {
         d.add(at(), "index out of range");
         return false;
@@ -168,7 +169,7 @@ bool compare_vertex(Diff& d, At&& at, const Mesh& a, std::size_t va, const Mesh&
     for (std::size_t k = 0; k < 3; ++k) {
         const std::size_t ka = 3 * va + k, kb = 3 * vb + k;
         if (!same_number(a.positions[ka], b.positions[kb], o.position)) { d.add(at() + ".position." + "xyz"[k], num(a.positions[ka]) + " vs " + num(b.positions[kb]) + " (tolerance " + num(o.position) + ")"); return false; }
-        if (normals && !same_number(a.normals[ka], b.normals[kb], o.normal)) { d.add(at() + ".normal." + "xyz"[k], num(a.normals[ka]) + " vs " + num(b.normals[kb])); return false; }
+        if (na && nb && !same_number(na[k], nb[k], o.normal)) { d.add(at() + ".normal." + "xyz"[k], num(na[k]) + " vs " + num(nb[k])); return false; }
     }
     if (colors)
         for (std::size_t k = 0; k < (o.alpha ? 4u : 3u); ++k)
@@ -187,15 +188,17 @@ void compare_corners(Diff& d, const std::string& path, const Mesh& a, const Mesh
         d.add(path + ".positions.size()", std::to_string(a.positions.size()) + " vs " + std::to_string(b.positions.size()));
         return;
     }
-    auto has = [](const std::vector<float>& v) { return !v.empty(); };
-    const bool normals = o.normals && has(a.normals) && has(b.normals), colors = o.vertex_colors && !a.colors.empty() && !b.colors.empty();
-    if (o.normals && has(a.normals) != has(b.normals)) d.add(path + ".normals", "present in only one scene");
+    // Normals per corner, whichever way each mesh binds them (per vertex or per triangle).
+    const bool normals = o.normals && a.has_normals() && b.has_normals(), colors = o.vertex_colors && !a.colors.empty() && !b.colors.empty();
+    if (o.normals && a.has_normals() != b.has_normals()) d.add(path + ".normals", "present in only one scene");
     if (o.vertex_colors && a.colors.empty() != b.colors.empty()) d.add(path + ".colors", "present in only one scene");
     const std::size_t n = points ? a.vertex_count() : a.indices.size();
     for (std::size_t i = 0; i < n && !d.full(); ++i) {
         const std::size_t va = points ? i : a.indices[i], vb = points ? i : b.indices[i];
         const auto at = [&] { return points ? path + ".point[" + std::to_string(i) + "]" : path + ".triangle[" + std::to_string(i / 3) + "].corner[" + std::to_string(i % 3) + "]"; };
-        if (!compare_vertex(d, at, a, va, b, vb, o, normals, colors)) return;
+        const float* na = !normals ? nullptr : points ? (a.normals.empty() ? nullptr : &a.normals[va * 3]) : a.corner_normal(i / 3, i % 3);
+        const float* nb = !normals ? nullptr : points ? (b.normals.empty() ? nullptr : &b.normals[vb * 3]) : b.corner_normal(i / 3, i % 3);
+        if (!compare_vertex(d, at, a, va, b, vb, o, na, nb, colors)) return;
     }
 }
 
@@ -213,7 +216,10 @@ void compare_mesh(Diff& d, const std::string& path, const Mesh& a, const Mesh& b
         compare_corners(d, path, a, b, o);
     } else {
         compare_floats(d, path + ".positions", a.positions, b.positions, o.position, 3);
-        if (o.normals) compare_floats(d, path + ".normals", a.normals, b.normals, o.normal, 3);
+        if (o.normals) {
+            compare_floats(d, path + ".normals", a.normals, b.normals, o.normal, 3);
+            compare_floats(d, path + ".triangle_normals", a.triangle_normals, b.triangle_normals, o.normal, 3);
+        }
         if (o.vertex_colors && same_size(d, path + ".colors", a.colors, b.colors))
             for (std::size_t i = 0; i < a.colors.size(); ++i)
                 if (std::abs(int(a.colors[i]) - int(b.colors[i])) > o.color) {
@@ -383,7 +389,7 @@ Scene flatten(const Scene& scene, bool unreferenced_as_points) {
     // Per class (triangle meshes, point clouds): whether any mesh of the class has normals / vertex colours.
     bool tri_normals = false, tri_colors = false, pt_normals = false, pt_colors = false;
     for (const Mesh& m : scene.meshes) {
-        (m.topology == Topology::Points ? pt_normals : tri_normals) |= !m.normals.empty();
+        (m.topology == Topology::Points ? pt_normals : tri_normals) |= m.has_normals();
         (m.topology == Topology::Points ? pt_colors : tri_colors) |= !m.colors.empty();
     }
     // The point list also takes the unreferenced vertices of triangle meshes then: its arrays must stay parallel.
@@ -393,18 +399,19 @@ Scene flatten(const Scene& scene, bool unreferenced_as_points) {
     for_each_node(scene, [&](const Node& n, const Matrix4& world) {
         const NormalMap normal_map(world);
         const bool flip = mirrors(world), identity = world == kIdentity;  // a mirrored instance keeps its outward side with the winding reversed
-        // Vertex v of `m` in world space, with its normal and colour, appended to dst.
-        auto emit = [&](const Mesh& m, std::size_t v, Mesh& dst) {
+        // Vertex v of `m` in world space, with its normal (`normal`, else the vertex's) and colour, appended to dst.
+        auto emit = [&](const Mesh& m, std::size_t v, Mesh& dst, const float* normal = nullptr) {
             const bool to_points = dst.topology == Topology::Points;
             const bool normals = to_points ? pts_normals : tri_normals, colors = to_points ? pts_colors : tri_colors;
             if (identity) dst.positions.insert(dst.positions.end(), &m.positions[v * 3], &m.positions[v * 3] + 3);  // as the encoders: the identity must not touch non-finite values (0 * inf)
             else
                 for (double c : apply(world, &m.positions[v * 3])) dst.positions.push_back(float(c));
+            if (!normal && !m.normals.empty()) normal = &m.normals[v * 3];
             if (normals) {
-                if (m.normals.empty()) dst.normals.insert(dst.normals.end(), {0.0f, 0.0f, 0.0f});
-                else if (identity) dst.normals.insert(dst.normals.end(), &m.normals[v * 3], &m.normals[v * 3] + 3);
+                if (!normal) dst.normals.insert(dst.normals.end(), {0.0f, 0.0f, 0.0f});
+                else if (identity) dst.normals.insert(dst.normals.end(), normal, normal + 3);
                 else {
-                    const auto nrm = normal_map(&m.normals[v * 3]);
+                    const auto nrm = normal_map(normal);
                     dst.normals.insert(dst.normals.end(), nrm.begin(), nrm.end());
                 }
             }
@@ -419,7 +426,12 @@ Scene flatten(const Scene& scene, bool unreferenced_as_points) {
             Mesh& dst = is_points ? pts : tris;
             const std::uint32_t base = std::uint32_t(dst.positions.size() / 3);
             const std::size_t nv = m.vertex_count();
-            for (std::size_t v = 0; v < nv; ++v) emit(m, v, dst);
+            // Triangle normals: every corner becomes its own vertex with its triangle's normal.
+            const bool corners = !is_points && !m.triangle_normals.empty();
+            if (corners)
+                for (std::size_t i = 0; i < m.indices.size(); ++i) emit(m, m.indices[i], dst, &m.triangle_normals[i / 3 * 3]);
+            else
+                for (std::size_t v = 0; v < nv; ++v) emit(m, v, dst);
             if (is_points) continue;
             if (unreferenced_as_points) {  // formats with one vertex list cannot tell these from points
                 std::vector<char> used(nv, 0);
@@ -432,7 +444,10 @@ Scene flatten(const Scene& scene, bool unreferenced_as_points) {
                 const Color c = tc[t];
                 if (dst.groups.empty() || !(dst.groups.back().color == c)) dst.groups.push_back({std::uint32_t(dst.indices.size() / 3), 0, c});
                 ++dst.groups.back().count;
-                for (std::size_t k = 0; k < 3; ++k) dst.indices.push_back(base + m.indices[3 * t + (flip && k ? 3 - k : k)]);
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const std::size_t i = 3 * t + (flip && k ? 3 - k : k);
+                    dst.indices.push_back(base + (corners ? std::uint32_t(i) : m.indices[i]));
+                }
             }
         }
         for (std::uint32_t li : n.polylines) {
