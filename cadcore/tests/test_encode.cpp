@@ -574,6 +574,11 @@ TEST_CASE("encode: float text is std::to_chars' shortest form and reads back to 
             for (std::uint32_t sign : {0u, 1u}) bad += !same(sign << 31 | e << 23 | f);
     for (std::uint32_t bits = 0x4B800000u; bits < 0x50800000u; bits += 61) bad += !same(bits);  // 2^24 .. 2^34
     for (std::uint64_t bits = 0; bits < (1ull << 32); bits += 4099) bad += !same(std::uint32_t(bits));
+    // Repeats (put_float keeps the texts of recent floats): a pool of 256 values in random order, so that entries are
+    // hit, replaced and hit again.
+    std::uint32_t pool[256], st = 7;
+    for (auto& b : pool) b = (st = st * 1664525u + 1013904223u);
+    for (int i = 0; i < 100000; ++i) bad += !same(pool[(st = st * 1664525u + 1013904223u) >> 8 & 255]);
     CHECK(bad == 0);
 }
 

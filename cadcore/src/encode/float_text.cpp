@@ -108,9 +108,33 @@ Decimal shortest(std::uint32_t c, int q, bool regular) {
     return {cmp < 0 || (cmp == 0 && (s & 1) == 0) ? s : t, k};
 }
 
-}  // namespace
+// The decimal text of d (1 <= d < 10^9) without its trailing zeros, at out (16 bytes): returns its length, and the
+// number of zeros dropped in `zeros`. The 8 low digits are formed at once in a 64-bit word (one digit per byte, the
+// first in the low byte) by multiply-shift divisions on lanes: 4 + 4 digits, pairs, digits; no loop.
+int digit_text(std::uint32_t d, char* out, int& zeros) {
+    static constexpr std::uint32_t kPow10[10] = {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000};
+    const int bits = 32 - __builtin_clz(d);
+    const int t = (bits * 1233) >> 12;  // floor(log10(2^bits))
+    const int n = t + 1 - (d < kPow10[t]);
+    const std::uint32_t lo = d % 100000000;
+    std::uint64_t v = lo / 10000 | std::uint64_t(lo % 10000) << 32;
+    std::uint64_t q = (v * 10486) >> 20 & 0x0000007F0000007Full;  // x / 100 for x < 10^4 in each 32-bit lane
+    v = q | (v - q * 100) << 16;
+    q = (v * 103) >> 10 & 0x000F000F000F000Full;  // x / 10 for x < 100 in each 16-bit lane
+    v = (q | (v - q * 10) << 8) | 0x3030303030303030ull;
+    const std::uint64_t z = v ^ 0x3030303030303030ull;  // nonzero bytes: digits other than 0
+    zeros = z ? __builtin_clzll(z) >> 3 : 8;
+    if (n == 9) {
+        out[0] = char('0' + d / 100000000);
+        std::memcpy(out + 1, &v, 8);
+    } else {
+        v >>= 8 * (8 - n);  // the n digits from the low byte
+        std::memcpy(out, &v, 8);
+    }
+    return n - zeros;
+}
 
-char* put_float(char* d, float v) {
+char* format_float(char* d, float v) {
     std::uint32_t bits;
     std::memcpy(&bits, &v, 4);
     if (bits >> 31) *d++ = '-';
@@ -125,14 +149,12 @@ char* put_float(char* d, float v) {
         q = E - 150;
     }
     Decimal dec = shortest(c, q, frac != 0 || E <= 1);
-    while (dec.digits % 10 == 0) {  // at most 9 digits, never 0
-        dec.digits /= 10;
-        ++dec.exp10;
-    }
     // The digits, left-aligned in a buffer of 16 so that every copy below has a fixed size of 8 or 16 bytes (the
-    // caller's kFloatMax bytes cover what they write past the text).
+    // caller's kFloatMax bytes cover what they write past the text); trailing zeros dropped into the exponent.
     char digits[16] = {};
-    const int n = int(put_uint(digits, dec.digits) - digits);
+    int zeros;
+    const int n = digit_text(dec.digits, digits, zeros);
+    dec.exp10 += zeros;
     const int x10 = dec.exp10 + n - 1;  // exponent of the first digit
     // Characters of each form: fixed "ddd00", "dd.ddd" or "0.000ddd"; scientific "d.ddde+XX" (float exponents < 100).
     const int fixed = x10 >= 0 ? (n <= x10 + 1 ? x10 + 1 : n + 1) : n + 1 - x10;
@@ -171,6 +193,37 @@ char* put_float(char* d, float v) {
     d[2] = char('0' + ax / 10);
     d[3] = char('0' + ax % 10);
     return d + 4;
+}
+
+// Texts of recently written floats by bits, per thread (direct-mapped): meshes repeat values (a flat face's normal at
+// each corner, coordinates shared by neighbouring triangles, axis values), and a repeat is a 16-byte copy.
+struct Memo {
+    static constexpr unsigned kBits = 6;
+    std::uint32_t bits[1 << kBits];
+    std::uint8_t len[1 << kBits];
+    char text[1 << kBits][16];
+    constexpr Memo() : bits{}, len{}, text{} {
+        for (auto& t : text) t[0] = '0';  // every entry starts as +0, whose text is "0"
+        for (auto& n : len) n = 1;
+    }
+};
+constinit thread_local Memo memo;
+
+}  // namespace
+
+char* put_float(char* d, float v) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &v, 4);
+    const std::uint32_t slot = (bits * 0x9E3779B1u) >> (32 - Memo::kBits);
+    if (memo.bits[slot] == bits) {
+        std::memcpy(d, memo.text[slot], 16);
+        return d + memo.len[slot];
+    }
+    char* const end = format_float(d, v);
+    memo.bits[slot] = bits;
+    memo.len[slot] = std::uint8_t(end - d);
+    std::memcpy(memo.text[slot], d, 16);
+    return end;
 }
 
 }  // namespace cadcore::enc

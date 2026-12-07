@@ -74,8 +74,8 @@ private:
 inline constexpr std::size_t kFloatMax = 24;
 inline constexpr std::size_t kUintMax = 20;
 
-// Shortest decimal text that reads back as the same float: the text of std::to_chars(d, d + kFloatMax, v), several
-// times faster (float_text.cpp).
+// Shortest decimal text that reads back as the same float: the text of std::to_chars(d, d + kFloatMax, v), faster
+// (float_text.cpp: Schubfach digits, their text formed without a loop, and the texts of recent floats kept per thread).
 char* put_float(char* d, float v);
 
 // Decimal digits of v (1 for 0).
