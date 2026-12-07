@@ -385,3 +385,31 @@ fn thin_triangles_cover_exactly_their_pixel_centres() {
         }
     }
 }
+
+/// triangles of equal depth at a pixel: the lower triangle index wins, whatever the draw order of the records (the tiles
+/// draw the nearest clusters first and merge the chunks' lists) and the chunking: a mesh whose triangles all appear
+/// twice shows only the first copies
+#[test]
+fn equal_depths_go_to_the_lower_triangle_index() {
+    // 1020 triangles: not a multiple of the cluster size, so the reversed copy's clusters differ from the first copy's
+    let (v, t, n) = sphere(0.8, 30, 18);
+    let nt = t.len() / 3;
+    let (t2, n2): (Vec<u32>, Vec<f64>) = ([&t[..], &t[..]].concat(), [&n[..], &n[..]].concat());
+    // a copy that is also reversed: the first copies still win
+    let rev: Vec<u32> = (0..nt).rev().flat_map(|k| t[3 * k..3 * k + 3].to_vec()).collect();
+    let nrev: Vec<f64> = (0..nt).rev().flat_map(|k| n[3 * k..3 * k + 3].to_vec()).collect();
+    let (t3, n3): (Vec<u32>, Vec<f64>) = ([&t[..], &rev[..]].concat(), [&n[..], &nrev[..]].concat());
+    for (k, &(ax, ay, dist)) in [(0.3, 0.2, 2.5), (1.1, -0.7, 1.6), (0.0, 0.0, 3.0)].iter().enumerate() {
+        let c = cam(ax, ay, dist, 150, 110, 2);
+        for nch in [1, 2, 3, 5] {
+            for (name, tt, nn) in [("doubled", &t2, &n2), ("doubled with a reversed copy", &t3, &n3)] {
+                let o = render(&v, tt, nn, c, nch);
+                let drawn = o.id.iter().filter(|&&i| i >= 0).count();
+                assert!(drawn > 1000);
+                // ids are triangle indices: the sphere's front shows the first copy (the copy's index is nt + ...)
+                let bad = o.id.iter().filter(|&&i| i >= nt as i32).count();
+                assert_eq!(bad, 0, "view {k}, {nch} chunks, {name}: {bad} pixels show a second copy");
+            }
+        }
+    }
+}

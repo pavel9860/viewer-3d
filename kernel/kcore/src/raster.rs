@@ -144,6 +144,9 @@ pub struct Rec {
     pub pl: [f32; 9],
     /// 1 when the three corner normals are equal (a planar face, or flat shading): the direction is constant
     pub flat: u32,
+    /// draw-order key of the record's cluster (`visible`): records of a chunk are written nearest cluster first
+    pub key: u32,
+    pub pad: u32,
 }
 
 /// a screen line segment of an edge: pixel coordinates (y down), 1/z at its ends, and its final colour
@@ -329,29 +332,31 @@ pub fn clusters(m: &Mesh, closed: &[u8], out: &mut [Cluster]) {
     }
 }
 
-/// the cluster cannot cover a pixel centre: outside the view (with a 2-pixel margin) or behind the near plane, or
-/// (with back-face culling) every normal faces away from the eye by more than the margin
+/// `None` when the cluster cannot cover a pixel centre: outside the view (with a 2-pixel margin) or behind the near plane,
+/// or (with back-face culling) every normal faces away from the eye by more than the margin; else its draw-order key: the
+/// distance of its sphere's nearest point in front of the eye (as ordered f32 bits, nearest first)
 #[inline(always)]
-fn hidden(cam: &Cam, eye: &[f64; 3], kx: [f64; 2], ky: [f64; 2], cl: &Cluster, cull: bool) -> bool {
+fn visible(cam: &Cam, eye: &[f64; 3], kx: [f64; 2], ky: [f64; 2], cl: &Cluster, cull: bool) -> Option<u32> {
     let (r, t, c) = (&cam.r, &cam.t, &cl.c);
     let cx = r[0] * c[0] + r[1] * c[1] + r[2] * c[2] + t[0];
     let cy = r[3] * c[0] + r[4] * c[1] + r[5] * c[2] + t[1];
     let cz = -(r[6] * c[0] + r[7] * c[1] + r[8] * c[2] + t[2]);
     let rad = cl.rad;
-    if cz + rad <= NEAR { return true; }
+    if cz + rad <= NEAR { return None; }
     // side planes |x| <= k z, written as (x - k z) / sqrt(1 + k^2) <= 0 with k[1] = 1 / sqrt(1 + k^2)
-    if (cx - kx[0] * cz) * kx[1] > rad || (-cx - kx[0] * cz) * kx[1] > rad { return true; }
-    if (cy - ky[0] * cz) * ky[1] > rad || (-cy - ky[0] * cz) * ky[1] > rad { return true; }
-    if !cull || cl.cos <= 0.0 { return false; }
+    if (cx - kx[0] * cz) * kx[1] > rad || (-cx - kx[0] * cz) * kx[1] > rad { return None; }
+    if (cy - ky[0] * cz) * ky[1] > rad || (-cy - ky[0] * cz) * ky[1] > rad { return None; }
+    let key = ((cz - rad).max(0.0) as f32).to_bits();
+    if !cull || cl.cos <= 0.0 { return Some(key); }
     // back-facing: n . (p - eye) > 0 for every normal n in the cone and point p in the sphere; with d = c - eye at
     // angle a to the axis and cone half-angle b, min n . d = |d| cos(a + b) and n . (p - c) >= -rad
     let d = [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]];
     let l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     let dt = d[0] * cl.axis[0] + d[1] * cl.axis[1] + d[2] * cl.axis[2];
-    if dt <= 0.0 { return false; }
+    if dt <= 0.0 { return Some(key); }
     let l = crate::own_sqrt(l2);
     let cr = crate::own_sqrt((l2 - dt * dt).max(0.0));
-    dt * cl.cos - cr * cl.sin > rad + CONE_MARGIN * l
+    if dt * cl.cos - cr * cl.sin > rad + CONE_MARGIN * l { None } else { Some(key) }
 }
 
 #[inline(always)]
@@ -413,14 +418,26 @@ pub fn bin(m: &Mesh, cl: &[Cluster], cam: &Cam, c: &mut [Vtx], b: &mut Bins, t0:
     let (kx, ky) = ([kx0, 1.0 / crate::own_sqrt(1.0 + kx0 * kx0)], [ky0, 1.0 / crate::own_sqrt(1.0 + ky0 * ky0)]);
     let mut nr = 0usize;
     let (mut sx, mut sy, mut iz) = ([0i32; 4], [0i32; 4], [0f64; 4]);
-    let mut t = t0;
-    while t < t1 {
-        let te = ((t / CL + 1) * CL).min(t1);
-        let ccull = cull && cl[t / CL].closed > 0.5;
-        if hidden(cam, &eye, kx, ky, &cl[t / CL], ccull) {
-            t = te;
-            continue;
+    // the clusters in view, nearest first (the records are then written in that order, which the tiles' occlusion test
+    // relies on; the frame does not depend on it): sort keys (key << 32 | cluster) in the front of the list's storage,
+    // which `bucket` fills only after the last record. Without room the clusters are taken in index order.
+    let (c0, c1) = (t0 / CL, t1.div_ceil(CL));
+    let ks = { let (_, mid, _) = unsafe { b.list.align_to_mut::<u64>() }; mid };
+    let sorted = ks.len() >= c1 - c0;
+    let mut nk = 0;
+    if sorted {
+        for ci in c0..c1 {
+            if let Some(key) = visible(cam, &eye, kx, ky, &cl[ci], cull && cl[ci].closed > 0.5) { ks[nk] = (key as u64) << 32 | ci as u64; nk += 1; }
         }
+        ks[..nk].sort_unstable();
+    }
+    for i in 0..if sorted { nk } else { c1 - c0 } {
+        let (ci, key) = if sorted { ((ks[i] & 0xffff_ffff) as usize, (ks[i] >> 32) as u32) } else {
+            let ci = c0 + i;
+            match visible(cam, &eye, kx, ky, &cl[ci], cull && cl[ci].closed > 0.5) { Some(k) => (ci, k), None => continue }
+        };
+        let (t, te) = (ci * CL, ((ci + 1) * CL).min(t1));
+        let ccull = cull && cl[ci].closed > 0.5;
         for t in t..te {
             let (a, bb, d) = (m.t[3 * t] as usize, m.t[3 * t + 1] as usize, m.t[3 * t + 2] as usize);
             let (va, vb, vd) = (vertex(m, cam, c, a), vertex(m, cam, c, bb), vertex(m, cam, c, d));
@@ -495,11 +512,10 @@ pub fn bin(m: &Mesh, cl: &[Cluster], cam: &Cam, c: &mut [Vtx], b: &mut Bins, t0:
                 let (minx, maxx) = (minx.max(0), maxx.min(wl));
                 let pl = planes(&x, &y, &z, area.abs() as f64, &[cn[corner[0].min(2)], cn[corner[1].min(2)], cn[corner[2].min(2)]], minx, miny);
                 let flat = (cn[0] == cn[1] && cn[1] == cn[2]) as u32;
-                b.rec[nr] = Rec { x, y, z, area: area.abs() as f64, tid: t as u32, rgb, minx, maxx, miny, maxy, pl, flat };
+                b.rec[nr] = Rec { x, y, z, area: area.abs() as f64, tid: t as u32, rgb, minx, maxx, miny, maxy, pl, flat, key, pad: 0 };
                 nr += 1;
             }
         }
-        t = te;
     }
     let (ntx, nty) = (cam.ntx as usize, cam.nty as usize);
     let rec = &*b.rec;
@@ -524,10 +540,22 @@ pub const KEEP_DEPTH: u32 = 1 << 3;
 /// record ids in a tile: chunk index above this many bits, the record's index below
 const CHUNK_SHIFT: u32 = 26;
 
+/// blocks of 8 x 8 pixels per tile row and column: each keeps the least depth in it, so a triangle that is behind
+/// everything in the blocks it can reach is skipped before any row work
+const BW: usize = 8;
+const NBX: usize = TW / BW;
+const NBY: usize = TH / BW;
+/// at most this many chunks per frame
+pub const MAXCH: usize = 32;
+
 /// one tile's working set
-struct Tile {
+struct Tile<'a> {
     depth: [f32; TS * TH],
     id: [i32; TS * TH],
+    /// least depth (1/z) per block of pixels; the pixels outside the frame count as infinitely near
+    bmin: [f32; NBX * NBY],
+    /// the chunks' records (to order equal depths by triangle index)
+    ch: &'a [Bins<'a>],
     /// pixel box [x0, x1) x [y0, y1) in the frame
     x0: usize,
     x1: usize,
@@ -566,13 +594,33 @@ fn bucket(n: usize, bx: impl Fn(usize) -> [i32; 4], ntx: usize, nty: usize, star
 pub fn draw_tile(cam: &Cam, chunks: &[Bins], fr: &mut Frame, tile: usize) {
     let (w, h) = (cam.w as usize, cam.h as usize);
     let (tx, ty) = (tile % cam.ntx as usize, tile / cam.ntx as usize);
-    let mut t = Tile { depth: [0.0; TS * TH], id: [-1; TS * TH], x0: tx * TW, x1: ((tx + 1) * TW).min(w), y0: ty * TH, y1: ((ty + 1) * TH).min(h) };
+    let mut t = Tile { depth: [0.0; TS * TH], id: [-1; TS * TH], bmin: [0.0; NBX * NBY], ch: chunks, x0: tx * TW, x1: ((tx + 1) * TW).min(w), y0: ty * TH, y1: ((ty + 1) * TH).min(h) };
+    let (nx, ny) = (t.x1 - t.x0, t.y1 - t.y0);
+    if nx < TW || ny < TH {
+        for y in 0..TH { for x in 0..TS { if x >= nx || y >= ny { t.depth[y * TS + x] = f32::MAX; } } }
+        for by in 0..NBY { for bx in 0..NBX { if bx * BW >= nx || by * BW >= ny { t.bmin[by * NBX + bx] = f32::MAX; } } }
+    }
     if cam.flags & NO_TRIS == 0 {
+        // the chunks' lists are each ordered by the records' keys (nearest first): merged in that order, the nearest
+        // triangles of the tile are drawn first and the blocks' least depths reject the ones behind them. The winner of a
+        // pixel is the greatest depth, and of equal depths the lowest triangle index: the order does not matter.
+        let n = chunks.len();
+        assert!(n <= MAXCH);
+        let (mut cur, mut end, mut head) = ([0usize; MAXCH], [0usize; MAXCH], [u32::MAX; MAXCH]);
         for (ci, b) in chunks.iter().enumerate() {
-            for k in b.start[tile] as usize..b.start[tile + 1] as usize {
-                let ri = b.list[k] as usize;
-                tri(&b.rec[ri], ((ci as i32) << CHUNK_SHIFT) | ri as i32, &mut t);
-            }
+            cur[ci] = b.start[tile] as usize;
+            end[ci] = b.start[tile + 1] as usize;
+            if cur[ci] < end[ci] { head[ci] = b.rec[b.list[cur[ci]] as usize].key; }
+        }
+        loop {
+            let (mut ci, mut best) = (0, u32::MAX);
+            for (k, &h) in head[..n].iter().enumerate() { if h < best { ci = k; best = h; } }
+            if best == u32::MAX { break; }
+            let b = &chunks[ci];
+            let ri = b.list[cur[ci]] as usize;
+            tri(&b.rec[ri], ((ci as i32) << CHUNK_SHIFT) | ri as i32, &mut t);
+            cur[ci] += 1;
+            head[ci] = if cur[ci] < end[ci] { b.rec[b.list[cur[ci]] as usize].key } else { u32::MAX };
         }
     }
     if cam.flags & NO_SHADE == 0 { shade_tile(cam, chunks, &mut t, fr); } else { fill_background(cam, &t, fr); }
@@ -588,6 +636,14 @@ pub fn draw_tile(cam: &Cam, chunks: &[Bins], fr: &mut Frame, tile: usize) {
     }
 }
 
+/// some lane of `a` differs from `b` (`I4::any` looks at the sign bits: the difference and its negation are or-ed)
+#[inline(always)]
+fn differs(a: I4, b: I4) -> bool { let d = a.sub(b); d.or(I4::splat(0).sub(d)).any() }
+
+/// the lesser, as one instruction (`f32::min` also handles NaN: depths are never NaN)
+#[inline(always)]
+fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
 #[inline(always)]
 fn clamp(z: f64, lo: f64, hi: f64) -> f64 {
     if z < lo { lo } else if z > hi { hi } else { z }
@@ -596,15 +652,49 @@ fn clamp(z: f64, lo: f64, hi: f64) -> f64 {
 /// pixels [s, e) (tile-local indices) of one row: depth test; the winner's depth and record id are stored
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn span(t: &mut Tile, s: usize, e: usize, mut zz: f64, dzdx: f64, zlo: f64, zhi: f64, rid: i32) {
+fn span(t: &mut Tile, s: usize, e: usize, mut zz: f64, dzdx: f64, zlo: f64, zhi: f64, rid: i32, tid: u32) -> bool {
+    let mut won = false;
     for o in s..e {
         // a near-degenerate triangle's snapped barycentrics can extrapolate: clamp to its vertex depths
         let zc = clamp(zz, zlo, zhi) as f32;
         if zc > t.depth[o] {
             t.depth[o] = zc;
             t.id[o] = rid;
+            won = true;
+        } else if zc == t.depth[o] && t.id[o] >= 0 && rec_of(t.ch, t.id[o]).tid > tid {
+            t.id[o] = rid;
         }
         zz += dzdx;
+    }
+    won
+}
+
+/// the record a tile's id names
+#[inline(always)]
+fn rec_of<'a>(ch: &'a [Bins], id: i32) -> &'a Rec { &ch[(id >> CHUNK_SHIFT) as usize].rec[(id & ((1 << CHUNK_SHIFT) - 1)) as usize] }
+
+/// equal depths in the lanes of `mask`: the lower triangle index wins (as if triangles were drawn in index order)
+#[cold]
+#[inline(never)]
+fn tie_fix(ids: &mut [i32], ch: &[Bins], mask: I4, tid: u32, rid: i32) {
+    let mut m = [0i32; 4];
+    mask.store(&mut m);
+    for i in 0..4 { if m[i] != 0 && ids[i] >= 0 && rec_of(ch, ids[i]).tid > tid { ids[i] = rid; } }
+}
+
+/// the least depth of the blocks [bx0, bx1] x [by0, by1] again
+#[inline(always)]
+fn refresh(t: &mut Tile, bx0: usize, bx1: usize, by0: usize, by1: usize) {
+    for by in by0..=by1 {
+        for bx in bx0..=bx1 {
+            let mut m = F4::splat(f32::MAX);
+            for r in 0..BW {
+                let o = (by * BW + r) * TS + bx * BW;
+                m = m.min(F4::load(&t.depth[o..o + 4])).min(F4::load(&t.depth[o + 4..o + 8]));
+            }
+            let a = m.to_array();
+            t.bmin[by * NBX + bx] = fmin(fmin(a[0], a[1]), fmin(a[2], a[3]));
+        }
     }
 }
 
@@ -618,7 +708,7 @@ const LIM: f64 = 1073741824.0;
 /// groups of four pixels tested together (coverage from the sign bits of the three edge functions, depth from the
 /// plane); lanes past the box end fall in the row's padding or in pixels the triangle does not cover
 #[inline(always)]
-fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) {
+fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) -> bool {
     let ([x0, x1, x2], [y0, y1, y2], [z0, z1, z2]) = (r.x, r.y, r.z);
     // edge k opposite vertex k: E increases by A per pixel in x and by B per row, in 1/256 px^2 (exact integers)
     let (a0, b0, a1, b1, a2, b2) = (((y1 - y2) * SUB) as i32, ((x2 - x1) * SUB) as i32, ((y2 - y0) * SUB) as i32, ((x0 - x2) * SUB) as i32, ((y0 - y1) * SUB) as i32, ((x1 - x0) * SUB) as i32);
@@ -635,7 +725,7 @@ fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) {
     // (the functions are linear in x and y): a triangle that only crosses the tile's bounding box costs no row loop
     let (bx, by) = ((xb - xa) as i64, (yb - ya) as i64);
     let far = |e: i32, a: i32, b: i32| e as i64 + (a.max(0) as i64) * bx + (b.max(0) as i64) * by;
-    if far(e0, a0, b0) < 0 || far(e1, a1, b1) < 0 || far(e2, a2, b2) < 0 { return; }
+    if far(e0, a0, b0) < 0 || far(e1, a1, b1) < 0 || far(e2, a2, b2) < 0 { return false; }
     let inv = 1.0 / r.area;
     let (z0u, z1u, z2u) = (z0 * inv, z1 * inv, z2 * inv);
     let dzdx = a0 as f64 * z0u + a1 as f64 * z1u + a2 as f64 * z2u;
@@ -649,6 +739,8 @@ fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) {
     let (st0, st1, st2) = (I4::splat(4 * a0), I4::splat(4 * a1), I4::splat(4 * a2));
     let (lz, stz) = (lanes.to_f32() * F4::splat(dz), F4::splat(4.0 * dz));
     let ridv = I4::splat(rid);
+    let (ones, ch) = (I4::splat(-1), t.ch);
+    let mut won = I4::splat(0);
     let nx = (xb - xa + 1) as i32;
     // the covered interval of a row from the edges' slopes (in f32: widened by a pixel, the exact test below decides)
     let inv = |a: i32| if a != 0 { 1.0 / a as f32 } else { 0.0 };
@@ -685,9 +777,13 @@ fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) {
                 // SAFETY: o + 4 <= base + 4 ngroups <= depth.len() = id.len() (asserted above)
                 unsafe {
                     let d = F4::loadp(dp.add(o));
-                    let win = out.andnot(z.gt(d));
+                    let gt = z.gt(d);
+                    let win = out.andnot(gt);
+                    let tie = out.andnot(gt.or(d.gt(z)).andnot(ones));
                     win.select(z.bits(), d.bits()).bits().storep(dp.add(o));
                     win.select(ridv, I4::loadp(ip.add(o))).storep(ip.add(o));
+                    won = won.or(win);
+                    if tie.any() { tie_fix(core::slice::from_raw_parts_mut(ip.add(o), 4), ch, tie, r.tid, rid); }
                 }
                 c0 = c0 + st0;
                 c1 = c1 + st1;
@@ -700,6 +796,24 @@ fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) {
         e2 += b2;
         zrow += dzdy;
     }
+    won.any()
+}
+
+/// an upper bound of the depths (1/z) triangle `r` gives the pixels [minx, maxx] x [miny, maxy]: its plane's greatest
+/// value over the box (the plane is linear, so at a corner), at most the greatest vertex depth, raised by a relative
+/// margin far above the rounding of the depths the rows compute
+#[inline(always)]
+fn plane_max(r: &Rec, minx: i64, maxx: i64, miny: i64, maxy: i64) -> f32 {
+    let ([x0, x1, x2], [y0, y1, y2], [z0, z1, z2]) = (r.x, r.y, r.z);
+    let (px, py) = (minx as f64 * SUB + SUB / 2.0, miny as f64 * SUB + SUB / 2.0);
+    let (f0, f1, f2) = ((x2 - x1) * (py - y1) - (y2 - y1) * (px - x1), (x0 - x2) * (py - y2) - (y0 - y2) * (px - x2), (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0));
+    let inv = 1.0 / r.area;
+    let (z0u, z1u, z2u) = (z0 * inv, z1 * inv, z2 * inv);
+    let dzdx = ((y1 - y2) * z0u + (y2 - y0) * z1u + (y0 - y1) * z2u) * SUB;
+    let dzdy = ((x2 - x1) * z0u + (x0 - x2) * z1u + (x1 - x0) * z2u) * SUB;
+    let zm = f0 * z0u + f1 * z1u + f2 * z2u + dzdx.max(0.0) * (maxx - minx) as f64 + dzdy.max(0.0) * (maxy - miny) as f64;
+    let zhi = max3(z0, z1, z2);
+    (zm.min(zhi) * (1.0 + 1e-4) + 1e-9) as f32
 }
 
 /// one counter-clockwise triangle in 1/16-pixel integer coordinates, clipped to the tile: triangles of moderate size
@@ -710,10 +824,23 @@ fn tri(r: &Rec, rid: i32, t: &mut Tile) {
     let (minx, maxx) = ((r.minx as i64).max(t.x0 as i64), (r.maxx as i64).min(t.x1 as i64 - 1));
     let (miny, maxy) = ((r.miny as i64).max(t.y0 as i64), (r.maxy as i64).min(t.y1 as i64 - 1));
     if minx > maxx || miny > maxy { return; }
+    // behind everything in the blocks it can reach: no pixel can take it (a pixel changes only to a greater depth, and
+    // the triangle's depths are at most its greatest vertex depth)
+    let zmax = max3(z0, z1, z2) as f32;
+    let (bx0, bx1) = (((minx - t.x0 as i64) as usize) / BW, ((maxx - t.x0 as i64) as usize) / BW);
+    let (by0, by1) = (((miny - t.y0 as i64) as usize) / BW, ((maxy - t.y0 as i64) as usize) / BW);
+    // (an uncovered pixel in reach, depth 0, settles it: nothing can be rejected)
+    let mut least = f32::MAX;
+    'blocks: for by in by0..=by1 { for bx in bx0..=bx1 { least = fmin(least, t.bmin[by * NBX + bx]); if least <= 0.0 { break 'blocks; } } }
+    if zmax <= least { return; }
+    // some depth is there: the triangle's own plane over the box it can cover (a bound; the margin covers the rounding
+    // of the f32 depths computed per pixel) is tighter for a triangle that is steep in depth
+    if least > 0.0 && plane_max(r, minx, maxx, miny, maxy) <= least { return; }
     if max3(x0, x1, x2) - min3(x0, x1, x2) < SMALL && max3(y0, y1, y2) - min3(y0, y1, y2) < SMALL {
-        small(r, rid, minx, maxx, miny, maxy, t);
+        if small(r, rid, minx, maxx, miny, maxy, t) { refresh(t, bx0, bx1, by0, by1); }
         return;
     }
+    let mut won = false;
     // edge k opposite vertex k: E increases by A per pixel in x and by B per row
     let (a0, b0, a1, b1, a2, b2) = ((y1 - y2) * SUB, (x2 - x1) * SUB, (y2 - y0) * SUB, (x0 - x2) * SUB, (y0 - y1) * SUB, (x1 - x0) * SUB);
     // top-left rule: on an edge that is neither top nor left the boundary is outside (bias -1 on exact integers)
@@ -754,13 +881,14 @@ fn tri(r: &Rec, rid: i32, t: &mut Tile) {
             if xs <= xe {
                 let i = (xs - minx) as f64;
                 let row = (yy as usize - t.y0) * TS - t.x0;
-                span(t, row + xs as usize, row + xe as usize + 1, depth_at(r0 + a0 * i, r1 + a1 * i, r2 + a2 * i), dzdx, zlo, zhi, rid);
+                won |= span(t, row + xs as usize, row + xe as usize + 1, depth_at(r0 + a0 * i, r1 + a1 * i, r2 + a2 * i), dzdx, zlo, zhi, rid, r.tid);
             }
         }
         r0 += b0;
         r1 += b1;
         r2 += b2;
     }
+    if won { refresh(t, bx0, bx1, by0, by1); }
 }
 
 // ---- shading
@@ -871,6 +999,7 @@ fn shade_tile(cam: &Cam, chunks: &[Bins], t: &mut Tile, fr: &mut Frame) {
     let w = cam.w as usize;
     let sh = Shade::new(cam);
     let nx = t.x1 - t.x0;
+    let (mut nk, mut nv) = ([-1i32; 64], [[0f32; 3]; 64]);
     for y in t.y0..t.y1 {
         let (row, lrow) = (y * w + t.x0, (y - t.y0) * TS);
         let bg = background(cam, y);
@@ -879,6 +1008,9 @@ fn shade_tile(cam: &Cam, chunks: &[Bins], t: &mut Tile, fr: &mut Frame) {
         while x < nx {
             let rid = t.id[lrow + x];
             let mut e = x + 1;
+            // four ids at a time (the row's padding keeps the loads inside it), then singly up to the tile's width
+            let ridv = I4::splat(rid);
+            while e + 4 <= nx && !differs(I4::load(&t.id[lrow + e..lrow + e + 4]), ridv) { e += 4; }
             while e < nx && t.id[lrow + e] == rid { e += 1; }
             if rid < 0 {
                 fr.color[row + x..row + e].fill(bg);
@@ -890,10 +1022,16 @@ fn shade_tile(cam: &Cam, chunks: &[Bins], t: &mut Tile, fr: &mut Frame) {
             let yi = (y as i32 - r.miny) as f32;
             let c0 = [r.pl[0] + r.pl[2] * yi, r.pl[3] + r.pl[5] * yi, r.pl[6] + r.pl[8] * yi];
             let (gx, gy, gz) = (r.pl[1], r.pl[4], r.pl[7]);
+            // a planar triangle's unit normal: a square root per triangle, kept for the triangle's next rows in the tile
             let flat_n = if r.flat != 0 {
-                let (nx, ny, nz) = (r.pl[0], r.pl[3], r.pl[6]);
-                let il = 1.0 / crate::own_sqrt((nx * nx + ny * ny + nz * nz) as f64) as f32;
-                Some([nx * il, ny * il, nz * il])
+                let slot = (rid as u32).wrapping_mul(0x9E37_79B1) as usize >> 26;
+                if nk[slot] != rid {
+                    let (nx, ny, nz) = (r.pl[0], r.pl[3], r.pl[6]);
+                    let il = 1.0 / crate::own_sqrt((nx * nx + ny * ny + nz * nz) as f64) as f32;
+                    nk[slot] = rid;
+                    nv[slot] = [nx * il, ny * il, nz * il];
+                }
+                Some(nv[slot])
             } else { None };
             let mut p = x;
             while p < e {

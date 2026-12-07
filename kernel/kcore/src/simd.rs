@@ -41,6 +41,8 @@ mod imp {
         /// !self & o
         #[inline(always)] pub fn andnot(self, o: I4) -> I4 { unsafe { I4(_mm_andnot_si128(self.0, o.0)) } }
         #[inline(always)] pub fn sra31(self) -> I4 { unsafe { I4(_mm_srai_epi32::<31>(self.0)) } }
+        /// true when any bit is set
+        #[inline(always)] pub fn any(self) -> bool { unsafe { _mm_movemask_epi8(self.0) != 0 } }
         #[inline(always)] pub fn srl1(self) -> I4 { unsafe { I4(_mm_srli_epi32::<1>(self.0)) } }
         #[inline(always)] pub fn shl8(self) -> I4 { unsafe { I4(_mm_slli_epi32::<8>(self.0)) } }
         #[inline(always)] pub fn shl16(self) -> I4 { unsafe { I4(_mm_slli_epi32::<16>(self.0)) } }
@@ -87,6 +89,8 @@ mod imp {
         #[inline(always)] pub fn or(self, o: I4) -> I4 { I4(v128_or(self.0, o.0)) }
         #[inline(always)] pub fn andnot(self, o: I4) -> I4 { I4(v128_andnot(o.0, self.0)) }
         #[inline(always)] pub fn sra31(self) -> I4 { I4(i32x4_shr(self.0, 31)) }
+        /// true when any bit is set
+        #[inline(always)] pub fn any(self) -> bool { v128_any_true(self.0) }
         #[inline(always)] pub fn srl1(self) -> I4 { I4(u32x4_shr(self.0, 1)) }
         #[inline(always)] pub fn shl8(self) -> I4 { I4(i32x4_shl(self.0, 8)) }
         #[inline(always)] pub fn shl16(self) -> I4 { I4(i32x4_shl(self.0, 16)) }
@@ -133,6 +137,7 @@ mod imp {
         pub fn or(self, o: I4) -> I4 { I4(zip!(self.0, o.0, |x, y| x | y)) }
         pub fn andnot(self, o: I4) -> I4 { I4(zip!(self.0, o.0, |x, y| !x & y)) }
         pub fn sra31(self) -> I4 { I4(map!(self.0, |x| x >> 31)) }
+        pub fn any(self) -> bool { self.0.iter().any(|&x| x != 0) }
         pub fn srl1(self) -> I4 { I4(map!(self.0, |x| ((x as u32) >> 1) as i32)) }
         pub fn shl8(self) -> I4 { I4(map!(self.0, |x| x << 8)) }
         pub fn shl16(self) -> I4 { I4(map!(self.0, |x| x << 16)) }

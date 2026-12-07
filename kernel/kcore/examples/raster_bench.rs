@@ -71,6 +71,15 @@ fn read_blocks(b: &[u8]) -> (Vec<Block>, usize, f64, f64) {
 
 struct Scene { nv: usize, nt: usize, v: Vec<f64>, t: Vec<u32>, n: Vec<f64>, c: Vec<f32>, nc: Vec<i16>, perm: Vec<u32> }
 
+/// CPU time of this thread in seconds (immune to the other processes sharing the cores, unlike wall time)
+fn cpu() -> f64 {
+    #[repr(C)] struct Ts { s: i64, ns: i64 }
+    unsafe extern "C" { fn clock_gettime(id: i32, ts: *mut Ts) -> i32; }
+    let mut t = Ts { s: 0, ns: 0 };
+    unsafe { clock_gettime(3, &mut t); }
+    t.s as f64 + t.ns as f64 * 1e-9
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let b = std::fs::read(&a[1]).expect("mesh file");
@@ -164,21 +173,21 @@ fn main() {
             for _ in 0..9 {
                 frame += 1;
                 let cam = mkcam(ax, ay, frame, 0);
-                let t0 = Instant::now();
+                let t0 = cpu();
                 let mut bi = Bins { rec: &mut rec, start: &mut start, list: &mut list, need: &mut need, seg: &mut seg, sstart: &mut sstart, slist: &mut slist, sneed: &mut sneed };
                 bin(&m, &cls, &cam, &mut vc, &mut bi, 0, nt);
                 assert!(*bi.need as usize <= bi.list.len(), "list too small: {}", *bi.need);
-                let t1 = Instant::now();
+                let t1 = cpu();
                 bin_edges(&es, &cam, &mut bi, 0, ee.len() / 4);
-                let t2 = Instant::now();
+                let t2 = cpu();
                 pairs = *bi.need;
                 let ch = [bi];
                 let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
                 // all, without edges, triangles only (the rest is the background fill)
-                let mut run = |flags: u32| { let c = Cam { flags: cam.flags | flags, ..cam }; let t = Instant::now(); for tile in 0..ntl { draw_tile(&c, &ch, &mut fr, tile); } t.elapsed().as_secs_f64() };
+                let mut run = |flags: u32| { let c = Cam { flags: cam.flags | flags, ..cam }; let t = cpu(); for tile in 0..ntl { draw_tile(&c, &ch, &mut fr, tile); } cpu() - t };
                 let (all, noedge, tris) = (run(0), run(NO_EDGES), run(NO_EDGES | NO_SHADE));
-                best[0] = best[0].min((t1 - t0).as_secs_f64());
-                best[1] = best[1].min((t2 - t1).as_secs_f64());
+                best[0] = best[0].min(t1 - t0);
+                best[1] = best[1].min(t2 - t1);
                 best[2] = best[2].min(tris);
                 best[3] = best[3].min((noedge - tris).max(0.0));
                 best[4] = best[4].min((all - noedge).max(0.0));
@@ -186,7 +195,22 @@ fn main() {
             for k in 0..5 { tt[k] += best[k] / views.len() as f64; }
         }
         if let Ok(p) = std::env::var("PROF") { prof::dump(&p); }
-        println!("one thread, ms per frame (best of 9, mean of 6 views): bin tris {:.2}, bin edges {:.2}, tris {:.2}, shade {:.2}, edges {:.2}; {pairs} triangle-tile pairs (last view)", tt[0] * 1e3, tt[1] * 1e3, tt[2] * 1e3, tt[3] * 1e3, tt[4] * 1e3);
+        if std::env::var("VIS").is_ok() {
+            let cam = mkcam(0.6, -0.5, 99, KEEP_DEPTH);
+            let mut idb = vec![0i32; npx];
+            let mut depb = vec![0f32; npx];
+            let mut bi = Bins { rec: &mut rec, start: &mut start, list: &mut list, need: &mut need, seg: &mut seg, sstart: &mut sstart, slist: &mut slist, sneed: &mut sneed };
+            bin(&m, &cls, &cam, &mut vc, &mut bi, 0, nt);
+            let nrec = bi.rec.iter().filter(|r| r.area > 0.0).count();
+            let ch = [bi];
+            let mut fr = Frame { color: &mut col, depth: &mut depb, id: &mut idb };
+            for tile in 0..ntl { draw_tile(&cam, &ch, &mut fr, tile); }
+            let mut seen = std::collections::HashSet::new();
+            let mut pairs_vis = 0usize;
+            for tile in 0..ntl { let (tx, ty) = (tile % ntx, tile / ntx); let mut s = std::collections::HashSet::new(); for y in ty * TH..((ty + 1) * TH).min(h as usize) { for x in tx * TW..((tx + 1) * TW).min(w as usize) { let i = idb[y * w as usize + x]; if i >= 0 { s.insert(i); seen.insert(i); } } } pairs_vis += s.len(); }
+            println!("records {nrec}, visible triangles {}, triangle-tile pairs {}, visible pairs {pairs_vis}", seen.len(), *ch[0].need);
+        }
+        println!("one thread CPU time, ms per frame (best of 9, mean of 6 views): bin tris {:.2}, bin edges {:.2}, tris {:.2}, shade {:.2}, edges {:.2}; {pairs} triangle-tile pairs (last view)", tt[0] * 1e3, tt[1] * 1e3, tt[2] * 1e3, tt[3] * 1e3, tt[4] * 1e3);
     }
     if mode != "st" { mt(&m, &cls, &es, &mkcam, &views, nthreads, nt, nv, ntl, nseg, ee.len() / 4, npx); }
 }
