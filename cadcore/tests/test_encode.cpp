@@ -541,23 +541,40 @@ TEST_CASE("encode: the bytes do not depend on the thread count") {
 
 #include "encode/common.hpp"
 
-TEST_CASE("encode: float text is the shortest form and reads back to the same bits") {
+TEST_CASE("encode: float text is std::to_chars' shortest form and reads back to the same bits") {
+    // Every float was checked once (all 2^32 bit patterns); here: edge cases, every power-of-two boundary (the
+    // narrow lower interval), integers of 2^24..2^34 (where fixed and exact digits compete) and a strided sweep.
+    auto same = [](std::uint32_t bits) {
+        float v;
+        std::memcpy(&v, &bits, 4);
+        char a[32], b[32];
+        const std::string mine(a, enc::put_float(a, v)), ref(b, std::to_chars(b, b + sizeof b, v).ptr);
+        if (mine != ref) return false;
+        if (std::isnan(v)) return true;
+        float back = 0;
+        std::from_chars(mine.data(), mine.data() + mine.size(), back);
+        return std::memcmp(&v, &back, 4) == 0;
+    };
     char buf[32];
     auto text = [&](float v) { return std::string(buf, enc::put_float(buf, v)); };
     CHECK(text(1.0f) == "1");
     CHECK(text(-2.5f) == "-2.5");
     CHECK(text(0.1f) == "0.1");
+    CHECK(text(0.0f) == "0");
+    CHECK(text(-0.0f) == "-0");
     CHECK(text(std::numeric_limits<float>::infinity()) == "inf");
-    std::uint32_t s = 99;
-    for (int i = 0; i < 100000; ++i) {
-        s = s * 1664525u + 1013904223u;
-        const std::uint32_t bits = (s & 0x7FFFFFFFu) % 0x7F800000u;
-        float v, back = 0;
-        std::memcpy(&v, &bits, 4);
-        const std::string t = text(v);
-        std::from_chars(t.data(), t.data() + t.size(), back);
-        CHECK(std::memcmp(&v, &back, 4) == 0);
-    }
+    CHECK(text(-std::numeric_limits<float>::infinity()) == "-inf");
+    CHECK(text(std::numeric_limits<float>::quiet_NaN()) == "nan");
+    CHECK(text(std::numeric_limits<float>::denorm_min()) == "1e-45");
+    CHECK(text(std::numeric_limits<float>::max()) == "3.4028235e+38");
+    CHECK(text(33554448.0f) == "33554448");
+    std::size_t bad = 0;
+    for (std::uint32_t e = 0; e < 256; ++e)
+        for (std::uint32_t f : {0u, 1u, 2u, 3u, 0x7FFFFEu, 0x7FFFFFu})
+            for (std::uint32_t sign : {0u, 1u}) bad += !same(sign << 31 | e << 23 | f);
+    for (std::uint32_t bits = 0x4B800000u; bits < 0x50800000u; bits += 61) bad += !same(bits);  // 2^24 .. 2^34
+    for (std::uint64_t bits = 0; bits < (1ull << 32); bits += 4099) bad += !same(std::uint32_t(bits));
+    CHECK(bad == 0);
 }
 
 // --- mirrored instances --------------------------------------------------------------------------

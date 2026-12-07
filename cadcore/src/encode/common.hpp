@@ -69,13 +69,51 @@ private:
     std::size_t n_ = 0, cap_ = 0;
 };
 
-// Longest text put_float writes: sign, 9 digits, point, "e-38" (shortest round-trip form), with margin.
+// Bytes put_float may write from its start (its text is at most 15: sign, 9 digits, point, "e-38"; it stores fixed-size
+// blocks past the text): every caller reserves this much for each float.
 inline constexpr std::size_t kFloatMax = 24;
 inline constexpr std::size_t kUintMax = 20;
 
-// Shortest decimal text that reads back as the same float (std::to_chars guarantees the round trip).
-inline char* put_float(char* d, float v) { return std::to_chars(d, d + kFloatMax, v).ptr; }
-char* put_uint(char* d, std::uint64_t v);
+// Shortest decimal text that reads back as the same float: the text of std::to_chars(d, d + kFloatMax, v), several
+// times faster (float_text.cpp).
+char* put_float(char* d, float v);
+
+// Decimal digits of v (1 for 0).
+inline unsigned decimal_digits(std::uint64_t v) {
+    unsigned n = 1;
+    for (;;) {
+        if (v < 10) return n;
+        if (v < 100) return n + 1;
+        if (v < 1000) return n + 2;
+        if (v < 10000) return n + 3;
+        v /= 10000;
+        n += 4;
+    }
+}
+
+// v in decimal, written from its last digit back (two digits per step), inline: the indices of a mesh are most of the
+// calls of the text encoders.
+inline char* put_uint(char* d, std::uint64_t v) {
+    static constexpr char pairs[] =
+        "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+        "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
+    char* const end = d + decimal_digits(v);
+    char* q = end;
+    while (v >= 100) {
+        const unsigned r = unsigned(v % 100) * 2;
+        v /= 100;
+        *--q = pairs[r + 1];
+        *--q = pairs[r];
+    }
+    if (v >= 10) {
+        *--q = pairs[v * 2 + 1];
+        *--q = pairs[v * 2];
+    } else {
+        *--q = char('0' + v);
+    }
+    return end;
+}
 inline char* put_char(char* d, char c) { *d = c; return d + 1; }
 inline char* put_text(char* d, std::string_view s) { std::memcpy(d, s.data(), s.size()); return d + s.size(); }
 

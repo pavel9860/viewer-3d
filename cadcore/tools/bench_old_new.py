@@ -8,7 +8,7 @@ rounds, so a slow phase of a shared machine hits both. Per file and thread count
 rounds of the minimum wall and CPU time is kept; only files both versions decode count.
 
   python3 -I cadcore/tools/bench_old_new.py --samples SAMPLES --work SCRATCH --build build \
-      [--old-decode 774acb4] [--old-encode 562d90c] [--rounds 3] [--formats stl,obj] \
+      [--old-decode 774acb4] [--old-encode 562d90c] [--rounds 3] [--formats stl,obj] [--no-encode | --no-decode] \
       [--write-baseline cadcore/tests/fixtures/bench_baseline.tsv] [--raw RAW.tsv]
 
 Default commits: 774acb4 is the first cadcore commit (2026-11-23 10:28, the closest to the 2026-11-22
@@ -90,6 +90,7 @@ def main():
     ap.add_argument("--threads", default="1,4")
     ap.add_argument("--formats", default="", help="comma separated extensions (default: all)")
     ap.add_argument("--no-encode", action="store_true")
+    ap.add_argument("--no-decode", action="store_true")
     ap.add_argument("--write-baseline")
     ap.add_argument("--raw", help="also write every measurement here")
     a = ap.parse_args()
@@ -98,7 +99,7 @@ def main():
     old_dec = build_bench(*build_old(a.old_decode, a.work), os.path.join(a.work, "benchsuite-" + a.old_decode))
     old_enc = None if a.no_encode else build_bench(*build_old(a.old_encode, a.work), os.path.join(a.work, "benchsuite-" + a.old_encode))
     wanted = [e for e in a.formats.split(",") if e] or DECODE_EXTS
-    jobs = [("decode", e, old_dec) for e in DECODE_EXTS if e in wanted]
+    jobs = [] if a.no_decode else [("decode", e, old_dec) for e in DECODE_EXTS if e in wanted]
     if old_enc:
         jobs += [("encode", e, old_enc) for e in ENCODE_INPUT_EXTS if e in wanted]
     calib = {"old": []}

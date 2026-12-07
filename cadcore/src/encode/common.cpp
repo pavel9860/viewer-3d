@@ -33,31 +33,6 @@ void Losses::add(std::string feature, std::string detail) {
     list_.push_back({std::move(feature), std::move(detail)});
 }
 
-char* put_uint(char* d, std::uint64_t v) {
-    static const char pairs[] =
-        "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
-        "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
-        "8081828384858687888990919293949596979899";
-    char tmp[kUintMax];
-    char* e = tmp + sizeof tmp;
-    char* q = e;
-    while (v >= 100) {
-        const unsigned r = unsigned(v % 100) * 2;
-        v /= 100;
-        *--q = pairs[r + 1];
-        *--q = pairs[r];
-    }
-    if (v >= 10) {
-        *--q = pairs[v * 2 + 1];
-        *--q = pairs[v * 2];
-    } else {
-        *--q = char('0' + v);
-    }
-    const std::size_t n = std::size_t(e - q);
-    std::memcpy(d, q, n);
-    return d + n;
-}
-
 std::vector<TextBuf> format_ranges(std::size_t n, std::size_t bytes_per_item, unsigned threads,
                                    const std::function<void(std::size_t, std::size_t, TextBuf&)>& fn) {
     const std::size_t parts = n < 2 * kGrain ? 1 : thread_count(threads);
