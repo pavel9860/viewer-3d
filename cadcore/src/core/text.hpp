@@ -15,15 +15,68 @@
 
 namespace cadcore::text {
 
-// Decimal number at [b, e): sets out, returns the end of the number or nullptr.
-// Fast path (Clinger): up to 19 significant digits and a power of ten whose magnitude is at most
-// 22, with the digits below 2^53, convert exactly as one correctly rounded multiply or divide.
-// A float goes through that double; double rounding can only differ from direct rounding when
-// the double is exactly halfway between two floats, and then (and for everything outside the
-// fast path) std::from_chars decides. Results are identical to std::from_chars.
-template <class T> const char* parse_real(const char* b, const char* e, T& out) {
-    static constexpr double pow10[23] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
-                                         1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+inline constexpr double kPow10[23] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+                                      1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+
+// The value m * 10^exp10 (negated when neg) when Clinger's fast path converts it exactly: m below 2^53 and a power of
+// ten whose magnitude is at most 22 make one correctly rounded multiply or divide. A float goes through that double;
+// double rounding can only differ from direct rounding when the double is exactly halfway between two floats, which is
+// refused like everything outside the fast path (false: std::from_chars decides).
+template <class T> bool clinger(std::uint64_t m, int exp10, bool neg, T& out) {
+    if (m > (std::uint64_t(1) << 53) || exp10 < -22 || exp10 > 22) return false;
+    double v = double(m);
+    v = exp10 < 0 ? v / kPow10[-exp10] : v * kPow10[exp10];
+    if (neg) v = -v;
+    if constexpr (sizeof(T) == sizeof(float)) {
+        std::uint64_t bits;
+        std::memcpy(&bits, &v, 8);
+        const int be = int(bits >> 52 & 0x7ff);
+        const bool midpoint = (bits & 0x1fffffff) == 0x10000000;
+        if (midpoint || be <= 1023 - 126 || be >= 1023 + 127) return false;
+    }
+    out = T(v);
+    return true;
+}
+
+// A float from all digits m (above 2^53, so not exact as a double) and a power of ten whose magnitude is at most 22.
+// double(m) and the multiply or divide round once each: the double v is within 2^-52 |x| of the exact x, under 3 of its
+// ulps. Rounding v to a float gives the float nearest to x unless a midpoint between two floats lies between them;
+// a midpoint has the 29 bits below float precision at 0x10000000, so v farther than 4 ulps from that pattern rounds
+// like x. Anything nearer, outside the normal float range or the power range is refused (false: std::from_chars).
+inline bool float_from_wide(std::uint64_t m, int exp10, bool neg, float& out) {
+    if (exp10 < -22 || exp10 > 22) return false;
+    double v = double(m);
+    v = exp10 < 0 ? v / kPow10[-exp10] : v * kPow10[exp10];
+    std::uint64_t bits;
+    std::memcpy(&bits, &v, 8);
+    const int be = int(bits >> 52 & 0x7ff);
+    const std::int64_t from_midpoint = std::int64_t(bits & 0x1fffffff) - 0x10000000;
+    if (from_midpoint >= -4 && from_midpoint <= 4) return false;
+    if (be <= 1023 - 126 || be >= 1023 + 127) return false;
+    out = float(neg ? -v : v);
+    return true;
+}
+
+// The exponent part at p ("e" or "E", optional sign, digits; without digits there is none): added to exp10 (its
+// magnitude capped at 100000), returns its end.
+inline const char* exponent_part(const char* p, const char* e, int& exp10) {
+    if (p < e && (*p == 'e' || *p == 'E')) {
+        const char* q = p + 1;
+        const bool eneg = q < e && *q == '-';
+        if (q < e && (*q == '-' || *q == '+')) ++q;
+        if (q < e && unsigned(*q - '0') < 10) {
+            int x = 0;
+            while (q < e && unsigned(*q - '0') < 10) { if (x < 100000) x = x * 10 + (*q - '0'); ++q; }
+            exp10 += eneg ? -x : x;
+            return q;
+        }
+    }
+    return p;
+}
+
+// parse_real for any input: the first 19 significant digits form the mantissa (later ones only scale it), then
+// clinger or std::from_chars.
+template <class T> const char* parse_real_general(const char* b, const char* e, T& out) {
     const char* p = b;
     const bool neg = p < e && *p == '-';
     if (neg) ++p;
@@ -43,51 +96,59 @@ template <class T> const char* parse_real(const char* b, const char* e, T& out) 
         const auto r = std::from_chars(b, e, out, std::chars_format::general);
         return r.ec == std::errc() ? r.ptr : nullptr;
     }
-    if (p < e && (*p == 'e' || *p == 'E')) {
-        const char* q = p + 1;
-        const bool eneg = q < e && *q == '-';
-        if (q < e && (*q == '-' || *q == '+')) ++q;
-        if (q < e && unsigned(*q - '0') < 10) {
-            int x = 0;
-            while (q < e && unsigned(*q - '0') < 10) { if (x < 100000) x = x * 10 + (*q - '0'); ++q; }
-            exp10 += eneg ? -x : x;
-            p = q;
-        }
+    p = exponent_part(p, e, exp10);
+    if (clinger(m, exp10, neg, out)) return p;
+    const auto r = std::from_chars(b, e, out, std::chars_format::general);
+    return r.ec == std::errc() ? r.ptr : nullptr;
+}
+
+// Decimal number at [b, e): sets out, returns the end of the number or nullptr. Results are identical to std::from_chars.
+// The common form, at most 19 digits ([-]digits[.digits][e[+-]digits]), is read in one pass without counting
+// significant digits (with at most 19 digits all of them are); anything else is parse_real_general's.
+template <class T> const char* parse_real(const char* b, const char* e, T& out) {
+    const char* p = b;
+    const bool neg = p < e && *p == '-';
+    p += neg;
+    const char* const d0 = p;
+    std::uint64_t m = 0;
+    while (p < e && unsigned(*p - '0') < 10) m = m * 10 + unsigned(*p++ - '0');
+    std::size_t digits = std::size_t(p - d0);
+    int exp10 = 0;
+    if (p < e && *p == '.') {
+        const char* const f0 = ++p;
+        while (p < e && unsigned(*p - '0') < 10) m = m * 10 + unsigned(*p++ - '0');
+        exp10 = -int(p - f0);
+        digits += std::size_t(p - f0);
     }
-    if (m <= (std::uint64_t(1) << 53) && exp10 >= -22 && exp10 <= 22) {
-        double v = double(m);
-        v = exp10 < 0 ? v / pow10[-exp10] : v * pow10[exp10];
-        if (neg) v = -v;
-        if constexpr (sizeof(T) == sizeof(float)) {
-            std::uint64_t bits;
-            std::memcpy(&bits, &v, 8);
-            const int be = int(bits >> 52 & 0x7ff);
-            const bool midpoint = (bits & 0x1fffffff) == 0x10000000;
-            if (!midpoint && be > 1023 - 126 && be < 1023 + 127) { out = T(v); return p; }
-        } else {
-            out = T(v);
-            return p;
-        }
+    if (digits - 1 >= 19) {  // no digit or more than 19
+        // Without a digit only "inf", "infinity" and "nan" (any case) are numbers to std::from_chars
+        if (digits == 0 && (p >= e || (*p != 'i' && *p != 'I' && *p != 'n' && *p != 'N'))) return nullptr;
+        return parse_real_general(b, e, out);
     }
+    p = exponent_part(p, e, exp10);
+    if (clinger(m, exp10, neg, out)) return p;
+    if constexpr (std::is_same_v<T, float>)  // every digit is in m here
+        if (m > (std::uint64_t(1) << 53) && float_from_wide(m, exp10, neg, out)) return p;
     const auto r = std::from_chars(b, e, out, std::chars_format::general);
     return r.ec == std::errc() ? r.ptr : nullptr;
 }
 
 // Integer at [b, e) ('-' allowed, no '+'): sets out, returns the end or nullptr; the result of std::from_chars. Up to 18 digits
 // that fit T are summed directly (from_chars costs several times as much on the short indices of OBJ, 3MF and DXF);
-// anything else (no digits, more digits, out of range, a sign on an unsigned type) is std::from_chars' to decide.
+// anything else (more digits, out of range, a sign on an unsigned type) is std::from_chars' to decide; no digit is no integer.
 template <class T> const char* parse_integer(const char* b, const char* e, T& out) {
     const char* p = b;
     const bool neg = p < e && *p == '-';
     p += neg;
     const char* const d0 = p;
-    unsigned long long v = 0;
-    while (p < e && unsigned(*p - '0') < 10 && p - d0 < 18) v = v * 10 + unsigned(*p++ - '0');
+    unsigned long long v = 0;  // wraps after 19 digits, which then go to from_chars
+    while (p < e && unsigned(*p - '0') < 10) v = v * 10 + unsigned(*p++ - '0');
     constexpr unsigned long long hi = static_cast<unsigned long long>(std::numeric_limits<T>::max());
-    if (p != d0 && !(p < e && unsigned(*p - '0') < 10) && (neg ? std::is_signed_v<T> && v <= hi + 1 : v <= hi)) {
+    if (std::size_t(p - d0) - 1 < 18 && (neg ? std::is_signed_v<T> && v <= hi + 1 : v <= hi)) {
         out = neg ? static_cast<T>(0 - v) : static_cast<T>(v);
         return p;
     }
+    if (p == d0) return nullptr;
     const auto r = std::from_chars(b, e, out);
     return r.ec == std::errc() ? r.ptr : nullptr;
 }

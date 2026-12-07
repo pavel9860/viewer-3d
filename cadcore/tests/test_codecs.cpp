@@ -142,8 +142,22 @@ TEST_CASE("text::parse_real gives exactly std::from_chars results") {
             check(buf);
         }
     }
+    // 17 to 19 digit mantissas above 2^53 with powers of ten up to 22 (the float path that rounds a double), at and
+    // within 8 double ulps of float midpoints, in plain and exponent notation
+    for (int i = 0; i < 60000; ++i) {
+        std::uint32_t fb = 0x38d1b717u + std::uint32_t(rnd() % (0x5f000000u - 0x38d1b717u));  // 1e-4 .. 9e18
+        float f;
+        std::memcpy(&f, &fb, 4);
+        double v = (double(f) + double(std::nextafter(f, 1e30f))) / 2;
+        for (int k = int(rnd() % 17) - 8; k != 0; k += k > 0 ? -1 : 1) v = std::nextafter(v, k > 0 ? 1e300 : 0.0);
+        for (const char* fmt : {"%.18e", "%.17e", "%.16e", "%.19g", "%.18g", "%.17g"}) {
+            char buf[48];
+            std::snprintf(buf, sizeof buf, fmt, rnd() & 1 ? v : -v);
+            check(buf);
+        }
+    }
     CHECK(mismatches == 0);
-    CHECK(checked > 600000);
+    CHECK(checked > 900000);
 }
 
 TEST_CASE("crc32_combine joins the CRCs of two parts at every split") {

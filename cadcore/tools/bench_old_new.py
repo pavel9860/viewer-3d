@@ -44,7 +44,8 @@ def build_old(commit, work):
     src, bld = os.path.join(work, "src-" + commit), os.path.join(work, "build-" + commit)
     if not os.path.isdir(src):
         os.makedirs(src)
-        archive = subprocess.run(["git", "-C", CADCORE, "archive", commit], check=True, capture_output=True).stdout
+        top = subprocess.run(["git", "-C", CADCORE, "rev-parse", "--show-toplevel"], check=True, capture_output=True, text=True).stdout.strip()
+        archive = subprocess.run(["git", "-C", top, "archive", commit], check=True, capture_output=True).stdout  # the whole tree (from a subdirectory git archives only that subdirectory)
         subprocess.run(["tar", "-x", "-C", src], input=archive, check=True)
     root = src if os.path.isfile(os.path.join(src, "CMakeLists.txt")) and not os.path.isdir(os.path.join(src, "cadcore")) else os.path.join(src, "cadcore")
     run(["cmake", "-S", root, "-B", bld, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCADCORE_TESTS=OFF"], stdout=subprocess.DEVNULL)

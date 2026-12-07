@@ -23,7 +23,8 @@ unsigned thread_count(unsigned requested) {
         const char* v = std::getenv("CADCORE_THREADS");
         return v ? unsigned(std::max(0, std::atoi(v))) : 0u;
     }();
-    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+    // Read once: hardware_concurrency asks the system each time (glibc reads /sys, about 10 us; small files paid it per decode).
+    static const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
     return std::min(kMaxThreads, requested ? requested : preset ? preset : hw);
 #else
     (void)requested;
