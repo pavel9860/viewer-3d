@@ -586,7 +586,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
 
 Scene apply_losses(const Scene& input, const std::string& encoder, const std::string& variant, const std::vector<std::string>& features, std::string& problem) {
     Scene s = input;
-    Ctx c{s, input, encoder, variant, {}, {}};
+    Ctx c{s, input, encoder, variant, {}, {}, {}};
     for_each_node(s, [&](const Node& n, const Matrix4&) {
         for (std::uint32_t mi : n.meshes) {
             c.instances.push_back(mi);
