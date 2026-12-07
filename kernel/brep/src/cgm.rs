@@ -177,8 +177,9 @@ pub struct CgmCyl { pub o: V, pub x: V, pub y: V, pub z: V, pub r: f64, pub su: 
 pub struct CgmSphere { pub o: V, pub a: V, pub b: V, pub c: V, pub k: f64 }
 /// p = o + (r0 + v cos a)(cos t X + sin t Y) + v sin a Z, t = u / su
 pub struct CgmCone { pub o: V, pub x: V, pub y: V, pub z: V, pub a: f64, pub r0: f64, pub su: f64 }
-/// p = o + (R + r cos b)(cos a X + sin a Y) + r sin b Z, a = u / R, b = v / r
-pub struct CgmTorus { pub o: V, pub x: V, pub y: V, pub z: V, pub big: f64, pub r: f64 }
+/// p = o + (R + r cos b)(cos a X + sin a Y) + r sin b Z, a = u / su, b = v / sv (su = R, sv = r unless the IR says
+/// otherwise: the carriers of offset surfaces keep the base's scales)
+pub struct CgmTorus { pub o: V, pub x: V, pub y: V, pub z: V, pub big: f64, pub r: f64, pub su: f64, pub sv: f64 }
 
 const ZERO: V = [0.0; 3];
 fn lin(o: V, terms: &[(V, f64)]) -> V { terms.iter().fold(o, |acc, (d, s)| addv(acc, mulv(*d, *s))) }
@@ -247,18 +248,23 @@ impl Surf for CgmCone {
 }
 impl Surf for CgmTorus {
     fn ev(&self, u: f64, v: f64) -> D2 {
-        let (a, b) = (u / self.big, v / self.r);
+        let (a, b) = (u / self.su, v / self.sv);
         let ((sa, ca), (sb, cb)) = (a.sin_cos(), b.sin_cos());
         let dir = lin(ZERO, &[(self.x, ca), (self.y, sa)]);
         let w = self.big + self.r * cb;
         let dir_a = lin(ZERO, &[(self.x, -sa), (self.y, ca)]);
-        D2 { p: addv(self.o, addv(mulv(dir, w), mulv(self.z, self.r * sb))), u: mulv(dir_a, w / self.big), v: addv(mulv(dir, -sb), mulv(self.z, cb)),
-             uu: mulv(dir, -w / (self.big * self.big)), uv: mulv(dir_a, -sb / self.big), vv: mulv(addv(mulv(dir, cb), mulv(self.z, sb)), -1.0 / self.r) }
+        let (ku, kv) = (1.0 / self.su, self.r / self.sv);
+        D2 { p: addv(self.o, addv(mulv(dir, w), mulv(self.z, self.r * sb))), u: mulv(dir_a, w * ku), v: mulv(addv(mulv(dir, -sb), mulv(self.z, cb)), kv),
+             uu: mulv(dir, -w * ku * ku), uv: mulv(dir_a, -sb * ku * kv), vv: mulv(addv(mulv(dir, cb), mulv(self.z, sb)), -kv * kv / self.r) }
     }
     fn dom(&self) -> [f64; 4] { [-1e9, 1e9, -1e9, 1e9] }
-    fn periods(&self) -> [f64; 2] { [std::f64::consts::TAU * self.big, std::f64::consts::TAU * self.r] }
+    fn periods(&self) -> [f64; 2] { [std::f64::consts::TAU * self.su, std::f64::consts::TAU * self.sv] }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
-    fn kind(&self) -> SurfKind<'_> { if self.big > self.r && self.r > 0.0 { SurfKind::Torus { c: self.o, x: self.x, y: self.y, z: self.z, big: self.big, r: self.r } } else { SurfKind::Opaque } }
+    fn kind(&self) -> SurfKind<'_> {
+        if !(self.big > self.r && self.r > 0.0) { return SurfKind::Opaque; }
+        if self.su == self.big && self.sv == self.r { SurfKind::Torus { c: self.o, x: self.x, y: self.y, z: self.z, big: self.big, r: self.r } }
+        else { SurfKind::TorusScaled { c: self.o, x: self.x, y: self.y, z: self.z, big: self.big, r: self.r, su: self.su, sv: self.sv } }
+    }
 }
 
 /// p = C(u) + v d
@@ -288,11 +294,27 @@ impl Surf for CgmRevolution {
 }
 
 /// rolling-ball fillet: section(u) = contact points p1, p2, centre c, arc angle th;
-/// p = c + (sin(th - f) (p1 - c) + sin f (p2 - c)) / sin th, f = th (v - v0) / (v1 - v0)
+/// p = c + (sin(th - f) (p1 - c) + sin f (p2 - c)) / sin th, f = th (v - v0) / (v1 - v0).
+/// The formula is the section's circle, so it holds for any v: outside [v0, v1] the arc continues round the circle
+/// (the faces that need it have p-curves past the section's ends).
 pub struct CgmFillet { pub h: Hermite, pub v0: f64, pub v1: f64 }
+impl CgmFillet {
+    /// v-derivatives (first, second) of the circle formula at (u, v); None where the arc closes up (sin th ~ 0)
+    fn dv(&self, u: f64, v: f64) -> Option<(V, V)> {
+        let mut s = [0.0; 10];
+        self.h.eval(u, &mut s);
+        let (p1, p2, c, th) = (v3(&s, 0), v3(&s, 3), v3(&s, 6), s[9]);
+        if th.sin().abs() <= 1e-9 { return None; }
+        let k = th / (self.v1 - self.v0);
+        let f = k * (v - self.v0);
+        let st = th.sin();
+        let (a, b) = (sub(p1, c), sub(p2, c));
+        Some((mulv(lin(ZERO, &[(a, -(th - f).cos()), (b, f.cos())]), k / st), mulv(lin(ZERO, &[(a, -(th - f).sin()), (b, -f.sin())]), k * k / st)))
+    }
+}
 impl Surf for CgmFillet {
     fn ev(&self, u: f64, v: f64) -> D2 {
-        diff(|u, v| {
+        let mut e = diff(|u, v| {
             let mut s = [0.0; 10];
             self.h.eval(u, &mut s);
             let (p1, p2, c, th) = (v3(&s, 0), v3(&s, 3), v3(&s, 6), s[9]);
@@ -301,9 +323,19 @@ impl Surf for CgmFillet {
             // (th -> 0 at a fillet's collapsed end: 0 / 0 otherwise)
             let (w1, w2) = if th.sin().abs() > 1e-9 { ((th - f).sin() / th.sin(), f.sin() / th.sin()) } else { let s = (v - self.v0) / (self.v1 - self.v0); (1.0 - s, s) };
             lin(c, &[(sub(p1, c), w1), (sub(p2, c), w2)])
-        }, u, v)
+        }, u, v);
+        if let Some((dv, dvv)) = self.dv(u, v) { e.v = dv; e.vv = dvv; }
+        e
     }
-    fn dom(&self) -> [f64; 4] { let (a, b) = self.h.range(); [a, b, self.v0.min(self.v1), self.v0.max(self.v1)] }
+    /// v covers what the circle gives: from a full turn before the arc's start to one after its end, at the narrowest arc
+    /// angle of the section's knots (a wider arc reaches further in v per turn)
+    fn dom(&self) -> [f64; 4] {
+        let (a, b) = self.h.range();
+        let (lo, hi) = (self.v0.min(self.v1), self.v0.max(self.v1));
+        let th = (0..self.h.k.len()).map(|i| self.h.p[i * 10 + 9].abs()).filter(|&t| t > 1e-3).fold(f64::INFINITY, f64::min);
+        let e = if th.is_finite() { (std::f64::consts::TAU * (hi - lo) / th).min(1e8) } else { 0.0 };
+        [a, b, lo - e, hi + e]
+    }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
     fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
 }
@@ -391,6 +423,13 @@ pub struct Model {
     /// why a surface or p-curve record could not be used (its faces fail with the reason); None when valid
     pub bad_surface: Vec<Option<String>>,
     pub bad_pcurve: Vec<Option<String>>,
+    /// stored tolerance per edge in model units (the IR's TOLS section); empty when the IR has none
+    pub tol: Vec<f64>,
+}
+
+impl Model {
+    /// the tolerance the part stores for edge `e`: how far a coedge's curve may lie from the shared edge; 0 when none
+    pub fn edge_tol(&self, e: usize) -> f64 { self.tol.get(e).copied().unwrap_or(0.0) }
 }
 
 struct Rd<'a> { b: &'a [u8], k: usize }
@@ -424,7 +463,14 @@ fn surface(kind: u32, p: &[f64]) -> Result<Arc<dyn Surf>, String> {
         1 => { need(9)?; Arc::new(CgmPlane { o: v3(p, 0), u: v3(p, 3), v: v3(p, 6) }) }
         2 => { need(11)?; let (x, y) = (v3(p, 3), v3(p, 6)); Arc::new(CgmCyl { o: v3(p, 0), x, y, z: cross(x, y), r: p[9], su: p[10] }) }
         3 => { need(13)?; Arc::new(CgmSphere { o: v3(p, 0), a: v3(p, 3), b: v3(p, 6), c: v3(p, 9), k: p[12] }) }
-        4 => { need(14)?; Arc::new(CgmTorus { o: v3(p, 0), x: v3(p, 3), y: v3(p, 6), z: v3(p, 9), big: p[12], r: p[13] }) }
+        // 14 values: the parameters are the angles times R and r; 16: o X Y Z R r su sv
+        4 => {
+            need(14)?;
+            if p.len() != 14 && p.len() != 16 { return Err(format!("surface kind 4: {} parameters", p.len())); }
+            let (su, sv) = if p.len() == 16 { (p[14], p[15]) } else { (p[12], p[13]) };
+            if !(su != 0.0 && sv != 0.0) { return Err("torus parameter scale zero".into()); }
+            Arc::new(CgmTorus { o: v3(p, 0), x: v3(p, 3), y: v3(p, 6), z: v3(p, 9), big: p[12], r: p[13], su, sv })
+        }
         6 => { need(15)?; Arc::new(CgmCone { o: v3(p, 0), x: v3(p, 3), y: v3(p, 6), z: v3(p, 9), a: p[12], r0: p[13], su: p[14] }) }
         5 => {
             need(5)?;
@@ -480,7 +526,7 @@ impl Model {
         if b.len() < 8 || &b[..8] != b"CGMIR\0\0\x02" { return Err("not a CGM IR (version 2)".into()); }
         let mut r = Rd { b, k: 8 };
         let c: Vec<usize> = (0..10).map(|_| r.n()).collect::<Result<_, _>>()?;
-        let mut m = Model { surfaces: vec![], surface_kinds: vec![], pcurve_kinds: vec![], pcurves: vec![], vertices: c[2], edges: vec![], coedges: vec![], faces: vec![], shells: vec![], bodies: vec![], skipped: vec![], bad_surface: vec![], bad_pcurve: vec![] };
+        let mut m = Model { vertices: c[2], ..Default::default() };
         let raw: Vec<(u32, Vec<f64>)> = (0..c[0]).map(|_| { let (kind, _id, n) = (r.u32()?, r.u32()?, r.n()?); Ok((kind, r.f64s(n)?)) }).collect::<Result<_, String>>()?;
         for _ in 0..c[1] {
             let (kind, s, _id, n) = (r.u32()?, r.n()?, r.u32()?, r.n()?);
@@ -522,7 +568,23 @@ impl Model {
             m.bodies.push(Body { id, flags, shells });
         }
         for _ in 0..c[9] { let (id, kind, n) = (r.u32()?, r.u32()?, r.n()?); let why = String::from_utf8_lossy(r.take(n)?).into_owned(); m.skipped.push(Skip { id, kind, why }); }
-        if r.k != b.len() { return Err(format!("{} bytes after the IR", b.len() - r.k)); }
+        // optional: "TOLS", n, n x (edge index, tolerance), edges increasing (every edge with a stored tolerance; may be dense)
+        if r.k != b.len() {
+            if r.take(4)? != b"TOLS" { return Err(format!("{} bytes after the IR", b.len() - r.k)); }
+            let n = r.n()?;
+            let rows = r.take(n.checked_mul(12).ok_or("tolerance section size")?)?;
+            if r.k != b.len() { return Err(format!("{} bytes after the tolerance section", b.len() - r.k)); }
+            m.tol = vec![0.0; m.edges.len()];
+            let mut last = None;
+            for row in rows.chunks_exact(12) {
+                let e = u32::from_le_bytes(row[..4].try_into().unwrap()) as usize;
+                let t = f64::from_le_bytes(row[4..].try_into().unwrap());
+                if e >= m.edges.len() || last.is_some_and(|l| l >= e) { return Err("tolerance edge out of range or not increasing".into()); }
+                if !(t.is_finite() && t >= 0.0) { return Err("tolerance not a finite length".into()); }
+                m.tol[e] = t;
+                last = Some(e);
+            }
+        }
         Ok(m)
     }
     /// the surface of IR kind `kind` with parameters `p`; a profile curve refers to what is already in the model
@@ -592,7 +654,7 @@ mod tests {
     fn close(a: V, b: V) -> bool { norm(sub(a, b)) < 1e-12 }
     /// no symmetry: the row and column order of a matrix read from the IR change the result
     const ASYM: [V; 3] = [[1.0, 2.0, 3.0], [0.0, 1.0, 4.0], [5.0, 6.0, 0.0]];
-    fn model() -> Model { Model { surfaces: vec![], surface_kinds: vec![], pcurve_kinds: vec![], pcurves: vec![], vertices: 0, edges: vec![], coedges: vec![], faces: vec![], shells: vec![], bodies: vec![], skipped: vec![], bad_surface: vec![], bad_pcurve: vec![] } }
+    fn model() -> Model { Model::default() }
 
     #[test]
     fn bspline_pcurve_matches_bezier_and_extends_past_its_ends() {
@@ -728,7 +790,8 @@ mod tests {
             ("cylinder", Arc::new(CgmCyl { o: [1.0, 2.0, 3.0], x, y, z, r: 2.5, su: 4.0 })),
             ("sphere", Arc::new(CgmSphere { o: [1.0, 0.0, 0.0], a: mulv(x, 3.0), b: mulv(y, 3.0), c: mulv(z, 3.0), k: 3.0 })),
             ("cone", Arc::new(CgmCone { o: [0.0; 3], x, y, z, a: 0.4, r0: 1.5, su: 2.0 })),
-            ("torus", Arc::new(CgmTorus { o: [0.0; 3], x, y, z, big: 5.0, r: 1.5 })),
+            ("torus", Arc::new(CgmTorus { o: [0.0; 3], x, y, z, big: 5.0, r: 1.5, su: 5.0, sv: 1.5 })),
+            ("scaled torus", Arc::new(CgmTorus { o: [0.0; 3], x, y, z, big: 5.0, r: 1.5, su: 2.0, sv: 0.7 })),
             ("offset", Arc::new(CgmOffset { base: Arc::new(CgmCyl { o: [0.0; 3], x, y, z, r: 2.0, su: 2.0 }), d: 0.5 })),
             ("affine", Arc::new(CgmAffine { base: Arc::new(CgmCone { o: [0.0; 3], x, y, z, a: 0.4, r0: 1.5, su: 2.0 }), m: ASYM, d: [1.0, -2.0, 0.5] })),
         ];
@@ -747,5 +810,62 @@ mod tests {
                 for (k, got, fdv) in want { assert!(norm(sub(got, fdv)) < 1e-4 * (1.0 + norm(fdv)), "{name} {k} at ({u}, {v}): {got:?} vs {fdv:?}"); }
             }
         }
+    }
+
+    /// the fillet is its section's circle for every v: past [v0, v1] the arc continues, the derivatives follow, and the
+    /// domain reports it
+    #[test]
+    fn a_fillet_continues_its_arc_past_its_v_range() {
+        let th = std::f64::consts::FRAC_PI_2;
+        let vals = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, th];
+        let h = Hermite { k: vec![0.0, 5.0], dim: 10, p: [vals, vals].concat(), d1: vec![0.0; 20], d2: Some(vec![0.0; 20]) };
+        let f = CgmFillet { h, v0: 0.0, v1: 1.0 };
+        let d = f.dom();
+        assert!(d[2] < -1.23 && d[3] > 2.23 && d[0] == 0.0 && d[1] == 5.0, "{d:?}");
+        for v in [-1.23, -0.4, 0.3, 1.0, 1.7] {
+            let e = f.ev(2.0, v);
+            let a = th * v;
+            assert!(close(e.p, [a.cos(), a.sin(), 0.0]), "v {v}: {:?}", e.p);
+            let k = th;
+            assert!(norm(sub(e.v, [-k * a.sin(), k * a.cos(), 0.0])) < 1e-12, "v {v}: {:?}", e.v);
+            assert!(norm(sub(e.vv, [-k * k * a.cos(), -k * k * a.sin(), 0.0])) < 1e-12, "v {v}: {:?}", e.vv);
+        }
+    }
+
+    /// kind 4 with 16 values carries the angle scales; with 14 they are R and r
+    #[test]
+    fn a_torus_may_carry_its_angle_scales() {
+        let m = model();
+        let base = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 1.5];
+        let plain = m.surface_from(4, &base).unwrap();
+        assert_eq!(plain.periods(), [std::f64::consts::TAU * 5.0, std::f64::consts::TAU * 1.5]);
+        assert!(matches!(plain.kind(), SurfKind::Torus { .. }));
+        let s16: Vec<f64> = base.iter().copied().chain([5.0, 1.5]).collect();
+        assert!(matches!(m.surface_from(4, &s16).unwrap().kind(), SurfKind::Torus { .. }));
+        let sc: Vec<f64> = base.iter().copied().chain([2.0, 0.7]).collect();
+        let t = m.surface_from(4, &sc).unwrap();
+        assert_eq!(t.periods(), [std::f64::consts::TAU * 2.0, std::f64::consts::TAU * 0.7]);
+        assert!(matches!(t.kind(), SurfKind::TorusScaled { su, sv, .. } if su == 2.0 && sv == 0.7));
+        let (u, v) = (0.9, 0.4);
+        let (a, b) = (u / 2.0, v / 0.7);
+        assert!(close(t.ev(u, v).p, [(5.0 + 1.5 * b.cos()) * a.cos(), (5.0 + 1.5 * b.cos()) * a.sin(), 1.5 * b.sin()]));
+        assert!(m.surface_from(4, &sc[..15]).is_err());
+    }
+
+    /// the optional TOLS section: absent = none; present = one tolerance per listed edge, edges increasing
+    #[test]
+    fn the_tolerance_section_is_optional_and_checked() {
+        let mut b = b"CGMIR\0\0\x02".to_vec();
+        for c in [0u32, 0, 3, 3, 0, 0, 0, 0, 0, 0] { b.extend(c.to_le_bytes()); }
+        for _ in 0..3 { for x in [0u32, 1, 0] { b.extend(x.to_le_bytes()); } }
+        assert!(Model::read(&b).unwrap().tol.is_empty());
+        let with = |rows: &[(u32, f64)]| { let mut c = b.clone(); c.extend(b"TOLS"); c.extend((rows.len() as u32).to_le_bytes()); for (e, t) in rows { c.extend(e.to_le_bytes()); c.extend(t.to_le_bytes()); } c };
+        let m = Model::read(&with(&[(0, 0.5), (2, 0.04)])).unwrap();
+        assert_eq!((m.edge_tol(0), m.edge_tol(1), m.edge_tol(2), m.edge_tol(9)), (0.5, 0.0, 0.04, 0.0));
+        assert!(Model::read(&with(&[(2, 0.5), (1, 0.04)])).is_err());
+        assert!(Model::read(&with(&[(3, 0.5)])).is_err());
+        assert!(Model::read(&with(&[(0, f64::NAN)])).is_err());
+        let mut junk = b.clone(); junk.extend(b"XXXX");
+        assert!(Model::read(&junk).is_err());
     }
 }

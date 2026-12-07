@@ -19,7 +19,7 @@ enum Inv {
     Cyl { o: V, x: V, y: V, z: V, su: f64 },
     Cone { o: V, x: V, y: V, z: V, su: f64, sa: f64, ca: f64 },
     Sphere { o: V, x: V, y: V, z: V, k: f64 },
-    Torus { o: V, x: V, y: V, z: V, big: f64, r: f64 },
+    Torus { o: V, x: V, y: V, z: V, big: f64, r: f64, su: f64, sv: f64 },
     Generic,
 }
 
@@ -39,7 +39,7 @@ impl Quad {
             Inv::Plane { .. } => [0.0, 0.0],
             Inv::Cyl { su, .. } | Inv::Cone { su, .. } => [TAU * su, 0.0],
             Inv::Sphere { k, .. } => [TAU * k, 0.0],
-            Inv::Torus { big, r, .. } => [TAU * big, TAU * r],
+            Inv::Torus { su, sv, .. } => [TAU * su, TAU * sv],
             Inv::Generic => {
                 // a closed surface that is not periodic (a spline cylinder) chains across its seam like a periodic one
                 let (d, per) = (s.dom(), s.periods());
@@ -85,10 +85,10 @@ impl Quad {
                 let (a, rho) = ang(w, *x, *y);
                 ((rho > 1e-7 * norm(w)).then_some(k * a), k * dot(w, *z).atan2(rho))
             }
-            Inv::Torus { o, x, y, z, big, r } => {
+            Inv::Torus { o, x, y, z, big, r, su, sv } => {
                 let w = sub(p, *o);
                 let (a, rho) = ang(w, *x, *y);
-                ((rho > 1e-7 * (big + r)).then_some(big * a), r * dot(w, *z).atan2(rho - big))
+                ((rho > 1e-7 * (big + r)).then_some(su * a), sv * dot(w, *z).atan2(rho - big))
             }
             Inv::Generic => { let w = self.middle(self.global(p)); let f = self.free(w); return [(!f[0]).then_some(w[0]), (!f[1]).then_some(w[1])]; }
         };
@@ -354,7 +354,12 @@ pub fn quad(s: &dyn Surf, rg: &Rigid, win: Option<[f64; 4]>, tol: f64, losses: &
         }
         SurfKind::Torus { c, x, y, z, big, r } => {
             let (o, x, y, z) = frame(c, x, y, z);
-            Quad::new(4, cat(&[&o, &x, &y, &z, &[big, r]]), Inv::Torus { o, x, y, z, big, r })
+            Quad::new(4, cat(&[&o, &x, &y, &z, &[big, r]]), Inv::Torus { o, x, y, z, big, r, su: big, sv: r })
+        }
+        // 16 values only where the scales differ
+        SurfKind::TorusScaled { c, x, y, z, big, r, su, sv } => {
+            let (o, x, y, z) = frame(c, x, y, z);
+            Quad::new(4, cat(&[&o, &x, &y, &z, &[big, r, su, sv]]), Inv::Torus { o, x, y, z, big, r, su, sv })
         }
         SurfKind::Bezier(z) => {
             let cp = (0..4).map(|i| (0..4).map(|j| { let q = z.cp[i * 4 + j]; [q[0], q[1], q[2], 1.0] }).collect()).collect();

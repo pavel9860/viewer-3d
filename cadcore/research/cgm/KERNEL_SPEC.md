@@ -133,6 +133,10 @@ written as before (tori), or skipped with the reason (bent planes, extrusions of
 
 ## P1. Edge tolerance (needs a layout change)
 
+Kernel decision (2026-12-07, implemented in the kernel's reader): no version change. After `skipped` an optional tagged
+section `"TOLS"`, `u32 n`, `{ u32 edge, f64 tol }[n]`, edges strictly increasing, tol finite >= 0; nothing may follow it.
+An IR without it is unchanged v2. cadcore's v2 reader must accept the section before cadcore writes it.
+
 - Field: `f64 tol` per edge, the largest tolerance of the edge curve's map records (the f64 after `a0 a1` in every
   191-193 record; 0 for edges without an edge curve).
 - Position: a table after `skipped`: `u32 n, { u32 edge, f64 tol }[n]`, listing edges with tol > 0 only. cadcore's v2 reader rejects trailing bytes, so the magic's version byte goes to 4
@@ -145,6 +149,8 @@ written as before (tori), or skipped with the reason (bent planes, extrusions of
   lines 1e-14).
 
 ## P2. Torus parameter scales (no layout change)
+
+Kernel decision (2026-12-07, implemented): accepted as below; the kernel reads su sv when n = 16.
 
 - Surface kind 4 with n = 16: `o X Y Z R r su sv`, a = u / su, b = v / sv (n = 14 stays a = u / R, b = v / r).
 - The kernel's reader accepts n >= 14 today (`need(14)`) and would ignore su sv: it must read them before cadcore writes them.

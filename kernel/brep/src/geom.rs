@@ -84,6 +84,8 @@ pub enum SurfKind<'a> {
     Sphere { c: V, x: V, y: V, z: V, r: f64 },
     /// c + (big + r cos v) (cos u x + sin u y) + r sin v z
     Torus { c: V, x: V, y: V, z: V, big: f64, r: f64 },
+    /// a torus whose parameters are the angles times su and sv (not R and r)
+    TorusScaled { c: V, x: V, y: V, z: V, big: f64, r: f64, su: f64, sv: f64 },
     Bezier(&'a Bez),
     Bspline(&'a crate::nurbs::BspS),
     /// c(u) + v d
