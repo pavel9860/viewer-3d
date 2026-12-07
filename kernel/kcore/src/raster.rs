@@ -631,6 +631,11 @@ fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) {
     let (f0, f1, f2) = ((x2 - x1) * (py - y1) - (y2 - y1) * (px - x1), (x0 - x2) * (py - y2) - (y0 - y2) * (px - x2), (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0));
     let cl = |f: f64, o: i32| f.max(-LIM).min(LIM) as i32 + o;
     let (mut e0, mut e1, mut e2) = (cl(f0, o0), cl(f1, o1), cl(f2, o2));
+    // no pixel of the box is covered when, for some edge, even the box corner where its function is greatest is outside
+    // (the functions are linear in x and y): a triangle that only crosses the tile's bounding box costs no row loop
+    let (bx, by) = ((xb - xa) as i64, (yb - ya) as i64);
+    let far = |e: i32, a: i32, b: i32| e as i64 + (a.max(0) as i64) * bx + (b.max(0) as i64) * by;
+    if far(e0, a0, b0) < 0 || far(e1, a1, b1) < 0 || far(e2, a2, b2) < 0 { return; }
     let inv = 1.0 / r.area;
     let (z0u, z1u, z2u) = (z0 * inv, z1 * inv, z2 * inv);
     let dzdx = a0 as f64 * z0u + a1 as f64 * z1u + a2 as f64 * z2u;
