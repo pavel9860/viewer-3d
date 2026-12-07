@@ -67,7 +67,8 @@ add_library(cadcore STATIC
   src/encode/stl.cpp
   src/encode/obj.cpp
   src/encode/ply.cpp
-  src/encode/off.cpp)
+  src/encode/off.cpp
+  src/encode/gltf.cpp)
 target_include_directories(cadcore PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(cadcore PUBLIC Threads::Threads)

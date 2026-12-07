@@ -320,6 +320,13 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
     //    only as the object colour), no tree, no names beyond the one header/solid name, no points, edges or units.
     //  - OBJ: vn per face corner, o/g names, usemtl per run (every group boundary, any colour with alpha as Kd/d) also for
     //    l statements, v-colour extension without alpha; a p statement has no normal index.
+    //  - glTF / GLB (glTF 2.0 spec): COLOR_0, NORMAL, node tree with names and matrices, meshes with primitives per colour run,
+    //    points and line strips are all held. False entries: properties (the decoder reads no extras, so named node
+    //    properties are not stored); polylines (a line strip needs >= 2 vertices, 3.7.2.1 topology); unit (units are metres
+    //    and there is no unit field, 3.4); unreferenced (a mesh is instantiated by a node, 3.7.3.1). Also reported, always
+    //    possible: root-node (a scene has root nodes but no root of its own), node-matrix (a "matrix" must be
+    //    decomposable into TRS), shared-nodes (a node has one parent), mesh-instancing (a glTF mesh is a node's list of primitives), mesh-name-sharing (the meshes of a node are the primitives of one named
+    //    glTF mesh), name-encoding (JSON strings are UTF-8).
     //  - PLY / OFF: one vertex list with optional normals and colours for the whole file (meshes cannot differ in what they
     //    carry), face colours as runs of faces; PLY has edges, OFF has none.
     static const Row table[] = {
@@ -328,8 +335,7 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
         {"obj", {.colors = true, .tree = false, .names = true, .normals = true, .properties = false, .polylines = false, .groups = true, .unit = false, .color_exact = false, .point_normals = false}},
         {"ply", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false}},
         {"off", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false}},
-        {"gltf", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false}},
-        {"glb", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false}},
+        {"gltf", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false, .unit = false, .unreferenced = false}},
         {"3mf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = false}},
         {"dxf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = true}},
     };
@@ -355,7 +361,7 @@ std::vector<std::string> allowed_losses(const Capability& cap) {
     // Always possible: the messages of the source's decode are not content of the format; solid / surface is a CATIA
     // notion no mesh format stores; point clouds and triangle meshes may be told apart by no flat format.
     // (overlapping groups: a face has one colour in every format)
-    std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes", "groups"};
+    std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes", "groups", "root-node", "node-matrix", "shared-nodes", "mesh-name-sharing", "name-encoding", "non-finite", "mesh-instancing"};
     auto allow = [&](bool held, std::initializer_list<const char*> features) {
         if (!held) out.insert(out.end(), features.begin(), features.end());
     };
@@ -365,12 +371,52 @@ std::vector<std::string> allowed_losses(const Capability& cap) {
     allow(cap.points, {"point-clouds"});
     allow(cap.groups, {"group-boundaries"});
     allow(cap.point_normals, {"point-normals"});
-    allow(cap.tree, {"node-tree", "transforms", "unreferenced-meshes", "unreferenced-polylines", "mesh-boundaries"});
+    allow(cap.tree, {"node-tree", "transforms", "mesh-boundaries"});
+    allow(cap.tree && cap.unreferenced, {"unreferenced-meshes", "unreferenced-polylines"});
     allow(cap.unit, {"units"});
     allow(cap.names, {"mesh-names"});
     allow(cap.normals, {"normals"});
     allow(cap.properties, {"node-properties"});
     allow(cap.polylines, {"polylines", "polyline-vertices", "line-color"});
+    return out;
+}
+
+Scene renumbered(const Scene& scene) {
+    if (scene.nodes.empty()) return scene;
+    constexpr std::uint32_t kNone = 0xFFFFFFFFu;
+    std::vector<std::uint32_t> node_id(scene.nodes.size(), kNone), order;
+    std::vector<std::uint32_t> stack{0};
+    while (!stack.empty()) {  // preorder, children in order
+        const std::uint32_t id = stack.back();
+        stack.pop_back();
+        if (node_id[id] != kNone) continue;
+        node_id[id] = std::uint32_t(order.size());
+        order.push_back(id);
+        const auto& ch = scene.nodes[id].children;
+        for (std::size_t k = ch.size(); k-- > 0;) stack.push_back(ch[k]);
+    }
+    Scene out;
+    out.format = scene.format;
+    out.unit_to_mm = scene.unit_to_mm;
+    out.warnings = scene.warnings;
+    out.notes = scene.notes;
+    std::vector<std::uint32_t> mesh_id(scene.meshes.size(), kNone), line_id(scene.polylines.size(), kNone);
+    std::vector<std::uint32_t> mesh_order, line_order;
+    auto number = [](std::vector<std::uint32_t>& ids, std::vector<std::uint32_t>& list, std::uint32_t i) {
+        if (ids[i] == kNone) { ids[i] = std::uint32_t(list.size()); list.push_back(i); }
+        return ids[i];
+    };
+    for (std::uint32_t id : order) {
+        Node n = scene.nodes[id];
+        for (auto& m : n.meshes) m = number(mesh_id, mesh_order, m);
+        for (auto& l : n.polylines) l = number(line_id, line_order, l);
+        for (auto& c : n.children) c = node_id[c];
+        out.nodes.push_back(std::move(n));
+    }
+    for (std::uint32_t i = 0; i < scene.meshes.size(); ++i) number(mesh_id, mesh_order, i);
+    for (std::uint32_t i = 0; i < scene.polylines.size(); ++i) number(line_id, line_order, i);
+    for (std::uint32_t i : mesh_order) out.meshes.push_back(scene.meshes[i]);
+    for (std::uint32_t i : line_order) out.polylines.push_back(scene.polylines[i]);
     return out;
 }
 

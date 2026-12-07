@@ -5,7 +5,7 @@
 // URIs, or external files through DecodeOptions::load_resource.
 //
 // Geometry output: every primitive becomes one Mesh (positions, indices, optional
-// COLOR_0, material base-colour factor as Mesh::color). Triangle strips and fans
+// NORMAL, COLOR_0, material base-colour factor as Mesh::color). Triangle strips and fans
 // are expanded; points become Topology::Points meshes; lines, line strips and
 // loops become polylines. The node hierarchy of the default scene (or scene 0)
 // is kept with local transforms (matrix or T*R*S).
@@ -518,7 +518,7 @@ Geometry draco_geometry(const Document& doc, const Value& ext, const std::string
 // with a face group per primitive (the vertex data is copied once, not once per primitive).
 struct Batch {
     std::size_t mesh = std::size_t(-1);       // scene mesh being extended
-    std::size_t pos = 0, col = std::size_t(-1);
+    std::size_t pos = 0, col = std::size_t(-1), nrm = std::size_t(-1);
 };
 
 void convert_primitive(const Document& doc, const Value& prim, const std::string& name, const std::string& w, Scene& scene, MeshRefs& refs, Batch& batch) {
@@ -527,9 +527,10 @@ void convert_primitive(const Document& doc, const Value& prim, const std::string
     const std::size_t mode = uint_member(prim, "mode", w, false, 4);
     if (mode > 6) bad(w + ".mode " + std::to_string(mode) + " is not a glTF primitive mode");
     Geometry g;
-    std::size_t pos_ai = std::size_t(-1), col_ai = std::size_t(-1);
+    std::size_t pos_ai = std::size_t(-1), col_ai = std::size_t(-1), nrm_ai = std::size_t(-1);
     const std::vector<float>* shared_pos = nullptr;  // accessor data owned by the cache
     const std::vector<float>* shared_col = nullptr;
+    const std::vector<float>* shared_nrm = nullptr;
     const Value* exts = opt(prim, "extensions", Type::Object, w);
     if (const Value* draco = exts ? exts->get("KHR_draco_mesh_compression") : nullptr) {
         g = draco_geometry(doc, *draco, w + ".KHR_draco_mesh_compression");
@@ -544,6 +545,13 @@ void convert_primitive(const Document& doc, const Value& prim, const std::string
             col_ai = as_index(*col, nacc, w + ".attributes.COLOR_0");
             shared_col = &doc.cached_floats(col_ai, &g.color_components);
             if (g.color_components != 3 && g.color_components != 4) bad(w + " COLOR_0 is not VEC3/VEC4");
+        }
+        if (const Value* nrm = attrs.get("NORMAL")) {
+            nrm_ai = as_index(*nrm, nacc, w + ".attributes.NORMAL");
+            int nn = 0;
+            shared_nrm = &doc.cached_floats(nrm_ai, &nn);
+            if (nn != 3) bad(w + " NORMAL is not VEC3");
+            if (shared_nrm->size() != shared_pos->size()) bad(w + " NORMAL count differs from POSITION count");
         }
         if (const Value* ind = prim.get("indices")) {
             g.indices = doc.indices(as_index(*ind, nacc, w + ".indices"), shared_pos->size() / 3);
@@ -610,7 +618,7 @@ void convert_primitive(const Document& doc, const Value& prim, const std::string
         } else {  // TRIANGLE_FAN
             for (std::size_t i = 1; i + 1 < idx.size(); ++i) tri.insert(tri.end(), {idx[0], idx[i], idx[i + 1]});
         }
-        if (shared_pos && batch.mesh != std::size_t(-1) && batch.pos == pos_ai && batch.col == col_ai) {
+        if (shared_pos && batch.mesh != std::size_t(-1) && batch.pos == pos_ai && batch.col == col_ai && batch.nrm == nrm_ai) {
             Mesh& bm = scene.meshes[batch.mesh];
             if (bm.groups.empty()) bm.groups.push_back({0, std::uint32_t(bm.triangle_count()), bm.color});
             const auto first = std::uint32_t(bm.triangle_count());
@@ -635,16 +643,19 @@ void convert_primitive(const Document& doc, const Value& prim, const std::string
         for (auto i : idx) {
             m.positions.insert(m.positions.end(), &P[i * 3], &P[i * 3] + 3);
             if (!vcol.empty()) m.colors.insert(m.colors.end(), &vcol[i * 4], &vcol[i * 4] + 4);
+            if (shared_nrm) m.normals.insert(m.normals.end(), &(*shared_nrm)[i * 3], &(*shared_nrm)[i * 3] + 3);
         }
     } else {
         m.positions = shared_pos ? *shared_pos : std::move(g.positions);
         m.colors = std::move(vcol);
+        if (shared_nrm) m.normals = *shared_nrm;
         m.indices = std::move(tri);
     }
     if (mode >= 4 && shared_pos) {
         batch.mesh = scene.meshes.size();
         batch.pos = pos_ai;
         batch.col = col_ai;
+        batch.nrm = nrm_ai;
     } else {
         batch.mesh = std::size_t(-1);
     }
@@ -660,16 +671,19 @@ void compact(Mesh& m) {
     remap.reserve(m.indices.size());
     std::vector<float> pos;
     std::vector<std::uint8_t> col;
+    std::vector<float> nrm;
     for (auto& i : m.indices) {
         auto [it, fresh] = remap.emplace(i, std::uint32_t(remap.size()));
         if (fresh) {
             pos.insert(pos.end(), &m.positions[std::size_t(i) * 3], &m.positions[std::size_t(i) * 3] + 3);
             if (!m.colors.empty()) col.insert(col.end(), &m.colors[std::size_t(i) * 4], &m.colors[std::size_t(i) * 4] + 4);
+            if (!m.normals.empty()) nrm.insert(nrm.end(), &m.normals[std::size_t(i) * 3], &m.normals[std::size_t(i) * 3] + 3);
         }
         i = it->second;
     }
     m.positions = std::move(pos);
     m.colors = std::move(col);
+    m.normals = std::move(nrm);
 }
 
 // ---- transforms ---------------------------------------------------------------------------------

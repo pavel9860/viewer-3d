@@ -402,3 +402,79 @@ TEST_CASE("cause: PLY edges never end at a point of a point cloud") {
 }
 
 #endif
+
+// --- glTF ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+Scene gltf_awkward() {
+    Mesh a = triangle(), b = triangle(1.0f), c;
+    a.name = "a";
+    b.name = "b";
+    a.color = {1, 2, 3, 255};
+    a.groups = {{0, 1, {9, 9, 9, 255}}};                 // one group: read back as the mesh colour
+    b.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1};
+    b.colors = {1, 1, 1, 255, 2, 2, 2, 200, 3, 3, 3, 255};
+    c.topology = Topology::Points;
+    c.positions = {1, 2, 3};
+    Polyline lone;
+    lone.points = {1, 2, 3};                              // one point: no line strip
+    Scene s;
+    s.meshes = {a, b, c, Mesh{}, triangle(2.0f)};         // 3: empty, 4: unreferenced
+    s.polylines = {lone};
+    s.nodes.resize(5);
+    s.nodes[0].name = "product";
+    s.nodes[0].transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1};
+    s.nodes[0].meshes = {0};                              // the root holds geometry
+    s.nodes[0].children = {1, 2};
+    s.nodes[1].name = "x";
+    s.nodes[1].meshes = {1, 2, 3};                        // two names in one node, an empty mesh
+    s.nodes[1].children = {3};
+    s.nodes[1].properties = {{"a", "b"}};
+    s.nodes[2].meshes = {0};
+    s.nodes[2].polylines = {0};
+    s.nodes[2].children = {3};                            // node 3 has two parents
+    s.nodes[3].name = std::string("bad \xFF utf8");
+    s.nodes[3].transform = {2, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};  // sheared: not a glTF matrix
+    s.nodes[3].meshes = {1};
+    s.nodes[4].meshes = {};                               // unreachable
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("cause: glTF reports and models every structural loss (root, shared nodes, matrices, names, empty and unreferenced meshes)") {
+    const std::vector<Pair> pairs = encoder_pairs();
+    Scene s = gltf_awkward();
+    s.meshes[1].positions[3] = std::numeric_limits<float>::infinity();
+    for (const char* name : {"gltf/gltf", "gltf/glb"}) {
+        const Pair& p = pair_named(pairs, name);
+        const Outcome o = run_pair(p, s, 1);
+        const std::string what = o.describe();
+        CAPTURE(name);
+        CAPTURE(what);
+        CHECK(o.ok());
+        for (const char* f : {"root-node", "shared-nodes", "node-matrix", "mesh-name-sharing", "name-encoding", "empty-meshes", "unreferenced-meshes", "polylines",
+                              "groups", "node-properties", "non-finite"}) {
+            CAPTURE(f);
+            bool seen = false;
+            for (const std::string& l : o.losses) seen |= l.compare(0, std::string(f).size() + 1, std::string(f) + ":") == 0;
+            CHECK(seen);
+        }
+    }
+}
+
+TEST_CASE("cause: glTF decodes what it encodes for a plain tree without any loss") {
+    Scene s;
+    s.meshes = {triangle()};
+    s.nodes.resize(2);
+    s.nodes[0].name = "root";
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "part";
+    s.nodes[1].meshes = {0};
+    for (const char* name : {"gltf/gltf", "gltf/glb"}) {
+        const Outcome o = run_pair(pair_named(encoder_pairs(), name), s);
+        CHECK(o.ok());
+        CHECK(o.losses.empty());
+    }
+}

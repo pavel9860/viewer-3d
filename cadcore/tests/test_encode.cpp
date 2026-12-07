@@ -4,10 +4,14 @@
 // and the node tree equal. The scenes are in the canonical form of the decoder of each format
 // (STL: three own vertices per triangle; OBJ: vertices in order of first use), so that equality is
 // the right statement; other scenes are compared with expand_vertices (corner values).
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
+#include <optional>
 
 #include "cadcore/compare.hpp"
+#include "codec/json.hpp"
 #include "cadcore/decode.hpp"
 #include "cadcore/encode.hpp"
 #include "encode/round_trip.hpp"
@@ -103,14 +107,15 @@ std::string text_of(const OutputFile& f) { return std::string(f.bytes.begin(), f
 // --- API ----------------------------------------------------------------------------------------
 
 TEST_CASE("encode: registry, lookup by id and extension, file names, errors") {
-    CHECK(encoders().size() == 4);
-    for (const char* id : {"stl", "obj", "ply", "off"}) {
+    CHECK(encoders().size() == 5);
+    for (const char* id : {"stl", "obj", "ply", "off", "gltf"}) {
         const Encoder* e = find_encoder(id);
         REQUIRE(e != nullptr);
         CHECK(e->info().id == id);
         CHECK(find_encoder_for_extension(id) == e);
     }
     CHECK(find_encoder_for_extension("PLY") == find_encoder("ply"));
+    CHECK(find_encoder_for_extension("glb") == find_encoder("gltf"));
     CHECK(find_encoder("nope") == nullptr);
     const Scene s = flat_scene({soup(2, 1, "a")});
     CHECK(encode(s, "ply").files.front().path == "model.ply");
@@ -535,10 +540,248 @@ TEST_CASE("encode: a mirrored instance keeps its outward side (winding reversed)
     REQUIRE(tris.size() == 4);
     // first triangle (0,2,1) mirrored: corners 0, 1, 2 after the reversal: (5,0,0) (4,0,0) (5,1,0)
     CHECK(tris[0][0] == 5 && tris[0][3] == 4 && tris[0][6] == 5 && tris[0][7] == 1);
-    for (const char* id : {"stl", "obj", "ply", "off"}) {
+    for (const char* id : {"stl", "obj", "ply", "off", "gltf"}) {
         const Round r = trip(s, id);
         CAPTURE(id);
         CHECK(std::fabs(measure(r.scene).signed_volume - 1.0 / 6.0) < 1e-6);
         CHECK(match_triangles(tris, world_triangles(r.scene), 1e-6).identical());
     }
+}
+
+// --- glTF / GLB -----------------------------------------------------------------------------------
+
+namespace {
+
+// A scene in the form the glTF decoder gives back: root "root" with named children, a shared mesh, a mirrored instance,
+// per-face colours, normals, vertex colours, a point cloud and a polyline.
+Scene gltf_scene() {
+    Mesh a = strip(6, 11, "plate");
+    a.normals.assign(a.positions.size(), 0.0f);
+    for (std::size_t i = 2; i < a.normals.size(); i += 3) a.normals[i] = 1.0f;
+    a.color = {10, 20, 30, 255};
+    a.groups = {{0, 5, {10, 20, 30, 255}}, {5, 7, {200, 100, 50, 128}}};
+    Mesh b = soup(3, 4, "wedge");
+    for (std::size_t i = 0; i < b.vertex_count(); ++i) b.colors.insert(b.colors.end(), {std::uint8_t(i * 20), 7, std::uint8_t(255 - i), 255});
+    Mesh pts;
+    pts.name = "cloud";
+    pts.topology = Topology::Points;
+    pts.positions = {1, 2, 3, 4, 5, 6};
+    pts.color = {1, 2, 3, 4};
+    Polyline pl;
+    pl.points = {0, 0, 0, 1, 1, 1, 2, 0, 2};
+    pl.color = {9, 8, 7, 255};
+    Scene s;
+    s.meshes = {a, b, pts};
+    s.polylines = {pl};
+    s.nodes.resize(4);
+    s.nodes[0].name = "root";
+    s.nodes[0].children = {1, 3};
+    s.nodes[1].name = "left";
+    s.nodes[1].meshes = {0};
+    s.nodes[1].children = {2};
+    s.nodes[1].transform = {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    s.nodes[2].name = "mirrored";
+    s.nodes[2].meshes = {1};
+    s.nodes[2].transform = {-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.1, 0.2, 0.3, 1};
+    s.nodes[3].name = "points and line";
+    s.nodes[3].meshes = {2};
+    s.nodes[3].polylines = {0};
+    return s;
+}
+
+json::Value gltf_json(const EncodeResult& r, bool glb) {
+    const auto& f = r.files.front().bytes;
+    if (!glb) return json::parse(std::string_view(reinterpret_cast<const char*>(f.data()), f.size()));
+    std::uint32_t jlen;
+    std::memcpy(&jlen, f.data() + 12, 4);
+    return json::parse(std::string_view(reinterpret_cast<const char*>(f.data()) + 20, jlen));
+}
+
+std::uint32_t le32(const std::vector<std::uint8_t>& b, std::size_t at) {
+    std::uint32_t v;
+    std::memcpy(&v, b.data() + at, 4);
+    return v;
+}
+
+}  // namespace
+
+TEST_CASE("encode gltf: tree, names, matrices, colours, groups, normals, points and lines round-trip exactly in both variants") {
+    const Scene s = gltf_scene();
+    for (const char* v : {"gltf", "glb"}) {
+        CAPTURE(v);
+        const Round r = trip(s, "gltf", v);
+        check_exact(s, r.scene);
+        CHECK(r.encoded.losses.empty());
+        CHECK(r.encoded.files.size() == (std::string(v) == "gltf" ? 2u : 1u));
+    }
+}
+
+TEST_CASE("encode gltf: the decoder reads NORMAL (a mesh with normals keeps them)") {
+    Scene s = flat_scene({strip(2, 3, "n")});
+    s.meshes[0].normals.assign(s.meshes[0].positions.size(), 0.5f);
+    const Round r = trip(s, "gltf", "glb");
+    REQUIRE(r.scene.meshes.size() == 1);
+    CHECK(r.scene.meshes[0].normals == s.meshes[0].normals);
+}
+
+TEST_CASE("encode gltf: file names, side file uri, GLB container layout") {
+    const Scene s = gltf_scene();
+    EncodeOptions o;
+    o.base_name = "my part";
+    const EncodeResult g = encode(s, "gltf", o);
+    REQUIRE(g.files.size() == 2);
+    CHECK(g.files[0].path == "my part.gltf");
+    CHECK(g.files[1].path == "my part.bin");
+    const json::Value jg = gltf_json(g, false);
+    CHECK(jg.get("buffers")->array[0].get("uri")->str() == "my%20part.bin");
+    CHECK(static_cast<std::size_t>(jg.get("buffers")->array[0].get("byteLength")->integer) == g.files[1].bytes.size());
+    CHECK(g.files[1].bytes.size() % 4 == 0);
+
+    o.variant = "glb";
+    const EncodeResult b = encode(s, "gltf", o);
+    REQUIRE(b.files.size() == 1);
+    CHECK(b.files[0].path == "my part.glb");
+    const auto& f = b.files[0].bytes;
+    CHECK(le32(f, 0) == 0x46546C67);
+    CHECK(le32(f, 4) == 2);
+    CHECK(le32(f, 8) == f.size());
+    const std::uint32_t jlen = le32(f, 12);
+    CHECK(le32(f, 16) == 0x4E4F534A);
+    CHECK(jlen % 4 == 0);
+    const std::size_t bin_at = 20 + jlen;
+    CHECK(le32(f, bin_at + 4) == 0x004E4942);
+    CHECK(le32(f, bin_at) % 4 == 0);
+    CHECK(bin_at + 8 + le32(f, bin_at) == f.size());
+    // the JSON is padded with spaces, the buffer has no uri and matches the BIN chunk
+    std::size_t end = 20 + jlen;
+    while (f[end - 1] == ' ') --end;
+    CHECK(f[end - 1] == '}');
+    const json::Value jb = gltf_json(b, true);
+    CHECK(jb.get("buffers")->array[0].get("uri") == nullptr);
+    CHECK(static_cast<std::size_t>(jb.get("buffers")->array[0].get("byteLength")->integer) <= le32(f, bin_at));
+    // the buffer is the same bytes in both variants
+    CHECK(std::equal(g.files[1].bytes.begin(), g.files[1].bytes.end(), f.begin() + std::ptrdiff_t(bin_at + 8)));
+}
+
+TEST_CASE("encode gltf: accessors follow the spec (bounds, alignment, smallest index type, component and accessor types)") {
+    Mesh small = soup(1, 1, "small");           // 3 vertices: unsigned byte indices
+    Mesh mid = strip(200, 2, "mid");            // 402 vertices: unsigned short
+    Mesh big = strip(40000, 3, "big");          // 80002 vertices: unsigned int
+    Mesh edge = strip(126, 4, "edge");          // 254 vertices: byte (255 is reserved for restart)
+    Mesh edge2 = strip(127, 5, "edge2");        // 256 vertices: short
+    big.colors.assign(big.vertex_count() * 4, 255);
+    const Scene s = flat_scene({small, mid, big, edge, edge2});
+    const EncodeResult r = encode(s, "gltf");
+    const json::Value j = gltf_json(r, false);
+    const auto& views = j.get("bufferViews")->array;
+    const auto& acc = j.get("accessors")->array;
+    for (const auto& v : views) {
+        CHECK(v.get("byteOffset")->integer % 4 == 0);
+        CHECK(v.get("byteLength")->integer > 0);
+    }
+    std::map<std::int64_t, int> index_types;
+    // the flat root's meshes are the primitives of one glTF mesh, in order
+    REQUIRE(j.get("meshes")->array.size() == 1);
+    const auto& prims = j.get("meshes")->array[0].get("primitives")->array;
+    REQUIRE(prims.size() == s.meshes.size());
+    for (std::size_t mesh_at = 0; mesh_at < prims.size(); ++mesh_at) {
+        const auto& p = prims[mesh_at];
+        const auto& pos = acc[std::size_t(p.get("attributes")->get("POSITION")->integer)];
+        CHECK(pos.get("type")->str() == "VEC3");
+        CHECK(pos.get("componentType")->integer == 5126);
+        const Mesh& src = s.meshes[mesh_at];
+        REQUIRE(pos.get("min") != nullptr);
+        REQUIRE(pos.get("max") != nullptr);
+        REQUIRE(pos.get("min")->array.size() == 3);
+        for (int k = 0; k < 3; ++k) {
+            float lo = src.positions[std::size_t(k)], hi = lo;
+            for (std::size_t i = 0; i < src.vertex_count(); ++i) { lo = std::min(lo, src.positions[i * 3 + std::size_t(k)]); hi = std::max(hi, src.positions[i * 3 + std::size_t(k)]); }
+            CHECK(float(pos.get("min")->array[std::size_t(k)].number) == lo);
+            CHECK(float(pos.get("max")->array[std::size_t(k)].number) == hi);
+        }
+        const auto& idx = acc[std::size_t(p.get("indices")->integer)];
+        CHECK(idx.get("type")->str() == "SCALAR");
+        index_types[std::int64_t(mesh_at)] = int(idx.get("componentType")->integer);
+        if (const auto* c = p.get("attributes")->get("COLOR_0")) {
+            const auto& ca = acc[std::size_t(c->integer)];
+            CHECK(ca.get("type")->str() == "VEC4");
+            CHECK(ca.get("componentType")->integer == 5121);
+            CHECK(ca.get("normalized")->boolean);
+        }
+    }
+    CHECK(index_types[0] == 5121);
+    CHECK(index_types[1] == 5123);
+    CHECK(index_types[2] == 5125);
+    CHECK(index_types[3] == 5121);
+    CHECK(index_types[4] == 5123);
+}
+
+TEST_CASE("encode gltf: colour factors are c / 255 and read back as c for every channel value") {
+    Mesh m = strip(256, 1, "ramp");  // 512 triangles
+    for (std::uint32_t c = 0; c < 256; ++c) m.groups.push_back({c * 2, 2, {std::uint8_t(c), std::uint8_t(255 - c), std::uint8_t(c ^ 0x55), std::uint8_t(c)}});
+    m.color = m.groups[0].color;
+    Scene s;
+    s.meshes = {m};
+    s.nodes.resize(2);
+    s.nodes[0].name = "root";
+    s.nodes[0].children = {1};
+    s.nodes[1].meshes = {0};
+    check_exact(s, trip(s, "gltf", "glb").scene);
+}
+
+TEST_CASE("encode gltf: losses are reported, never silent") {
+    Scene s = gltf_scene();
+    s.unit_to_mm = 25.4;
+    s.nodes[1].properties = {{"k", "v"}};
+    s.meshes[0].kind = BodyKind::Solid;
+    s.meshes[1].positions[4] = std::numeric_limits<float>::quiet_NaN();
+    s.nodes[2].transform[4] = 0.5f;  // shear: not a glTF matrix
+    s.meshes.push_back(Mesh{});      // empty, unreferenced
+    s.nodes[3].meshes.push_back(3);
+    s.polylines.push_back({{1, 2, 3}, {}});  // one point, unreferenced
+    s.nodes[3].polylines.push_back(1);
+    s.nodes[3].meshes.push_back(0);          // mesh 0 of another name in one node
+    s.nodes[0].name = "assembly";
+    const EncodeResult r = encode(s, "gltf");
+    for (const char* f : {"units", "node-properties", "body-kind", "non-finite", "node-matrix", "empty-meshes", "polylines", "mesh-name-sharing", "root-node"}) {
+        CAPTURE(f);
+        CHECK(has_loss(r, f));
+    }
+    CHECK(!has_loss(encode(gltf_scene(), "gltf"), "units"));
+}
+
+TEST_CASE("encode gltf: the root's own content moves to a last child, a shared node is copied, nothing else changes") {
+    Scene s = flat_scene({soup(2, 1, "a"), soup(2, 2, "b")});
+    s.nodes[0].name = "flat";
+    const EncodeResult r = encode(s, "gltf");
+    CHECK(has_loss(r, "root-node"));
+    Scene back = decode(ByteView(r.files[0].bytes.data(), r.files[0].bytes.size()), "model.gltf", [&] {
+        DecodeOptions d;
+        d.load_resource = [&](std::string_view p) -> std::optional<std::vector<std::uint8_t>> { return p == r.files[1].path ? std::optional(r.files[1].bytes) : std::nullopt; };
+        return d;
+    }());
+    REQUIRE(back.nodes.size() == 2);
+    CHECK(back.nodes[0].name == "root");
+    CHECK(back.nodes[1].name == "flat");
+    CHECK(back.nodes[1].meshes.size() == 2);
+
+    Scene dag;
+    dag.meshes = {soup(1, 3, "m")};
+    dag.nodes.resize(4);
+    dag.nodes[0].children = {1, 2};
+    dag.nodes[1].children = {3};
+    dag.nodes[2].children = {3};  // node 3 under two parents
+    dag.nodes[3].meshes = {0};
+    const EncodeResult d = encode(dag, "gltf");
+    CHECK(has_loss(d, "shared-nodes"));
+    const json::Value j = gltf_json(d, false);
+    CHECK(j.get("nodes")->array.size() == 4);
+}
+
+TEST_CASE("encode gltf: an unreferenced mesh is reported and not written") {
+    Scene s = gltf_scene();
+    s.meshes.push_back(soup(1, 9, "lost"));
+    const EncodeResult r = encode(s, "gltf");
+    CHECK(has_loss(r, "unreferenced-meshes"));
+    CHECK(gltf_json(r, false).get("meshes")->array.size() == 3);
 }

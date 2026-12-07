@@ -96,6 +96,7 @@ struct Capability {
     bool color_exact = true;  // every colour (all four channels, 8 bits each) comes back as written
     bool points = true;       // point clouds (meshes of topology Points)
     bool point_normals = true;  // normals of point clouds
+    bool unreferenced = true; // meshes and polylines no node refers to (false: a reader instantiates geometry through nodes only)
     bool per_mesh = true;     // meshes keep their own normals / vertex colours (false: one vertex list for the file)
     double position = 0;  // absolute tolerance of coordinates (0 = exact float32)
 };
@@ -113,6 +114,11 @@ CompareOptions options_for(const Capability& capability);
 // (solid/surface) is a CATIA notion no mesh format stores; "topology": a mesh without triangles is
 // read back as a point cloud.
 std::vector<std::string> allowed_losses(const Capability& capability);
+
+// The scene with the numbering a reader of a tree format gives: nodes reachable from the root renumbered in depth-first
+// preorder (unreachable ones dropped), meshes and polylines in the order the nodes first use them (unused ones after, in
+// their order). Nothing else changes; a tree format that numbers its objects by use is compared in this form.
+Scene renumbered(const Scene& scene);
 
 // The scene's triangles in world space as one mesh and its points as another (a mirrored instance keeps its
 // winding reversed, as in world_triangles), instances expanded: the form in which scenes with different node

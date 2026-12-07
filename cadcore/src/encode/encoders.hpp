@@ -11,5 +11,6 @@ const Encoder& stl();
 const Encoder& obj();
 const Encoder& ply();
 const Encoder& off();
+const Encoder& gltf();
 
 }  // namespace cadcore::enc
