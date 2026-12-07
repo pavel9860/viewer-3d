@@ -176,6 +176,7 @@ fn main() {
                 let t0 = cpu();
                 let mut bi = Bins { rec: &mut rec, start: &mut start, list: &mut list, need: &mut need, seg: &mut seg, sstart: &mut sstart, slist: &mut slist, sneed: &mut sneed };
                 bin(&m, &cls, &cam, &mut vc, &mut bi, 0, nt);
+                if *bi.need as usize > bi.list.len() { let n = *bi.need as usize * 5 / 4; drop(bi); list = vec![0u32; n]; bi = Bins { rec: &mut rec, start: &mut start, list: &mut list, need: &mut need, seg: &mut seg, sstart: &mut sstart, slist: &mut slist, sneed: &mut sneed }; bin(&m, &cls, &cam, &mut vc, &mut bi, 0, nt); }
                 assert!(*bi.need as usize <= bi.list.len(), "list too small: {}", *bi.need);
                 let t1 = cpu();
                 bin_edges(&es, &cam, &mut bi, 0, ee.len() / 4);
@@ -241,6 +242,22 @@ fn mt(m: &Mesh, cls: &[Cluster], es: &Edges, mkcam: &dyn Fn(f64, f64, u32, u32) 
     let ranges: Vec<(usize, usize)> = (0..nthreads).map(|i| ((CL * (ncl * i / nthreads)).min(nt), (CL * (ncl * (i + 1) / nthreads)).min(nt))).collect();
     let eranges: Vec<(usize, usize)> = (0..nthreads).map(|i| (ne * i / nthreads, ne * (i + 1) / nthreads)).collect();
      let mut chs: Vec<Ch> = ranges.iter().map(|&(a, b)| Ch { rec: vec![Rec::default(); RECS_PER_TRI * (b - a) + 1], start: vec![0; ntl + 1], list: vec![0; 40 * (b - a) + 1024], need: 0, seg: vec![Seg::default(); nseg], sstart: vec![0; ntl + 1], slist: vec![0; 8 * nseg], sneed: 0, vc: vec![Vtx::default(); nv] }).collect();
+    // size the lists for every view first (as the page does: grow and bin again)
+    for (vi, &(ax, ay)) in views.iter().enumerate() {
+        let cam = mkcam(ax, ay, 1_000_000 + vi as u32, 0);
+        for (i, c) in chs.iter_mut().enumerate() {
+            loop {
+                let mut bi = Bins { rec: &mut c.rec, start: &mut c.start, list: &mut c.list, need: &mut c.need, seg: &mut c.seg, sstart: &mut c.sstart, slist: &mut c.slist, sneed: &mut c.sneed };
+                bin(m, cls, &cam, &mut c.vc, &mut bi, ranges[i].0, ranges[i].1);
+                if *bi.need as usize <= bi.list.len() { break; }
+                let n = *bi.need as usize * 5 / 4;
+                c.list = vec![0; n];
+            }
+            let mut bi = Bins { rec: &mut c.rec, start: &mut c.start, list: &mut c.list, need: &mut c.need, seg: &mut c.seg, sstart: &mut c.sstart, slist: &mut c.slist, sneed: &mut c.sneed };
+            bin_edges(es, &cam, &mut bi, eranges[i].0, eranges[i].1);
+            assert!(*bi.sneed as usize <= bi.slist.len(), "segment list too small");
+        }
+    }
     let mut col = vec![0u32; npx];
     let mut dep: Vec<f32> = vec![];
     let mut id: Vec<i32> = vec![];
