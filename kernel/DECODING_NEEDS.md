@@ -7,18 +7,11 @@ kind 13, zero-length coedges, the IR tests.
 ## CGM (CATIA exact geometry)
 - [ ] Surface kind 13: the matrix is read row by row, as `cadcore/research/cgm/KERNEL_SPEC.md` says. The corpus
       matrices are symmetric, so the order is not proved; a part with an asymmetric one would settle it.
-- [ ] Edge tolerance: the IR has no tolerance field. CATIA stores one f64 per edge-curve map; faces fail where a tolerant
-      edge's 3D curve is that far from the p-curve's image. Evidence (2026-12-04, 1,602 parts): one 2015Fall part, 30 faces
-      (57 messages): interior deviation equals the stored tolerance (0.040-0.057; two faces 3.9e-4), and some plane strips
-      are 0.038 wide, narrower than the tolerance; CATIA's stored tessellation agrees with the decoded strips. One more part,
-      5 faces: stored 0.0048, also 5.7e-4 and 5.9e-4. Decide the field with cadcore before either side changes.
-- [ ] Torus parameter scales: CATIA's torus stores su sv (u / su, v / sv are the angles). They equal R r on every torus
-      but the carriers of offset surfaces (56 in the corpus), whose scales are the base's. The IR torus (kind 4) has none, so
-      cadcore writes those faces as the offset of the base (the same surface, checked point for point). Two IR fields would
-      let it write the carrier.
-- [ ] Fillet (216) evaluated past its v domain: 2 faces of one 2019Fall part have p-curves reaching v = -1.23 on [0, 5];
-      their ends and interior agree with the partner coedges within 1e-5, so the decode is consistent. The kernel reports
-      "boundary outside the surface domain"; it should evaluate the fillet's extension.
+- [ ] Edge tolerance (kernel side done): the IR reader takes the optional trailing `TOLS` section (u32 n, n x (u32 edge,
+      f64 tolerance), edges increasing; dense lists are fine) and the mesher allows a coedge to lie that far off the shared
+      points. Waiting for cadcore to write it: 5 faces of 2 local parts still fail with "boundary off the shared edge points".
+- [ ] Torus scales (kernel side done): kind 4 reads 16 values (o X Y Z R r su sv); the IR writer writes 16 only where the scales
+      differ from R, r. Waiting for cadcore to write the carriers of offset surfaces that way.
 - [ ] Faces still failing on all 1,602 local parts (2026-12-04): 85 kernel messages. 37 faces are the two items above; the
       rest are decoder cases cadcore owns (listed in `cadcore/research/cgm/FINDINGS.md`, Status 2026-12-04).
 
