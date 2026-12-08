@@ -149,6 +149,8 @@ const workerSrc = `
     const X = (await WebAssembly.instantiate(m.mod, { env: { memory: m.mem } })).exports;
     X.__stack_pointer.value = m.sp;
     const ctl = new Int32Array(m.mem.buffer, m.ctl, 8);
+    // the stripe of the frame this thread presents (an OffscreenCanvas of the page), if the page set one
+    const cv = m.canvas, cx = cv && cv.getContext('2d'), img = cv && new ImageData(cv.width, cv.height);
     postMessage(0);
     let seen = Atomics.load(ctl, 0);
     const DESC = ${16};
@@ -164,12 +166,26 @@ const workerSrc = `
       let ok = 1;
       const d = U[a + 8] >>> 2;
       for (let k = 0; k < nw; k++) if (U[d + DESC * k + 4] > U[d + DESC * k + 3] || U[d + DESC * k + 10] > U[d + DESC * k + 9]) ok = 0;
-      if (ok) X.raster_draw(U[a], U[a + 8], nw, U[a + 10], m.ctl + 16);
+      if (ok) {
+        X.raster_draw(U[a], U[a + 8], nw, U[a + 10], m.ctl + 16);
+        if (cv) {
+          // every thread's tiles are in the frame: copy this thread's stripe out and put it on its canvas
+          Atomics.add(ctl, 6, 1); Atomics.notify(ctl, 6);
+          for (let v; (v = Atomics.load(ctl, 6)) < nw;) Atomics.wait(ctl, 6, v);
+          img.data.set(new Uint8Array(m.mem.buffer, U[a + 10] + 4 * cv.width * cv.height * i, 4 * cv.width * cv.height));
+          cx.putImageData(img, 0, 0);
+        }
+      }
       Atomics.add(ctl, 3, 1); Atomics.notify(ctl, 3);
     }
   };`;
 
 let shared = null; // { mod, mem, X, workers, ctl, top }
+// Stripes for presenting from the threads: one canvas per thread, stacked top to bottom, each w x h/threads. Call
+// before the first renderer is made; frames then come out on the canvases (thread i copies and puts stripe i, in
+// parallel), and `render` returns after all stripes are put.
+let stripes = null;
+export function setPresent(canvases) { stripes = canvases; }
 async function runtime(nthreads) {
   if (shared) return shared;
   const mod = await WebAssembly.compile(await (await fetch(new URL('k.wasm', import.meta.url))).arrayBuffer());
@@ -181,7 +197,9 @@ async function runtime(nthreads) {
   if (iso && nthreads > 1) {
     const url = URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' }));
     rt.workers = await Promise.all([...Array(nthreads - 1).keys()].map(i => new Promise(r => {
-      const w = new Worker(url); w.onmessage = () => r(w); w.postMessage({ mod, mem, sp: 8 * MB + (i + 1) * MB, ctl: rt.ctl, index: i + 1 });
+      const w = new Worker(url); w.onmessage = () => r(w);
+      const canvas = stripes && stripes[i + 1].transferControlToOffscreen();
+      w.postMessage({ mod, mem, sp: 8 * MB + (i + 1) * MB, ctl: rt.ctl, index: i + 1, canvas }, canvas ? [canvas] : []);
     })));
   }
   return (shared = rt);
@@ -229,7 +247,7 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
   const TW = X.raster_sizes(8), TH = X.raster_sizes(9);
   if (!m.perm) {
     const pv0 = put(rt, m.V), pt0 = put(rt, m.T), pf0 = put(rt, m.F), pk = alloc(rt, 16 * nt), pp = alloc(rt, 4 * nt);
-    const bad = X.raster_validate(pt0, nv, nt);
+    const bad = X.raster_validate(pt0, nv, nt) >>> 0;
     if (bad !== 0xffffffff) throw new Error(`mesh: triangle vertex ${bad} is not below the vertex count ${nv}`);
     X.raster_order(pv0, pt0, pf0, nv, nt, pk, pp);
     const perm = new Uint32Array(rt.mem.buffer, pp, nt).slice();
@@ -281,6 +299,7 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
   const growSegList = (c, n) => { c.snp = n; c.slist = alloc(rt, 4 * n); };
   chunk.forEach((c, i) => { growList(c, 4 * recs[i] + 1024); growSegList(c, 2 * c.nseg + 1024); });
   const ctl = () => new Int32Array(rt.mem.buffer, rt.ctl, 8);
+  const main = stripes ? { ctx: stripes[0].getContext('2d'), img: new ImageData(stripes[0].width, stripes[0].height) } : null;
 
   // wait without spinning (a spinning thread competes with the workers for cores)
   async function until(c, k, n) {
@@ -307,6 +326,7 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
     u32(rt).set(argBlock(colours, hasEdges), parg / 4);
     const c = ctl();
     Atomics.store(c, 4, 0); // next tile
+    Atomics.store(c, 6, 0); // threads done drawing (presenting)
     if (nw > 1) {
       Atomics.store(c, 1, parg); Atomics.store(c, 2, 0); Atomics.store(c, 3, 0);
       Atomics.add(c, 0, 1); Atomics.notify(c, 0);
@@ -317,7 +337,17 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
       await until(c, 2, nw);
     }
     const bad = overflow();
-    if (!bad) X.raster_draw(pcam, pdesc, nw, frame, rt.ctl + 16);
+    if (!bad) {
+      X.raster_draw(pcam, pdesc, nw, frame, rt.ctl + 16);
+      if (stripes && nw > 1) {
+        // the stripe of this thread (the first) once every thread has drawn
+        Atomics.add(c, 6, 1); Atomics.notify(c, 6);
+        await until(c, 6, nw);
+        const sh = stripes[0].height, W = stripes[0].width;
+        main.img.data.set(new Uint8Array(rt.mem.buffer, frame, 4 * W * sh));
+        main.ctx.putImageData(main.img, 0, 0);
+      }
+    }
     if (nw > 1) await until(c, 3, nw - 1);
     return !bad;
   }
