@@ -79,7 +79,10 @@ add_library(cadcore STATIC
   src/encode/threemf.cpp
   src/encode/dxf_plan.cpp
   src/encode/dxf.cpp
-  src/encode/drc.cpp)
+  src/encode/drc.cpp
+  src/encode/cgr_scene.cpp
+  src/encode/cgr_store.cpp
+  src/encode/cgr.cpp)
 target_include_directories(cadcore PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(cadcore PUBLIC Threads::Threads)

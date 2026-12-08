@@ -165,7 +165,7 @@ void bake(const Matrix4& t, Part& p) {
 
 }  // namespace
 
-Parts collect(const Scene& scene, Losses& losses) {
+Parts collect(const Scene& scene, Losses& losses, bool kinds_stored) {
     validate(scene);
     Parts out;
     std::vector<bool> mesh_used(scene.meshes.size(), false);
@@ -228,7 +228,7 @@ Parts collect(const Scene& scene, Losses& losses) {
     if (empty) losses.add("empty-meshes", std::to_string(empty) + " meshes without vertices carry nothing a file could hold, not even their names");
     std::size_t kinds = 0;
     for (const Part& p : out.meshes) kinds += p.mesh->kind != BodyKind::Unknown;
-    if (kinds) losses.add("body-kind", std::to_string(kinds) + " meshes are marked solid or surface, not stored");
+    if (kinds && !kinds_stored) losses.add("body-kind", std::to_string(kinds) + " meshes are marked solid or surface, not stored");
     return out;
 }
 

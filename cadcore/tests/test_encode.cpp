@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -17,6 +18,8 @@
 #include "cadcore/encode.hpp"
 #include "core/scene_compare.hpp"
 #include "encode/round_trip.hpp"
+#include "formats/catia/store.hpp"
+#include "formats/catia/tessellation.hpp"
 #include "formats/dxf/groups.hpp"
 #include "harness.hpp"
 
@@ -110,8 +113,8 @@ std::string text_of(const OutputFile& f) { return std::string(f.bytes.begin(), f
 // --- API ----------------------------------------------------------------------------------------
 
 TEST_CASE("encode: registry, lookup by id and extension, file names, errors") {
-    CHECK(encoders().size() == 8);
-    for (const char* id : {"stl", "obj", "ply", "off", "gltf", "3mf", "dxf"}) {
+    CHECK(encoders().size() == 9);
+    for (const char* id : {"stl", "obj", "ply", "off", "gltf", "3mf", "dxf", "drc", "cgr"}) {
         const Encoder* e = find_encoder(id);
         REQUIRE(e != nullptr);
         CHECK(e->info().id == id);
@@ -1472,4 +1475,174 @@ TEST_CASE("encode drc: a triangle that uses a point twice is kept (EdgeBreaker c
     } catch (const EncodeError& e) {
         CHECK(e.code() == EncodeErrorCode::UnknownVariant);
     }
+}
+
+// --- CGR ----------------------------------------------------------------------------------------
+
+namespace {
+
+// A CGR decode of `m`: positions as they are, one group per colour run (gaps in the mesh colour), the mesh colour the
+// first run's, read as a surface, named by the decoder.
+Mesh cgr_form(Mesh m) {
+    std::vector<FaceGroup> runs;
+    std::uint32_t at = 0;
+    for (const FaceGroup& g : m.groups) {
+        if (g.first > at) runs.push_back({at, g.first - at, m.color});
+        runs.push_back(g);
+        at = g.first + g.count;
+    }
+    if (at < m.triangle_count()) runs.push_back({at, std::uint32_t(m.triangle_count()) - at, m.color});
+    m.groups = runs;
+    m.color = runs.front().color;
+    m.kind = BodyKind::Surface;
+    return m;
+}
+
+compare::CompareOptions cgr_exact() {
+    compare::CompareOptions o = exact_round_trip();
+    o.names = false;  // the decoder names a body "cgr @<offset>"
+    return o;
+}
+
+// Byte at which the encoding of a geometry node's points stands (point count and normal count below 255).
+std::uint8_t cgr_point_encoding(const OutputFile& f, std::size_t node) {
+    const ByteView v(f.bytes.data(), f.bytes.size());
+    const auto store = formats::catia::read_store(v);
+    const auto stream = formats::catia::read_stream(v, store, *[&] {
+        for (std::size_t i = 1; i < store.streams.size(); ++i)
+            if (store.streams[i - 1].name == "SceneGraph") return &store.streams[i];
+        return &store.streams[0];
+    }());
+    const auto bodies = formats::catia::decode_tessellation(ByteView(stream.data(), stream.size()), formats::catia::Generation::Cfv2);
+    return stream.at(bodies.at(node).offset + 38 + 5);
+}
+
+}  // namespace
+
+TEST_CASE("encode cgr: meshes, face colours with alpha, group boundaries, polylines and their colours round-trip exactly") {
+    Mesh a = strip(6, 3, "a");
+    a.groups = {{2, 3, {255, 0, 0, 255}}, {5, 2, {255, 0, 0, 255}}, {8, 4, {10, 20, 30, 40}}};  // a gap at 0..1 and at 7
+    a.color = {1, 2, 3, 4};
+    a.kind = BodyKind::Surface;
+    Mesh b = soup(5, 9, "b");  // -0, denormals, 3.4e38
+    b.kind = BodyKind::Surface;
+    b.positions.insert(b.positions.end(), {7, 8, 9});  // a point no triangle uses
+    const std::vector<Polyline> lines = {{{0, 0, 0, 1, 1, 1, 2, 0, 1}, {0, 0, 0, 255}}, {{5, 5, 5}, {0, 0, 0, 255}}, {{}, {9, 8, 7, 6}}, {{1, 2, 3, 4, 5, 6}, {9, 8, 7, 6}}};
+    const Scene s = flat_scene({a, b}, lines);
+    const Round r = trip(s, "cgr");
+    CHECK(r.encoded.losses.size() == 1);  // the names
+    CHECK(has_loss(r.encoded, "mesh-names"));
+    CHECK(r.encoded.files.at(0).path == "model.cgr");
+    const Scene want = flat_scene({cgr_form(a), cgr_form(b)}, lines);
+    check_exact(want, r.scene, cgr_exact());
+}
+
+TEST_CASE("encode cgr: triangles are strips that keep order and first corners; points use the prefix table when it saves a word") {
+    Mesh m = strip(40, 5, "");  // x repeats on both sides of the strip: prefix table
+    Mesh raw = soup(4, 2, "");        // every x differs from the previous point's: raw floats
+    for (std::size_t v = 1; v < raw.vertex_count(); ++v) raw.positions[3 * v] = float(v);
+    raw.positions[3 * 1 + 1] = -0.0f;  // 0 and -0 are different words
+    Mesh rotated = strip(3, 6, "");
+    for (std::size_t t = 0; t < rotated.triangle_count(); t += 2) std::rotate(&rotated.indices[3 * t], &rotated.indices[3 * t + 1], &rotated.indices[3 * t + 3]);
+    for (Mesh* x : {&m, &raw, &rotated}) x->kind = BodyKind::Surface;
+    const Scene s = flat_scene({m, raw, rotated});
+    const Round r = trip(s, "cgr");
+    CHECK(r.encoded.losses.empty());
+    check_exact(flat_scene({cgr_form(m), cgr_form(raw), cgr_form(rotated)}), r.scene, cgr_exact());
+    const OutputFile& f = r.encoded.files.at(0);
+    CHECK(cgr_point_encoding(f, 1) == 0);  // node 0 is the polyline node
+    CHECK(cgr_point_encoding(f, 2) == 1);
+    // 80 strip triangles as one strip: 82 one-byte references, not 240.
+    const Scene one = flat_scene({m});
+    const Scene alone = flat_scene({[&] { Mesh x = m; x.indices.resize(3); return x; }()});
+    CHECK(encode(one, "cgr").files[0].bytes.size() - encode(alone, "cgr").files[0].bytes.size() < 79 * 3);
+}
+
+TEST_CASE("encode cgr: what the format cannot hold is reported and modelled, never silent") {
+    Mesh n = strip(2, 1, "named");
+    n.normals.assign(n.positions.size(), 0.5f);
+    n.kind = BodyKind::Solid;
+    Mesh vc = strip(2, 2, "");
+    for (std::size_t v = 0; v < vc.vertex_count(); ++v) vc.colors.insert(vc.colors.end(), {std::uint8_t(v), 0, 0, 255});
+    vc.kind = BodyKind::Surface;
+    Mesh degenerate = strip(2, 3, "");
+    degenerate.indices[1] = degenerate.indices[0];
+    degenerate.kind = BodyKind::Surface;
+    Mesh bare;
+    bare.positions = {1, 2, 3};
+    Mesh cloud;
+    cloud.topology = Topology::Points;
+    cloud.positions = {4, 5, 6};
+    Mesh nan = strip(1, 4, "");
+    nan.positions[0] = std::numeric_limits<float>::quiet_NaN();
+    nan.kind = BodyKind::Surface;
+    Scene s = flat_scene({n, vc, degenerate, bare, cloud, nan}, {Polyline{{0, std::numeric_limits<float>::infinity(), 0}, {}}});
+    s.unit_to_mm = 25.4;
+    s.nodes[0].transform[12] = 3;  // a translation: coordinates are written in world space
+    const EncodeResult e = encode(s, "cgr");
+    for (const char* f : {"mesh-names", "normals", "body-kind", "vertex-colors", "degenerate-triangles", "unreferenced-vertices", "point-clouds", "non-finite", "units", "transforms"}) {
+        CAPTURE(f);
+        CHECK(has_loss(e, f));
+    }
+    CHECK(!has_loss(e, "groups"));
+    const Scene back = trip(s, "cgr").scene;
+    REQUIRE(back.meshes.size() == 4);
+    CHECK(back.meshes[0].kind == BodyKind::Surface);
+    CHECK(back.meshes[0].normals.empty());
+    CHECK(back.meshes[0].positions[0] == n.positions[0] + 3);
+    CHECK(back.meshes[1].groups.size() == vc.triangle_count());  // every first corner has its own colour
+    CHECK(back.meshes[1].groups[1].color.r == vc.colors[4 * vc.indices[3]]);
+    CHECK(back.meshes[2].triangle_count() == degenerate.triangle_count() - 1);
+    CHECK(back.meshes[3].positions[0] == 0.0f);  // NaN + 3 in world space, written as 0
+    CHECK(back.meshes[3].positions[3] == nan.positions[3] + 3);
+    REQUIRE(back.polylines.size() == 1);
+    CHECK((back.polylines[0].points == std::vector<float>{0, 0, 0}));  // x is 0 * inf + 3 in world space: NaN
+    EncodeOptions bad;
+    bad.variant = "v6";
+    try {
+        encode(s, "cgr", bad);
+        CHECK(false);
+    } catch (const EncodeError& x) {
+        CHECK(x.code() == EncodeErrorCode::UnknownVariant);
+    }
+}
+
+TEST_CASE("encode cgr: the store has the containers, streams and order of the corpus CGRs; bytes do not depend on threads") {
+    std::vector<Mesh> meshes;
+    for (std::uint32_t k = 0; k < 40; ++k) meshes.push_back(strip(300 + k, k, ""));
+    for (Mesh& m : meshes) m.kind = BodyKind::Surface;
+    std::vector<Polyline> lines;
+    for (std::uint8_t k = 0; k < 255; ++k)
+        for (int twice = 0; twice < 2; ++twice) lines.push_back({{float(k), 0, 0, float(k), 1, float(twice)}, {k, 0, 0, 255}});
+    const Scene s = flat_scene(meshes, lines);  // 255 colour runs, then 255 more: two polyline nodes
+    lines.push_back({{1, 1, 1}, {1, 2, 3, 255}});
+    const Scene more = flat_scene(meshes, lines);
+    for (const Scene* x : {&s, &more}) {
+        EncodeOptions one, six;
+        one.threads = 1;
+        six.threads = 6;
+        const EncodeResult a = encode(*x, "cgr", one);
+        CHECK(a.files[0].bytes == encode(*x, "cgr", six).files[0].bytes);
+        const Round r = trip(*x, "cgr");
+        CHECK(r.encoded.losses.empty());
+        std::vector<Mesh> want;
+        for (const Mesh& m : meshes) want.push_back(cgr_form(m));
+        check_exact(flat_scene(want, x->polylines), r.scene, cgr_exact());
+    }
+    const EncodeResult encoded = encode(s, "cgr");
+    const OutputFile& f = encoded.files[0];
+    const ByteView v(f.bytes.data(), f.bytes.size());
+    const auto store = formats::catia::read_store(v);
+    std::vector<std::string> names;
+    for (const auto& st : store.streams) names.push_back(st.name + "/" + std::to_string(st.id));
+    const std::vector<std::string> corpus = {"MAIN/3", "Describe/5", "MainDataStream/6", "Header/8", "MainDataStream/9", "SceneGraph/11", "MainDataStream/12", "SurfacicReps/13"};
+    CHECK(names == corpus);
+    // The header record holds the bounding box of every point.
+    const auto header = formats::catia::read_stream(v, store, *(store.find("Header") + 1));  // its MainDataStream
+    REQUIRE(header.size() == 63);
+    float box[6];
+    std::memcpy(box, header.data() + 27, 24);
+    CHECK(box[0] == 0.0f);
+    CHECK(box[3] == 339.0f);
+    CHECK(box[4] == 1.0f);
 }

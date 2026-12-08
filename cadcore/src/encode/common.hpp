@@ -153,9 +153,10 @@ struct Parts {
 
 // Validates the scene, walks the node tree (children in order, parents first) and applies the
 // world transforms to coordinates. Records the losses every flat format shares: tree, transforms,
-// node properties, unreferenced meshes, units, body kinds. A transform with a negative determinant
-// (a mirror) reverses the winding, as glTF specifies and cadcore/compare.hpp does; read corners with Part::index.
-Parts collect(const Scene& scene, Losses& losses);
+// node properties, unreferenced meshes, units, body kinds (unless `kinds_stored`: the format reports what it loses of
+// them itself). A transform with a negative determinant (a mirror) reverses the winding, as glTF specifies and
+// cadcore/compare.hpp does; read corners with Part::index.
+Parts collect(const Scene& scene, Losses& losses, bool kinds_stored = false);
 
 // Triangle ranges tiling [0, triangles) in order, each with one colour: groups as stored (their boundaries
 // are kept, even between equal colours) and gaps between them in Mesh::color. `exact` is false when the

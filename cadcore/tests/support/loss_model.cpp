@@ -814,6 +814,46 @@ void drc_decoder_form(Ctx& c, std::string& problem) {
     c.s = std::move(f);
 }
 
+// --- CGR --------------------------------------------------------------------------------------------------------------
+
+// A mesh the CGR encoder writes: triangles with at least one that does not repeat a point index.
+bool cgr_written(const Mesh& m) {
+    if (m.topology == Topology::Points) return false;
+    for (std::size_t t = 0; t < m.triangle_count(); ++t) {
+        const std::uint32_t* i = &m.indices[t * 3];
+        if (i[0] != i[1] && i[1] != i[2] && i[0] != i[2]) return true;
+    }
+    return false;
+}
+
+// Every written face is read back as a surface face (the corpus flags); a written mesh that is not a surface changes.
+bool cgr_kinds(Ctx& c) {
+    bool r = false;
+    for (std::uint32_t mi : c.meshes) {
+        Mesh& m = c.s.meshes[mi];
+        if (!cgr_written(m)) continue;
+        r |= m.kind != BodyKind::Surface;
+        m.kind = BodyKind::Surface;
+    }
+    return r;
+}
+
+// What a CGR reader returns, as compared: the scene flattened in world space (a geometry node holds world coordinates),
+// every non-finite coordinate written as 0.
+void cgr_decoder_form(Ctx& c, std::string& problem) {
+    Scene f = compare::flatten(c.s, false);
+    std::size_t non_finite = 0;
+    auto zero = [&](std::vector<float>& v) {
+        for (float& x : v)
+            if (!std::isfinite(x)) { x = 0.0f; ++non_finite; }
+    };
+    for (Mesh& m : f.meshes) zero(m.positions);
+    for (Polyline& p : f.polylines) zero(p.points);
+    if (c.features.count("non-finite") != (non_finite > 0) && problem.empty())
+        problem = non_finite ? "non-finite values are changed without a report" : "the encoder reported 'non-finite' but every value is finite";
+    c.s = std::move(f);
+}
+
 using Handler = std::function<bool(Ctx&, std::string&)>;  // returns whether the source contains the loss
 
 // Handlers in the order they must apply.
@@ -856,7 +896,8 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
          }},
         {"non-finite", [](Ctx& c, std::string& problem) {
              if (c.is("drc") && c.variant != "lossless") return true;  // in world space: drc_decoder_form()
-             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "non-finite is a loss of glTF, 3MF, DXF and quantized Draco only", false;
+             if (c.is("cgr")) return true;                               // in world space: cgr_decoder_form()
+             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "non-finite is a loss of glTF, 3MF, DXF, CGR and quantized Draco only", false;
              bool r = false;
              auto zero = [&](std::vector<float>& v) { for (float& f : v) if (!std::isfinite(f)) { f = 0.0f; r = true; } };
              for (std::uint32_t mi : c.meshes) { zero(c.s.meshes[mi].positions); zero(c.s.meshes[mi].normals); }
@@ -864,6 +905,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return r;
          }},
         {"body-kind", [](Ctx& c, std::string&) {
+             if (c.is("cgr")) return cgr_kinds(c);
              bool r = false;
              for (Mesh& m : c.s.meshes) {   // the DXF decoder reads triangles as surfaces
                  const BodyKind kept = c.is("dxf") && m.topology == Topology::Triangles && !is_bare(m) && !m.positions.empty() ? BodyKind::Surface : BodyKind::Unknown;
@@ -873,7 +915,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return r;
          }},
         {"degenerate-triangles", [](Ctx& c, std::string& problem) {
-             if (!c.is("3mf")) return problem = "degenerate-triangles is a loss of 3MF only", false;
+             if (!c.is("3mf") && !c.is("cgr")) return problem = "degenerate-triangles is a loss of 3MF and CGR only", false;
              bool r = false;  // triangles with a repeated index go; a group keeps the triangles that remain of it
              for (std::uint32_t mi : c.meshes) {
                  Mesh& m = c.s.meshes[mi];
@@ -947,8 +989,8 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return bare || (!c.is("obj") && points && triangles);
          }},
         {"unreferenced-vertices", [](Ctx& c, std::string& problem) {
-             if (!(c.is("drc") && c.variant == "edgebreaker")) return problem = "unreferenced-vertices is a loss of Draco EdgeBreaker only", false;
-             bool r = false;  // meshes without triangles lose every vertex, triangle meshes those no triangle uses
+             if (!(c.is("drc") && c.variant == "edgebreaker") && !c.is("cgr")) return problem = "unreferenced-vertices is a loss of Draco EdgeBreaker and CGR only", false;
+             bool r = false;  // meshes without triangles lose every vertex, triangle meshes those no triangle uses (Draco; CGR stores them)
              for (std::uint32_t mi : c.meshes) {
                  Mesh& m = c.s.meshes[mi];
                  if (m.topology == Topology::Points || m.positions.empty()) continue;
@@ -957,7 +999,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
                      m.normals.clear();
                      m.colors.clear();
                      r = true;
-                 } else {
+                 } else if (!c.is("cgr")) {
                      r |= drc_drop_unused(m);
                  }
              }
@@ -970,7 +1012,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
                      if (c.s.meshes[mi].topology == Topology::Points && !c.s.meshes[mi].positions.empty()) { c.dropped.insert(mi); dropped = true; }
                  return dropped;
              }
-             if (!c.is("stl") && !(c.is("drc") && c.variant == "edgebreaker")) return problem = "point-clouds is not a loss of this format", false;
+             if (!c.is("stl") && !c.is("cgr") && !(c.is("drc") && c.variant == "edgebreaker")) return problem = "point-clouds is not a loss of this format", false;
              bool r = false;
              for (std::uint32_t mi : c.meshes) {
                  Mesh& m = c.s.meshes[mi];
@@ -1006,7 +1048,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
          }},
         {"vertex-colors", [](Ctx& c, std::string& problem) {
              bool r = false;
-             if (c.is("stl") || c.is("3mf") || c.is("dxf")) {  // a facet has one colour: the first corner's
+             if (c.is("stl") || c.is("3mf") || c.is("dxf") || c.is("cgr")) {  // a facet has one colour: the first corner's
                  for (std::uint32_t mi : c.meshes) {
                      Mesh& m = c.s.meshes[mi];
                      if (m.topology == Topology::Points || m.colors.empty() || c.dropped.count(mi)) continue;
@@ -1089,7 +1131,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return false;
          }},
         {"normals", [](Ctx& c, std::string& problem) {
-             if (c.is("3mf") || c.is("dxf")) {  // the core specification has no normals; no DXF entity has them
+             if (c.is("3mf") || c.is("dxf") || c.is("cgr")) {  // the core specification has no normals; no DXF entity has them; CGR: not written
                  bool r = false;
                  for (std::uint32_t mi : c.meshes)
                      if (!c.dropped.count(mi) && !c.s.meshes[mi].normals.empty()) { c.s.meshes[mi].normals.clear(); r = true; }
@@ -1272,6 +1314,7 @@ Scene apply_losses(const Scene& input, const std::string& encoder, const std::st
     }
     if (!c.dropped.empty()) remove_meshes(s, c.dropped);
     if (c.is("drc")) drc_decoder_form(c, problem);
+    if (c.is("cgr")) cgr_decoder_form(c, problem);
     for (const std::string& f : left)
         if (problem.empty()) problem = "the encoder reported '" + f + "', which has no model of what it loses";
     return s;
