@@ -372,8 +372,6 @@ private:
                     profile(first(o), sf.p);
                     break;
                 }
-                // the IR's hyperbola is a rational quadratic, whose parameter is not the hyperbola's
-                if (t == 154) throw DecodeError(ErrorCode::Unsupported, "extrusion of a hyperbola p-curve not decoded", o.at);
                 std::uint32_t pi = t == 101 || t == 102 ? conic(prof) : pcurve(prof);
                 if (const double off = extrusion_offset(o); off != 0) pi = moved(pi, off);
                 const double pc = double(pi);
@@ -406,10 +404,23 @@ private:
                 sf.p = {double(surface(o.refs[1])), d};
                 break;
             }
-            case 246:
-                // plane bent about an axis normal to it: (u, v) are the bent plane's, the point is the unbent one (FINDINGS.md);
-                // the IR has no such kind (KERNEL_SPEC.md, Proposed)
-                throw DecodeError(ErrorCode::Unsupported, "plane bent about its normal (code 60): no IR surface kind", o.at);
+            case 246: {
+                // plane bent about an axis normal to it: (u, v) are the bent plane's, the point is the unbent one (FINDINGS.md).
+                // Payload: box, 4 ints, pi, 2 ints, R, pi, int, frame A (X Y Z o), int, frame B, box, 4 ints (328 bytes)
+                if (o.p.size != 328) bad("bent plane payload length", o.at);
+                const double base = double(surface(first(o)));
+                r.k = 64;
+                const double radius = r.f64();
+                if (!(std::isfinite(radius) && radius != 0)) bad("bent plane radius", o.at);
+                sf.kind = SurfBent;
+                sf.p = {base};
+                r.k = 84;
+                vec(12);
+                r.k = 184;
+                vec(12);
+                sf.p.push_back(radius);
+                break;
+            }
             case 245: {
                 const double base = double(surface(first(o)));
                 r.k += 4 * 8 + 4 * 4;  // the base's box, 4 ints
@@ -429,13 +440,13 @@ private:
                 break;
             case 204: {
                 // o X Y Z R r, two boxes, su sv: u / su and v / sv are the angles. su sv = R r but on the carriers of offsets
-                // (the base's R r); the IR's torus has no scales of its own
+                // (the base's R r): the IR's torus then has the scales (16 values)
                 if (o.p.size / 8 < 24) bad("torus payload length", o.at);
                 sf.kind = SurfTorus;
                 vec(14);
                 r.k += 8 * 8;
                 const double su = r.f64(), sv = r.f64();
-                if (su != sf.p[12] || sv != sf.p[13]) throw DecodeError(ErrorCode::Unsupported, "torus parameter scales other than its radii (the IR has none)", o.at);
+                if (su != sf.p[12] || sv != sf.p[13]) { sf.p.push_back(su); sf.p.push_back(sv); }
                 break;
             }
             case 211: {
@@ -527,28 +538,19 @@ private:
         return p;
     }
 
-    // Hyperbola p-curve (154: c[2] X[2] Y[2] a b t0 t1): (u, v) = c + a cosh(s) X + b sinh(s) Y with t = b sinh(s), the
-    // coordinate along Y (CATIA's stored tessellation, FINDINGS.md). The IR has it as the rational quadratic of s0..s1 (weights
-    // 1, cosh(h), 1, h = (s1 - s0) / 2), whose parameter w runs 0..1: tanh((s - (s0 + s1) / 2) / 2) = (2 w - 1) tanh(h / 2).
+    // Hyperbola p-curve (154: c[2] X[2] Y[2] a b t0 t1): (u, v) = c + a sqrt(1 + (t / b)^2) X + t Y, t the coordinate along Y
+    // (CATIA's stored tessellation, FINDINGS.md). The IR keeps t (PcHyperbola); t0 t1 is the curve's range.
     struct Hyperbola {
-        double c[2], x[2], y[2], a, b, s0, s1;
+        double v[8], t0, t1;
         explicit Hyperbola(Rd r) {
             if (r.b.size != 80) bad("hyperbola payload length", r.at);
-            for (double* v : {c, x, y}) { v[0] = r.f64(); v[1] = r.f64(); }
-            a = r.f64(); b = r.f64();
-            s0 = std::asinh(r.f64() / b); s1 = std::asinh(r.f64() / b);
-            if (!(a > 0 && b > 0 && s1 > s0 && std::isfinite(c[0] + c[1] + x[0] + x[1] + y[0] + y[1] + a + s1 - s0))) bad("hyperbola axes or range", r.at);
+            for (double& x : v) x = r.f64();
+            t0 = r.f64(); t1 = r.f64();
+            bool finite = t1 > t0;
+            for (double x : v) finite = finite && std::isfinite(x);
+            if (!(v[6] > 0 && v[7] > 0 && finite)) bad("hyperbola axes or range", r.at);
         }
-        double w(double t) const { return 0.5 + 0.5 * std::tanh((std::asinh(t / b) - (s0 + s1) / 2) / 2) / std::tanh((s1 - s0) / 4); }
-        std::vector<double> rational() const {
-            const double h = (s1 - s0) / 2, m = (s0 + s1) / 2;
-            std::vector<double> p{2, 6, 0, 0, 0, 1, 1, 1, 3, 1};
-            for (const auto& [xc, yc] : {std::pair{a * std::cosh(s0), b * std::sinh(s0)}, std::pair{a * std::cosh(m) / std::cosh(h), b * std::sinh(m) / std::cosh(h)},
-                                         std::pair{a * std::cosh(s1), b * std::sinh(s1)}})
-                for (int k = 0; k < 2; ++k) p.push_back(c[k] + xc * x[k] + yc * y[k]);
-            for (double v : {1.0, std::cosh(h), 1.0}) p.push_back(v);
-            return p;
-        }
+        std::vector<double> ir() const { return {v, v + 8}; }
     };
 
     // Extrusion (210: d[3] v0 v1, scale, offset, u0 u1 ...): the profile's parameter is u + offset (the scale is 1 in every record).
@@ -710,8 +712,8 @@ private:
                 break;
             }
             case 154:
-                pc.kind = PcBSpline;
-                pc.p = Hyperbola(r).rational();
+                pc.kind = PcHyperbola;
+                pc.p = Hyperbola(r).ir();
                 break;
             case 170: {
                 pc.kind = PcBSpline;
@@ -731,7 +733,7 @@ private:
     // parameter on the mapped curve for q on the first: 1 identity, 2 affine, 3 scale (b = (a - off) / s), 5 table.
     struct EdgeMap {
         int map = 0;
-        double a0 = 0, a1 = 0, b0 = 0, b1 = 0, s = 0, off = 0;
+        double a0 = 0, a1 = 0, b0 = 0, b1 = 0, s = 0, off = 0, tol = 0;
         Rd table{{}, false};  // map 5: m parameters, then their m images; in pairs (parameter, image) before CXR5
         std::uint32_t m = 0;
         bool pairs = false;
@@ -760,9 +762,10 @@ private:
         if (s_.version.compare(0, 8, "CGA-V2R1") == 0) {  // u32 n, f64 tol, n x {i32 1, f64 t0 t1, i32 1}, i32 1, i16 direction[n]
             const std::uint32_t n = r.count();
             if (n != ec.refs.size()) bad("edge-curve ranges differ from its curves", ec.at);
-            r.f64();
+            const double tol = r.f64();
             for (std::uint32_t j = 0; j < n; ++j) {
                 EdgeMap m;
+                m.tol = tol;
                 m.map = j ? 2 : 0;  // affine from the first curve's range
                 r.i32();
                 m.b0 = r.f64(); m.b1 = r.f64();
@@ -784,7 +787,7 @@ private:
             EdgeMap m;
             m.map = r.i16();
             m.a0 = r.f64(); m.a1 = r.f64();
-            r.f64();
+            m.tol = r.f64();
             if (m.map == 0) { e.records.push_back(m); continue; }
             const double b0 = r.f64(), b1 = r.f64();
             if (m.map == 1) {
@@ -876,7 +879,10 @@ private:
 
     std::uint32_t edge(std::uint32_t id, std::uint32_t v0, std::uint32_t v1) {
         if (auto it = edge_.find(id); it != edge_.end()) return it->second;
-        const Ir::Edge ed{vertex(v0), vertex(v1), id};
+        Ir::Edge ed{vertex(v0), vertex(v1), id};
+        // the largest tolerance stored in the maps of the edge's curve (0: the edge has none)
+        if (const Obj& e = obj(id); !e.refs.empty() && usable(e.refs[0]) && is_edge_curve(obj(e.refs[0]).type))
+            for (const EdgeMap& m : edge_maps(obj(e.refs[0])).records) ed.tol = std::max(ed.tol, m.tol);
         const auto i = std::uint32_t(out_.edges.size());
         out_.edges.push_back(ed);
         edge_[id] = i;
@@ -923,11 +929,6 @@ private:
             c.sense = sense < 0 ? -1 : 1;
             c.t0 = point_param(ends[2], pcid);
             c.t1 = point_param(ends[3], pcid);
-            if (const Obj& p = obj(pcid); p.type == 154) {
-                const Hyperbola h(rd(p));
-                c.t0 = h.w(c.t0);
-                c.t1 = h.w(c.t1);
-            }
             // equal parameters at two distinct vertices: a degenerate edge (zero length in 3D in every case
             // checked), or a point that resolves to the same end twice (FINDINGS, open item 3)
             if (const auto& ed = out_.edges[c.edge]; ed.v0 != ed.v1 && std::abs(c.t1 - c.t0) <= 1e-9 * std::max({1.0, std::abs(c.t0), std::abs(c.t1)}))

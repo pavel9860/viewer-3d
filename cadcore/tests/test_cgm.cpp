@@ -148,7 +148,7 @@ TEST_CASE("CGM offset surfaces (214): the carrier, in its own parameters, is the
     // Offset 30 of base 9 by d, carrier 8 of the class the offset names. A plane carrier may turn its frame against the
     // base's (U here); a cylinder carrier (r 2) stores s = 2 / 4, so that u is the base's (su 4); a sphere carrier (r 3)
     // stores the base's k (5); a cone carrier stores a v offset (its point at v is the one at v - 1.5); a torus carrier
-    // stores the base's scales, which the IR cannot hold: the face then has the offset of the base, with a warning.
+    // stores the base's scales (8, 6) against its own radii (8, 4): the torus is written with them (16 values).
     struct Case { const char* name; unsigned type; std::vector<double> carrier, base; double d; int cls; };
     const std::vector<double> plane_base(kPlaneXY);
     const std::vector<Case> cases{
@@ -177,12 +177,12 @@ TEST_CASE("CGM offset surfaces (214): the carrier, in its own parameters, is the
         REQUIRE(ir.faces.size() == 1);
         const auto& sf = ir.surfaces[ir.faces[0].surface];
         const std::string name = c.name;
-        if (name == "torus" || name == "no carrier") {
+        if (name == "no carrier") {
             CHECK(sf.kind == cgm::SurfOffset);
             REQUIRE(sf.p.size() == 2);
             CHECK(ir.surfaces[std::size_t(sf.p[0])].id == 9);
             CHECK(sf.p[1] == c.d);
-            CHECK(ir.warnings.size() == (name == "torus" ? 1u : 0u));
+            CHECK(ir.warnings.empty());
             continue;
         }
         CHECK(sf.id == 8);
@@ -190,6 +190,7 @@ TEST_CASE("CGM offset surfaces (214): the carrier, in its own parameters, is the
         if (name == "plane") CHECK((std::vector<double>(sf.p.begin(), sf.p.begin() + 6) == std::vector<double>{0, 0, 2, -1, 0, 0}));
         if (name == "cylinder") CHECK((std::vector<double>(sf.p.begin() + 9, sf.p.end()) == std::vector<double>{2, 4}));
         if (name == "sphere") CHECK((std::vector<double>(sf.p.begin() + 12, sf.p.end()) == std::vector<double>{5}));
+        if (name == "torus") { CHECK(sf.kind == cgm::SurfTorus); CHECK((std::vector<double>(sf.p.begin() + 12, sf.p.end()) == std::vector<double>{8, 4, 8, 6})); }
         if (name == "cone") CHECK((std::vector<double>(sf.p.begin() + 12, sf.p.end()) == std::vector<double>{0, 1.5, 7}));
     }
     // a class that does not name the carrier's type, or names no type, is a malformed offset: its face is skipped
@@ -341,11 +342,11 @@ TEST_CASE("CGM fillets (216): a 31-byte tail's first f64 is the v scale (IR v0 v
     }
 }
 
-TEST_CASE("CGM hyperbola p-curves (154): t is the coordinate along Y; the IR's rational quadratic meets the coedge ends") {
+TEST_CASE("CGM hyperbola p-curves (154): the IR keeps t, the coordinate along Y; extrusions of one and bent planes (246) are written") {
     // Hyperbola 12 on plane 10: c (1, 2), X (0, 1), Y (-1, 0), a 3, b 2, range -5 .. 1.5; one edge curve of it alone, points at
-    // t = -4 and 1. The coedge's IR parameters put the rational quadratic on c + a sqrt(1 + (t / b)^2) X + t Y.
-    // An extrusion of it and a bent plane (246) are reported, not decoded.
-    const double c[2] = {1, 2}, X[2] = {0, 1}, Y[2] = {-1, 0}, a = 3, b = 2;
+    // t = -4 and 1. The IR's p-curve is (c, X, Y, a, b) and the coedge's parameters are t. An extrusion of it, and a bent plane
+    // (frame A: the identity moved by (1, 2, 3); frame B: the identity; R 11) on plane 10, are written too.
+    const double a = 3, b = 2;
     for (const char* surface : {"plane", "extrusion", "bent plane"}) {
         CAPTURE(surface);
         const std::string kind = surface;
@@ -353,7 +354,13 @@ TEST_CASE("CGM hyperbola p-curves (154): t is the coordinate along Y; the IR's r
         fx.add(10, 200, Le().refs({}).f64s(kPlaneXY));
         std::uint32_t sf = 10;
         if (kind == "extrusion") { fx.add(40, 154, Le().refs({10}).f64s({1, 2, 0, 1, -1, 0, a, b, -5, 1.5})); fx.add(41, 210, Le().refs({40}).f64s({0, 0, 1, -1, 1, 1, 0})); sf = 41; }
-        if (kind == "bent plane") { fx.add(41, 246, Le().refs({10})); sf = 41; }
+        if (kind == "bent plane") { 
+            Le bent;
+            bent.refs({10}).f64s({-1, 1, -2, 2}).u32(1).u32(1).u32(1).u32(1).f64s({3.14}).u32(1).u32(2).f64s({11, 3.14}).u32(1);
+            bent.f64s({1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 2, 3}).u32(1).f64s({1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}).f64s({-1, 1, -2, 2}).u32(1).u32(1).u32(1).u32(1);
+            fx.add(41, 246, bent);
+            sf = 41;
+        }
         fx.add(12, 154, Le().refs({sf}).f64s({1, 2, 0, 1, -1, 0, a, b, -5, 1.5}));
         fx.add(13, 193, Le().refs({12}).u32(1).i16(0).f64s({-5, 1.5, 0}).u32(0));
         fx.add(14, 14, Le().refs({13}).u32(1).f64s({-4}).u32(1));
@@ -367,25 +374,23 @@ TEST_CASE("CGM hyperbola p-curves (154): t is the coordinate along Y; the IR's r
         fx.add(22, 513, Le().refs({21}));
         const auto s = fx.bytes("CGM-CXR5/test");
         const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(s.data(), s.size())));
-        if (kind != "plane") {
-            CHECK(ir.faces.empty());
-            REQUIRE(ir.skipped.size() == 1);
-            CHECK(ir.skipped[0].why.find(kind == "extrusion" ? "extrusion of a hyperbola" : "no IR surface kind") != std::string::npos);
-            continue;
-        }
         CHECK(ir.skipped.empty());
         REQUIRE(ir.coedges.size() == 1);
+        if (kind == "extrusion") CHECK(ir.surfaces[ir.faces[0].surface].kind == cgm::SurfExtrusion);
+        if (kind == "bent plane") {
+            const auto& sb = ir.surfaces[ir.faces[0].surface];
+            REQUIRE(sb.kind == cgm::SurfBent);
+            REQUIRE(sb.p.size() == 26);
+            CHECK(ir.surfaces[std::size_t(sb.p[0])].kind == cgm::SurfPlane);
+            CHECK((std::vector<double>(sb.p.begin() + 10, sb.p.begin() + 13) == std::vector<double>{1, 2, 3}));
+            CHECK(sb.p[25] == 11);
+        }
         const auto& pc = ir.pcurves[ir.coedges[0].pcurve];
-        REQUIRE(pc.kind == cgm::PcBSpline);
-        REQUIRE(pc.p.size() == 19);  // degree 2, 6 knots, 3 poles, rational
-        const auto at = [&](double w, int k) {  // rational quadratic Bezier on knots 0 0 0 1 1 1
-            const double B[3] = {(1 - w) * (1 - w), 2 * w * (1 - w), w * w};
-            double num = 0, den = 0;
-            for (int i = 0; i < 3; ++i) { num += B[i] * pc.p[16 + i] * pc.p[10 + 2 * i + k]; den += B[i] * pc.p[16 + i]; }
-            return num / den;
-        };
-        for (const auto& [w, t] : {std::pair{ir.coedges[0].t0, -4.0}, std::pair{ir.coedges[0].t1, 1.0}, std::pair{0.0, -5.0}, std::pair{1.0, 1.5}})
-            for (int k = 0; k < 2; ++k) CHECK(std::abs(at(w, k) - (c[k] + a * std::sqrt(1 + t * t / (b * b)) * X[k] + t * Y[k])) < 1e-12);
+        REQUIRE(pc.kind == cgm::PcHyperbola);
+        REQUIRE(pc.p.size() == 8);
+        CHECK((pc.p == std::vector<double>{1, 2, 0, 1, -1, 0, a, b}));
+        CHECK(ir.coedges[0].t0 == -4);
+        CHECK(ir.coedges[0].t1 == 1);
     }
 }
 
@@ -484,6 +489,7 @@ struct KindPart { const char* part; std::size_t faces, decoded, count = 0; };  /
 void kind_part(const KindPart& pt, bool surface, std::uint32_t kind, const std::function<void(const cgm::Ir&, std::size_t)>& check) {
     std::vector<std::uint8_t> keep;
     const auto st = stream(pt.part, keep);
+    CAPTURE(pt.part);
     const cgm::Ir ir = cgm::decode(st);
     CHECK(ir.faces.size() == pt.decoded);
     CHECK(ir.faces.size() + ir.skipped.size() >= pt.faces);
@@ -520,7 +526,7 @@ TEST_CASE("CGM surfaces: fillets (216), revolutions (211), ruled (243, 251), ext
                                   KindPart{"cgm.part.11", 20, 20}})
         kind_part(pt, true, cgm::SurfRuled, ruled);
     // extrusion of a 3D curve: d, then a profile of form 2 (line) or 3 (B-spline: degree nk knots np rational poles)
-    kind_part({"cgm.part.12", 18, 15, 4}, true, cgm::SurfExtrusionCurve, [](const cgm::Ir& ir, std::size_t i) {
+    kind_part({"cgm.part.12", 18, 18, 4}, true, cgm::SurfExtrusionCurve, [](const cgm::Ir& ir, std::size_t i) {
         const auto& p = ir.surfaces[i].p;
         REQUIRE(p.size() > 4);
         CHECK(p[0] * p[0] + p[1] * p[1] + p[2] * p[2] > 0);

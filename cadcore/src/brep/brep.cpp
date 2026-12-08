@@ -6,12 +6,14 @@
 //   edges { u32 v0 v1 id }, coedges { u32 pcurve edge, i32 sense, u32 0, f64 t0 t1 },
 //   loops { u32 first count }, faces { u32 surface, i32 sense, u32 first_loop loops id },
 //   shells { u32 id solid n, n x (u32 face, i32 sense) }, bodies { u32 id flags n, u32 shell[n] },
-//   skipped { u32 id type n, char[n] }.
+//   skipped { u32 id type n, char[n] },
+//   ["TOLS", u32 n, n x { u32 edge, f64 tol }]: the edges with tol > 0, increasing; absent when there are none.
 // Not in the binary form: Model::warnings, Model::unit_to_mm, Body::node (they stay on the Model).
 // v3 (3D geometry) is not implemented: encode throws EncodeError(Unsupported) for a model that needs it, and
 // decode_binary throws DecodeError(Unsupported) for a v3 file.
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 
 #include "cadcore/brep.hpp"
@@ -46,6 +48,7 @@ void check(const Model& m) {
     for (const Edge& e : m.edges) {
         if (e.curve != kNone) throw EncodeError(EncodeErrorCode::Unsupported, "B-rep edge with a 3D curve (CGMIR v3) cannot be written: only v2 is implemented");
         if (e.v0 >= m.vertices.size() || e.v1 >= m.vertices.size()) invalid("edge vertex index out of range");
+        if (!(std::isfinite(e.tol) && e.tol >= 0)) invalid("edge tolerance is not a finite length");
     }
     for (const PCurve& p : m.pcurves) if (p.surface >= m.surfaces.size()) invalid("p-curve surface index out of range");
     for (const Coedge& c : m.coedges) {
@@ -116,6 +119,13 @@ std::vector<std::uint8_t> encode(const Model& m) {
     for (const auto& s : m.shells) { o.u32(s.id); o.u32(s.solid ? 1u : 0u); o.u32(count(s.faces.size(), "shell faces")); for (std::size_t i = 0; i < s.faces.size(); ++i) { o.u32(s.faces[i]); o.i32(s.senses[i]); } }
     for (const auto& b : m.bodies) { o.u32(b.id); o.u32(b.flags); o.u32(count(b.shells.size(), "body shells")); for (auto i : b.shells) o.u32(i); }
     for (const auto& k : m.skipped) { o.u32(k.id); o.u32(k.type); o.u32(count(k.why.size(), "skip reason bytes")); o.b.insert(o.b.end(), k.why.begin(), k.why.end()); }
+    const auto toleranced = std::count_if(m.edges.begin(), m.edges.end(), [](const Edge& e) { return e.tol > 0; });
+    if (toleranced != 0) {
+        o.b.insert(o.b.end(), {'T', 'O', 'L', 'S'});
+        o.u32(count(std::size_t(toleranced), "edge tolerances"));
+        for (std::size_t i = 0; i < m.edges.size(); ++i)
+            if (m.edges[i].tol > 0) { o.u32(std::uint32_t(i)); o.f64(m.edges[i].tol); }
+    }
     return o.b;
 }
 
@@ -217,7 +227,20 @@ Model decode_binary(ByteView bytes) {
         const std::uint8_t* t = in.bytes(len);
         k.why.assign(reinterpret_cast<const char*>(t), len);
     }
-    if (in.left() != 0) bad(std::to_string(in.left()) + " bytes after the last record", in.at());
+    if (in.left() != 0) {
+        if (in.left() < 4 || std::memcmp(in.bytes(4), "TOLS", 4) != 0) bad(std::to_string(in.left()) + " bytes after the last record", in.at());
+        const std::uint32_t rows = in.u32();
+        if (std::uint64_t(rows) * 12 != in.left()) bad("tolerance section of " + std::to_string(rows) + " rows does not fill the remaining bytes", in.at());
+        std::int64_t last = -1;
+        for (std::uint32_t k = 0; k < rows; ++k) {
+            const std::uint32_t e = in.u32();
+            const double tol = in.f64();
+            if (e >= m.edges.size() || std::int64_t(e) <= last) bad("tolerance edge out of range or not increasing", in.at());
+            if (!(std::isfinite(tol) && tol >= 0)) bad("tolerance is not a finite length", in.at());
+            m.edges[e].tol = tol;
+            last = e;
+        }
+    }
     return m;
 }
 
