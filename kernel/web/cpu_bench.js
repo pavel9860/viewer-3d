@@ -1,6 +1,6 @@
 // Headless benchmark of the CPU path at a given size (default 4K): frame time median / p95 / worst of
 // render + copy-out + putImageData while the view rotates. Every frame is a full frame (no incremental redraw).
-import { prepare, camera, createLodRenderer } from './raster.js';
+import { prepare, camera, createLodRenderer, setPresent } from './raster.js';
 const q = new URLSearchParams(location.search);
 const W = +(q.get('w') || 3840), H = +(q.get('h') || 2160), frames = +(q.get('frames') || 120), threads = +(q.get('threads') || 4);
 const names = (q.get('m') || 'small.mesh,bracket.mesh,assembly.mesh,board.mesh').split(',');
@@ -8,8 +8,16 @@ const opts = { edges: q.get('edges') !== '0', faces: q.get('faces') !== '0' };
 if (q.has('level')) opts.level = +q.get('level');
 if (q.has('smooth')) opts.smooth = q.get('smooth');
 const profile = q.get('profile') === '1';
-const cv = document.getElementById('c'), ctx = cv.getContext('2d'), out = document.getElementById('o');
-cv.width = W; cv.height = H;
+// present: 'image' (ImageData copy + putImageData on one canvas), 'frame' (VideoFrame straight from the shared memory +
+// drawImage), 'stripes' (one canvas per thread, stacked: every thread copies and puts its quarter of the frame)
+const present = q.get('present') || 'image';
+if (present === 'stripes') {
+  const cvs = [...Array(threads)].map(() => { const c = document.createElement('canvas'); c.width = W; c.height = H / threads; c.style.cssText = 'display:block;width:100vw;height:auto'; document.body.append(c); return c; });
+  document.getElementById('c').remove();
+  setPresent(cvs);
+}
+const cv = document.getElementById('c'), ctx = cv && cv.getContext('2d'), out = document.getElementById('o');
+if (cv) { cv.width = W; cv.height = H; }
 const lines = [];
 const log = s => { lines.push(s); out.textContent = lines.join('\n'); };
 const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
@@ -31,7 +39,7 @@ for (const name of names) {
     log(`${name.padEnd(14)} ${info} | one thread median ms: ` + Object.entries(acc).map(([k, v]) => `${k} ${pct(v, 0.5).toFixed(2)}`).join(' | ') + ` | sum ${Object.values(acc).reduce((s, v) => s + pct(v, 0.5), 0).toFixed(2)}`);
     continue;
   }
-  const img = new ImageData(W, H);
+  const img = present === 'image' ? new ImageData(W, H) : null;
   const tot = [], rnd = [], cpy = [], put = [], phase = {};
   let lvl = 0, nt = 0;
   for (let i = -10; i < frames; i++) {
@@ -40,10 +48,22 @@ for (const name of names) {
     const t0 = performance.now();
     const fr = await R.render(cam, W, H, opts);
     const t1 = performance.now();
-    img.data.set(new Uint8Array(fr.color.buffer, fr.color.byteOffset, 4 * W * H));
-    const t2 = performance.now();
-    ctx.putImageData(img, 0, 0);
-    const t3 = performance.now();
+    const px = new Uint8Array(fr.color.buffer, fr.color.byteOffset, 4 * W * H);
+    let t2, t3;
+    if (present === 'stripes') {
+      t2 = t3 = performance.now();
+    } else if (present === 'frame') {
+      const vf = new VideoFrame(px, { format: 'RGBA', codedWidth: W, codedHeight: H, timestamp: 0 });
+      t2 = performance.now();
+      ctx.drawImage(vf, 0, 0);
+      vf.close();
+      t3 = performance.now();
+    } else {
+      img.data.set(px);
+      t2 = performance.now();
+      ctx.putImageData(img, 0, 0);
+      t3 = performance.now();
+    }
     lvl = fr.level; nt = fr.nt;
     if (i >= 0) { tot.push(t3 - t0); rnd.push(t1 - t0); cpy.push(t2 - t1); put.push(t3 - t2); for (const k in fr.phases || {}) (phase[k] ||= []).push(fr.phases[k]); }
     if (i % 10 === 0) await new Promise(r => setTimeout(r, 0));

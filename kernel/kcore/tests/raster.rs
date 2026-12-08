@@ -346,3 +346,70 @@ fn out_of_range_vertex_indices_are_found_before_drawing() {
     assert_eq!(kcore::raster::bad_index(&[0, 1, 2, 2, 3, 0], 3), Some(4));
     assert_eq!(kcore::raster::bad_index(&[], 0), None);
 }
+
+/// coverage of long thin and sliver triangles (whose bounding boxes cross many tiles they do not touch) is the exact
+/// top-left-rule coverage of their snapped screen triangles, evaluated here per pixel centre by brute force
+#[test]
+fn thin_triangles_cover_exactly_their_pixel_centres() {
+    let (w, h) = (200u32, 150u32);
+    let c = cam(0.0, 0.0, 3.0, w, h, 2);
+    let f = c.f;
+    let mut r = testkit::rng(81);
+    for case in 0..30 {
+        let nt = 1 + testkit::below(&mut r, 6);
+        // vertices on the z = 0 plane, spread over (and a little beyond) the view
+        let v: Vec<f64> = (0..nt * 3).flat_map(|_| [r.f() * 1.2, r.f() * 0.9, 0.0]).collect();
+        let t: Vec<u32> = (0..nt as u32 * 3).collect();
+        let n: Vec<f64> = (0..nt).flat_map(|_| [0.0, 0.0, 1.0]).collect();
+        let o = render(&v, &t, &n, c, 1);
+        let snap = |p: &[f64]| -> (i64, i64) { (((w as f64 / 2.0 + f * p[0] / 3.0) * 16.0 + 0.5).floor() as i64, ((h as f64 / 2.0 - f * p[1] / 3.0) * 16.0 + 0.5).floor() as i64) };
+        for y in 0..h as i64 {
+            for x in 0..w as i64 {
+                let (px, py) = (16 * x + 8, 16 * y + 8);
+                let mut want = false;
+                for k in 0..nt {
+                    let (p0, mut p1, mut p2) = (snap(&v[9 * k..]), snap(&v[9 * k + 3..]), snap(&v[9 * k + 6..]));
+                    let area = (p1.0 - p0.0) * (p2.1 - p0.1) - (p2.0 - p0.0) * (p1.1 - p0.1);
+                    if area == 0 { continue; }
+                    if area < 0 { std::mem::swap(&mut p1, &mut p2); }
+                    let inside = |a: (i64, i64), b: (i64, i64)| {
+                        let e = (b.0 - a.0) * (py - a.1) - (b.1 - a.1) * (px - a.0);
+                        // top-left rule on counter-clockwise (y down) triangles, as the rasterizer
+                        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                        e > 0 || (e == 0 && (dy < 0 || (dy == 0 && dx > 0)))
+                    };
+                    if inside(p1, p2) && inside(p2, p0) && inside(p0, p1) { want = true; }
+                }
+                assert_eq!(o.id[(y * w as i64 + x) as usize] >= 0, want, "case {case}: pixel ({x}, {y})");
+            }
+        }
+    }
+}
+
+/// triangles of equal depth at a pixel: the lower triangle index wins, whatever the draw order of the records (the tiles
+/// draw the nearest clusters first and merge the chunks' lists) and the chunking: a mesh whose triangles all appear
+/// twice shows only the first copies
+#[test]
+fn equal_depths_go_to_the_lower_triangle_index() {
+    // 1020 triangles: not a multiple of the cluster size, so the reversed copy's clusters differ from the first copy's
+    let (v, t, n) = sphere(0.8, 30, 18);
+    let nt = t.len() / 3;
+    let (t2, n2): (Vec<u32>, Vec<f64>) = ([&t[..], &t[..]].concat(), [&n[..], &n[..]].concat());
+    // a copy that is also reversed: the first copies still win
+    let rev: Vec<u32> = (0..nt).rev().flat_map(|k| t[3 * k..3 * k + 3].to_vec()).collect();
+    let nrev: Vec<f64> = (0..nt).rev().flat_map(|k| n[3 * k..3 * k + 3].to_vec()).collect();
+    let (t3, n3): (Vec<u32>, Vec<f64>) = ([&t[..], &rev[..]].concat(), [&n[..], &nrev[..]].concat());
+    for (k, &(ax, ay, dist)) in [(0.3, 0.2, 2.5), (1.1, -0.7, 1.6), (0.0, 0.0, 3.0)].iter().enumerate() {
+        let c = cam(ax, ay, dist, 150, 110, 2);
+        for nch in [1, 2, 3, 5] {
+            for (name, tt, nn) in [("doubled", &t2, &n2), ("doubled with a reversed copy", &t3, &n3)] {
+                let o = render(&v, tt, nn, c, nch);
+                let drawn = o.id.iter().filter(|&&i| i >= 0).count();
+                assert!(drawn > 1000);
+                // ids are triangle indices: the sphere's front shows the first copy (the copy's index is nt + ...)
+                let bad = o.id.iter().filter(|&&i| i >= nt as i32).count();
+                assert_eq!(bad, 0, "view {k}, {nch} chunks, {name}: {bad} pixels show a second copy");
+            }
+        }
+    }
+}

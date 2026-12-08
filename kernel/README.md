@@ -55,9 +55,15 @@ Resources: at most 4 workers (`brep::par::WORKERS`), 8 GB per process. Results d
 Builds: edition 2024, workspace lints in the root Cargo.toml, release profile `opt-level = 3` (thin lto and codegen-units=1 shrink the binaries by 14 to 20 percent, but no CPU-time gain was measurable above the 10 percent noise of a loaded machine, so the defaults stay).
 
 ## Open work
-- CPU renderer: 60 fps at 3840x2160 on 4 threads (<= 16.6 ms per frame). Measured before culling and per-part detail
-  levels: 17 ms (16.6k triangles) to 69 ms (199k). Next by payoff: instancing in the mesh file and the renderer, a tile
-  depth pyramid before the row loops, a tiny-triangle path, cheaper shading. Measure at load average <= 2.
+- CPU renderer: 60 fps at 3840x2160 on 4 threads (<= 16.6 ms per frame). Native (`raster_bench`, level picked as the page
+  does, load average <= 2): 6 to 21 ms render + copy for 7k to 99k triangles (was 8 to 27 ms), see the 2026-12 commits.
+  Done: exact empty-tile reject, nearest-first cluster order with per-block least depth (equal depths go to the lower
+  triangle index, so the frame does not depend on draw order), cheaper shading run scan. Browser (headless Chrome,
+  software canvas): render 6-10 ms but copy-out 4-7 ms + putImageData 4-6 ms, so 17-20 ms per frame: the present path
+  is now the largest part (per-thread stripe canvases, `present=stripes`, gain about 2 ms there; VideoFrame is slower).
+  Next by payoff: edge binning (45 ns per segment, 900k segments in the largest assembly: edge detail levels in the
+  mesh file), instancing in the mesh file and renderer, shading (about 30 percent of the thread time; a cheaper
+  reciprocal square root changes pixels), a faster present path measured on a GPU-composited canvas.
 - Tessellation: edges are sampled 10x finer than faces by default (`tess::Opts::edge_ratio` 0.1): 2-3x the triangles.
 - Waiting for the user: faces that fail after triangulation still emit triangles; presenting the CPU frame through a
   WebGL texture is not approved; the user judges colours, edges, the preview UI and the detail levels.
