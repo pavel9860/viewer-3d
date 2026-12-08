@@ -9,6 +9,9 @@
 
 #include "cadcore/decode.hpp"
 #include "cadcore/stats.hpp"
+#include "formats/dxf/groups.hpp"
+#include "formats/dxf/transform.hpp"
+#include "formats/dxf/units.hpp"
 #include "harness.hpp"
 
 using namespace cadcore;
@@ -362,4 +365,74 @@ TEST_CASE("dxf: XCLIP clips a block reference to its boundary in block coordinat
     // clipping off (71 = 0): the whole block
     const SceneStats off = measure(load(file(0)));
     CHECK(near(off.area, 100));
+}
+
+TEST_CASE("dxf: coordinates far from the origin are stored relative to their centre unless float32 holds them exactly") {
+    auto face = [&](const std::string& x0, const std::string& x1, const std::string& x2) {
+        return dxf({entities("0|3DFACE|8|0|10|" + x0 + "|20|0|30|0|11|" + x1 + "|21|1|31|0|12|" + x2 + "|22|2|32|0|")});
+    };
+    auto has_shift = [](const Scene& s) {
+        for (const Node& n : s.nodes)
+            if (n.name.find("(geometry)") != std::string::npos) return true;
+        return false;
+    };
+    const Scene exact = load(face("100000", "100000.5", "100001.25"));   // all floats: kept as they are
+    CHECK(!has_shift(exact));
+    REQUIRE(exact.meshes.size() == 1);
+    CHECK(exact.meshes[0].positions[0] == 100000.0f);
+    CHECK(exact.meshes[0].positions[3] == 100000.5f);
+    CHECK(exact.meshes[0].positions[6] == 100001.25f);
+    const Scene shifted = load(face("100000.1", "100000.5", "100001.25"));   // 100000.1 is no float: the centre moves out
+    CHECK(has_shift(shifted));
+}
+
+TEST_CASE("dxf: an INSERT's matrix is rebuilt from a placement, and found again for translations, scales, mirrors and rotations about any axis") {
+    using namespace formats::autocad;
+    InsertPlacement p;
+    p.point = {1, 2, 3};
+    p.sx = 2; p.sy = 3; p.sz = -4;
+    p.rotation = 30;
+    p.extrusion = normalized({1, 2, 3});
+    const Matrix4 m = insert_matrix(p, {});
+    InsertPlacement q;
+    REQUIRE(decompose_insert(m, q));
+    const Matrix4 back = insert_matrix(q, {});
+    for (std::size_t i = 0; i < 16; ++i) CHECK(near(m[i], back[i], 1e-12));
+    // axis-aligned scales and translations come back bit for bit
+    const Matrix4 simple{-0.5, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, -3, 0, 7, -8, 9, 1};
+    REQUIRE(decompose_insert(simple, q));
+    CHECK(insert_matrix(q, {}) == simple);
+    // a shear, a non-affine matrix, a singular z column and non-finite entries have no INSERT
+    CHECK(!decompose_insert({1, 0, 0, 0, 0.5, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, q));
+    CHECK(!decompose_insert({1, 0, 0, 0.1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, q));
+    CHECK(!decompose_insert({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, q));
+    CHECK(!decompose_insert({std::nan(""), 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, q));
+    // the block base is taken off before the placement
+    InsertPlacement base;
+    base.point = {10, 0, 0};
+    const Matrix4 shifted = insert_matrix(base, {1, 2, 3});
+    CHECK(shifted[12] == 9 && shifted[13] == -2 && shifted[14] == -3);
+}
+
+TEST_CASE("dxf: $INSUNITS values and their units in millimetres are one list for reading and writing") {
+    using namespace formats::autocad;
+    for (int code = 0; code <= 21; ++code) {
+        const double mm = insunits_to_mm(code);
+        const auto back = mm_to_insunits(mm);
+        CAPTURE(code);
+        REQUIRE(back.has_value());
+        CHECK(insunits_to_mm(*back) == mm);
+    }
+    CHECK(*mm_to_insunits(1.0) == 4);   // millimetres, not the unitless 0
+    CHECK(*mm_to_insunits(25.4) == 1);
+    CHECK(!mm_to_insunits(2.5).has_value());
+    CHECK(insunits_to_mm(-1) == 1.0);
+    CHECK(insunits_to_mm(99) == 1.0);
+}
+
+TEST_CASE("dxf: integer groups of a binary file are 8 bytes for 160-169, 4 for 90-99, 420-429, 440-459 and 1071, else 2") {
+    using formats::autocad::binary_int_bytes;
+    for (int c : {160, 165, 169}) CHECK(binary_int_bytes(c) == 8);
+    for (int c : {90, 92, 99, 420, 429, 440, 459, 1071}) CHECK(binary_int_bytes(c) == 4);
+    for (int c : {60, 70, 71, 89, 100, 170, 280, 419, 430, 460, 1070}) CHECK(binary_int_bytes(c) == 2);
 }

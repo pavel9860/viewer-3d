@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "cadcore/bytes.hpp"
 #include "cadcore/error.hpp"
 
 namespace cadcore::codec::draco {
@@ -32,11 +33,11 @@ public:
     const std::uint8_t* head() const { return d_ + p_; }
     std::uint8_t u8() { need(1); return d_[p_++]; }
     std::int8_t i8() { return std::int8_t(u8()); }
-    std::uint16_t u16() { need(2); const std::uint16_t v = std::uint16_t(d_[p_] | d_[p_ + 1] << 8); p_ += 2; return v; }
-    std::uint32_t u32() { need(4); std::uint32_t v; std::memcpy(&v, d_ + p_, 4); p_ += 4; return v; }
+    std::uint16_t u16() { return load<std::uint16_t>(); }
+    std::uint32_t u32() { return load<std::uint32_t>(); }
     std::int32_t i32() { return std::int32_t(u32()); }
-    std::uint64_t u64() { need(8); std::uint64_t v; std::memcpy(&v, d_ + p_, 8); p_ += 8; return v; }
-    float f32() { const std::uint32_t u = u32(); float f; std::memcpy(&f, &u, 4); return f; }
+    std::uint64_t u64() { return load<std::uint64_t>(); }
+    float f32() { return load<float>(); }
     std::uint64_t varint64();
     std::uint32_t varint32();
     const std::uint8_t* bytes(std::size_t n) { need(n); const std::uint8_t* r = d_ + p_; p_ += n; return r; }
@@ -48,6 +49,11 @@ public:
     void end_bits();
 
 private:
+    template <class T> T load() {
+        need(sizeof(T));
+        p_ += sizeof(T);
+        return load_le<T>(d_ + p_ - sizeof(T));
+    }
     void need(std::size_t k) const {
         if (k > n_ - p_) fail(ErrorCode::Truncated, "Draco stream ends early", p_);
     }

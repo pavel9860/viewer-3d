@@ -32,6 +32,13 @@ private:
     std::vector<Loss> list_;
 };
 
+// The losses of the meshes and polylines no node reaches (counts of them): "unreferenced-meshes" and "unreferenced-polylines".
+void report_unreferenced(Losses& losses, std::size_t meshes, std::size_t polylines);
+
+// Length (1..4) of the well-formed UTF-8 sequence at s[i], or 0 when the bytes there are not one (overlong forms, surrogates, values
+// above U+10FFFF and truncated sequences included). `cp` receives the code point.
+std::size_t utf8_sequence(const std::string& s, std::size_t i, unsigned& cp);
+
 // --- output ---------------------------------------------------------------------------------------
 //
 // Text is formatted straight into preallocated buffers through raw pointers (no streams, no per-value
@@ -146,9 +153,10 @@ struct Parts {
 
 // Validates the scene, walks the node tree (children in order, parents first) and applies the
 // world transforms to coordinates. Records the losses every flat format shares: tree, transforms,
-// node properties, unreferenced meshes, units, body kinds. A transform with a negative determinant
-// (a mirror) reverses the winding, as glTF specifies and cadcore/compare.hpp does; read corners with Part::index.
-Parts collect(const Scene& scene, Losses& losses);
+// node properties, unreferenced meshes, units, body kinds (unless `kinds_stored`: the format reports what it loses of
+// them itself). A transform with a negative determinant (a mirror) reverses the winding, as glTF specifies and
+// cadcore/compare.hpp does; read corners with Part::index.
+Parts collect(const Scene& scene, Losses& losses, bool kinds_stored = false);
 
 // Triangle ranges tiling [0, triangles) in order, each with one colour: groups as stored (their boundaries
 // are kept, even between equal colours) and gaps between them in Mesh::color. `exact` is false when the

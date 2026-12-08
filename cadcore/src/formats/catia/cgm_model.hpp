@@ -21,7 +21,9 @@
 //   214 offset   refs carrier, base; f64 d, i16 carrier class (0: none), box[4]; the carrier is the surface; 212, 241, 242, 244: carriers of their refs[0]
 //   216 fillet, 243 two-curve sections: i32 n, knot vector, P D1 D2 [n][10 | 6], box ...; 251 refs 243
 //   150 line     o d t0 t1 (6 f64) or o, unused, d, t0, t1, scale; 151 circle c, i32 i32, r t0 t1 s, offset
-//   160 Hermite  knot vector, i32 n, P[2][n], D1[2][n], i16 has2, [D2[2][n]], t0 t1
+//   160 Hermite  knot vector, i32 n, P[2][n], D1[2][n], i16 has2, [D2[2][n]], t0 t1; 120 (3D) i16 n, [3][n] arrays
+//   154 hyperbola c[2] X[2] Y[2] a b t0 t1: c + a sqrt(1 + (t/b)^2) X + t Y (IR: rational quadratic, coedge t mapped)
+//   246 bent plane (compact code 60): base plane, box, ints, pi, R, pi, frame A, frame B, box (no IR kind; skipped)
 //   170 B-spline i16 0, knot vector, poles[2], tail; 130 (3D) knot vector, i16 rational, poles, tail
 //   155 expr     f64 t0 t1 a b, items u v: i16 code, [1, 4: i16 inputs, i16 0], values, children
 //   knot vector  i32 degree, i32, i32 x, i32 n, i32, f64 knots[n], i32 mults[n]

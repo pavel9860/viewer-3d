@@ -52,12 +52,8 @@ struct Cur {
     }
     double f64() {
         if (k + 8 > v.size) bad("record ends early", base + k);
-        std::uint64_t u = 0;
-        for (int i = 0; i < 8; ++i) u |= std::uint64_t(v.data[k + std::size_t(i)]) << (8 * (big ? 7 - i : i));
         k += 8;
-        double x;
-        std::memcpy(&x, &u, 8);
-        return x;
+        return load_f64(v.data + k - 8, big);
     }
     void expect(std::uint8_t b, const char* what) {
         if (u8() != b) bad(std::string("expected ") + what, base + k - 1);

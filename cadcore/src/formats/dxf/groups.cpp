@@ -245,9 +245,11 @@ GroupStream read_binary(ByteView data) {
             case ValueType::Double: g.v.d = r.f64le(); break;
             case ValueType::Bool: g.v.i = r.u8(); break;
             case ValueType::Int:
-                if (in(g.code, 90, 99) || in(g.code, 420, 429) || in(g.code, 440, 459) || g.code == 1071) g.v.i = std::int32_t(r.u32le());
-                else if (in(g.code, 160, 169)) g.v.i = static_cast<long long>(r.u64le());
-                else g.v.i = std::int16_t(r.u16le());
+                switch (binary_int_bytes(g.code)) {
+                    case 4: g.v.i = std::int32_t(r.u32le()); break;
+                    case 8: g.v.i = static_cast<long long>(r.u64le()); break;
+                    default: g.v.i = std::int16_t(r.u16le()); break;
+                }
                 break;
             case ValueType::Binary: {
                 const std::size_t n = r.u8();
@@ -281,6 +283,11 @@ ValueType value_type(int c) {
         return t;
     }();
     return c >= 0 && c < 1072 ? table[std::size_t(c)] : classify(c);
+}
+
+int binary_int_bytes(int code) {
+    if (in(code, 90, 99) || in(code, 420, 429) || in(code, 440, 459) || code == 1071) return 4;
+    return in(code, 160, 169) ? 8 : 2;
 }
 
 bool is_binary_dxf(ByteView data) { return data.starts_with(kSentinel); }

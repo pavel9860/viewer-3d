@@ -140,6 +140,30 @@ TEST_CASE("CGM compact: lines, circles, Hermite curves") {
     }
 }
 
+TEST_CASE("CGM compact: 3D Hermite curves (code 21), hyperbola p-curves (code 28), bent planes (code 60)") {
+    // 120: no refs; knot vector, i16 n (no x field, unlike 160), P D1 [3][n], i16 has2, D2, t0 t1, -2 [2018Fall+ tail]
+    const W hw = raw().i32(5).i32(0).i32(0).i32(2).i32(0).f64s({0, 4}).i32(6).i32(6).i16(2).zeros(12).i16(1).zeros(6).f64s({0, 4});
+    for (bool tail : {false, true}) {
+        W h = raw().i32(5).i32(2).u8(0x04).f64s({0, 4}).u8(1).i16(2).zeros(12).i16(1).zeros(6).f64s({0, 4}).i16(-2);
+        if (tail) h.u8(1).i32(2).u8(0);
+        CHECK(canon(120, 5, h, kRaw).payload == hw.b);
+    }
+    CHECK(canon(120, 5, compact().sint(5).sint(2).u8(0x0c).f64s({0, 4}).sint(2).zeros(12).sint(1).zeros(6).f64s({0, 4}).sint(-2), kCompact).payload == hw.b);
+    // 154: one reference (fixed arity), 10 f64
+    const auto hyp = canon(154, 9, compact().sint(4).f64s({1, 2, 0, 1, -1, 0, 3, 2, -5, 1.5}), kCompact);
+    CHECK((hyp.refs == std::vector<std::uint32_t>{5}));
+    CHECK(hyp.payload == raw().f64s({1, 2, 0, 1, -1, 0, 3, 2, -5, 1.5}).b);
+    // 246: counted references (one), box, 4 ints, pi, 1 2, R pi, 1, frame A, 1, frame B, box, 4 ints
+    const auto frame = [](W& w, double o) { w.f64s({0, 1, 0, 0, 0, -1, -1, 0, 0, o, 84, 0}); };
+    W bent = compact().count(1).sint(1).f64s({3, 84, 15, 94}).sint(1).sint(1).sint(1).sint(1).f64(3.14).sint(1).sint(2).f64s({11, 3.14}).sint(1);
+    W want = raw().f64s({3, 84, 15, 94}).i32(1).i32(1).i32(1).i32(1).f64(3.14).i32(1).i32(2).f64s({11, 3.14}).i32(1);
+    frame(bent, -10); bent.sint(1); frame(bent, 12); bent.f64s({3, 84, 15, 94}).sint(1).sint(1).sint(1).sint(1);
+    frame(want, -10); want.i32(1); frame(want, 12); want.f64s({3, 84, 15, 94}).i32(1).i32(1).i32(1).i32(1);
+    const auto b = canon(246, 9, bent, kCompact);
+    CHECK((b.refs == std::vector<std::uint32_t>{8}));
+    CHECK(b.payload == want.b);
+}
+
 TEST_CASE("CGM compact: offset surfaces (214): d, the carrier's class as an i16, the box") {
     const W want = raw().f64(2).i16(5).f64s({-1, 1, -2, 2});
     CHECK(canon(214, 5, raw().sint(1).sint(2).f64(2).i16(5).f64s({-1, 1, -2, 2}), kRaw).payload == want.b);
@@ -179,6 +203,18 @@ TEST_CASE("CGM compact 2009Fall: absolute references, line forms, B-spline closi
     r.type = 170;
     r.body = ByteView(bs.b.data(), bs.b.size());
     CHECK(cgm::canonical_2009(r, true).payload == raw().i16(0).i32(1).i32(0).i32(0).i32(2).i32(0).f64s({0, 1}).i32(2).i32(2).zeros(4).i16(1).i16(1).f64s({0, 1, 1, 0}).u8(0).b);
+    // 120 (code 21): no references, knot vector, int n (no repeat of b, unlike 160), P D1 [3][n], i16 has2, D2, t0 t1, -2
+    W h = compact().count(0).i32(5).i32(0).i32(0).i32(2).i32(0).f64s({0, 4}).i32(6).i32(6).i32(2).zeros(12).i16(1).zeros(6).f64s({0, 4}).i16(-2);
+    r.type = 120;
+    r.body = ByteView(h.b.data(), h.b.size());
+    const auto c3 = cgm::canonical_2009(r, true);
+    CHECK(c3.refs.empty());
+    CHECK(c3.payload == raw().i32(5).i32(0).i32(0).i32(2).i32(0).f64s({0, 4}).i32(6).i32(6).i16(2).zeros(12).i16(1).zeros(6).f64s({0, 4}).b);
+    h.b.back() = 0x01;  // closing value 0, not -2
+    r.body = ByteView(h.b.data(), h.b.size());
+    bool threw = false;
+    try { cgm::canonical_2009(r, true); } catch (const DecodeError&) { threw = true; }
+    CHECK(threw);
 }
 
 TEST_CASE("CGM compact 2012+: values derived from other records") {

@@ -53,15 +53,11 @@ bool read_count(Span s, std::size_t& pos, std::size_t limit, std::uint32_t& out)
     std::uint8_t v = s.p[pos];
     if (v != 0xff) { out = v; ++pos; return true; }
     if (pos + 5 > limit) return false;
-    std::memcpy(&out, s.p + pos + 1, 4);  // little-endian hosts only (x86, wasm)
+    out = load_le<std::uint32_t>(s.p + pos + 1);
     pos += 5;
     return true;
 }
-float f32(Span s, std::size_t pos) { float f; std::memcpy(&f, s.p + pos, 4); return f; }
-std::uint32_t u32le(Span s, std::size_t pos) { std::uint32_t v; std::memcpy(&v, s.p + pos, 4); return v; }
-std::uint32_t u32be(Span s, std::size_t pos) {
-    return (std::uint32_t(s.p[pos]) << 24) | (std::uint32_t(s.p[pos + 1]) << 16) | (std::uint32_t(s.p[pos + 2]) << 8) | s.p[pos + 3];
-}
+float f32(Span s, std::size_t pos) { return load_le<float>(s.p + pos); }
 std::size_t find(Span s, const std::uint8_t* needle, std::size_t nlen, std::size_t from, std::size_t to) {
     if (to > s.n) to = s.n;
     if (from >= to || nlen > to - from) return std::string::npos;
@@ -79,7 +75,7 @@ std::vector<Store> nested_stores(Span s) {
     static const std::uint8_t magic[8] = {'V', '5', '_', 'C', 'F', 'V', '2', 0};
     while ((pos = find(s, magic, 8, pos, s.n)) != std::string::npos) {
         if (pos + 32 <= s.n && std::all_of(s.p + pos + 16, s.p + pos + 24, [](std::uint8_t b) { return b == 0xff; })) {
-            std::size_t off = u32be(s, pos + 8), len = u32be(s, pos + 12);
+            std::size_t off = load_be<std::uint32_t>(s.p + pos + 8), len = load_be<std::uint32_t>(s.p + pos + 12);
             if (off > 32 && pos + off + len <= s.n) out.push_back({pos, pos + 32, pos + off});
         }
         pos += 8;
@@ -179,7 +175,7 @@ std::optional<Header> parse_header(Span s, std::size_t pos, std::size_t limit, C
         if (h.marker & (1 << k))
             if (!read_count(s, p, limit, c[k])) return std::nullopt;
     if (p + 5 > limit || s.at(p) != 0xff) return std::nullopt;
-    h.n = u32le(s, p + 1);
+    h.n = load_le<std::uint32_t>(s.p + p + 1);
     p += 5;
     if (h.n > kMaxRefs || c[1] > h.n || c[2] > h.n) return std::nullopt;
     if (h.marker & 0x08) {
@@ -352,23 +348,12 @@ std::optional<FaceList> find_face_list(Span s, std::size_t start, std::size_t li
     return std::nullopt;
 }
 
-// The warning for a part with no stored tessellation: what its CGMGeom stream holds (faces: records of class
-// 512; bodies: class 500), which only decode_brep (cadcore/brep.hpp) turns into geometry.
+// The warning for a part with no stored tessellation: whether it has a CGMGeom stream, which only decode_brep
+// (cadcore/brep.hpp) turns into geometry.
 std::string exact_brep_only(ByteView file) {
-    namespace cgm = formats::catia::cgm;
-    auto found = cgm::locate_stream(file);
-    const auto& st = found.data;
-    if (!st) return "no stored tessellation and no exact B-rep: " + found.why;
-    std::size_t faces = 0, bodies = 0;
-    try {
-        for (const auto& r : cgm::frame(ByteView(st->data(), st->size())).records) {
-            faces += r.type == 512;
-            bodies += r.type == 500;
-        }
-    } catch (const DecodeError& e) {
-        return std::string("exact B-rep only: its stream is not framed (") + e.what() + "); decode with decode_brep";
-    }
-    return "exact B-rep only: " + std::to_string(faces) + " faces in " + std::to_string(bodies) + " bodies; decode with decode_brep";
+    const auto found = formats::catia::cgm::locate_stream(file);
+    if (!found.data) return "no stored tessellation and no exact B-rep: " + found.why;
+    return "exact B-rep only; decode with decode_brep";
 }
 
 Scene decode(ByteView d, const DecodeOptions& options) {

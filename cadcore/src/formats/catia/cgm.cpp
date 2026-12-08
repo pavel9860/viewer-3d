@@ -49,16 +49,18 @@ void frame_varint(ByteView s, std::size_t dir, bool big, Stream& out) {
 
 // Class number of a compact type code; 0 when not established. Mapped from the reference graph
 // (which codes each code's records reference, at which positions) and the payload lengths of the
-// 65 2009Fall streams, whose reference lists still use the varint encoding (FINDINGS.md).
+// 65 2009Fall streams, whose reference lists still use the varint encoding (FINDINGS.md). Codes 21, 28 and 60 have no
+// records in the varint dialect: 120 and 154 are the classes their grammar matches, 246 (like 245) is a number of our own.
 std::uint16_t compact_class(std::uint8_t code) {
     switch (code) {
-        case 2: return 10;    case 4: return 12;    case 5: return 13;    case 6: return 14;    case 14: return 100;  case 15: return 101;  case 16: return 102;  case 22: return 130;
-        case 24: return 150;  case 25: return 151;  case 26: return 152;  case 32: return 160;  case 33: return 170;
+        case 2: return 10;    case 4: return 12;    case 5: return 13;    case 6: return 14;    case 14: return 100;  case 15: return 101;  case 16: return 102;  case 21: return 120;  case 22: return 130;
+        case 24: return 150;  case 25: return 151;  case 26: return 152;  case 28: return 154;  case 32: return 160;  case 33: return 170;
         case 35: return 191;  case 36: return 192;  case 37: return 193;
         case 29: return 155;
         case 39: return 200;  case 40: return 201;  case 41: return 202;  case 42: return 203;  case 43: return 204;
         case 44: return 210;  case 45: return 211;  case 46: return 212;  case 48: return 214;  case 50: return 216;
         case 56: return 242;  case 57: return 243;  case 59: return 244;  case 61: return 245;  case 64: return 251;
+        case 60: return 246;
         case 52: return 231;  case 55: return 241;
         case 91: return 500;  case 92: return 502;  case 93: return 510;  case 94: return 511;
         case 95: return 512;  case 96: return 513;  case 97: return 520;  case 98: return 521;

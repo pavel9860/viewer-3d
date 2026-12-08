@@ -7,12 +7,12 @@
 #include <string>
 
 #include "cadcore/error.hpp"
+#include "formats/catia/tessellation_format.hpp"
 
 namespace cadcore::formats::catia {
 namespace {
 
-constexpr std::uint8_t kNode[] = {0x04, 0x04, 0xfd, 0xff};
-constexpr std::size_t kTokenAt = 33;  // list token offset inside a node header
+using namespace tess;
 constexpr std::uint32_t kMaxCount = 50'000'000;
 
 [[noreturn]] void bad(const std::string& what, std::size_t at) { fail(ErrorCode::Malformed, "CATIA tessellation: " + what, at); }
@@ -32,14 +32,12 @@ public:
     std::uint8_t u8() { need(1); return s_.data[p_++]; }
     std::uint32_t u32() {
         need(4);
-        std::uint32_t v;
-        std::memcpy(&v, s_.data + p_, 4);  // little-endian hosts only (x86, wasm)
         p_ += 4;
-        return v;
+        return load_le<std::uint32_t>(s_.data + p_ - 4);
     }
     std::uint32_t count() {  // P1g: one byte, or ff + u32le
         const std::uint8_t v = u8();
-        return v == 0xff ? u32() : v;
+        return v == kLongCount ? u32() : v;
     }
     void floats(float* out, std::size_t n) {
         need(4 * n);
@@ -79,7 +77,7 @@ struct Fields {
 
     static Fields for_count(Generation g, std::uint32_t count) {
         if (g == Generation::Cfv3) return {g, std::max(1, int(std::bit_width(count)))};
-        return {g, count < 0x100 ? 1 : count < 0x10000 ? 2 : count < 0x1000000 ? 3 : 4};
+        return {g, cfv2_reference_bytes(count)};
     }
     std::uint32_t length(Reader& r) const { return g == Generation::Cfv3 ? r.bits(width) : r.count(); }
     std::uint32_t ref(Reader& r) const {
@@ -110,16 +108,15 @@ std::vector<float> points(Reader& r, std::uint32_t& count, std::uint32_t& normal
     const std::size_t eat = r.pos();
     const std::uint32_t encoding = r.generation() == Generation::Cfv3 ? r.bits(1) : r.u8();
     std::vector<float> xyz(std::size_t(count) * 3);
-    if (encoding == 1) {
+    if (encoding == kPointsRaw) {
         r.floats(xyz.data(), xyz.size());
-    } else if (encoding == 0) {
+    } else if (encoding == kPointsTable) {
         const std::size_t tl = (std::size_t(count) + 3) / 4;
         r.need(tl);
         const std::uint8_t* table = r.here();
         r.skip(tl);
-        static constexpr int kWords[4] = {3, 0, 1, 2};
         std::uint64_t need = 0;
-        for (std::uint32_t i = 0; i < count; ++i) need += kWords[(table[i >> 2] >> ((i & 3) * 2)) & 3];
+        for (std::uint32_t i = 0; i < count; ++i) need += kOpWords[(table[i >> 2] >> ((i & 3) * 2)) & 3];
         const std::size_t wat = r.pos();
         if (r.count() != need) bad("point table word count does not match its opcodes", wat);
         std::vector<float> w(need);
@@ -128,10 +125,10 @@ std::vector<float> points(Reader& r, std::uint32_t& count, std::uint32_t& normal
         std::size_t q = 0;
         for (std::uint32_t i = 0; i < count; ++i) {
             switch ((table[i >> 2] >> ((i & 3) * 2)) & 3) {
-                case 0: x = w[q]; y = w[q + 1]; z = w[q + 2]; q += 3; break;
-                case 3: y = w[q]; z = w[q + 1]; q += 2; break;
-                case 2: z = w[q]; q += 1; break;
-                default: break;  // 1: same position as the previous point
+                case kOpXyz: x = w[q]; y = w[q + 1]; z = w[q + 2]; q += 3; break;
+                case kOpYz: y = w[q]; z = w[q + 1]; q += 2; break;
+                case kOpZ: z = w[q]; q += 1; break;
+                default: break;  // kOpRepeat: same position as the previous point
             }
             xyz[i * 3] = x; xyz[i * 3 + 1] = y; xyz[i * 3 + 2] = z;
         }
@@ -143,26 +140,52 @@ std::vector<float> points(Reader& r, std::uint32_t& count, std::uint32_t& normal
     return xyz;
 }
 
-void skip_normals(Reader& r, std::uint32_t normal_count) {
-    if (normal_count == 0) return;
+// The normal block (tess::decode_normal). Per point when normal_count = count (every corpus node); a block of fewer
+// normals has no established mapping to the points and is consumed unread.
+std::vector<float> normals(Reader& r, std::uint32_t count, std::uint32_t normal_count) {
+    if (normal_count == 0) return {};
+    const std::size_t at = r.pos();
     const std::uint32_t m = r.count();
+    r.need(std::size_t(m) * 2);
+    const std::uint8_t* words = r.here();
     r.skip(std::size_t(m) * 2);
-    r.skip((std::size_t(normal_count) + 1) / 2);
+    const std::size_t nb = (std::size_t(normal_count) + 1) / 2;
+    r.need(nb);
+    const std::uint8_t* codes = r.here();
+    r.skip(nb);
+    if (normal_count != count) return {};
+    std::vector<float> out(std::size_t(count) * 3);
+    std::size_t q = 0;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint8_t code = (codes[i / 2] >> (4 * (i % 2))) & 15;
+        std::int16_t a = 0, b = 0;
+        if (code < kNormalAxis) {
+            if (q + 2 > m) bad("normal block has fewer words than its codes take", at);
+            a = std::int16_t(load_le<std::uint16_t>(words + 2 * q));
+            b = std::int16_t(load_le<std::uint16_t>(words + 2 * q + 2));
+            q += 2;
+        } else if (code >= kNormalAxis + 6) {
+            bad("normal code " + std::to_string(code), at);
+        }
+        decode_normal(code, a, b, &out[3 * std::size_t(i)]);
+    }
+    if (q != m) bad("normal block words do not match its codes", at);
+    return out;
 }
 
 // Facet record -> triangles (strips alternate orientation, fans pivot on their first point).
 std::vector<std::uint32_t> record(Reader& r, const Fields& f, std::uint32_t count) {
     const std::size_t at = r.pos();
-    expect(r, 0x01, "facet record 01");
+    expect(r, kRecordStart, "facet record 01");
     const std::uint8_t mk = r.u8();
-    if ((mk & 0xf0) != 0x40) bad("facet record marker", at + 1);
+    if ((mk & 0xf0) != kRecordMarker) bad("facet record marker", at + 1);
     std::uint32_t c[3] = {0, 0, 0};
     for (int k = 0; k < 3; ++k)
         if (mk & (1 << k)) c[k] = r.count();
-    expect(r, 0xff, "ff before the reference count");
+    expect(r, kLongCount, "ff before the reference count");
     const std::uint32_t n = r.u32();
     if (n > kMaxCount || c[0] > n || c[1] > n || c[2] > n) bad("facet record counts out of range", at);
-    if (mk & 0x08) r.skip(12);  // planar face normal
+    if (mk & kPlaneNormal) r.skip(12);  // planar face normal
     std::vector<std::uint32_t> strips(c[1]), fans(c[2]);
     std::uint64_t sum = std::uint64_t(3) * c[0];
     for (auto& v : strips) sum += v = f.length(r);
@@ -199,7 +222,7 @@ Attribute attribute(Reader& r, bool edge) {
     const std::size_t at = r.pos();
     r.need(8);
     const std::uint8_t* a = r.here();
-    const bool ok = a[2] == 0x04 && a[3] == 0xff && (a[1] == 0x04 || (edge && a[1] == 0x24));
+    const bool ok = a[2] == kAttributeTail[0] && a[3] == kAttributeTail[1] && (a[1] == kFaceAttribute || (edge && a[1] == kEdgeAttribute));
     if (!ok) bad(edge ? "edge attribute" : "face attribute", at);
     r.skip(8);
     return {a[0], Color{a[7], a[6], a[5], a[4]}};
@@ -221,19 +244,19 @@ void face_list(Reader& r, TessBody& body, std::uint32_t count) {
         const std::size_t at = r.pos();
         const std::uint8_t mode = r.u8(), type = r.u8();
         const std::uint32_t items = r.count();
-        if (mode != 1 && mode != 2) bad("group attribute mode " + std::to_string(mode), at);
+        if (mode != kPerGroup && mode != kPerItem) bad("group attribute mode " + std::to_string(mode), at);
         if (items > kMaxCount) bad("group item count out of range", at);
-        if (type == 0x0a) {
+        if (type == kFacetGroup) {
             const std::size_t first = body.faces.size();
             for (std::uint32_t i = 0; i < items; ++i) body.faces.push_back({record(r, f, count), 0, {}});
-            const std::size_t attrs = mode == 2 ? items : 1;
+            const std::size_t attrs = mode == kPerItem ? items : 1;
             for (std::size_t i = 0; i < attrs; ++i) {
                 const Attribute a = attribute(r, false);
-                const std::size_t lo = mode == 2 ? first + i : first, hi = mode == 2 ? lo + 1 : body.faces.size();
+                const std::size_t lo = mode == kPerItem ? first + i : first, hi = mode == kPerItem ? lo + 1 : body.faces.size();
                 for (std::size_t j = lo; j < hi; ++j) body.faces[j].flags = a.flags, body.faces[j].color = a.color;
             }
         } else if (type <= 2) {
-            if (mode != 1) bad("polyline group with per-item attributes", at);
+            if (mode != kPerGroup) bad("polyline group with per-item attributes", at);
             TessLines lines;
             for (std::uint32_t i = 0; i < items; ++i) {
                 const std::size_t iat = r.pos();
@@ -241,14 +264,14 @@ void face_list(Reader& r, TessBody& body, std::uint32_t count) {
                 const std::uint32_t n = r.count();
                 if (n > kMaxCount) bad("polyline length out of range", iat);
                 std::vector<float> pts(std::size_t(n) * 3);
-                if (kind == 0x02) {  // indexed
+                if (kind == kIndexedPolyline) {  // indexed
                     for (std::uint32_t k = 0; k < n; ++k) {
                         const std::uint32_t v = f.ref(r);
                         if (v >= count) bad("polyline reference beyond the point list", iat);
                         std::copy_n(body.positions.data() + 3 * std::size_t(v), 3, pts.data() + 3 * std::size_t(k));
                     }
-                } else if (kind == 0x03) {  // explicit points
-                    expect(r, 0x01, "01 after an explicit polyline length");
+                } else if (kind == kExplicitPolyline) {
+                    expect(r, kExplicitPoints, "01 after an explicit polyline length");
                     r.floats(pts.data(), pts.size());
                     for (float v : pts)
                         if (!std::isfinite(v)) bad("non-finite polyline coordinate", iat);
@@ -271,24 +294,23 @@ void face_list(Reader& r, TessBody& body, std::uint32_t count) {
 std::vector<TessBody> decode_tessellation(ByteView s, Generation generation) {
     Reader r(s, generation);
     std::vector<TessBody> bodies;
-    const std::string_view node(reinterpret_cast<const char*>(kNode), 4);
+    const std::string_view node(reinterpret_cast<const char*>(kNodeTag), 4);
     std::size_t pos = 0, n;
     while ((n = s.find(node, pos)) != ByteView::npos) {
         if (n + kTokenAt + 6 > s.size) bad("node header ends with the stream", n);
         const std::uint8_t* t = s.data + n + kTokenAt;
         // Only the list token ff ff {00|02} 00 {00|01} marks geometry; root, group and symbol
         // nodes carry other values there, and their children follow their header.
-        const bool token = t[0] == 0xff && t[1] == 0xff && (t[2] == 0 || t[2] == 2) && t[3] == 0 && t[4] <= 1;
-        const bool geometry = token && t[4] == 1, polyline = token && t[4] == 0 && t[5] != 0xff;
+        const bool token = t[0] == kListToken[0] && t[1] == kListToken[1] && (t[2] == 0 || t[2] == 2) && t[3] == 0 && t[4] <= kGeometryLists;
+        const bool geometry = token && t[4] == kGeometryLists, polyline = token && t[4] == 0 && t[5] != kLongCount;
         if (!geometry && !polyline) {
             pos = n + 4;
             continue;
         }
         // Geometry and polyline nodes are framed: ff u32le length, 7 bytes before the tag.
-        if (n < 7 || s[n - 7] != 0xff) bad("geometry node without framing", n);
-        std::uint32_t framed;
-        std::memcpy(&framed, s.data + n - 6, 4);
-        const std::uint64_t end = n - 7 + std::uint64_t(framed);
+        if (n < kFrameBytes || s[n - kFrameBytes] != kFrame) bad("geometry node without framing", n);
+        const std::uint32_t framed = load_le<std::uint32_t>(s.data + n - 6);
+        const std::uint64_t end = n - kFrameBytes + std::uint64_t(framed);
         if (end > s.size) bad("framed node beyond the stream", n);
         r.seek(n + kTokenAt + 5);
         TessBody b;
@@ -296,7 +318,7 @@ std::vector<TessBody> decode_tessellation(ByteView s, Generation generation) {
         if (geometry) {
             std::uint32_t count, normal_count;
             b.positions = points(r, count, normal_count);
-            skip_normals(r, normal_count);
+            b.normals = normals(r, count, normal_count);
             face_list(r, b, count);
         } else {
             face_list(r, b, 0);
@@ -328,12 +350,13 @@ void add_to_scene(std::vector<TessBody>&& bodies, const std::string& name, Scene
             const auto count = std::uint32_t(m.triangle_count()) - first;
             if (!count) continue;
             m.groups.push_back({first, count, f.color});
-            ((f.flags & 0x10) ? any_solid : any_surface) = true;
+            ((f.flags & kSolid) ? any_solid : any_surface) = true;
         }
         if (m.indices.empty()) continue;
         m.kind = any_solid && !any_surface ? BodyKind::Solid : any_surface && !any_solid ? BodyKind::Surface : BodyKind::Unknown;
         m.color = m.groups[0].color;
         m.positions = std::move(b.positions);
+        m.normals = std::move(b.normals);
         scene.nodes[node].meshes.push_back(std::uint32_t(scene.meshes.size()));
         scene.meshes.push_back(std::move(m));
     }

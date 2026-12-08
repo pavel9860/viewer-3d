@@ -33,6 +33,26 @@ void Losses::add(std::string feature, std::string detail) {
     list_.push_back({std::move(feature), std::move(detail)});
 }
 
+void report_unreferenced(Losses& losses, std::size_t meshes, std::size_t polylines) {
+    if (meshes) losses.add("unreferenced-meshes", std::to_string(meshes) + " meshes are not reachable from the root node and were not written");
+    if (polylines) losses.add("unreferenced-polylines", std::to_string(polylines) + " polylines are not reachable from the root node and were not written");
+}
+
+std::size_t utf8_sequence(const std::string& s, std::size_t i, unsigned& cp) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) { cp = c; return 1; }
+    const std::size_t n = c >= 0xF0 && c <= 0xF4 ? 4 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xC2 && c < 0xE0 ? 2 : 0;
+    if (n == 0 || i + n > s.size()) return 0;
+    cp = c & (0xFFu >> (n + 1));
+    for (std::size_t k = 1; k < n; ++k) {
+        const unsigned char t = static_cast<unsigned char>(s[i + k]);
+        if ((t & 0xC0) != 0x80) return 0;
+        cp = cp << 6 | (t & 63u);
+    }
+    if ((n == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (n == 4 && (cp < 0x10000 || cp > 0x10FFFF))) return 0;
+    return n;
+}
+
 char* put_uint(char* d, std::uint64_t v) {
     static const char pairs[] =
         "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
@@ -145,7 +165,7 @@ void bake(const Matrix4& t, Part& p) {
 
 }  // namespace
 
-Parts collect(const Scene& scene, Losses& losses) {
+Parts collect(const Scene& scene, Losses& losses, bool kinds_stored) {
     validate(scene);
     Parts out;
     std::vector<bool> mesh_used(scene.meshes.size(), false);
@@ -208,7 +228,7 @@ Parts collect(const Scene& scene, Losses& losses) {
     if (empty) losses.add("empty-meshes", std::to_string(empty) + " meshes without vertices carry nothing a file could hold, not even their names");
     std::size_t kinds = 0;
     for (const Part& p : out.meshes) kinds += p.mesh->kind != BodyKind::Unknown;
-    if (kinds) losses.add("body-kind", std::to_string(kinds) + " meshes are marked solid or surface, not stored");
+    if (kinds && !kinds_stored) losses.add("body-kind", std::to_string(kinds) + " meshes are marked solid or surface, not stored");
     return out;
 }
 

@@ -13,14 +13,10 @@
 #include "codec/draco/attributes.hpp"
 #include "codec/draco/bitstream.hpp"
 #include "codec/draco/connectivity.hpp"
+#include "codec/draco/constants.hpp"
 
 namespace cadcore::codec::draco {
 namespace {
-
-constexpr int POINT_CLOUD = 0, TRIANGULAR_MESH = 1;
-constexpr int MESH_SEQUENTIAL = 0, MESH_EDGEBREAKER = 1;
-constexpr int POINT_CLOUD_SEQUENTIAL = 0, POINT_CLOUD_KD_TREE = 1;
-constexpr int METADATA_FLAG_MASK = 0x8000;
 
 // Metadata: entries (name u8-length string, varint-sized value), then named sub-metadata.
 void skip_metadata(Stream& s, int depth) {
@@ -68,7 +64,7 @@ Mesh decode(ByteView data) {
     const int encoder_type = s.u8(), method = s.u8();
     const int flags = s.u16();
     if (encoder_type != POINT_CLOUD && encoder_type != TRIANGULAR_MESH) bad("unknown geometry type " + std::to_string(encoder_type));
-    const int max_major = 2, max_minor = encoder_type == POINT_CLOUD ? 3 : 2;
+    const int max_major = kMaxMajor, max_minor = encoder_type == POINT_CLOUD ? kMaxPointCloudMinor : kMaxMeshMinor;
     if (major < 1 || major > max_major || (major == max_major && minor > max_minor))
         unsupported("bitstream version " + std::to_string(major) + "." + std::to_string(minor));
     s.ver = version(major, minor);
@@ -76,11 +72,11 @@ Mesh decode(ByteView data) {
 
     Connectivity conn;
     if (encoder_type == TRIANGULAR_MESH) {
-        if (method == MESH_SEQUENTIAL) decode_sequential_connectivity(s, conn);
-        else if (method == MESH_EDGEBREAKER) decode_edgebreaker_connectivity(s, conn);
+        if (method == MESH_SEQUENTIAL_ENCODING) decode_sequential_connectivity(s, conn);
+        else if (method == MESH_EDGEBREAKER_ENCODING) decode_edgebreaker_connectivity(s, conn);
         else bad("unknown mesh encoding method " + std::to_string(method));
     } else {
-        if (method != POINT_CLOUD_SEQUENTIAL && method != POINT_CLOUD_KD_TREE) bad("unknown point cloud encoding method " + std::to_string(method));
+        if (method != POINT_CLOUD_SEQUENTIAL_ENCODING && method != POINT_CLOUD_KD_TREE_ENCODING) bad("unknown point cloud encoding method " + std::to_string(method));
         const std::int32_t n = s.i32();
         if (n < 0) bad("negative point count");
         conn.num_points = std::uint32_t(n);
@@ -88,7 +84,7 @@ Mesh decode(ByteView data) {
 
     Mesh m;
     m.num_points = conn.num_points;
-    m.attributes = decode_attributes(s, conn, encoder_type == TRIANGULAR_MESH, encoder_type == POINT_CLOUD && method == POINT_CLOUD_KD_TREE);
+    m.attributes = decode_attributes(s, conn, encoder_type == TRIANGULAR_MESH, encoder_type == POINT_CLOUD && method == POINT_CLOUD_KD_TREE_ENCODING);
     m.faces = std::move(conn.faces);
     for (const std::uint32_t p : m.faces)
         if (p >= m.num_points) bad("face index out of range");

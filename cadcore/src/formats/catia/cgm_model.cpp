@@ -52,7 +52,7 @@ struct Rd {
 };
 
 struct KnotVector {
-    int degree = 0, first = 0;
+    int degree = 0, first = 0, before = 0;  // before: the knots before parameter 0 (segment numbers count from there)
     std::vector<double> knots;
     std::vector<int> mults;
     std::size_t poles() const { std::size_t n = 0; for (int m : mults) n += std::size_t(m); return n - std::size_t(degree) - 1; }
@@ -69,7 +69,7 @@ KnotVector knot_vector(Rd& r) {
     r.i32();
     kv.first = r.i32();
     const int n = r.i32();
-    r.i32();
+    kv.before = r.i32();
     if (n < 2 || n > 100000) bad("knot count out of range", r.at + r.k);
     for (int i = 0; i < n; ++i) kv.knots.push_back(r.f64());
     for (int i = 0; i < n; ++i) kv.mults.push_back(r.i32());
@@ -372,6 +372,8 @@ private:
                     profile(first(o), sf.p);
                     break;
                 }
+                // the IR's hyperbola is a rational quadratic, whose parameter is not the hyperbola's
+                if (t == 154) throw DecodeError(ErrorCode::Unsupported, "extrusion of a hyperbola p-curve not decoded", o.at);
                 std::uint32_t pi = t == 101 || t == 102 ? conic(prof) : pcurve(prof);
                 if (const double off = extrusion_offset(o); off != 0) pi = moved(pi, off);
                 const double pc = double(pi);
@@ -404,6 +406,10 @@ private:
                 sf.p = {double(surface(o.refs[1])), d};
                 break;
             }
+            case 246:
+                // plane bent about an axis normal to it: (u, v) are the bent plane's, the point is the unbent one (FINDINGS.md);
+                // the IR has no such kind (KERNEL_SPEC.md, Proposed)
+                throw DecodeError(ErrorCode::Unsupported, "plane bent about its normal (code 60): no IR surface kind", o.at);
             case 245: {
                 const double base = double(surface(first(o)));
                 r.k += 4 * 8 + 4 * 4;  // the base's box, 4 ints
@@ -443,6 +449,15 @@ private:
             case 216:
                 sf.kind = SurfFillet;
                 sections(r, 10, o.at, sf.p);
+                // The 31-byte tail of varint and 2011 streams (f64 rho, i32, f64, f64, 3 bytes) starts with the v scale: the
+                // arc angle is th v / rho from v = 0 (contact point 1) to v = rho (contact point 2); the box is the face's
+                // extent. The IR's (v0, v1) are the scale's ends, (0, rho). Other tails (2012+) have no such field.
+                if (r.left() == 31) {
+                    const double rho = r.f64();
+                    if (!(std::isfinite(rho) && rho > 0)) bad("fillet v scale", o.at);
+                    sf.p[sf.p.size() - 2] = 0;
+                    sf.p.back() = rho;
+                }
                 break;
             case 243: case 251: {
                 // 251: its 243's surface and parameters (its other reference, a guide p-curve, is not needed)
@@ -511,6 +526,30 @@ private:
         coordinate(cy, a * sa, b * ca);
         return p;
     }
+
+    // Hyperbola p-curve (154: c[2] X[2] Y[2] a b t0 t1): (u, v) = c + a cosh(s) X + b sinh(s) Y with t = b sinh(s), the
+    // coordinate along Y (CATIA's stored tessellation, FINDINGS.md). The IR has it as the rational quadratic of s0..s1 (weights
+    // 1, cosh(h), 1, h = (s1 - s0) / 2), whose parameter w runs 0..1: tanh((s - (s0 + s1) / 2) / 2) = (2 w - 1) tanh(h / 2).
+    struct Hyperbola {
+        double c[2], x[2], y[2], a, b, s0, s1;
+        explicit Hyperbola(Rd r) {
+            if (r.b.size != 80) bad("hyperbola payload length", r.at);
+            for (double* v : {c, x, y}) { v[0] = r.f64(); v[1] = r.f64(); }
+            a = r.f64(); b = r.f64();
+            s0 = std::asinh(r.f64() / b); s1 = std::asinh(r.f64() / b);
+            if (!(a > 0 && b > 0 && s1 > s0 && std::isfinite(c[0] + c[1] + x[0] + x[1] + y[0] + y[1] + a + s1 - s0))) bad("hyperbola axes or range", r.at);
+        }
+        double w(double t) const { return 0.5 + 0.5 * std::tanh((std::asinh(t / b) - (s0 + s1) / 2) / 2) / std::tanh((s1 - s0) / 4); }
+        std::vector<double> rational() const {
+            const double h = (s1 - s0) / 2, m = (s0 + s1) / 2;
+            std::vector<double> p{2, 6, 0, 0, 0, 1, 1, 1, 3, 1};
+            for (const auto& [xc, yc] : {std::pair{a * std::cosh(s0), b * std::sinh(s0)}, std::pair{a * std::cosh(m) / std::cosh(h), b * std::sinh(m) / std::cosh(h)},
+                                         std::pair{a * std::cosh(s1), b * std::sinh(s1)}})
+                for (int k = 0; k < 2; ++k) p.push_back(c[k] + xc * x[k] + yc * y[k]);
+            for (double v : {1.0, std::cosh(h), 1.0}) p.push_back(v);
+            return p;
+        }
+    };
 
     // Extrusion (210: d[3] v0 v1, scale, offset, u0 u1 ...): the profile's parameter is u + offset (the scale is 1 in every record).
     double extrusion_offset(const Obj& o) const {
@@ -670,6 +709,10 @@ private:
                 if (r.left() != 0) bad("expression p-curve payload length", o.at);
                 break;
             }
+            case 154:
+                pc.kind = PcBSpline;
+                pc.p = Hyperbola(r).rational();
+                break;
             case 170: {
                 pc.kind = PcBSpline;
                 if (r.i16() != 0) bad("B-spline p-curve form", r.at + r.k);
@@ -802,8 +845,9 @@ private:
             if (o.type == 170) r.i16();
             const KnotVector kv = knot_vector(r);
             // segment numbers are shifted by the knot vector's offset field (by a positive one on Hermite curves only)
-            const std::int32_t j = span + (o.type == 160 ? kv.first : std::min(kv.first, 0));
-            if (j < 1 || std::size_t(j) >= kv.knots.size()) bad("point segment " + std::to_string(span) + " outside curve " + std::to_string(c) + " (first " + std::to_string(kv.first) + ", " + std::to_string(kv.knots.size()) + " knots)", at);
+            // and count from the knot at parameter 0 (`before` knots precede it)
+            const std::int32_t j = span + (o.type == 160 ? kv.first : std::min(kv.first, 0)) + kv.before;
+            if (j < 1 || std::size_t(j) >= kv.knots.size()) bad("point segment " + std::to_string(span) + " outside curve " + std::to_string(c) + " (first " + std::to_string(kv.first) + ", before " + std::to_string(kv.before) + ", " + std::to_string(kv.knots.size()) + " knots)", at);
             return kv.knots[std::size_t(j) - 1];
         }
         throw DecodeError(ErrorCode::Unsupported, "point segment " + std::to_string(span) + " on curve type " + std::to_string(o.type), at);
@@ -879,6 +923,11 @@ private:
             c.sense = sense < 0 ? -1 : 1;
             c.t0 = point_param(ends[2], pcid);
             c.t1 = point_param(ends[3], pcid);
+            if (const Obj& p = obj(pcid); p.type == 154) {
+                const Hyperbola h(rd(p));
+                c.t0 = h.w(c.t0);
+                c.t1 = h.w(c.t1);
+            }
             // equal parameters at two distinct vertices: a degenerate edge (zero length in 3D in every case
             // checked), or a point that resolves to the same end twice (FINDINGS, open item 3)
             if (const auto& ed = out_.edges[c.edge]; ed.v0 != ed.v1 && std::abs(c.t1 - c.t0) <= 1e-9 * std::max({1.0, std::abs(c.t0), std::abs(c.t1)}))

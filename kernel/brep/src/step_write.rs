@@ -177,7 +177,7 @@ impl W<'_> {
                 (self.t.geo(Ent::Revolution(cv, ax)), mirrored)
             }
             SurfKind::Placed { s, r, t } => return self.surface(s, &rg.after(&Rigid { r: *r, t }), win),
-            SurfKind::Opaque => {
+            SurfKind::Opaque | SurfKind::TorusScaled { .. } => {
                 let w = win().ok_or("a surface without closed form has no finite window to fit")?;
                 let f = fit_surface(s, w, self.o.fit_tol);
                 self.losses.add("surface without closed form fitted by a spline", f.dev);

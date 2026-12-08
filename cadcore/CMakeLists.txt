@@ -22,6 +22,7 @@ add_library(cadcore STATIC
   src/core/text.cpp
   src/core/parallel.cpp
   src/codec/inflate.cpp
+  src/codec/deflate.cpp
   src/codec/xml.cpp
   src/codec/json.cpp
   src/codec/meshopt.cpp
@@ -30,8 +31,12 @@ add_library(cadcore STATIC
   src/codec/draco/connectivity.cpp
   src/codec/draco/attributes.cpp
   src/codec/draco/kd_tree.cpp
+  src/codec/draco/writer.cpp
+  src/codec/draco/edgebreaker_encoder.cpp
+  src/codec/draco_encode.cpp
   src/formats/registry.cpp
   src/formats/zip.cpp
+  src/formats/zip_writer.cpp
   src/formats/stl.cpp
   src/formats/obj.cpp
   src/formats/ply.cpp
@@ -61,13 +66,23 @@ add_library(cadcore STATIC
   src/formats/dxf/colors.cpp
   src/formats/dxf/proxy.cpp
   src/formats/dxf/clip.cpp
+  src/formats/dxf/units.cpp
+  src/formats/dxf/transform.cpp
   src/encode/common.cpp
   src/encode/registry.cpp
   src/encode/round_trip.cpp
   src/encode/stl.cpp
   src/encode/obj.cpp
   src/encode/ply.cpp
-  src/encode/off.cpp)
+  src/encode/off.cpp
+  src/encode/gltf.cpp
+  src/encode/threemf.cpp
+  src/encode/dxf_plan.cpp
+  src/encode/dxf.cpp
+  src/encode/drc.cpp
+  src/encode/cgr_scene.cpp
+  src/encode/cgr_store.cpp
+  src/encode/cgr.cpp)
 target_include_directories(cadcore PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(cadcore PUBLIC Threads::Threads)
@@ -92,7 +107,8 @@ endif()
 if(CADCORE_TESTS AND NOT EMSCRIPTEN)
   add_subdirectory(testgen)
 
-  add_executable(cadcli tools/cadcli.cpp)
+  add_executable(cadcli tools/cadcli.cpp tools/benchsuite.cpp tools/host.cpp)
+  target_compile_options(cadcli PRIVATE ${CADCORE_WARNINGS})
   target_link_libraries(cadcli PRIVATE cadcore cadcore_testgen)
   target_include_directories(cadcli PRIVATE src)  # debug commands read internal CATIA structures
 

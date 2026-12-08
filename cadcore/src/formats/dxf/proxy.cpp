@@ -14,8 +14,8 @@ class Data {
 public:
     Data(const std::uint8_t* p, std::size_t n) : p_(p), n_(n) {}
     std::size_t left() const { return n_ - at_; }
-    std::int32_t i32() { need(4); std::int32_t v; std::memcpy(&v, p_ + at_, 4); at_ += 4; return v; }
-    double f64() { need(8); double v; std::memcpy(&v, p_ + at_, 8); at_ += 8; return v; }
+    std::int32_t i32() { need(4); at_ += 4; return load_le<std::int32_t>(p_ + at_ - 4); }
+    double f64() { need(8); at_ += 8; return load_le<double>(p_ + at_ - 8); }
     Vec3 pt() { const double x = f64(), y = f64(), z = f64(); return {x, y, z}; }
     std::size_t count() {  // an element count that fits the remaining data
         const std::int32_t v = i32();
@@ -107,9 +107,7 @@ bool draw_proxy(const std::vector<std::uint8_t>& bytes, Color entity_color, Sink
         };
         for (std::int32_t c = 0; c < commands; ++c) {
             if (at + 8 > std::size_t(total)) return false;
-            std::int32_t size, type;
-            std::memcpy(&size, bytes.data() + at, 4);
-            std::memcpy(&type, bytes.data() + at + 4, 4);
+            const auto size = load_le<std::int32_t>(bytes.data() + at), type = load_le<std::int32_t>(bytes.data() + at + 4);
             if (size < 8 || at + std::size_t(size) > std::size_t(total)) return false;
             Data d(bytes.data() + at + 8, std::size_t(size) - 8);
             bool exact = true;  // the command must use all of its data

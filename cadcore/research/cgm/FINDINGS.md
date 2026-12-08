@@ -389,3 +389,67 @@ Open decoder cases (not decoded; listed so nobody adopts a guess):
 - One torus face (interior 1.9e-4 off, tolerance unknown) and one revolution face (ends 0.0398 off), in one part stored twice;
   one fillet face (interior 0.31 off, V5R12). Not traced.
 - Single skips: "point segment 6 outside curve 309" (V5R15), "range of curve class 0 not available" (2012Spring).
+
+## Status 2026-12-06 (all 1,602 local parts, kernel `cgm`)
+Faces 545,204 -> 545,212; skipped by the decoder 71 -> 63; failed in the kernel 85 -> 85 messages; open mesh edges
+1,321 -> 1,314; parts with no failed or skipped face 1,555 -> 1,556; no part worse. Census of the compact records that did
+not transcode (every part): codes 49 (448), 28 (170), 21 (29), 60 (20), 3, 72, 19, 20, 77, 73, 69, 83, 68 (a few each).
+- Code 28 = class 154, hyperbola p-curve: ref (fixed arity), c[2], X[2], Y[2] (det 1 in all), a, b, t0, t1; all 170
+  records (14 parts) consume exactly; every one lies on a plane. The parameter is the coordinate along Y:
+  (u, v) = c + a sqrt(1 + (t / b)^2) X + t Y. Ground truth, CATIA's stored tessellation (12 parts with a stored mesh):
+  of the 171 point parameters (14) on these curves, 61 land on a stored vertex (within 2e-3) under this rule; under
+  t = b sinh(t' / k) for k = 1, a, b, sqrt(a^2 + b^2), t = a sinh, or an ellipse reading, at most 6 (near t = 0). Of the 110
+  others, 90 are on curves with no stored vertex on their locus (faces not shown) and 20 on curves whose stored vertices
+  cover only part of the range, ending at a stored value (the shown edge is shorter). Record ends: 106 of 328 hit under the
+  rule, at most 12 otherwise. The IR has no hyperbola: it is written as the rational quadratic of its range (weights
+  1, cosh h, 1) and each coedge's parameters are mapped to it (tanh((s - s_mid) / 2) = (2 w - 1) tanh(h / 2), s = asinh(t /
+  b)), exact. Extrusions of a hyperbola are skipped with the reason (26 faces, 7 parts): their face p-curves (Hermite,
+  oblique lines) use the hyperbola's t, which the IR cannot keep (KERNEL_SPEC.md, Proposed P4).
+- Code 21 = class 120, 3D Hermite curve: no refs; knot vector, i16 n (no x field, unlike 160), P D1 [3][n], i16 has2,
+  [D2], t0 t1, -2, the 2018Fall+ tail of 160. All 27 records of 2011+ layouts (9 parts, raw and compact integers) consume
+  exactly; the 2 of 2009Fall do not (another layout; still reported). It is the profile of an extrusion and the first curve
+  of edge curves: the 2012Spring single skip ("range of curve class 0 not available") is decoded.
+- Code 60 (class number unknown; 246 here), a plane bent about its normal: counted ref (the base plane), box u0 v0 u1 v1, 4
+  ints (1), f64 pi, ints 1 2, f64 R, f64 pi, int 1, frame A (X Y Z o), int 1, frame B, the box again, 4 ints (1). All 20
+  records (2 parts, 2015Fall) consume exactly; the constants are the same in all. Geometry: the face's (u, v) are the bent
+  shape in the base plane's parameters (its p-curves are arcs about the bend centre); q = A(base(u, v)), (rho, phi) the
+  polar coordinates of q.xy, point = B(rho, R phi, q.z) (R = 11, the neutral radius of a 10..12 sheet bend): the flat
+  pattern. Evidence: no stored tessellation (all 36 faces are in bodies CATIA does not show); every partner coedge (plane
+  lines 1e-14, NURBS lines, Hermite p-curves on offsets: 110 partner curves; 16 coedges whose edge curves nest are not checked) lies on the surface within the stored tolerance of its
+  edge curve (7e-6 .. 3.8e-4, equal to it). The IR has no such kind: skipped with the reason (Proposed P3).
+- V5R12 circle p-curves on NURBS (open): the varint NURBS (231) store after their weights 4 i16 and a box (0 10.2 0 10.2 on
+  knots -5.1 .. 5.1 here). The box is not the p-curves' space: of the 840 varint NURBS records (117 parts), 89 carry p-curves
+  (line ends, Hermite and B-spline poles); none of them lies in the box and outside the knots, and on these surfaces too the lines (u = +-5) and
+  Hermite curves (poles -5 .. 5) are in the knots. Only the circles' centres (5.1, 5.1) are off. Circle p-curves on a NURBS
+  occur 12 times in the corpus (these 3 parts, 4 each, all on symmetric knots; none in the 2012+ parts), so "relative to
+  the knot start" and "relative to the domain middle" still cannot be told apart. Not decoded; skip kept.
+- Not traced on 2026-12-06 (unchanged since 2026-12-04): two 3D curves on shared edges (2011Spring, 4 faces), the map-5
+  value against the direct one (2009Fall, 2 faces), the torus, revolution and fillet faces, "point segment 6 outside curve
+  309" (V5R15), and the 2 code-21 records of 2009Fall (another layout).
+
+## Status 2026-12-07 (all 1,602 local parts, kernel `cgm`, against the 2026-12-06 merge)
+Faces 545,212 -> 545,213; skipped by the decoder 63 -> 62; failed in the kernel 85 -> 80 messages; open mesh edges
+1,314 -> 1,058; parts with no failed or skipped face 1,556 -> 1,558; no part worse.
+- Point segment numbers count from the knot at parameter 0: j = span + (Hermite: a; others: min(a, 0)) + b, b the knot
+  vector's 5th field (knots before parameter 0; 0 in all but 7 parts, all Hermite curves: b = 4, 2, -2). On those 7 parts
+  17 of the 24 point parameters equal their curve's stored t0 or t1 and all 24 lie in [t0, t1]; without b none equals t0
+  or t1 and 12 fall outside. Root cause of two open cases: the V5R15 single skip ("point segment 6 outside curve 309", b
+  = -2) and the 2009Fall "map-5 vs direct value" faces (b = 4: the point's direct value on the line was right, its value
+  on the Hermite curve was read in the wrong segment; the map-5 table was never at fault). Both decode; 0 failed faces.
+- 2009Fall code 21 (3D Hermite): an empty reference list, the 2009Fall knot vector (5 ints), int n (no repeat of b, unlike
+  160), P D1 [3][n], i16 has2, [D2], t0 t1, int -2. Both records (one part) consume exactly; t0 t1 equal the knot range.
+- Fillet (216) v scale: the 31-byte tail of varint and 2011 streams starts with rho, and the arc angle is th v / rho from
+  v = 0 (p1) to v = rho (p2); the box is the face's extent, not the scale. Of the 1,167 fillets with this tail, 1,162 have
+  the box [0, rho] (no change); the other 5: 2 variable-radius fillets of a 2011Spring part (box v 0..2 rho; the
+  neighbouring faces' points lie on the section circle at angle 2 th at v = 2 rho, ratio 2.000 along both trimming
+  curves), 2 small fillets of that part (no face checked against neighbours), and one V5R12 fillet (box -0.7..1.96, rho
+  0.7 = r: the neighbours' points at v = 0 and 0.7 are p1 and p2). The IR's (v0, v1) are now (0, rho). Root cause of
+  two open cases: the "two 3D curves on shared edges" (2011Spring, 4 faces: the edges were right, the fillet's v scale
+  wrong; its 2 plane faces now pass, its 2 fillet faces reach v = 2 rho and fail the kernel's domain check, a kernel need)
+  and the V5R12 fillet face (interior 0.31: passes). Other tails (2012+, 27, 47 and 55 bytes) are left as they were: in
+  the 55-byte tail the first f64 is not the scale (18 fillets have a box width of 0.25..0.42 of it, and the faces on them
+  pass the kernel's shared-edge check with the box as the scale).
+- Torus and revolution faces of one 2011Spring part (stored twice): not a decoding error found. In both, CATIA's stored
+  Hermite p-curve values (at knots, no interpolation) cross the face's own straight boundary: the torus face's curve
+  reaches u = 235.592 against its line u = 235.619 (edge tolerance 8.4e-6), the revolution face's curve v = 184.385
+  against its line v = 184.159. The loops self-intersect in CATIA's own parameters; the bytes do not say why.
