@@ -22,6 +22,9 @@ enum class ValueType : std::uint8_t { String, Double, Int, Bool, Binary };
 // The value type of a group code (DXF reference, "Group Code Value Types").
 ValueType value_type(int code);
 
+// Bytes of an integer value of a group code in a binary file: 8 for 160-169, 4 for 90-99, 420-429, 440-459 and 1071, else 2.
+int binary_int_bytes(int code);
+
 // One group, 32 bytes (a drawing holds millions): the 8-byte value slot is read through the group code's type.
 struct Group {
     std::string_view str;  // the value text (ASCII, and binary strings); hex text for ASCII binary chunks

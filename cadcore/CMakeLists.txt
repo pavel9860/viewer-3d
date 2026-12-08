@@ -63,6 +63,8 @@ add_library(cadcore STATIC
   src/formats/dxf/colors.cpp
   src/formats/dxf/proxy.cpp
   src/formats/dxf/clip.cpp
+  src/formats/dxf/units.cpp
+  src/formats/dxf/transform.cpp
   src/encode/common.cpp
   src/encode/registry.cpp
   src/encode/round_trip.cpp
@@ -71,7 +73,9 @@ add_library(cadcore STATIC
   src/encode/ply.cpp
   src/encode/off.cpp
   src/encode/gltf.cpp
-  src/encode/threemf.cpp)
+  src/encode/threemf.cpp
+  src/encode/dxf_plan.cpp
+  src/encode/dxf.cpp)
 target_include_directories(cadcore PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(cadcore PUBLIC Threads::Threads)

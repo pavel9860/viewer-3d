@@ -100,6 +100,7 @@ struct Capability {
     bool vertex_colors = true; // per-vertex colours (false: a triangle has one colour)
     bool per_mesh = true;     // meshes keep their own normals / vertex colours (false: one vertex list for the file)
     double position = 0;  // absolute tolerance of coordinates (0 = exact float32)
+    double transform = 0; // absolute tolerance of node matrix entries (0 = exact)
 };
 
 // By encoder id and variant id ("ply", "binary-le"), longest matching table key wins; strict for unknown ids.

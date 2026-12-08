@@ -335,6 +335,17 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
     //    4.1.4.1). Also reported: root-node (the decoder's root is "build"), node-matrix (3x4 affine only), shared-nodes (the decoder
     //    reads one node per reference), mesh-nodes / empty-nodes / unnamed-meshes (an object holds a mesh or components and has one
     //    name; the decoder names an unnamed mesh "object <id>"), name-encoding (XML 1.0 characters).
+    //  - DXF (Autodesk DXF Reference, R2010): MESH, POINT and 3D POLYLINE entities, true colour (420) and transparency (440),
+    //    node tree as BLOCK + INSERT with names (the block's), $INSUNITS. False entries: normals (no entity has them); properties
+    //    (the decoder reads no extended data); polylines (a polyline needs two points, so shorter ones are lost); unit (only the
+    //    $INSUNITS list: another factor is reported); unreferenced (the decoder draws a block only where it is inserted);
+    //    vertex_colors (an entity has one colour: a MESH one colour, the colour runs are one entity each). Transforms are read back
+    //    from an INSERT's angle, extrusion and scales (tolerance 1e-6 = kInsertTolerance in formats/dxf/transform.hpp). Also reported: root-node (the model
+    //    space has a fixed name and no transform), node-matrix (an INSERT is a translation, a rotation about an axis and scales),
+    //    shared-nodes (every INSERT is a node), node-blocks (the decoder makes a node over the block's node for every INSERT),
+    //    equal-blocks and mesh-instancing (nodes of equal content share one block, a block's geometry is its own copy), mesh-nodes
+    //    (a block holds a triangle mesh and a point cloud named after it), name-encoding and name-collisions (block names),
+    //    point-colors and point-mesh-names (a point cloud is POINT entities in a block), non-finite (a DXF number is finite), topology.
     //  - PLY / OFF: one vertex list with optional normals and colours for the whole file (meshes cannot differ in what they
     //    carry), face colours as runs of faces; PLY has edges, OFF has none.
     static const Row table[] = {
@@ -345,7 +356,7 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
         {"off", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false}},
         {"gltf", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false, .unit = false, .unreferenced = false}},
         {"3mf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = false, .unit = false, .points = false, .unreferenced = false, .vertex_colors = false}},
-        {"dxf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = true}},
+        {"dxf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = false, .unit = false, .unreferenced = false, .vertex_colors = false, .transform = 1e-6}},
     };
     const std::string key = std::string(encoder) + "/" + std::string(variant);
     const Row* best = nullptr;
@@ -359,6 +370,7 @@ CompareOptions options_for(const Capability& cap) {
     o.position = cap.position;
     o.expand_vertices = true;
     o.unit = 1e-9;
+    o.transform = cap.transform;
     o.tree = cap.tree;
     o.names = cap.names;
     o.properties = cap.properties;
@@ -369,7 +381,8 @@ std::vector<std::string> allowed_losses(const Capability& cap) {
     // Always possible: the messages of the source's decode are not content of the format; solid / surface is a CATIA
     // notion no mesh format stores; point clouds and triangle meshes may be told apart by no flat format.
     // (overlapping groups: a face has one colour in every format)
-    std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes", "groups", "root-node", "node-matrix", "shared-nodes", "mesh-name-sharing", "name-encoding", "non-finite", "mesh-instancing", "empty-nodes", "mesh-nodes", "unnamed-meshes", "degenerate-triangles"};
+    std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes", "groups", "root-node", "node-matrix", "shared-nodes", "mesh-name-sharing", "name-encoding", "non-finite", "mesh-instancing", "empty-nodes", "mesh-nodes", "unnamed-meshes", "degenerate-triangles",
+                                    "node-blocks", "equal-blocks", "name-collisions", "point-colors", "point-mesh-names"};
     auto allow = [&](bool held, std::initializer_list<const char*> features) {
         if (!held) out.insert(out.end(), features.begin(), features.end());
     };

@@ -8,6 +8,7 @@
 #include <set>
 
 #include "cadcore/traverse.hpp"
+#include "formats/dxf/transform.hpp"
 #include "core/scene_compare.hpp"
 
 namespace testsupport::rt {
@@ -25,6 +26,7 @@ struct Ctx {
     std::vector<std::uint32_t> instances;  // reachable mesh instances, in tree order
     std::set<std::uint32_t> meshes;        // the meshes among them
     std::set<std::uint32_t> dropped;       // meshes a format cannot write (removed after all losses are applied, so indices stay valid)
+    bool skip = false;                     // set by a handler of another format's stage: the key is left for a later entry
     bool is(const char* encoder) const { return id == encoder; }
 };
 
@@ -164,29 +166,32 @@ bool gltf_matrix_ok(const Matrix4& m) {
     return std::fabs(std::fabs(det) - 1.0) < 1e-5;
 }
 
-// JSON text is UTF-8: every byte that does not belong to a well-formed sequence reads back as U+FFFD.
-std::string utf8_clean(const std::string& s) {
+// The text with every byte that does not belong to a well-formed UTF-8 sequence of an accepted code point replaced by `replacement`.
+std::string utf8_filter(const std::string& s, const char* replacement, const std::function<bool(unsigned)>& accept) {
     std::string out;
     for (std::size_t i = 0; i < s.size();) {
         const auto c = static_cast<unsigned char>(s[i]);
-        if (c < 0x80) { out += char(c); ++i; continue; }
-        const std::size_t n = c >= 0xF0 && c <= 0xF4 ? 4 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xC2 && c < 0xE0 ? 2 : 0;
+        const std::size_t n = c < 0x80 ? 1 : c >= 0xF0 && c <= 0xF4 ? 4 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xC2 && c < 0xE0 ? 2 : 0;
         bool ok = n != 0 && i + n <= s.size();
         for (std::size_t k = 1; ok && k < n; ++k) ok = (static_cast<unsigned char>(s[i + k]) & 0xC0) == 0x80;
+        unsigned cp = c;
+        if (ok && n == 2) cp = (c & 31u) << 6 | (static_cast<unsigned char>(s[i + 1]) & 63u);
         if (ok && n == 3) {
-            const unsigned cp = (c & 15u) << 12 | (static_cast<unsigned char>(s[i + 1]) & 63u) << 6 | (static_cast<unsigned char>(s[i + 2]) & 63u);
+            cp = (c & 15u) << 12 | (static_cast<unsigned char>(s[i + 1]) & 63u) << 6 | (static_cast<unsigned char>(s[i + 2]) & 63u);
             ok = cp >= 0x800 && (cp < 0xD800 || cp > 0xDFFF);
         }
         if (ok && n == 4) {
-            const unsigned cp = (c & 7u) << 18 | (static_cast<unsigned char>(s[i + 1]) & 63u) << 12 | (static_cast<unsigned char>(s[i + 2]) & 63u) << 6 |
-                                (static_cast<unsigned char>(s[i + 3]) & 63u);
+            cp = (c & 7u) << 18 | (static_cast<unsigned char>(s[i + 1]) & 63u) << 12 | (static_cast<unsigned char>(s[i + 2]) & 63u) << 6 | (static_cast<unsigned char>(s[i + 3]) & 63u);
             ok = cp >= 0x10000 && cp <= 0x10FFFF;
         }
-        if (ok) { out.append(s, i, n); i += n; }
-        else { out += "\xEF\xBF\xBD"; ++i; }
+        if (ok && accept(cp)) { out.append(s, i, n); i += n; }
+        else { out += replacement; ++i; }
     }
     return out;
 }
+
+// JSON text is UTF-8: every byte that does not belong to a well-formed sequence reads back as U+FFFD.
+std::string utf8_clean(const std::string& s) { return utf8_filter(s, "\xEF\xBF\xBD", [](unsigned) { return true; }); }
 
 // What a reader makes of a mesh's colour runs: one run is the mesh colour, several are groups and the first run's colour is
 // the mesh colour (a glTF mesh has no colour of its own, only its primitives' materials).
@@ -270,26 +275,7 @@ bool threemf_matrix_ok(const Matrix4& m) {
 
 // XML 1.0 text: UTF-8 of the characters #x9 #xA #xD [#x20-#xD7FF] [#xE000-#xFFFD] [#x10000-#x10FFFF]; every other byte reads back as U+FFFD.
 std::string xml_clean(const std::string& s) {
-    std::string out;
-    for (std::size_t i = 0; i < s.size();) {
-        const auto c = static_cast<unsigned char>(s[i]);
-        if (c < 0x80) { out += (c >= 0x20 || c == 9 || c == 10 || c == 13) ? std::string(1, char(c)) : std::string("\xEF\xBF\xBD"); ++i; continue; }
-        const std::size_t n = c >= 0xF0 && c <= 0xF4 ? 4 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xC2 && c < 0xE0 ? 2 : 0;
-        bool ok = n != 0 && i + n <= s.size();
-        for (std::size_t k = 1; ok && k < n; ++k) ok = (static_cast<unsigned char>(s[i + k]) & 0xC0) == 0x80;
-        if (ok && n == 3) {
-            const unsigned cp = (c & 15u) << 12 | (static_cast<unsigned char>(s[i + 1]) & 63u) << 6 | (static_cast<unsigned char>(s[i + 2]) & 63u);
-            ok = cp >= 0x800 && (cp < 0xD800 || cp > 0xDFFF) && cp != 0xFFFE && cp != 0xFFFF;
-        }
-        if (ok && n == 4) {
-            const unsigned cp = (c & 7u) << 18 | (static_cast<unsigned char>(s[i + 1]) & 63u) << 12 | (static_cast<unsigned char>(s[i + 2]) & 63u) << 6 |
-                                (static_cast<unsigned char>(s[i + 3]) & 63u);
-            ok = cp >= 0x10000 && cp <= 0x10FFFF;
-        }
-        if (ok) { out.append(s, i, n); i += n; }
-        else { out += "\xEF\xBF\xBD"; ++i; }
-    }
-    return out;
+    return utf8_filter(s, "\xEF\xBF\xBD", [](unsigned cp) { return cp >= 0x20 || cp == 9 || cp == 10 || cp == 13 ? cp != 0xFFFE && cp != 0xFFFF : false; });
 }
 
 // What a reader makes of the colours of a mesh: a group at every colour change (equal neighbours are one group), one run is
@@ -462,6 +448,258 @@ bool gltf_instancing(Ctx& c) {
     return r;
 }
 
+
+// --- DXF --------------------------------------------------------------------------------------------------------------
+//
+// The scene a decode of a DXF gives, step by step (each step is the effect of one loss key; the file is: a block per node, an
+// INSERT per child, the decoder makes a node over the block's node for every INSERT).
+
+constexpr const char* kDxfModelSpace = "Model space";
+constexpr const char* kPointsSuffix = " (points)";
+
+bool dxf_matrix_ok(const Matrix4& m) {
+    formats::autocad::InsertPlacement p;
+    return formats::autocad::decompose_insert(m, p);
+}
+
+// A block name: no control characters or < > / \ " : ; ? * | , = `, only UTF-8, no blank at either end, not empty.
+std::string dxf_name(const std::string& name) {
+    std::string out = utf8_filter(name, "_", [](unsigned cp) { return cp >= 0x20 && !(cp < 0x80 && std::strchr("<>/\\\":;?*|,=`", int(cp)) != nullptr); });
+    for (std::size_t i = 0; i < out.size() && out[i] == ' '; ++i) out[i] = '_';
+    for (std::size_t i = out.size(); i-- > 0 && out[i] == ' ';) out[i] = '_';
+    return out.empty() ? "unnamed" : out;
+}
+
+bool ends_with(const std::string& s, const std::string& suffix) { return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0; }
+
+// A mesh a DXF holds as POINT entities: a point cloud, or a triangle mesh without triangles (a mesh without vertices is not written).
+bool dxf_points(const Mesh& m) { return !m.positions.empty() && (m.topology == Topology::Points || m.indices.empty()); }
+
+// The root as the model space holds it: named "Model space", no transform (it multiplies into the children and the geometry moves to a node
+// of its own), the geometry stays when the transform is the identity.
+bool dxf_root(Scene& s) {
+    bool r = false;
+    if (s.nodes.empty()) {
+        s.nodes.emplace_back();
+        for (std::uint32_t i = 0; i < s.meshes.size(); ++i) s.nodes[0].meshes.push_back(i);
+        for (std::uint32_t i = 0; i < s.polylines.size(); ++i) s.nodes[0].polylines.push_back(i);
+        r = true;
+    }
+    if (s.nodes[0].transform != kIdentity) return gltf_root(s, kDxfModelSpace) || r;
+    r |= s.nodes[0].name != kDxfModelSpace;
+    s.nodes[0].name = kDxfModelSpace;
+    return r;
+}
+
+// The meshes of a node a block holds: at most a triangle mesh named like the block and then a point cloud named like it + " (points)".
+bool dxf_fits(const Ctx& c, const Node& n) {
+    const std::vector<std::uint32_t> wm = written_meshes(c, n);
+    std::size_t at = 0;
+    if (at < wm.size() && !dxf_points(c.s.meshes[wm[at]])) {
+        if (c.s.meshes[wm[at]].name != n.name) return false;
+        ++at;
+    }
+    if (at < wm.size() && dxf_points(c.s.meshes[wm[at]])) {
+        if (c.s.meshes[wm[at]].name != n.name + kPointsSuffix) return false;
+        ++at;
+    }
+    return at == wm.size();
+}
+
+// Every other mesh gets a node of its own before the node's children, named like the mesh (a point cloud: without the suffix).
+bool dxf_mesh_nodes(Ctx& c) {
+    bool changed = false;
+    for (std::uint32_t id : reachable_nodes(c.s)) {
+        const std::vector<std::uint32_t> wm = written_meshes(c, c.s.nodes[id]);
+        if (wm.empty() || dxf_fits(c, c.s.nodes[id])) continue;
+        std::vector<std::uint32_t> kids;
+        for (std::uint32_t mi : wm) {
+            Node k;
+            k.name = c.s.meshes[mi].name;
+            if (dxf_points(c.s.meshes[mi]) && ends_with(k.name, kPointsSuffix)) k.name.resize(k.name.size() - std::strlen(kPointsSuffix));
+            k.meshes = {mi};
+            kids.push_back(std::uint32_t(c.s.nodes.size()));
+            c.s.nodes.push_back(std::move(k));
+        }
+        Node& n = c.s.nodes[id];
+        kids.insert(kids.end(), n.children.begin(), n.children.end());
+        n.children = std::move(kids);
+        n.meshes.clear();
+        changed = true;
+    }
+    return changed;
+}
+
+// A node that is only the INSERT of its one child: no geometry, the child has no transform and the same name.
+bool dxf_wrapper(const Ctx& c, const Node& x) {
+    if (!written_meshes(c, x).empty() || !x.polylines.empty() || x.children.size() != 1) return false;
+    const Node& k = c.s.nodes[x.children[0]];
+    return k.transform == kIdentity && k.name == x.name;
+}
+
+// Every child of a block becomes an INSERT node over a node of its own block (nodes that are one already stay): a node with a transform
+// is copied for it without, the node of a block has none.
+bool dxf_blocks(Ctx& c) {
+    bool changed = false;
+    std::set<std::uint32_t> done;
+    std::map<std::uint32_t, std::uint32_t> block_of;   // a node with a transform: its copy without
+    auto process = [&](auto&& self, std::uint32_t b) -> void {
+        if (!done.insert(b).second) return;
+        for (std::size_t i = 0; i < c.s.nodes[b].children.size(); ++i) {
+            const std::uint32_t x = c.s.nodes[b].children[i];
+            if (dxf_wrapper(c, c.s.nodes[x])) {
+                self(self, c.s.nodes[x].children[0]);
+                continue;
+            }
+            std::uint32_t blk = x;
+            if (c.s.nodes[x].transform != kIdentity) {
+                auto it = block_of.find(x);
+                if (it == block_of.end()) {
+                    Node copy = c.s.nodes[x];
+                    copy.transform = kIdentity;
+                    c.s.nodes.push_back(std::move(copy));
+                    it = block_of.emplace(x, std::uint32_t(c.s.nodes.size() - 1)).first;
+                }
+                blk = it->second;
+            }
+            Node w;
+            w.name = c.s.nodes[x].name;
+            w.transform = c.s.nodes[x].transform;
+            w.children = {blk};
+            c.s.nodes.push_back(std::move(w));
+            c.s.nodes[b].children[i] = std::uint32_t(c.s.nodes.size() - 1);
+            changed = true;
+            self(self, blk);
+        }
+    };
+    if (!c.s.nodes.empty()) process(process, 0);
+    return changed;
+}
+
+// The blocks of the paired tree: INSERT nodes (children of a block) over block nodes. The block nodes in preorder, each once.
+std::vector<std::uint32_t> dxf_block_nodes(const Scene& s) {
+    std::vector<std::uint32_t> out;
+    std::set<std::uint32_t> seen;
+    auto visit = [&](auto&& self, std::uint32_t b) -> void {
+        if (!seen.insert(b).second) return;
+        out.push_back(b);
+        for (std::uint32_t w : s.nodes[b].children)
+            if (!s.nodes[w].children.empty()) self(self, s.nodes[w].children[0]);
+    };
+    if (!s.nodes.empty()) visit(visit, 0);
+    return out;
+}
+
+// Block nodes with the same name, geometry and INSERTs (transform and block) are one block: the decoder reads an INSERT of a block as a
+// node over the node of that block.
+bool dxf_equal_blocks(Ctx& c) {
+    std::map<std::vector<std::uint64_t>, std::uint32_t> classes;
+    std::map<std::uint32_t, std::uint32_t> canonical;   // block node -> the node that stands for its class
+    std::map<std::string, std::uint64_t> names;
+    bool changed = false;
+    auto name_id = [&](const std::string& n) { return names.emplace(n, names.size()).first->second; };
+    auto visit = [&](auto&& self, std::uint32_t b) -> std::uint32_t {
+        const auto known = canonical.find(b);
+        if (known != canonical.end()) return known->second;
+        Node& n = c.s.nodes[b];
+        std::vector<std::uint64_t> key{name_id(n.name)};
+        const std::vector<std::uint32_t> wm = written_meshes(c, n);
+        key.push_back(wm.size());
+        key.insert(key.end(), wm.begin(), wm.end());
+        key.push_back(n.polylines.size());
+        key.insert(key.end(), n.polylines.begin(), n.polylines.end());
+        for (std::uint32_t w : c.s.nodes[b].children) {
+            const std::uint32_t blk = self(self, c.s.nodes[w].children[0]);
+            c.s.nodes[w].children[0] = blk;
+            for (double v : c.s.nodes[w].transform) {
+                std::uint64_t bits;
+                std::memcpy(&bits, &v, 8);
+                key.push_back(bits);
+            }
+            key.push_back(blk);
+        }
+        const auto it = classes.emplace(key, b);
+        changed |= !it.second;
+        return canonical[b] = it.first->second;
+    };
+    if (!c.s.nodes.empty()) visit(visit, 0);
+    return changed;
+}
+
+// A mesh or polyline that several blocks (or one block twice) list is read back as one copy per block.
+bool dxf_instancing(Ctx& c) {
+    bool r = false;
+    std::set<std::uint32_t> meshes, lines;
+    for (std::uint32_t b : dxf_block_nodes(c.s)) {
+        Node& n = c.s.nodes[b];
+        for (std::uint32_t& mi : n.meshes) {
+            if (c.dropped.count(mi) || meshes.insert(mi).second) continue;
+            c.s.meshes.push_back(c.s.meshes[mi]);
+            mi = std::uint32_t(c.s.meshes.size() - 1);
+            r = true;
+        }
+        for (std::uint32_t& li : n.polylines) {
+            if (lines.insert(li).second) continue;
+            c.s.polylines.push_back(c.s.polylines[li]);
+            li = std::uint32_t(c.s.polylines.size() - 1);
+            r = true;
+        }
+    }
+    return r;
+}
+
+// Blocks are named in order of first appearance; a name another block has (ignoring case) gets _2, _3, ...; the INSERT nodes, the block's
+// triangle mesh and its point cloud take the block's name.
+bool dxf_collisions(Ctx& c) {
+    bool r = false;
+    std::set<std::string> used;
+    std::set<std::uint32_t> seen;
+    auto upper = [](std::string n) { for (char& ch : n) if (ch >= 'a' && ch <= 'z') ch = char(ch - 'a' + 'A'); return n; };
+    auto visit = [&](auto&& self, std::uint32_t b) -> void {
+        if (!seen.insert(b).second) return;
+        Node& n = c.s.nodes[b];
+        if (b != 0) {
+            std::string name = n.name;
+            for (unsigned k = 2; used.count(upper(name)); ++k) name = n.name + "_" + std::to_string(k);
+            used.insert(upper(name));
+            if (name != n.name) {
+                r = true;
+                for (std::uint32_t mi : written_meshes(c, n)) c.s.meshes[mi].name = dxf_points(c.s.meshes[mi]) ? name + kPointsSuffix : name;
+                n.name = name;
+            }
+        }
+        for (std::uint32_t w : c.s.nodes[b].children) {
+            const std::uint32_t blk = c.s.nodes[w].children[0];
+            self(self, blk);
+            c.s.nodes[w].name = c.s.nodes[blk].name;
+        }
+    };
+    if (!c.s.nodes.empty()) visit(visit, 0);
+    return r;
+}
+
+// What a reader makes of the colours of a triangle mesh: one run is the mesh colour, several are groups (equal neighbours merged) and the
+// mesh colour is the default.
+bool dxf_decoder_form(Mesh& m) {
+    bool exact;
+    std::vector<Run> runs;
+    for (const Run& r : runs_of(m, exact)) {
+        if (!runs.empty() && runs.back().color == r.color) runs.back().count += r.count;
+        else runs.push_back(r);
+    }
+    if (runs.empty()) return false;
+    std::vector<FaceGroup> groups;
+    Color color = kDefault;
+    if (runs.size() == 1) color = runs[0].color;
+    else
+        for (const Run& r : runs) groups.push_back({r.first, r.count, r.color});
+    const bool changed = !(color == m.color) || groups.size() != m.groups.size() ||
+                         !std::equal(groups.begin(), groups.end(), m.groups.begin(), [](const FaceGroup& a, const FaceGroup& b) { return a.first == b.first && a.count == b.count && a.color == b.color; });
+    m.color = color;
+    m.groups = std::move(groups);
+    return changed;
+}
+
 using Handler = std::function<bool(Ctx&, std::string&)>;  // returns whether the source contains the loss
 
 // Handlers in the order they must apply.
@@ -469,23 +707,41 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
     static const std::vector<std::pair<std::string, Handler>> table = {
         {"units", [](Ctx& c, std::string&) { const bool r = c.s.unit_to_mm != 1.0; c.s.unit_to_mm = 1.0; return r; }},
         {"warnings", [](Ctx& c, std::string&) { const bool r = !c.s.warnings.empty(); c.s.warnings.clear(); return r; }},
+        {"name-encoding", [](Ctx& c, std::string&) {
+             if (!c.is("dxf")) return c.skip = true, false;
+             bool r = false;   // block names, before the structure that depends on them
+             for (Node& n : c.s.nodes) { const std::string k = dxf_name(n.name); r |= k != n.name; n.name = k; }
+             for (Mesh& m : c.s.meshes) { const std::string k = dxf_name(m.name); r |= k != m.name; m.name = k; }
+             return r;
+         }},
+        {"point-mesh-names", [](Ctx& c, std::string& problem) {
+             if (!c.is("dxf")) return problem = "point-mesh-names is a loss of DXF only", false;
+             bool r = false;   // the decoder names a point cloud after its block + " (points)"
+             for (std::uint32_t mi : c.meshes) {
+                 Mesh& m = c.s.meshes[mi];
+                 if (!dxf_points(m) || ends_with(m.name, kPointsSuffix)) continue;
+                 m.name += kPointsSuffix;
+                 r = true;
+             }
+             return r;
+         }},
         {"shared-nodes", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf") && !c.is("3mf")) return problem = "shared-nodes is a loss of glTF and 3MF only", false;
+             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "shared-nodes is a loss of glTF, 3MF and DXF only", false;
              return gltf_unshare(c.s);
          }},
         {"root-node", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf") && !c.is("3mf")) return problem = "root-node is a loss of glTF and 3MF only", false;
-             return gltf_root(c.s, c.is("3mf") ? "build" : "root");
+             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "root-node is a loss of glTF, 3MF and DXF only", false;
+             return c.is("dxf") ? dxf_root(c.s) : gltf_root(c.s, c.is("3mf") ? "build" : "root");
          }},
         {"node-matrix", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf") && !c.is("3mf")) return problem = "node-matrix is a loss of glTF and 3MF only", false;
+             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "node-matrix is a loss of glTF, 3MF and DXF only", false;
              bool r = false;
              for (Node& n : c.s.nodes)
-                 if (!(c.is("3mf") ? threemf_matrix_ok(n.transform) : gltf_matrix_ok(n.transform)) && n.transform != kIdentity) { n.transform = kIdentity; r = true; }
+                 if (!(c.is("dxf") ? dxf_matrix_ok(n.transform) : c.is("3mf") ? threemf_matrix_ok(n.transform) : gltf_matrix_ok(n.transform)) && n.transform != kIdentity) { n.transform = kIdentity; r = true; }
              return r;
          }},
         {"non-finite", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf") && !c.is("3mf")) return problem = "non-finite is a loss of glTF and 3MF only", false;
+             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "non-finite is a loss of glTF, 3MF and DXF only", false;
              bool r = false;
              auto zero = [&](std::vector<float>& v) { for (float& f : v) if (!std::isfinite(f)) { f = 0.0f; r = true; } };
              for (std::uint32_t mi : c.meshes) { zero(c.s.meshes[mi].positions); zero(c.s.meshes[mi].normals); }
@@ -494,7 +750,11 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
          }},
         {"body-kind", [](Ctx& c, std::string&) {
              bool r = false;
-             for (Mesh& m : c.s.meshes) { r |= m.kind != BodyKind::Unknown; m.kind = BodyKind::Unknown; }
+             for (Mesh& m : c.s.meshes) {   // the DXF decoder reads triangles as surfaces
+                 const BodyKind kept = c.is("dxf") && m.topology == Topology::Triangles && !is_bare(m) && !m.positions.empty() ? BodyKind::Surface : BodyKind::Unknown;
+                 r |= m.kind != kept;
+                 m.kind = kept;
+             }
              return r;
          }},
         {"degenerate-triangles", [](Ctx& c, std::string& problem) {
@@ -522,7 +782,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              for (std::uint32_t mi : c.instances)
                  if (c.s.meshes[mi].positions.empty()) {
                      r = true;
-                     if (c.is("gltf")) c.dropped.insert(mi);  // a primitive has at least one vertex
+                     if (c.is("gltf") || c.is("dxf")) c.dropped.insert(mi);  // a primitive has at least one vertex; a DXF has no entity for a mesh without vertices
                  }
              if (c.is("3mf"))  // a mesh needs vertices and triangles (a point cloud is the loss point-clouds)
                  for (std::uint32_t mi : c.instances) {
@@ -541,7 +801,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return false;
          }},
         {"unreferenced-meshes", [](Ctx& c, std::string&) {
-             if (c.is("gltf") || c.is("3mf"))
+             if (c.is("gltf") || c.is("3mf") || c.is("dxf"))
                  for (std::uint32_t i = 0; i < c.src.meshes.size(); ++i)
                      if (!c.meshes.count(i)) c.dropped.insert(i);  // a glTF mesh is instantiated by nodes only
              return c.meshes.size() < c.src.meshes.size();
@@ -550,7 +810,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              std::set<std::uint32_t> used;
              for (const Node& n : c.s.nodes) used.insert(n.polylines.begin(), n.polylines.end());
              const bool r = used.size() < c.s.polylines.size();
-             if (c.is("gltf") || c.is("3mf")) map_polylines(c.s, [](const Polyline& p) { return std::vector<Polyline>{p}; });  // only the referenced ones remain
+             if (c.is("gltf") || c.is("3mf") || c.is("dxf")) map_polylines(c.s, [](const Polyline& p) { return std::vector<Polyline>{p}; });  // only the referenced ones remain
              return r;
          }},
         {"mesh-boundaries", [](Ctx& c, std::string&) { return c.instances.size() > 1; }},
@@ -561,9 +821,12 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
                  (m.topology == Topology::Points ? points : triangles) |= !m.positions.empty();
                  bare |= is_bare(m);
              }
-             if (c.is("gltf")) {  // a triangle mesh without triangles is written as points; meshes of both kinds are separate primitives
+             if (c.is("gltf") || c.is("dxf")) {  // a triangle mesh without triangles is written as points; meshes of both kinds are separate primitives
                  for (std::uint32_t mi : c.meshes)
-                     if (is_bare(c.s.meshes[mi])) c.s.meshes[mi].topology = Topology::Points;
+                     if (is_bare(c.s.meshes[mi])) {
+                         c.s.meshes[mi].topology = Topology::Points;
+                         if (c.is("dxf")) c.s.meshes[mi].groups.clear();   // the groups were of triangles
+                     }
                  return bare;
              }
              return bare || (!c.is("obj") && points && triangles);
@@ -611,7 +874,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
          }},
         {"vertex-colors", [](Ctx& c, std::string& problem) {
              bool r = false;
-             if (c.is("stl") || c.is("3mf")) {  // a facet has one colour: the first corner's
+             if (c.is("stl") || c.is("3mf") || c.is("dxf")) {  // a facet has one colour: the first corner's
                  for (std::uint32_t mi : c.meshes) {
                      Mesh& m = c.s.meshes[mi];
                      if (m.topology == Topology::Points || m.colors.empty() || c.dropped.count(mi)) continue;
@@ -655,9 +918,12 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
          }},
         {"groups", [](Ctx& c, std::string&) {
              bool r = false;
-             if (c.is("gltf") || c.is("3mf")) {
-                 for (std::uint32_t mi : c.meshes)
-                     if (!c.dropped.count(mi)) r |= c.is("3mf") ? threemf_decoder_form(c.s.meshes[mi]) : gltf_decoder_form(c.s.meshes[mi]);
+             if (c.is("gltf") || c.is("3mf") || c.is("dxf")) {
+                 for (std::uint32_t mi : c.meshes) {
+                     if (c.dropped.count(mi)) continue;
+                     if (c.is("dxf")) r |= c.s.meshes[mi].topology == Topology::Triangles && !c.s.meshes[mi].indices.empty() && dxf_decoder_form(c.s.meshes[mi]);
+                     else r |= c.is("3mf") ? threemf_decoder_form(c.s.meshes[mi]) : gltf_decoder_form(c.s.meshes[mi]);
+                 }
                  return r;
              }
              for (std::uint32_t mi : c.meshes) {
@@ -684,7 +950,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return false;
          }},
         {"normals", [](Ctx& c, std::string& problem) {
-             if (c.is("3mf")) {  // the core specification has no normals
+             if (c.is("3mf") || c.is("dxf")) {  // the core specification has no normals; no DXF entity has them
                  bool r = false;
                  for (std::uint32_t mi : c.meshes)
                      if (!c.dropped.count(mi) && !c.s.meshes[mi].normals.empty()) { c.s.meshes[mi].normals.clear(); r = true; }
@@ -724,6 +990,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              if (c.is("stl") || c.is("off")) return map_polylines(c.s, [](const Polyline&) { return std::vector<Polyline>(); });
              if (c.is("gltf")) return map_polylines(c.s, [](const Polyline& p) { return p.points.size() >= 6 ? std::vector<Polyline>{p} : std::vector<Polyline>(); });
              if (c.is("3mf")) return map_polylines(c.s, [](const Polyline&) { return std::vector<Polyline>(); });
+             if (c.is("dxf")) return map_polylines(c.s, [](const Polyline& p) { return p.points.size() >= 6 ? std::vector<Polyline>{p} : std::vector<Polyline>(); });
              if (c.is("obj")) return map_polylines(c.s, [](const Polyline& p) { return p.points.size() >= 6 ? std::vector<Polyline>{p} : std::vector<Polyline>(); });
              if (c.is("ply"))  // edges of two points: longer polylines are split, shorter ones dropped
                  return map_polylines(c.s, [](const Polyline& p) {
@@ -734,8 +1001,8 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return problem = "polylines is not a loss of this format", false;
          }},
         {"mesh-instancing", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf")) return problem = "mesh-instancing is a loss of glTF only", false;
-             return gltf_instancing(c);
+             if (!c.is("gltf") && !c.is("dxf")) return problem = "mesh-instancing is a loss of glTF and DXF only", false;
+             return c.is("dxf") ? dxf_instancing(c) : gltf_instancing(c);
          }},
         {"mesh-name-sharing", [](Ctx& c, std::string& problem) {
              if (!c.is("gltf")) return problem = "mesh-name-sharing is a loss of glTF only", false;
@@ -756,18 +1023,44 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return threemf_prune(c);
          }},
         {"mesh-nodes", [](Ctx& c, std::string& problem) {
-             if (!c.is("3mf")) return problem = "mesh-nodes is a loss of 3MF only", false;
-             return threemf_mesh_nodes(c);
+             if (!c.is("3mf") && !c.is("dxf")) return problem = "mesh-nodes is a loss of 3MF and DXF only", false;
+             return c.is("dxf") ? dxf_mesh_nodes(c) : threemf_mesh_nodes(c);
          }},
         {"unnamed-meshes", [](Ctx& c, std::string& problem) {
              if (!c.is("3mf")) return problem = "unnamed-meshes is a loss of 3MF only", false;
              return threemf_unnamed(c);
          }},
         {"name-encoding", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf") && !c.is("3mf")) return problem = "name-encoding is a loss of glTF and 3MF only", false;
+             if (c.is("dxf")) return c.skip = true, false;   // done early: the names decide the structure
+             if (!c.is("gltf") && !c.is("3mf")) return problem = "name-encoding is a loss of glTF, 3MF and DXF only", false;
              bool r = false;
              for (Node& n : c.s.nodes) { const std::string k = c.is("3mf") ? xml_clean(n.name) : utf8_clean(n.name); r |= k != n.name; n.name = k; }
              for (Mesh& m : c.s.meshes) { const std::string k = c.is("3mf") ? xml_clean(m.name) : utf8_clean(m.name); r |= k != m.name; m.name = k; }
+             return r;
+         }},
+        {"node-blocks", [](Ctx& c, std::string& problem) {
+             if (!c.is("dxf")) return problem = "node-blocks is a loss of DXF only", false;
+             return dxf_blocks(c);
+         }},
+        {"equal-blocks", [](Ctx& c, std::string& problem) {
+             if (!c.is("dxf")) return problem = "equal-blocks is a loss of DXF only", false;
+             return dxf_equal_blocks(c);
+         }},
+        {"name-collisions", [](Ctx& c, std::string& problem) {
+             if (!c.is("dxf")) return problem = "name-collisions is a loss of DXF only", false;
+             return dxf_collisions(c);
+         }},
+        {"point-colors", [](Ctx& c, std::string& problem) {
+             if (!c.is("dxf")) return problem = "point-colors is a loss of DXF only", false;
+             bool r = false;   // a point has its entity's colour: a cloud without vertex colours gets its colour, the cloud's own colour is the default
+             for (std::uint32_t mi : c.meshes) {
+                 Mesh& m = c.s.meshes[mi];
+                 if (c.dropped.count(mi) || !dxf_points(m)) continue;
+                 r |= m.colors.empty() || !(m.color == kDefault);
+                 if (m.colors.empty())
+                     for (std::size_t v = 0; v < m.vertex_count(); ++v) m.colors.insert(m.colors.end(), {m.color.r, m.color.g, m.color.b, m.color.a});
+                 m.color = kDefault;
+             }
              return r;
          }},
         {"mesh-names", [](Ctx& c, std::string&) {
@@ -791,9 +1084,12 @@ Scene apply_losses(const Scene& input, const std::string& encoder, const std::st
     });
     std::set<std::string> left(features.begin(), features.end());
     for (const auto& [name, handler] : handlers()) {
-        if (!left.erase(name)) continue;
+        if (!left.count(name)) continue;
         std::string why;
+        c.skip = false;
         const bool real = handler(c, why);
+        if (c.skip) continue;   // an entry of another stage of the same key follows
+        left.erase(name);
         if (!why.empty() && problem.empty()) problem = why;
         else if (!real && problem.empty()) problem = "the encoder reported '" + name + "' but the source scene has nothing of it to lose";
     }

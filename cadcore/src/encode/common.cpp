@@ -33,6 +33,11 @@ void Losses::add(std::string feature, std::string detail) {
     list_.push_back({std::move(feature), std::move(detail)});
 }
 
+void report_unreferenced(Losses& losses, std::size_t meshes, std::size_t polylines) {
+    if (meshes) losses.add("unreferenced-meshes", std::to_string(meshes) + " meshes are not reachable from the root node and were not written");
+    if (polylines) losses.add("unreferenced-polylines", std::to_string(polylines) + " polylines are not reachable from the root node and were not written");
+}
+
 std::size_t utf8_sequence(const std::string& s, std::size_t i, unsigned& cp) {
     const unsigned char c = static_cast<unsigned char>(s[i]);
     if (c < 0x80) { cp = c; return 1; }

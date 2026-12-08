@@ -523,3 +523,80 @@ TEST_CASE("cause: 3MF decodes what it encodes for a plain tree without any loss,
         CHECK(!problem.empty());
     }
 }
+
+// --- DXF ----------------------------------------------------------------------------------------------------------
+
+namespace {
+
+Scene dxf_awkward() {
+    Scene s = gltf_awkward();
+    s.meshes[1].positions[3] = std::numeric_limits<float>::infinity();
+    s.meshes[0].groups = {{0, 1, {9, 9, 9, 255}}};
+    s.meshes[2].name = "cloud";
+    s.meshes[2].color = {4, 5, 6, 255};
+    s.meshes.push_back(triangle(3.0f));                         // 5: shares the name of mesh 0 in another block
+    s.meshes.back().name = "a";
+    s.meshes.back().kind = BodyKind::Solid;
+    s.nodes.push_back({});                                      // 5: same name and content as 2 but another transform: an instance
+    s.nodes[5] = s.nodes[2];
+    s.nodes[5].transform[12] = 4;
+    s.nodes[0].children.push_back(5);
+    s.nodes.push_back({});                                      // 6: a case-insensitive name clash with node 1
+    s.nodes[6].name = "X";
+    s.nodes[6].meshes = {5};
+    s.nodes[0].children.push_back(6);
+    s.nodes[3].transform = {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};   // a rotation, storable
+    s.nodes[4].meshes = {};
+    s.polylines.push_back({{0, 0, 0, 1, 1, 1}, {1, 2, 3, 100}});
+    s.nodes[2].polylines = {0, 1};
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("cause: DXF reports and models every structural loss (root, mesh nodes, node blocks, equal blocks, names, collisions, point colours, matrices)") {
+    const std::vector<Pair> pairs = encoder_pairs();
+    Scene s = dxf_awkward();
+    s.nodes[2].transform = {1, 0, 0, 0, 0.5, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};   // sheared: no INSERT
+    for (const char* name : {"dxf/ascii", "dxf/binary"}) {
+        const Outcome o = run_pair(pair_named(pairs, name), s, 1);
+        const std::string what = o.describe();
+        CAPTURE(name);
+        CAPTURE(what);
+        CHECK(o.ok());
+        for (const char* f : {"root-node", "node-matrix", "mesh-nodes", "node-blocks", "name-encoding", "name-collisions", "point-colors", "point-mesh-names", "empty-meshes",
+                              "polylines", "groups", "node-properties", "non-finite", "normals", "vertex-colors", "body-kind", "equal-blocks", "unreferenced-meshes"}) {
+            CAPTURE(f);
+            bool seen = false;
+            for (const std::string& l : o.losses) seen |= l.compare(0, std::string(f).size() + 1, std::string(f) + ":") == 0;
+            CHECK(seen);
+        }
+    }
+}
+
+TEST_CASE("cause: DXF decodes what it encodes for a tree in decoder form without any loss, and its loss keys are refused for other formats") {
+    Scene s;
+    s.meshes = {triangle()};
+    s.meshes[0].name = "part";
+    s.meshes[0].kind = BodyKind::Surface;
+    s.nodes.resize(3);
+    s.nodes[0].name = "Model space";
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "part";
+    s.nodes[1].transform[12] = 2;
+    s.nodes[1].children = {2};
+    s.nodes[2].name = "part";
+    s.nodes[2].meshes = {0};
+    for (const char* name : {"dxf/ascii", "dxf/binary"}) {
+        const Outcome o = run_pair(pair_named(encoder_pairs(), name), s);
+        CHECK(o.ok());
+        CHECK(o.losses.empty());
+    }
+    std::string problem;
+    for (const char* f : {"node-blocks", "equal-blocks", "name-collisions", "point-colors", "point-mesh-names"}) {
+        problem.clear();
+        testsupport::rt::apply_losses(s, "3mf", "", {f}, problem);
+        CAPTURE(f);
+        CHECK(!problem.empty());
+    }
+}

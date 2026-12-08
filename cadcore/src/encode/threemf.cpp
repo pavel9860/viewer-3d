@@ -408,10 +408,7 @@ private:
             std::size_t lines = 0;
             for (char c : line_used_) lines += c;
             if (lines) losses_.add("polylines", std::to_string(lines) + " polylines not written (the core specification has no lines)");
-            const auto unused = std::count(mesh_class_.begin(), mesh_class_.end(), 0);
-            if (unused) losses_.add("unreferenced-meshes", std::to_string(unused) + " meshes are not reachable from the root node and were not written");
-            const auto lines_unused = std::count(line_used_.begin(), line_used_.end(), 0);
-            if (lines_unused) losses_.add("unreferenced-polylines", std::to_string(lines_unused) + " polylines are not reachable from the root node and were not written");
+            report_unreferenced(losses_, std::size_t(std::count(mesh_class_.begin(), mesh_class_.end(), 0)), std::size_t(std::count(line_used_.begin(), line_used_.end(), 0)));
             if (!scene_.warnings.empty()) losses_.add("warnings", std::to_string(scene_.warnings.size()) + " warnings of the scene are not stored; first: " + scene_.warnings.front());
         }
 

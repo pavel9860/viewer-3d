@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 #include <optional>
+#include <set>
 
 #include "cadcore/compare.hpp"
 #include "codec/json.hpp"
@@ -16,6 +17,7 @@
 #include "cadcore/encode.hpp"
 #include "core/scene_compare.hpp"
 #include "encode/round_trip.hpp"
+#include "formats/dxf/groups.hpp"
 #include "harness.hpp"
 
 using namespace cadcore;
@@ -108,8 +110,8 @@ std::string text_of(const OutputFile& f) { return std::string(f.bytes.begin(), f
 // --- API ----------------------------------------------------------------------------------------
 
 TEST_CASE("encode: registry, lookup by id and extension, file names, errors") {
-    CHECK(encoders().size() == 6);
-    for (const char* id : {"stl", "obj", "ply", "off", "gltf", "3mf"}) {
+    CHECK(encoders().size() == 7);
+    for (const char* id : {"stl", "obj", "ply", "off", "gltf", "3mf", "dxf"}) {
         const Encoder* e = find_encoder(id);
         REQUIRE(e != nullptr);
         CHECK(e->info().id == id);
@@ -541,7 +543,7 @@ TEST_CASE("encode: a mirrored instance keeps its outward side (winding reversed)
     REQUIRE(tris.size() == 4);
     // first triangle (0,2,1) mirrored: corners 0, 1, 2 after the reversal: (5,0,0) (4,0,0) (5,1,0)
     CHECK(tris[0][0] == 5 && tris[0][3] == 4 && tris[0][6] == 5 && tris[0][7] == 1);
-    for (const char* id : {"stl", "obj", "ply", "off", "gltf", "3mf"}) {
+    for (const char* id : {"stl", "obj", "ply", "off", "gltf", "3mf", "dxf"}) {
         const Round r = trip(s, id);
         CAPTURE(id);
         CHECK(std::fabs(measure(r.scene).signed_volume - 1.0 / 6.0) < 1e-6);
@@ -956,5 +958,394 @@ TEST_CASE("encode 3mf: what a node cannot be becomes reported structure, never a
         CHECK(m.normals.empty());
         CHECK(m.colors.empty());
         for (std::size_t t = 0; t < m.triangle_count(); ++t) CHECK(m.indices[t * 3] != m.indices[t * 3 + 1]);
+    }
+}
+
+// --- DXF ------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+using formats::autocad::Group;
+using formats::autocad::ValueType;
+
+compare::CompareOptions dxf_exact() {
+    compare::CompareOptions o = exact_round_trip();
+    o.transform = 1e-6;
+    return o;
+}
+
+// A scene in the form the DXF decoder gives back: "Model space" with its own mesh, INSERT nodes (named like the block, with the
+// INSERT's transform) over block nodes named alike; one block inserted twice (a shared node); a mesh with groups and alpha; a point cloud
+// with colours; a polyline; the unit of inches.
+Scene dxf_scene() {
+    Mesh part = soup(3, 4, "Part A");
+    part.kind = BodyKind::Surface;
+    part.groups = {{0, 2, {255, 0, 0, 255}}, {2, 1, {0, 0, 255, 128}}};
+    Mesh pts;
+    pts.name = "Cloud (points)";
+    pts.topology = Topology::Points;
+    pts.positions = {1, 2, 3, 4, 5, 6};
+    pts.colors = {1, 2, 3, 255, 4, 5, 6, 7};
+    Mesh ms = soup(1, 9, "Model space");
+    ms.kind = BodyKind::Surface;
+    ms.color = {9, 8, 7, 255};
+    Polyline pl;
+    pl.points = {0, 0, 0, 1, 1, 1, 2, 0, 2};
+    pl.color = {10, 20, 30, 255};
+    Scene s;
+    s.meshes = {part, pts, ms};
+    s.polylines = {pl};
+    s.unit_to_mm = 25.4;
+    s.nodes.resize(7);
+    s.nodes[0].name = "Model space";
+    s.nodes[0].meshes = {2};
+    s.nodes[0].children = {1, 3, 4};
+    s.nodes[1].name = "Part A";
+    s.nodes[1].transform = {2, 0, 0, 0, 0, 3, 0, 0, 0, 0, -1, 0, 1.5, 2.5, 3.5, 1};
+    s.nodes[1].children = {2};
+    s.nodes[2].name = "Part A";
+    s.nodes[2].meshes = {0};
+    s.nodes[2].polylines = {0};
+    s.nodes[3].name = "Part A";
+    s.nodes[3].transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 0, 0, 1};
+    s.nodes[3].children = {2};
+    s.nodes[4].name = "Cloud";
+    s.nodes[4].children = {5};
+    s.nodes[5].name = "Cloud";
+    s.nodes[5].meshes = {1};
+    return s;
+}
+
+// The groups of a written file: (code, text or number).
+struct Item {
+    int code;
+    std::string text;
+    double number;
+};
+std::vector<Item> dxf_groups(const EncodeResult& r) {
+    const auto gs = formats::autocad::read_groups(ByteView(r.files[0].bytes.data(), r.files[0].bytes.size()));
+    std::vector<Item> out;
+    for (const Group& g : gs.groups) out.push_back({g.code, g.type == ValueType::String ? std::string(g.str) : std::string(), g.type == ValueType::String ? 0.0 : g.num()});
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("encode dxf: a scene in decoder form (shared block, groups, alpha, points, a polyline, unit, transforms) round-trips exactly without loss") {
+    const Scene s = dxf_scene();
+    for (const char* v : {"ascii", "binary"}) {
+        const Round r = trip(s, "dxf", v);
+        CAPTURE(v);
+        check_exact(compare::renumbered(s), compare::renumbered(r.scene), dxf_exact());
+        CHECK(r.encoded.losses.empty());
+        CHECK(r.encoded.files.size() == 1);
+        CHECK(r.encoded.files[0].path == "model.dxf");
+    }
+}
+
+TEST_CASE("encode dxf: both variants write the same groups, the binary one behind the sentinel; handles are unique and owners exist") {
+    const Scene s = dxf_scene();
+    EncodeOptions a, b;
+    b.variant = "binary";
+    const EncodeResult ra = encode(s, "dxf", a), rb = encode(s, "dxf", b);
+    CHECK(std::string(rb.files[0].bytes.begin(), rb.files[0].bytes.begin() + 18) == "AutoCAD Binary DXF");
+    CHECK(text_of(ra.files[0]).rfind("  0\nSECTION\n", 0) == 0);
+    const auto ga = dxf_groups(ra), gb = dxf_groups(rb);
+    REQUIRE(ga.size() == gb.size());
+    for (std::size_t i = 0; i < ga.size(); ++i) {
+        CAPTURE(i);
+        CHECK(ga[i].code == gb[i].code);
+        CHECK(ga[i].text == gb[i].text);
+        CHECK(ga[i].number == gb[i].number);
+    }
+    std::map<std::string, int> handles;
+    bool seed = false;
+    for (const Item& g : ga) {
+        if (g.code == 9) seed = g.text == "$HANDSEED";
+        if (g.code == 5 && !seed) CHECK(++handles[g.text] == 1);
+    }
+    std::uint64_t seed_value = 0, top = 0;
+    seed = false;
+    for (const Item& g : ga) {
+        if (g.code == 9) seed = g.text == "$HANDSEED";
+        else if (g.code == 5 && seed) { seed_value = std::stoull(g.text, nullptr, 16); seed = false; }
+        else if (g.code == 5) top = std::max<std::uint64_t>(top, std::stoull(g.text, nullptr, 16));
+    }
+    CHECK(seed_value == top + 1);   // the next free handle
+    for (const Item& g : ga)
+        if (g.code == 330 && g.text != "0") CHECK(handles.count(g.text) == 1);
+}
+
+TEST_CASE("encode dxf: a MESH holds the vertices and the face list as they are, with the exact colour (420) and the alpha (440)") {
+    const Scene s = dxf_scene();
+    const auto g = dxf_groups(encode(s, "dxf"));
+    std::vector<std::size_t> meshes;
+    for (std::size_t i = 0; i < g.size(); ++i)
+        if (g[i].code == 0 && g[i].text == "MESH") meshes.push_back(i);
+    REQUIRE(meshes.size() == 3);   // the blocks come first: "Part A" has two colour runs; the model space has one mesh
+    auto find = [&](std::size_t from, int code) {
+        while (from < g.size() && g[from].code != code) ++from;
+        REQUIRE(from < g.size());
+        return from;
+    };
+    for (std::size_t m : meshes) {
+        const std::size_t v = find(m, 92), f = find(m, 93);
+        const std::size_t nv = std::size_t(g[v].number), nf = std::size_t(g[f].number);
+        CHECK(nf % 4 == 0);
+        CHECK(f - (v + 1) == nv * 3);                       // 10 20 30 per vertex
+        for (std::size_t k = 0; k < nf / 4; ++k) CHECK(g[f + 1 + 4 * k].number == 3);
+    }
+    CHECK(g[find(meshes[0], 420)].number == double(255 << 16));
+    CHECK(g[find(meshes[1], 420)].number == 255.0);
+    CHECK(g[find(meshes[1], 440)].number == double(0x02000000 | 128));
+    CHECK(g[find(meshes[2], 420)].number == double((9 << 16) | (8 << 8) | 7));
+    for (std::size_t k = meshes[0]; k < meshes[1]; ++k) CHECK(g[k].code != 440);   // opaque: no transparency group
+}
+
+TEST_CASE("encode dxf: floats (negative zero, denormals, 3.4e38, 0.1) come back as the same bits in both variants") {
+    Mesh m = soup(40, 5, "m");
+    Scene s;
+    s.meshes = {m};
+    s.make_flat_root();
+    for (const char* v : {"ascii", "binary"}) {
+        const Round r = trip(s, "dxf", v);
+        CAPTURE(v);
+        std::vector<float> back;
+        for (const Mesh& x : r.scene.meshes) back.insert(back.end(), x.positions.begin(), x.positions.end());
+        REQUIRE(back.size() == m.positions.size());
+        CHECK(std::memcmp(back.data(), m.positions.data(), back.size() * 4) == 0);
+    }
+}
+
+TEST_CASE("encode dxf: $INSUNITS holds the units of the list, any other factor is reported") {
+    Scene s = dxf_scene();
+    for (double u : {1.0, 25.4, 304.8, 1609344.0, 10.0, 1000.0, 1e6, 0.0254, 914.4, 1e-3, 100.0}) {
+        s.unit_to_mm = u;
+        const Round r = trip(s, "dxf");
+        CAPTURE(u);
+        CHECK(r.scene.unit_to_mm == u);
+        CHECK(!has_loss(r.encoded, "units"));
+    }
+    s.unit_to_mm = 2.5;
+    CHECK(has_loss(encode(s, "dxf"), "units"));
+    CHECK(trip(s, "dxf").scene.unit_to_mm == 1.0);
+}
+
+TEST_CASE("encode dxf: transforms: translation, scales (mirrors included) and rotations about any axis are stored; a shear is reported") {
+    Scene s = dxf_scene();
+    const double c = std::cos(0.7), n = std::sin(0.7), k = 1 / std::sqrt(3.0);
+    const Matrix4 about_z{c, n, 0, 0, -n, c, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1};
+    // rotation by 0.7 about (1,1,1)/sqrt(3) (Rodrigues), scaled by 2, 3 and -4 along its columns
+    const double t = 1 - c;
+    Matrix4 axis{c + k * k * t, k * k * t + k * n, k * k * t - k * n, 0, k * k * t - k * n, c + k * k * t, k * k * t + k * n, 0, k * k * t + k * n, k * k * t - k * n, c + k * k * t, 0, -7, 8, 9, 1};
+    for (int i = 0; i < 3; ++i) axis[std::size_t(i)] *= 2, axis[std::size_t(4 + i)] *= 3, axis[std::size_t(8 + i)] *= -4;
+    for (const Matrix4& m : {about_z, axis, Matrix4{-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, Matrix4{0.5, 0, 0, 0, 0, 0.25, 0, 0, 0, 0, 8, 0, 1e5, -2e5, 3e5, 1}}) {
+        s.nodes[3].transform = m;
+        const Round r = trip(s, "dxf");
+        CAPTURE(m[0]);
+        check_exact(compare::renumbered(s), compare::renumbered(r.scene), dxf_exact());
+        CHECK(r.encoded.losses.empty());
+    }
+    s.nodes[3].transform = {1, 0, 0, 0, 0.5, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};   // shear
+    CHECK(has_loss(encode(s, "dxf"), "node-matrix"));
+    CHECK(trip(s, "dxf").scene.nodes[1].transform == kIdentity);
+}
+
+TEST_CASE("encode dxf: nodes of equal content share a block (instances), the decoder reads a node per INSERT") {
+    Scene s;
+    s.meshes = {soup(2, 1, "bolt")};
+    s.nodes.resize(4);
+    s.nodes[0].name = "asm";
+    s.nodes[0].children = {1, 2, 3};
+    for (std::uint32_t i = 1; i <= 3; ++i) {
+        s.nodes[i].name = "bolt";
+        s.nodes[i].meshes = {0};
+        s.nodes[i].transform[12] = double(i);
+    }
+    const EncodeResult e = encode(s, "dxf");
+    int blocks = 0, inserts = 0;
+    for (const Item& g : dxf_groups(e)) {
+        blocks += g.code == 0 && g.text == "BLOCK";
+        inserts += g.code == 0 && g.text == "INSERT";
+    }
+    CHECK(blocks == 3);    // the two layout blocks and "bolt"
+    CHECK(inserts == 3);
+    CHECK(has_loss(e, "equal-blocks"));
+    CHECK(has_loss(e, "node-blocks"));
+    const Scene back = trip(s, "dxf").scene;
+    CHECK(back.meshes.size() == 1);   // one block, one mesh
+    CHECK(back.nodes.size() == 1 + 3 + 1);
+}
+
+TEST_CASE("encode dxf: names are block names: unique ignoring case, no forbidden characters, never empty") {
+    Scene s;
+    s.meshes = {soup(1, 1, "a:b"), soup(1, 2, ""), soup(1, 3, "Same"), soup(1, 4, "SAME")};
+    s.nodes.resize(5);
+    s.nodes[0].children = {1, 2, 3, 4};
+    s.nodes[1].name = "a:b";
+    s.nodes[1].meshes = {0};
+    s.nodes[2].name = "";
+    s.nodes[2].meshes = {1};
+    s.nodes[3].name = "Same";
+    s.nodes[3].meshes = {2};
+    s.nodes[4].name = "SAME";           // another block of that name ignoring case
+    s.nodes[4].meshes = {3};
+    s.polylines = {Polyline{{0, 0, 0, 1, 1, 1}, {}}};
+    s.nodes[4].polylines = {0};
+    const EncodeResult e = encode(s, "dxf");
+    CHECK(has_loss(e, "name-encoding"));
+    CHECK(has_loss(e, "name-collisions"));
+    const Scene back = trip(s, "dxf").scene;
+    std::set<std::string> names;
+    for (const Node& n : back.nodes)
+        if (!n.meshes.empty()) CHECK(names.insert(n.name).second);
+    CHECK(names.count("a_b") == 1);
+    CHECK(names.count("unnamed") == 1);
+    CHECK(names.count("Same") == 1);
+    CHECK(names.count("SAME") == 0);
+    CHECK(names.count("SAME_2") == 1);
+    for (const Mesh& m : back.meshes) CHECK(names.count(m.name) == 1);   // a mesh is named like its block
+}
+
+TEST_CASE("encode dxf: a MESH per colour run, vertices of a run in order of first use; colours of vertices are the first corner's") {
+    Mesh m = strip(5, 3, "m");
+    m.colors.assign(m.vertex_count() * 4, 255);
+    for (std::size_t t = 0; t < 10; ++t)
+        for (std::size_t c = 0; c < 3; ++c) m.colors[m.indices[t * 3 + c] * 4] = std::uint8_t(t < 4 ? 10 : t < 6 ? 20 : 30);
+    Scene s;
+    s.meshes = {m};
+    s.make_flat_root();
+    const EncodeResult e = encode(s, "dxf");
+    CHECK(has_loss(e, "vertex-colors"));
+    const Scene back = trip(s, "dxf").scene;
+    std::vector<Color> want;
+    for (std::size_t t = 0; t < 10; ++t) want.push_back({m.colors[m.indices[t * 3] * 4], 255, 255, 255});
+    std::vector<Color> got;
+    for (const Mesh& x : back.meshes) {
+        const std::vector<Color> tc = compare::triangle_colors(x);
+        got.insert(got.end(), tc.begin(), tc.end());
+    }
+    CHECK((got == want));
+    std::size_t count = 0;
+    for (const Item& g : dxf_groups(e)) count += g.code == 0 && g.text == "MESH";
+    CHECK(count == 3);
+}
+
+TEST_CASE("encode dxf: points keep their colours, a cloud's own colour and normals are reported; polylines need two points; bare meshes become points") {
+    Mesh cloud;
+    cloud.name = "cloud";
+    cloud.topology = Topology::Points;
+    cloud.positions = {1, 2, 3, 4, 5, 6};
+    cloud.color = {5, 6, 7, 255};
+    cloud.normals = {0, 0, 1, 0, 0, 1};
+    Mesh bare;
+    bare.name = "bare";
+    bare.positions = {1, 1, 1};
+    Scene s;
+    s.meshes = {cloud, bare};
+    s.polylines = {Polyline{{0, 0, 0}, {}}, Polyline{{0, 0, 0, 1, 2, 3}, {1, 2, 3, 77}}};
+    s.make_flat_root();
+    const EncodeResult e = encode(s, "dxf");
+    for (const char* f : {"point-colors", "normals", "polylines", "topology", "point-mesh-names", "mesh-nodes"}) {
+        CAPTURE(f);
+        CHECK(has_loss(e, f));
+    }
+    const Scene back = trip(s, "dxf").scene;
+    std::size_t points = 0;
+    for (const Mesh& m : back.meshes) {
+        CHECK(m.topology == Topology::Points);
+        points += m.vertex_count();
+        CHECK(m.colors.size() == m.vertex_count() * 4);
+    }
+    CHECK(points == 3);
+    REQUIRE(back.polylines.size() == 1);
+    CHECK((back.polylines[0].color == Color{1, 2, 3, 77}));
+}
+
+TEST_CASE("encode dxf: non-finite coordinates are written as 0 and reported; empty and unreferenced content is reported") {
+    Mesh m = soup(1, 1, "m");
+    m.positions[1] = std::numeric_limits<float>::quiet_NaN();
+    m.positions[2] = std::numeric_limits<float>::infinity();
+    Scene s;
+    s.meshes = {m, Mesh{}, soup(1, 2, "lost")};
+    s.nodes.resize(2);
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "m";
+    s.nodes[1].meshes = {0, 1};
+    const EncodeResult e = encode(s, "dxf");
+    for (const char* f : {"non-finite", "empty-meshes", "unreferenced-meshes"}) {
+        CAPTURE(f);
+        CHECK(has_loss(e, f));
+    }
+    const Scene back = trip(s, "dxf").scene;
+    REQUIRE(back.meshes.size() == 1);
+    CHECK(back.meshes[0].positions[1] == 0.0f);
+    CHECK(back.meshes[0].positions[2] == 0.0f);
+}
+
+TEST_CASE("encode dxf: the root's transform goes into its children, its geometry into a node of its own; a scene without nodes is its own root") {
+    Scene s = flat_scene({soup(1, 1, "m"), soup(1, 2, "child")});
+    s.nodes[0].name = "top";
+    s.nodes[0].meshes = {0};
+    s.nodes[0].transform[12] = 5;
+    s.nodes.emplace_back();
+    s.nodes[1].name = "child";
+    s.nodes[1].meshes = {1};
+    s.nodes[1].transform[13] = 2;
+    s.nodes[0].children = {1};
+    const EncodeResult e = encode(s, "dxf");
+    CHECK(has_loss(e, "root-node"));
+    const Scene back = trip(s, "dxf").scene;
+    CHECK(back.nodes[0].name == "Model space");
+    CHECK(back.nodes[0].transform == kIdentity);
+    CHECK(match_triangles(world_triangles(s), world_triangles(back), 0).identical());
+    Scene bare;
+    bare.meshes = {soup(1, 1, "m")};
+    CHECK(has_loss(encode(bare, "dxf"), "root-node"));
+    CHECK(trip(bare, "dxf").scene.meshes.size() == 1);
+}
+
+TEST_CASE("encode dxf: bytes do not depend on the thread count (small and large meshes, both variants)") {
+    Mesh big = strip(40000, 3, "big");   // more than the range size of the parallel formatting
+    Scene s = flat_scene({big, soup(3, 1, "x")});
+    s.nodes[0].name = "Model space";
+    for (const char* v : {"ascii", "binary"}) {
+        EncodeOptions one, six;
+        one.variant = six.variant = v;
+        one.threads = 1;
+        six.threads = 6;
+        const auto a = encode(s, "dxf", one).files[0].bytes;
+        CAPTURE(v);
+        CHECK(a == encode(s, "dxf", six).files[0].bytes);
+        CHECK(a == encode(s, "dxf", one).files[0].bytes);
+    }
+}
+
+TEST_CASE("encode dxf: a tree nested deeper than the decoder reads is refused, an unknown variant too") {
+    Scene s;
+    s.meshes = {soup(1, 1, "m")};
+    const std::uint32_t depth = 140;
+    s.nodes.resize(depth);
+    for (std::uint32_t i = 0; i < depth; ++i) {
+        s.nodes[i].name = "n" + std::to_string(i);
+        if (i + 1 < depth) s.nodes[i].children = {i + 1};
+    }
+    s.nodes.back().meshes = {0};
+    try {
+        encode(s, "dxf");
+        CHECK(false);
+    } catch (const EncodeError& e) {
+        CHECK(e.code() == EncodeErrorCode::Unsupported);
+    }
+    s.nodes.resize(100);
+    s.nodes.back().children.clear();
+    CHECK_NOTHROW(trip(s, "dxf"));
+    EncodeOptions o;
+    o.variant = "r12";
+    try {
+        encode(s, "dxf", o);
+        CHECK(false);
+    } catch (const EncodeError& e) {
+        CHECK(e.code() == EncodeErrorCode::UnknownVariant);
     }
 }

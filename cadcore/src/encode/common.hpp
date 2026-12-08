@@ -32,6 +32,9 @@ private:
     std::vector<Loss> list_;
 };
 
+// The losses of the meshes and polylines no node reaches (counts of them): "unreferenced-meshes" and "unreferenced-polylines".
+void report_unreferenced(Losses& losses, std::size_t meshes, std::size_t polylines);
+
 // Length (1..4) of the well-formed UTF-8 sequence at s[i], or 0 when the bytes there are not one (overlong forms, surrogates, values
 // above U+10FFFF and truncated sequences included). `cp` receives the code point.
 std::size_t utf8_sequence(const std::string& s, std::size_t i, unsigned& cp);

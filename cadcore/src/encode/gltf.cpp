@@ -663,10 +663,7 @@ private:
         if (bad_matrix) losses.add("node-matrix", std::to_string(bad_matrix) + " node matrices are not decomposable into translation, rotation and scale (glTF requires it); written as the identity");
         if (copies) losses.add("shared-nodes", std::to_string(copies) + " nodes under several parents were copied once per parent (a glTF node has one parent)");
         if (with_properties) losses.add("node-properties", std::to_string(with_properties) + " nodes carry named properties, not stored");
-        const auto unused = std::count(mesh_used.begin(), mesh_used.end(), 0);
-        if (unused) losses.add("unreferenced-meshes", std::to_string(unused) + " meshes are not reachable from the root node and were not written");
-        const auto lines_unused = std::count(line_used.begin(), line_used.end(), 0);
-        if (lines_unused) losses.add("unreferenced-polylines", std::to_string(lines_unused) + " polylines are not reachable from the root node and were not written");
+        report_unreferenced(losses, std::size_t(std::count(mesh_used.begin(), mesh_used.end(), 0)), std::size_t(std::count(line_used.begin(), line_used.end(), 0)));
         if (scene.unit_to_mm != 1.0) losses.add("units", "coordinates are in units of " + std::to_string(scene.unit_to_mm) + " mm; glTF units are metres and the format has no unit field");
         if (!scene.warnings.empty()) losses.add("warnings", std::to_string(scene.warnings.size()) + " warnings of the scene are not stored; first: " + scene.warnings.front());
         std::size_t kinds = 0;

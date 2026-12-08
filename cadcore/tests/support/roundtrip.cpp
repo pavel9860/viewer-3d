@@ -109,7 +109,9 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
         } catch (const std::exception& e) {
             return fail("stable", std::string("second cycle: ") + e.what());
         }
-        if (auto d = differences(first, second, exact_options()); !d.empty()) return fail("stable", {}, std::move(d));
+        CompareOptions same = exact_options();
+        same.transform = pair.expect.transform;   // a format that stores a transform as angle and scales states the tolerance of rebuilding it
+        if (auto d = differences(first, second, same); !d.empty()) return fail("stable", {}, std::move(d));
     }
     return out;
 }
