@@ -8,6 +8,8 @@
 #include <set>
 
 #include "cadcore/traverse.hpp"
+#include "codec/draco/octahedron.hpp"
+#include "codec/draco/quantization.hpp"
 #include "formats/dxf/transform.hpp"
 #include "core/scene_compare.hpp"
 
@@ -27,6 +29,7 @@ struct Ctx {
     std::set<std::uint32_t> meshes;        // the meshes among them
     std::set<std::uint32_t> dropped;       // meshes a format cannot write (removed after all losses are applied, so indices stay valid)
     bool skip = false;                     // set by a handler of another format's stage: the key is left for a later entry
+    std::set<std::string> features;        // every key the encoder reported
     bool is(const char* encoder) const { return id == encoder; }
 };
 
@@ -700,6 +703,117 @@ bool dxf_decoder_form(Mesh& m) {
     return changed;
 }
 
+// --- Draco -------------------------------------------------------------------------------------------------------------
+
+// A triangle mesh with a face colour other than the default (groups as runs_of resolves them, else the mesh colour), or a
+// point cloud / mesh without triangles whose own colour is not the default.
+bool drc_face_colored(const Mesh& m) {
+    if (m.topology == Topology::Triangles && !m.indices.empty()) {
+        bool exact;
+        for (const Run& r : runs_of(m, exact))
+            if (!(r.color == kDefault)) return true;
+        return false;
+    }
+    return !(m.color == kDefault);
+}
+
+// Colours where the mesh has none: the corners of a triangle mesh get the colour of their face (vertices of faces of
+// several colours are split per corner, vertices no triangle uses keep the mesh colour), points their mesh colour.
+void drc_fill_colors(Mesh& m) {
+    const Color mc = m.color;
+    if (m.topology != Topology::Triangles || m.indices.empty()) {
+        for (std::size_t v = 0; v < m.vertex_count(); ++v) m.colors.insert(m.colors.end(), {mc.r, mc.g, mc.b, mc.a});
+        return;
+    }
+    bool exact;
+    std::vector<Color> fc;
+    for (const Run& r : runs_of(m, exact)) fc.insert(fc.end(), r.count, r.color);
+    std::vector<char> used(m.vertex_count(), 0);
+    for (std::uint32_t i : m.indices) used[i] = 1;
+    std::vector<float> spare_p, spare_n;
+    for (std::size_t v = 0; v < m.vertex_count(); ++v)
+        if (!used[v]) {
+            spare_p.insert(spare_p.end(), &m.positions[v * 3], &m.positions[v * 3] + 3);
+            if (!m.normals.empty()) spare_n.insert(spare_n.end(), &m.normals[v * 3], &m.normals[v * 3] + 3);
+        }
+    unshare(m);
+    for (std::size_t t = 0; t < m.triangle_count(); ++t)
+        for (int k = 0; k < 3; ++k) m.colors.insert(m.colors.end(), {fc[t].r, fc[t].g, fc[t].b, fc[t].a});
+    m.positions.insert(m.positions.end(), spare_p.begin(), spare_p.end());
+    m.normals.insert(m.normals.end(), spare_n.begin(), spare_n.end());
+    for (std::size_t v = 0; v < spare_p.size() / 3; ++v) m.colors.insert(m.colors.end(), {mc.r, mc.g, mc.b, mc.a});
+}
+
+// Removes the vertices no triangle uses; true when there were any.
+bool drc_drop_unused(Mesh& m) {
+    std::vector<std::uint32_t> id(m.vertex_count(), 0xFFFFFFFFu);
+    std::uint32_t k = 0;
+    for (std::uint32_t i : m.indices) id[i] = 0;
+    for (std::uint32_t& x : id) if (x == 0) x = k++;
+    if (k == m.vertex_count()) return false;
+    Mesh out = m;
+    out.positions.clear();
+    out.normals.clear();
+    out.colors.clear();
+    for (std::size_t v = 0; v < id.size(); ++v) {
+        if (id[v] == 0xFFFFFFFFu) continue;
+        out.positions.insert(out.positions.end(), &m.positions[v * 3], &m.positions[v * 3] + 3);
+        if (!m.normals.empty()) out.normals.insert(out.normals.end(), &m.normals[v * 3], &m.normals[v * 3] + 3);
+        if (!m.colors.empty()) out.colors.insert(out.colors.end(), &m.colors[v * 4], &m.colors[v * 4] + 4);
+    }
+    for (std::uint32_t& i : out.indices) i = id[i];
+    m = std::move(out);
+    return true;
+}
+
+// What a Draco reader returns, as compared: the scene merged in world space (one triangle mesh, one point list), the
+// quantized variants with every position and normal as the documented quantizer
+// writes and the decoder reads it (codec/draco/quantization.hpp, octahedron.hpp).
+void drc_decoder_form(Ctx& c, std::string& problem) {
+    Scene f = compare::flatten(c.s, c.features.count("topology") > 0);
+    Mesh* tris = nullptr;
+    Mesh* pts = nullptr;
+    for (Mesh& m : f.meshes) (m.topology == Topology::Points ? pts : tris) = &m;
+    auto note = [&](const std::string& p) { if (problem.empty()) problem = p; };
+    const compare::Capability cap = compare::capability_of("drc", c.variant);
+    std::vector<Mesh*> lists;
+    for (Mesh* m : {tris, pts}) if (m) lists.push_back(m);
+    // Quantization needs finite values: the encoder writes the others (world space) as 0.
+    std::size_t non_finite = 0;
+    if (cap.position_bits)
+        for (Mesh* m : lists)
+            for (auto* v : {&m->positions, &m->normals})
+                for (float& x : *v)
+                    if (!std::isfinite(x)) { x = 0.0f; ++non_finite; }
+    if (c.features.count("non-finite") != (non_finite > 0))
+        note(non_finite ? "non-finite values are changed without a report" : "the encoder reported 'non-finite' but every value is finite");
+    std::vector<float> stored;  // the positions the encoder quantizes: every point it writes
+    for (Mesh* m : lists) stored.insert(stored.end(), m->positions.begin(), m->positions.end());
+    if (c.features.count("position-quantization") != (cap.position_bits && !stored.empty()))
+        note("position-quantization reported " + std::string(c.features.count("position-quantization") ? "for nothing to quantize" : "nowhere, but positions are quantized"));
+    if (cap.position_bits && !stored.empty()) {
+        const codec::draco::Quantization q = codec::draco::Quantization::fit(stored.data(), stored.size() / 3, 3, cap.position_bits);
+        for (Mesh* m : lists)
+            for (std::size_t i = 0; i < m->positions.size(); ++i) m->positions[i] = q.value(q.quantize(m->positions[i], int(i % 3)), int(i % 3));
+    }
+    bool normals = false;
+    for (Mesh* m : lists) normals |= !m->normals.empty();
+    if (c.features.count("normal-quantization") != (cap.normal_bits && normals))
+        note("normal-quantization reported " + std::string(c.features.count("normal-quantization") ? "without normals" : "nowhere, but normals are quantized"));
+    if (cap.normal_bits && normals) {
+        codec::draco::Octahedron oct;
+        oct.set_bits(cap.normal_bits);
+        for (Mesh* m : lists)
+            for (std::size_t i = 0; i + 2 < m->normals.size(); i += 3) {
+                std::int32_t st[2];
+                oct.from_vector(&m->normals[i], st[0], st[1]);
+                oct.to_unit_vector(st[0], st[1], &m->normals[i]);
+            }
+    }
+    if (tris) drc_drop_unused(*tris);  // they are in the point list when they count as points (flatten), and flatten would add them again
+    c.s = std::move(f);
+}
+
 using Handler = std::function<bool(Ctx&, std::string&)>;  // returns whether the source contains the loss
 
 // Handlers in the order they must apply.
@@ -741,7 +855,8 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return r;
          }},
         {"non-finite", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "non-finite is a loss of glTF, 3MF and DXF only", false;
+             if (c.is("drc") && c.variant != "lossless") return true;  // in world space: drc_decoder_form()
+             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "non-finite is a loss of glTF, 3MF, DXF and quantized Draco only", false;
              bool r = false;
              auto zero = [&](std::vector<float>& v) { for (float& f : v) if (!std::isfinite(f)) { f = 0.0f; r = true; } };
              for (std::uint32_t mi : c.meshes) { zero(c.s.meshes[mi].positions); zero(c.s.meshes[mi].normals); }
@@ -831,6 +946,23 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              }
              return bare || (!c.is("obj") && points && triangles);
          }},
+        {"unreferenced-vertices", [](Ctx& c, std::string& problem) {
+             if (!(c.is("drc") && c.variant == "edgebreaker")) return problem = "unreferenced-vertices is a loss of Draco EdgeBreaker only", false;
+             bool r = false;  // meshes without triangles lose every vertex, triangle meshes those no triangle uses
+             for (std::uint32_t mi : c.meshes) {
+                 Mesh& m = c.s.meshes[mi];
+                 if (m.topology == Topology::Points || m.positions.empty()) continue;
+                 if (m.indices.empty()) {
+                     m.positions.clear();
+                     m.normals.clear();
+                     m.colors.clear();
+                     r = true;
+                 } else {
+                     r |= drc_drop_unused(m);
+                 }
+             }
+             return r;
+         }},
         {"point-clouds", [](Ctx& c, std::string& problem) {
              if (c.is("3mf")) {  // a mesh needs triangles
                  bool dropped = false;
@@ -838,7 +970,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
                      if (c.s.meshes[mi].topology == Topology::Points && !c.s.meshes[mi].positions.empty()) { c.dropped.insert(mi); dropped = true; }
                  return dropped;
              }
-             if (!c.is("stl")) return problem = "point-clouds is not a loss of this format", false;
+             if (!c.is("stl") && !(c.is("drc") && c.variant == "edgebreaker")) return problem = "point-clouds is not a loss of this format", false;
              bool r = false;
              for (std::uint32_t mi : c.meshes) {
                  Mesh& m = c.s.meshes[mi];
@@ -887,6 +1019,13 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
                      }
                      m.colors.clear();
                      set_groups(m, runs);
+                     r = true;
+                 }
+             } else if (c.is("drc")) {  // one point list with colours: meshes that have no colour of their own get the default face colour
+                 for (std::uint32_t mi : c.meshes) {
+                     Mesh& m = c.s.meshes[mi];
+                     if (!m.colors.empty() || m.positions.empty() || drc_face_colored(m)) continue;
+                     drc_fill_colors(m);
                      r = true;
                  }
              } else if (c.is("ply") || c.is("off")) {  // one vertex list: meshes without colours are given their mesh colour
@@ -956,6 +1095,16 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
                      if (!c.dropped.count(mi) && !c.s.meshes[mi].normals.empty()) { c.s.meshes[mi].normals.clear(); r = true; }
                  return r;
              }
+             if (c.is("drc")) {  // one point list with normals: meshes without get 0 0 0
+                 bool r = false;
+                 for (std::uint32_t mi : c.meshes) {
+                     Mesh& m = c.s.meshes[mi];
+                     if (!m.normals.empty() || m.positions.empty()) continue;
+                     m.normals.assign(m.positions.size(), 0.0f);
+                     r = true;
+                 }
+                 return r;
+             }
              if (c.is("ply") || c.is("off")) {  // one vertex list: meshes without normals get 0 0 0
                  std::size_t with = 0;
                  for (std::uint32_t mi : c.instances) with += !c.s.meshes[mi].normals.empty();
@@ -987,7 +1136,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return r;
          }},
         {"polylines", [](Ctx& c, std::string& problem) {
-             if (c.is("stl") || c.is("off")) return map_polylines(c.s, [](const Polyline&) { return std::vector<Polyline>(); });
+             if (c.is("stl") || c.is("off") || c.is("drc")) return map_polylines(c.s, [](const Polyline&) { return std::vector<Polyline>(); });
              if (c.is("gltf")) return map_polylines(c.s, [](const Polyline& p) { return p.points.size() >= 6 ? std::vector<Polyline>{p} : std::vector<Polyline>(); });
              if (c.is("3mf")) return map_polylines(c.s, [](const Polyline&) { return std::vector<Polyline>(); });
              if (c.is("dxf")) return map_polylines(c.s, [](const Polyline& p) { return p.points.size() >= 6 ? std::vector<Polyline>{p} : std::vector<Polyline>(); });
@@ -1067,6 +1216,33 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              for (std::uint32_t mi : c.instances) if (!c.s.meshes[mi].name.empty()) return true;
              return false;
          }},
+        {"face-colors", [](Ctx& c, std::string& problem) {
+             if (!c.is("drc")) return problem = "face-colors is a loss of Draco only", false;
+             bool r = false;
+             for (std::uint32_t mi : c.meshes) {
+                 Mesh& m = c.s.meshes[mi];
+                 if (m.positions.empty() || !drc_face_colored(m)) continue;
+                 r = true;
+                 if (m.colors.empty()) drc_fill_colors(m);
+                 m.groups.clear();
+                 m.color = kDefault;
+             }
+             return r;
+         }},
+        {"face-order", [](Ctx& c, std::string& problem) {
+             if (!(c.is("drc") && c.variant == "edgebreaker")) return problem = "face-order is a loss of Draco EdgeBreaker only", false;
+             for (std::uint32_t mi : c.instances) if (c.s.meshes[mi].topology == Topology::Triangles && !c.s.meshes[mi].indices.empty()) return true;
+             return false;
+         }},
+        // Checked and applied on the merged world-space form by drc_decoder_form().
+        {"position-quantization", [](Ctx& c, std::string& problem) {
+             if (!(c.is("drc") && c.variant != "lossless")) return problem = "position-quantization is a loss of quantized Draco only", false;
+             return true;
+         }},
+        {"normal-quantization", [](Ctx& c, std::string& problem) {
+             if (!(c.is("drc") && c.variant != "lossless")) return problem = "normal-quantization is a loss of quantized Draco only", false;
+             return true;
+         }},
     };
     return table;
 }
@@ -1075,7 +1251,8 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
 
 Scene apply_losses(const Scene& input, const std::string& encoder, const std::string& variant, const std::vector<std::string>& features, std::string& problem) {
     Scene s = input;
-    Ctx c{s, input, encoder, variant, {}, {}, {}};
+    Ctx c{s, input, encoder, variant, {}, {}, {}, false, {}};
+    c.features.insert(features.begin(), features.end());
     for_each_node(s, [&](const Node& n, const Matrix4&) {
         for (std::uint32_t mi : n.meshes) {
             c.instances.push_back(mi);
@@ -1094,6 +1271,7 @@ Scene apply_losses(const Scene& input, const std::string& encoder, const std::st
         else if (!real && problem.empty()) problem = "the encoder reported '" + name + "' but the source scene has nothing of it to lose";
     }
     if (!c.dropped.empty()) remove_meshes(s, c.dropped);
+    if (c.is("drc")) drc_decoder_form(c, problem);
     for (const std::string& f : left)
         if (problem.empty()) problem = "the encoder reported '" + f + "', which has no model of what it loses";
     return s;

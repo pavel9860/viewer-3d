@@ -110,7 +110,7 @@ std::string text_of(const OutputFile& f) { return std::string(f.bytes.begin(), f
 // --- API ----------------------------------------------------------------------------------------
 
 TEST_CASE("encode: registry, lookup by id and extension, file names, errors") {
-    CHECK(encoders().size() == 7);
+    CHECK(encoders().size() == 8);
     for (const char* id : {"stl", "obj", "ply", "off", "gltf", "3mf", "dxf"}) {
         const Encoder* e = find_encoder(id);
         REQUIRE(e != nullptr);
@@ -1344,6 +1344,130 @@ TEST_CASE("encode dxf: a tree nested deeper than the decoder reads is refused, a
     o.variant = "r12";
     try {
         encode(s, "dxf", o);
+        CHECK(false);
+    } catch (const EncodeError& e) {
+        CHECK(e.code() == EncodeErrorCode::UnknownVariant);
+    }
+}
+
+// --- Draco --------------------------------------------------------------------------------------
+
+namespace {
+
+// A strip with normals and vertex colours, no name: what a Draco decode gives back.
+Mesh drc_strip(std::size_t k) {
+    Mesh m = strip(k, 5, "");
+    for (std::size_t v = 0; v < m.vertex_count(); ++v) {
+        m.normals.insert(m.normals.end(), {0.0f, float(v % 2) * 0.6f, float(v % 2 ? 0.8f : 1.0f)});
+        m.colors.insert(m.colors.end(), {std::uint8_t(v), std::uint8_t(255 - v), 7, std::uint8_t(v % 2 ? 128 : 255)});
+    }
+    return m;
+}
+
+}  // namespace
+
+TEST_CASE("encode drc: lossless keeps every value, point and triangle as it is (special floats included)") {
+    Mesh m = drc_strip(30);
+    m.positions[0] = -0.0f;
+    m.positions[1] = 1e-45f;
+    m.positions[2] = 3.4e38f;
+    m.positions[4] = std::numeric_limits<float>::quiet_NaN();
+    const Scene s = flat_scene({m});
+    const Round r = trip(s, "drc", "lossless");
+    CHECK(r.encoded.losses.empty());
+    check_exact(s, r.scene);
+    Mesh cloud = drc_strip(3);
+    cloud.indices.clear();
+    cloud.topology = Topology::Points;
+    const Scene pc = flat_scene({cloud});
+    for (const char* v : {"lossless", "edgebreaker"}) {  // without triangles every variant writes a point cloud
+        CAPTURE(v);
+        const Round p = trip(pc, "drc", v);
+        if (std::string(v) == "lossless") check_exact(pc, p.scene);
+        CHECK(p.scene.meshes.at(0).topology == Topology::Points);
+    }
+}
+
+TEST_CASE("encode drc: quantized variants are within the documented step and report it; EdgeBreaker reorders triangles and says so") {
+    const Scene s = flat_scene({drc_strip(200)});
+    for (const char* v : {"edgebreaker", "sequential"}) {
+        CAPTURE(v);
+        const Round r = trip(s, "drc", v);
+        CHECK(has_loss(r.encoded, "position-quantization"));
+        CHECK(has_loss(r.encoded, "normal-quantization"));
+        CHECK(has_loss(r.encoded, "face-order") == (std::string(v) == "edgebreaker"));
+        const Mesh& a = s.meshes[0];
+        const Mesh& b = r.scene.meshes.at(0);
+        REQUIRE(b.indices.size() == a.indices.size());
+        compare::CompareOptions o = exact_round_trip();
+        o.expand_vertices = true;
+        o.face_order = std::string(v) != "edgebreaker";
+        // The step: the largest extent (200 along x) over 2^16 - 1, rounded up to a power of two.
+        o.position = std::ldexp(1.0, int(std::ceil(std::log2(200.0 / 65535.0)))) / 2;
+        o.normal = 3e-3;
+        check_exact(s, r.scene, o);
+        for (std::size_t i = 0; i + 2 < b.normals.size(); i += 3)
+            CHECK(std::fabs(std::sqrt(b.normals[i] * b.normals[i] + b.normals[i + 1] * b.normals[i + 1] + b.normals[i + 2] * b.normals[i + 2]) - 1) < 1e-5);
+    }
+    const std::size_t eb = encode(s, "drc").files[0].bytes.size();
+    EncodeOptions o;
+    o.variant = "sequential";
+    CHECK(eb < encode(s, "drc", o).files[0].bytes.size());
+    o.variant = "lossless";
+    CHECK(encode(s, "drc", o).files[0].bytes.size() > eb);
+}
+
+TEST_CASE("encode drc: face colours become corner colours; EdgeBreaker leaves out points and unused vertices and reports them") {
+    Mesh a = strip(4, 1, "a");
+    a.groups = {{0, 3, {255, 0, 0, 255}}, {3, 5, {0, 0, 255, 128}}};
+    a.positions.insert(a.positions.end(), {9, 9, 9});  // used by no triangle
+    Mesh cloud;
+    cloud.topology = Topology::Points;
+    cloud.positions = {5, 5, 5, 6, 6, 6};
+    const Scene s = flat_scene({a, cloud}, {Polyline{{0, 0, 0, 1, 1, 1}, {}}});
+    EncodeOptions eb;
+    eb.variant = "edgebreaker";
+    const EncodeResult e = encode(s, "drc", eb);
+    for (const char* f : {"face-colors", "point-clouds", "unreferenced-vertices", "polylines", "mesh-names", "mesh-boundaries"}) {
+        CAPTURE(f);
+        CHECK(has_loss(e, f));
+    }
+    CHECK(!has_loss(e, "topology"));
+    const Scene back = trip(s, "drc", "edgebreaker").scene;
+    REQUIRE(back.meshes.size() == 1);
+    const Mesh& m = back.meshes[0];
+    CHECK(m.vertex_count() == 12);  // 10 strip vertices, the two on the colour boundary twice
+    std::map<std::uint32_t, std::size_t> colours;
+    for (std::size_t t = 0; t < m.triangle_count(); ++t) {
+        const std::uint8_t* c0 = &m.colors[std::size_t(m.indices[3 * t]) * 4];
+        for (int k = 1; k < 3; ++k) CHECK(std::memcmp(c0, &m.colors[std::size_t(m.indices[3 * t + std::size_t(k)]) * 4], 4) == 0);
+        ++colours[std::uint32_t(c0[0]) << 24 | std::uint32_t(c0[3])];
+    }
+    CHECK(colours[255u << 24 | 255u] == 3);
+    CHECK(colours[128u] == 5);
+    const Scene seq = trip(s, "drc", "lossless").scene;  // sequential: the points stay, as points no triangle uses
+    CHECK(seq.meshes.at(0).vertex_count() == 12 + 1 + 2);
+    const EncodeResult el = encode(s, "drc", [] { EncodeOptions o; o.variant = "lossless"; return o; }());
+    CHECK(has_loss(el, "topology"));
+    CHECK(!has_loss(el, "unreferenced-vertices"));
+}
+
+TEST_CASE("encode drc: a triangle that uses a point twice is kept (EdgeBreaker copies the point); unknown variants are refused") {
+    Mesh m;
+    m.positions = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0};  // vertex 3 equals vertex 1
+    m.indices = {0, 1, 2, 0, 1, 1, 2, 1, 3};
+    const Scene s = flat_scene({m});
+    const Round r = trip(s, "drc", "edgebreaker");
+    CHECK(r.scene.meshes.at(0).triangle_count() == 3);
+    compare::CompareOptions o = exact_round_trip();
+    o.expand_vertices = true;
+    o.face_order = false;
+    o.position = 1e-4;
+    check_exact(s, r.scene, o);
+    EncodeOptions bad;
+    bad.variant = "kd-tree";
+    try {
+        encode(s, "drc", bad);
         CHECK(false);
     } catch (const EncodeError& e) {
         CHECK(e.code() == EncodeErrorCode::UnknownVariant);

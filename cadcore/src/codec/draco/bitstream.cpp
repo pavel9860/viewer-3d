@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "codec/draco/constants.hpp"
+
 namespace cadcore::codec::draco {
 
 void bad(const std::string& what) { fail(ErrorCode::Malformed, "Draco: " + what); }
@@ -60,10 +62,6 @@ std::uint32_t BitSpan::bits(int k) {
 
 namespace {
 
-constexpr std::uint32_t kIoBase = 256;
-constexpr std::uint32_t kAnsLBase = 4096;  // rABS
-constexpr std::uint32_t kP8Precision = 256;
-
 std::uint32_t le(const std::uint8_t* p, int n) {
     std::uint32_t v = 0;
     for (int i = n - 1; i >= 0; --i) v = v << 8 | p[i];
@@ -91,9 +89,7 @@ struct SymbolCoder {
     std::uint32_t state = 0;
 
     explicit SymbolCoder(int unique_symbols_bit_length) {
-        const int unclamped = (3 * unique_symbols_bit_length) / 2;
-        const int bits = std::clamp(unclamped, 12, 20);
-        precision = 1u << bits;
+        precision = 1u << rans_precision_bits(unique_symbols_bit_length);
         l_base = precision * 4;
     }
 
@@ -171,9 +167,9 @@ bool BitDecoder::next() {
 void decode_symbols(Stream& s, std::uint32_t num_values, int num_components, std::uint32_t* out) {
     if (num_values == 0) return;
     const int scheme = s.u8();
-    if (scheme == 0) {  // tagged: rANS-coded bit lengths, then the value bits as one bit run
+    if (scheme == TAGGED_SYMBOLS) {  // tagged: rANS-coded bit lengths, then the value bits as one bit run
         if (num_components <= 0) bad("tagged symbols need a component count");
-        SymbolCoder tags(5);
+        SymbolCoder tags(kTagBitLength);
         tags.create(s);
         if (tags.prob.empty()) bad("tagged symbols without a symbol table");
         tags.start(s);
@@ -185,9 +181,9 @@ void decode_symbols(Stream& s, std::uint32_t num_values, int num_components, std
             for (int j = 0; j < num_components && k < num_values; ++j) out[k++] = s.bits(int(bit_length));
         }
         s.end_bits();
-    } else if (scheme == 1) {  // raw
+    } else if (scheme == RAW_SYMBOLS) {
         const int max_bit_length = s.u8();
-        if (max_bit_length < 1 || max_bit_length > 18) bad("raw symbols: invalid maximum bit length");
+        if (max_bit_length < 1 || max_bit_length > kMaxRawSymbolBitLength) bad("raw symbols: invalid maximum bit length");
         SymbolCoder coder(max_bit_length);
         coder.create(s);
         if (coder.prob.empty()) bad("raw symbols without a symbol table");

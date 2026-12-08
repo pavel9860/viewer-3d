@@ -9,6 +9,7 @@
 
 #include "cadcore/compare.hpp"
 #include "cadcore/traverse.hpp"
+#include "codec/draco/quantization.hpp"
 
 namespace cadcore::compare {
 namespace {
@@ -176,6 +177,47 @@ bool compare_vertex(Diff& d, At&& at, const Mesh& a, std::size_t va, const Mesh&
     return true;
 }
 
+// Value order of two vertices (position, then normal and colour when compared); NaN after every number, equal to NaN.
+int vertex_order(const Mesh& m, std::size_t va, std::size_t vb, bool normals, bool colors) {
+    auto cmp = [](float x, float y) {
+        if (std::isnan(x) || std::isnan(y)) return std::isnan(x) == std::isnan(y) ? 0 : std::isnan(x) ? 1 : -1;
+        return x < y ? -1 : y < x ? 1 : 0;
+    };
+    for (std::size_t k = 0; k < 3; ++k)
+        if (int r = cmp(m.positions[3 * va + k], m.positions[3 * vb + k])) return r;
+    if (normals)
+        for (std::size_t k = 0; k < 3; ++k)
+            if (int r = cmp(m.normals[3 * va + k], m.normals[3 * vb + k])) return r;
+    if (colors)
+        for (std::size_t k = 0; k < 4; ++k)
+            if (m.colors[4 * va + k] != m.colors[4 * vb + k]) return m.colors[4 * va + k] < m.colors[4 * vb + k] ? -1 : 1;
+    return 0;
+}
+
+// Positions in m.indices of the corners in canonical order: every triangle rotated to its smallest corner sequence, the
+// triangles sorted by those sequences (CompareOptions::face_order). Indices must be in range.
+std::vector<std::size_t> canonical_corners(const Mesh& m, bool normals, bool colors) {
+    const std::size_t n = m.triangle_count();
+    auto corner = [&](std::size_t t, std::size_t rot, std::size_t k) { return std::size_t(m.indices[3 * t + (rot + k) % 3]); };
+    auto seq_order = [&](std::size_t ta, std::size_t ra, std::size_t tb, std::size_t rb) {
+        for (std::size_t k = 0; k < 3; ++k)
+            if (int r = vertex_order(m, corner(ta, ra, k), corner(tb, rb, k), normals, colors)) return r;
+        return 0;
+    };
+    std::vector<std::size_t> rot(n, 0), tris(n);
+    for (std::size_t t = 0; t < n; ++t) {
+        tris[t] = t;
+        for (std::size_t r = 1; r < 3; ++r)
+            if (seq_order(t, r, t, rot[t]) < 0) rot[t] = r;
+    }
+    std::stable_sort(tris.begin(), tris.end(), [&](std::size_t x, std::size_t y) { return seq_order(x, rot[x], y, rot[y]) < 0; });
+    std::vector<std::size_t> out;
+    out.reserve(3 * n);
+    for (std::size_t t : tris)
+        for (std::size_t k = 0; k < 3; ++k) out.push_back(3 * t + (rot[t] + k) % 3);
+    return out;
+}
+
 // Corner by corner in triangle order (a point cloud: vertex by vertex): position, normal, vertex colour.
 void compare_corners(Diff& d, const std::string& path, const Mesh& a, const Mesh& b, const CompareOptions& o) {
     const bool points = a.topology == Topology::Points || b.topology == Topology::Points;
@@ -192,9 +234,22 @@ void compare_corners(Diff& d, const std::string& path, const Mesh& a, const Mesh
     if (o.normals && has(a.normals) != has(b.normals)) d.add(path + ".normals", "present in only one scene");
     if (o.vertex_colors && a.colors.empty() != b.colors.empty()) d.add(path + ".colors", "present in only one scene");
     const std::size_t n = points ? a.vertex_count() : a.indices.size();
+    std::vector<std::size_t> ca, cb;  // canonical corner order when the face order is the format's own
+    if (!points && !o.face_order) {
+        for (const Mesh* m : {&a, &b})
+            for (std::uint32_t i : m->indices)
+                if (3 * std::size_t(i) + 2 >= m->positions.size()) { d.add(path + ".indices", "index out of range"); return; }
+        ca = canonical_corners(a, normals, colors);
+        cb = canonical_corners(b, normals, colors);
+    }
     for (std::size_t i = 0; i < n && !d.full(); ++i) {
-        const std::size_t va = points ? i : a.indices[i], vb = points ? i : b.indices[i];
-        const auto at = [&] { return points ? path + ".point[" + std::to_string(i) + "]" : path + ".triangle[" + std::to_string(i / 3) + "].corner[" + std::to_string(i % 3) + "]"; };
+        const std::size_t ia = ca.empty() ? i : ca[i], ib = cb.empty() ? i : cb[i];
+        const std::size_t va = points ? i : a.indices[ia], vb = points ? i : b.indices[ib];
+        const auto at = [&] {
+            if (points) return path + ".point[" + std::to_string(i) + "]";
+            const std::string where = path + ".triangle[" + std::to_string(ia / 3) + "].corner[" + std::to_string(ia % 3) + "]";
+            return ca.empty() ? where : where + " (canonical order " + std::to_string(i / 3) + "; b: triangle " + std::to_string(ib / 3) + ")";
+        };
         if (!compare_vertex(d, at, a, va, b, vb, o, normals, colors)) return;
     }
 }
@@ -348,6 +403,11 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
     //    point-colors and point-mesh-names (a point cloud is POINT entities in a block), non-finite (a DXF number is finite), topology.
     //  - PLY / OFF: one vertex list with optional normals and colours for the whole file (meshes cannot differ in what they
     //    carry), face colours as runs of faces; PLY has edges, OFF has none.
+    //  - Draco (bitstream 2.2): one mesh or point cloud with POSITION, NORMAL and COLOR per point (like PLY: one vertex list for
+    //    the file). No face colours: face-colors (they become the colours of the triangles' corners). Quantized variants
+    //    (sequential, edgebreaker): position_bits / normal_bits (draco/quantization.hpp), modelled exactly by the loss model.
+    //    EdgeBreaker: face_order (triangles in traversal order, corners rotated), unreferenced_vertices and points (only the
+    //    points of triangles are stored, unless there are no triangles: then the file is a point cloud).
     static const Row table[] = {
         {"stl", {.colors = false, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .points = false, .per_mesh = false}},
         {"stl/binary", {.colors = true, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .color_exact = false, .points = false, .per_mesh = false}},
@@ -357,6 +417,13 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
         {"gltf", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false, .unit = false, .unreferenced = false}},
         {"3mf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = false, .unit = false, .points = false, .unreferenced = false, .vertex_colors = false}},
         {"dxf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = false, .unit = false, .unreferenced = false, .vertex_colors = false, .transform = 1e-6}},
+        {"drc", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false,
+                 .face_colors = false, .position_bits = codec::draco::kPositionQuantizationBits, .normal_bits = codec::draco::kNormalQuantizationBits}},
+        {"drc/edgebreaker", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .points = false,
+                             .per_mesh = false, .face_order = false, .face_colors = false, .unreferenced_vertices = false,
+                             .position_bits = codec::draco::kPositionQuantizationBits, .normal_bits = codec::draco::kNormalQuantizationBits}},
+        {"drc/lossless", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false,
+                          .face_colors = false}},
     };
     const std::string key = std::string(encoder) + "/" + std::string(variant);
     const Row* best = nullptr;
@@ -371,6 +438,7 @@ CompareOptions options_for(const Capability& cap) {
     o.expand_vertices = true;
     o.unit = 1e-9;
     o.transform = cap.transform;
+    o.face_order = cap.face_order;
     o.tree = cap.tree;
     o.names = cap.names;
     o.properties = cap.properties;
@@ -400,6 +468,11 @@ std::vector<std::string> allowed_losses(const Capability& cap) {
     allow(cap.normals, {"normals"});
     allow(cap.properties, {"node-properties"});
     allow(cap.polylines, {"polylines", "polyline-vertices", "line-color"});
+    allow(cap.face_order, {"face-order"});
+    allow(cap.face_colors, {"face-colors"});
+    allow(cap.unreferenced_vertices, {"unreferenced-vertices"});
+    allow(cap.position_bits == 0, {"position-quantization"});
+    allow(cap.normal_bits == 0, {"normal-quantization"});
     return out;
 }
 

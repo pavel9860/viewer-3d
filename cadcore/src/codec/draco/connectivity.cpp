@@ -1,5 +1,7 @@
 #include "codec/draco/connectivity.hpp"
 
+#include "codec/draco/constants.hpp"
+
 #include <algorithm>
 #include <limits>
 #include <unordered_map>
@@ -67,7 +69,7 @@ void decode_sequential_connectivity(Stream& s, Connectivity& out) {
     const int method = s.u8();
     out.num_points = num_points;
     out.faces.resize(std::size_t(num_faces) * 3);
-    if (method == 0) {  // compressed: rANS-coded signed deltas
+    if (method == SEQUENTIAL_COMPRESSED_INDICES) {  // rANS-coded signed deltas
         std::vector<std::uint32_t> sym(out.faces.size());
         decode_symbols(s, std::uint32_t(sym.size()), 1, sym.data());
         std::int64_t last = 0;
@@ -94,10 +96,7 @@ void decode_sequential_connectivity(Stream& s, Connectivity& out) {
 
 namespace {
 
-constexpr int TOPOLOGY_C = 0, TOPOLOGY_S = 1, TOPOLOGY_L = 3, TOPOLOGY_R = 5, TOPOLOGY_E = 7;
-constexpr int kSymbolToTopology[5] = {TOPOLOGY_C, TOPOLOGY_S, TOPOLOGY_L, TOPOLOGY_R, TOPOLOGY_E};
-constexpr int STANDARD = 0, PREDICTIVE = 1, VALENCE = 2;
-constexpr int RIGHT_FACE_EDGE = 1;
+constexpr int STANDARD = EDGEBREAKER_STANDARD, PREDICTIVE = EDGEBREAKER_PREDICTIVE, VALENCE = EDGEBREAKER_VALENCE;
 
 struct SplitEvent {
     std::uint32_t split_symbol_id = 0, source_symbol_id = 0, source_edge = 0;

@@ -43,6 +43,10 @@ struct CompareOptions {
     // in both scenes (two meshes that differ only in vertex sharing and vertex order are equal); group
     // ranges and colours are compared as stored. Ignored when triangle_set is set.
     bool expand_vertices = false;
+    // With expand_vertices: false when the format stores triangles in an order of its own and starts each at any of
+    // its corners (orientation kept): the triangles of both meshes are then compared in a canonical order (each rotated
+    // to its smallest corner sequence, then sorted by value), so the values must match exactly to pair up.
+    bool face_order = true;
     bool triangle_colors = true;  // triangle_set only: colours are part of the match (false for formats that store none)
 
     bool names = true;          // mesh, node and polyline names
@@ -99,6 +103,11 @@ struct Capability {
     bool unreferenced = true; // meshes and polylines no node refers to (false: a reader instantiates geometry through nodes only)
     bool vertex_colors = true; // per-vertex colours (false: a triangle has one colour)
     bool per_mesh = true;     // meshes keep their own normals / vertex colours (false: one vertex list for the file)
+    bool face_order = true;   // triangles come back in their order with their first corner (false: in an order of the format's own)
+    bool face_colors = true;  // face colours (groups, mesh colour) as such (false: stored as the colours of the triangles' corners)
+    bool unreferenced_vertices = true;  // vertices no triangle uses are stored (false: only what triangles use)
+    int position_bits = 0;    // positions quantized to this many bits over their bounding box (0 = float32 as they are)
+    int normal_bits = 0;      // normals quantized to octahedral coordinates of this many bits (0 = float32 as they are)
     double position = 0;  // absolute tolerance of coordinates (0 = exact float32)
     double transform = 0; // absolute tolerance of node matrix entries (0 = exact)
 };

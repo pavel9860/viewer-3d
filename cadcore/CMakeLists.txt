@@ -31,6 +31,9 @@ add_library(cadcore STATIC
   src/codec/draco/connectivity.cpp
   src/codec/draco/attributes.cpp
   src/codec/draco/kd_tree.cpp
+  src/codec/draco/writer.cpp
+  src/codec/draco/edgebreaker_encoder.cpp
+  src/codec/draco_encode.cpp
   src/formats/registry.cpp
   src/formats/zip.cpp
   src/formats/zip_writer.cpp
@@ -75,7 +78,8 @@ add_library(cadcore STATIC
   src/encode/gltf.cpp
   src/encode/threemf.cpp
   src/encode/dxf_plan.cpp
-  src/encode/dxf.cpp)
+  src/encode/dxf.cpp
+  src/encode/drc.cpp)
 target_include_directories(cadcore PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(cadcore PUBLIC Threads::Threads)

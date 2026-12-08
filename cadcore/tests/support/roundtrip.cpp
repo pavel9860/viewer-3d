@@ -111,6 +111,10 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
         }
         CompareOptions same = exact_options();
         same.transform = pair.expect.transform;   // a format that stores a transform as angle and scales states the tolerance of rebuilding it
+        if (!pair.expect.face_order) {   // a format that orders triangles itself (and shares vertices its way) reorders them again
+            same.face_order = false;
+            same.expand_vertices = true;
+        }
         if (auto d = differences(first, second, same); !d.empty()) return fail("stable", {}, std::move(d));
     }
     return out;

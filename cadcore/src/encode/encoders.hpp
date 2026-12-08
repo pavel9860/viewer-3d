@@ -14,5 +14,6 @@ const Encoder& off();
 const Encoder& gltf();
 const Encoder& threemf();
 const Encoder& dxf();
+const Encoder& drc();
 
 }  // namespace cadcore::enc
