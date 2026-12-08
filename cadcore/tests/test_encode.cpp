@@ -20,6 +20,7 @@
 #include "encode/round_trip.hpp"
 #include "formats/catia/store.hpp"
 #include "formats/catia/tessellation.hpp"
+#include "formats/catia/tessellation_format.hpp"
 #include "formats/dxf/groups.hpp"
 #include "harness.hpp"
 
@@ -1558,6 +1559,27 @@ TEST_CASE("encode cgr: triangles are strips that keep order and first corners; p
     CHECK(encode(one, "cgr").files[0].bytes.size() - encode(alone, "cgr").files[0].bytes.size() < 79 * 3);
 }
 
+TEST_CASE("encode cgr: normal codes are those of the corpus grammar") {
+    namespace t = formats::catia::tess;
+    auto code = [](float x, float y, float z) { const float n[3] = {x, y, z}; return t::encode_normal(n); };
+    CHECK(code(1, 0, 0).code == 6);
+    CHECK(code(0, -1, 0).code == 9);
+    CHECK(code(0, 0, -2).code == 11);
+    CHECK(code(0, 0, 0).code == 10);  // no direction: +z
+    const auto h = code(0.8660254f, 0.5f, 0);  // 30 degrees from x: 0.5 is 16383 (truncated), as in the corpus
+    CHECK((h.code == 0 && h.a == 16383 && h.b == 0));
+    const auto d = code(-0.6f, 0, -0.8f);
+    CHECK((d.code == 5 && d.a == -19660 && d.b == 0));
+    for (std::uint8_t c = 0; c < 12; ++c)  // every decoded code encodes to itself
+        for (std::int16_t a : {std::int16_t(-23169), std::int16_t(-1), std::int16_t(0), std::int16_t(7), std::int16_t(23169)}) {
+            const std::int16_t w[2] = {c < 6 ? a : std::int16_t(0), std::int16_t(c < 6 ? 11 : 0)};
+            float n[3];
+            t::decode_normal(c, w[0], w[1], n);
+            const auto back = t::encode_normal(n);
+            CHECK((back.code == c && back.a == w[0] && back.b == w[1]));
+        }
+}
+
 TEST_CASE("encode cgr: what the format cannot hold is reported and modelled, never silent") {
     Mesh n = strip(2, 1, "named");
     n.normals.assign(n.positions.size(), 0.5f);
@@ -1566,8 +1588,7 @@ TEST_CASE("encode cgr: what the format cannot hold is reported and modelled, nev
     for (std::size_t v = 0; v < vc.vertex_count(); ++v) vc.colors.insert(vc.colors.end(), {std::uint8_t(v), 0, 0, 255});
     vc.kind = BodyKind::Surface;
     Mesh degenerate = strip(2, 3, "");
-    degenerate.indices[1] = degenerate.indices[0];
-    degenerate.kind = BodyKind::Surface;
+    degenerate.indices[1] = degenerate.indices[0];  // and unmarked: read back as a surface
     Mesh bare;
     bare.positions = {1, 2, 3};
     Mesh cloud;
@@ -1580,15 +1601,21 @@ TEST_CASE("encode cgr: what the format cannot hold is reported and modelled, nev
     s.unit_to_mm = 25.4;
     s.nodes[0].transform[12] = 3;  // a translation: coordinates are written in world space
     const EncodeResult e = encode(s, "cgr");
-    for (const char* f : {"mesh-names", "normals", "body-kind", "vertex-colors", "degenerate-triangles", "unreferenced-vertices", "point-clouds", "non-finite", "units", "transforms"}) {
+    for (const char* f : {"mesh-names", "normal-quantization", "body-kind", "vertex-colors", "degenerate-triangles", "unreferenced-vertices", "point-clouds", "non-finite", "units", "transforms"}) {
         CAPTURE(f);
         CHECK(has_loss(e, f));
     }
     CHECK(!has_loss(e, "groups"));
+    CHECK(!has_loss(e, "normals"));
     const Scene back = trip(s, "cgr").scene;
     REQUIRE(back.meshes.size() == 4);
-    CHECK(back.meshes[0].kind == BodyKind::Surface);
-    CHECK(back.meshes[0].normals.empty());
+    CHECK(back.meshes[0].kind == BodyKind::Solid);
+    REQUIRE(back.meshes[0].normals.size() == n.positions.size());
+    CHECK(std::fabs(back.meshes[0].normals[0] - 0.57735f) < 1e-4f);  // 0.5 0.5 0.5 as a unit vector, x the largest (the first)
+    CHECK(std::fabs(back.meshes[0].normals[1] - float(18918) / 32767) < 1e-7f);  // trunc(0.57735 * 32767)
+    CHECK(back.meshes[1].kind == BodyKind::Surface);
+    CHECK(back.meshes[1].normals.empty());
+    CHECK(back.meshes[2].kind == BodyKind::Surface);
     CHECK(back.meshes[0].positions[0] == n.positions[0] + 3);
     CHECK(back.meshes[1].groups.size() == vc.triangle_count());  // every first corner has its own colour
     CHECK(back.meshes[1].groups[1].color.r == vc.colors[4 * vc.indices[3]]);

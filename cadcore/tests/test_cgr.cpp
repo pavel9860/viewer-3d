@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <random>
+#include <set>
 #include <string>
 
 #include "assembly_gt.hpp"
@@ -85,7 +86,8 @@ TEST_CASE("CFV2 tessellation decoder: truncated and corrupted streams raise erro
 #ifdef CADCORE_HAS_ENCODE
 // The CGR encoder against the corpus: every corpus CGR is decoded and encoded again, and the parts of the file the
 // content determines are compared with the corpus file byte for byte (the rest are the writer's own: the root storage's
-// name, time stamps, stream sizes and offsets, and the tessellation's normal blocks and strips, which are not compared).
+// name, time stamps, stream sizes and offsets, and the tessellation's strips, which are not compared). Normal blocks and
+// face flags are compared byte for byte.
 
 namespace {
 
@@ -129,6 +131,8 @@ struct FramedNode {
     std::size_t offset;           // of the node tag in the stream
     bool geometry;
     int encoding = -1;            // of the point list
+    Bytes normals;                // the normal block
+    std::set<std::uint8_t> flags; // of its faces
     Bytes record;                 // its SurfacicReps record
 };
 
@@ -136,7 +140,8 @@ std::vector<FramedNode> framed_nodes(const Bytes& sg, const Bytes& reps) {
     std::vector<FramedNode> out;
     const ByteView v(sg.data(), sg.size());
     for (const auto& b : formats::catia::decode_tessellation(v, formats::catia::Generation::Cfv2)) {
-        FramedNode n{b.offset, !b.positions.empty(), -1, {}};
+        FramedNode n{b.offset, !b.positions.empty(), -1, {}, {}, {}};
+        for (const auto& f : b.faces) n.flags.insert(f.flags);
         const std::size_t end = b.offset - 7 + load_le<std::uint32_t>(sg.data() + b.offset - 6);
         std::size_t ref = sg[end];
         if (ref == 0xff) ref = load_le<std::uint32_t>(sg.data() + end + 1);
@@ -148,12 +153,20 @@ std::vector<FramedNode> framed_nodes(const Bytes& sg, const Bytes& reps) {
                 q += sg[q] == 0xff ? 5 : 1;
                 return c;
             };
-            const std::uint32_t points = count();
-            count();
+            const std::uint32_t points = count(), normals = count();
             const bool tex = sg[q] != 0;
             q += 3;
             if (tex) q += 1 + std::size_t(4) * sg[q] * points;
-            n.encoding = sg[q];
+            n.encoding = sg[q++];
+            if (n.encoding == 1) {
+                q += std::size_t(12) * points;
+            } else {
+                q += (std::size_t(points) + 3) / 4;
+                q += std::size_t(4) * count();
+            }
+            const std::size_t at = q;
+            if (normals) q += std::size_t(2) * count() + (std::size_t(normals) + 1) / 2;
+            n.normals.assign(sg.begin() + std::ptrdiff_t(at), sg.begin() + std::ptrdiff_t(q));
         }
         out.push_back(std::move(n));
     }
@@ -231,6 +244,8 @@ TEST_CASE("CGR encoder: re-encoded corpus CGRs have the corpus store, catalog an
         for (std::size_t k = 0; k < cg.size(); ++k) {
             CHECK(std::memcmp(csg.data() + cg[k]->offset, osg.data() + og[k]->offset, 33) == 0);
             CHECK(cg[k]->encoding == og[k]->encoding);
+            CHECK(cg[k]->normals == og[k]->normals);
+            CHECK(cg[k]->flags == og[k]->flags);
             REQUIRE(cg[k]->record.size() == og[k]->record.size());
             CHECK(std::equal(cg[k]->record.begin(), cg[k]->record.begin() + 44, og[k]->record.begin()));
             CHECK(cg[k]->record.back() == og[k]->record.back());

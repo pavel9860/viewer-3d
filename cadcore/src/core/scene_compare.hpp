@@ -108,6 +108,7 @@ struct Capability {
     bool unreferenced_vertices = true;  // vertices no triangle uses are stored (false: only what triangles use)
     int position_bits = 0;    // positions quantized to this many bits over their bounding box (0 = float32 as they are)
     int normal_bits = 0;      // normals quantized to octahedral coordinates of this many bits (0 = float32 as they are)
+    bool normal_exact = true; // normals come back as written (false: in a quantized code of the format's own, e.g. CGR's)
     double position = 0;  // absolute tolerance of coordinates (0 = exact float32)
     double transform = 0; // absolute tolerance of node matrix entries (0 = exact)
 };

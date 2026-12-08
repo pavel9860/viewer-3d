@@ -2,6 +2,7 @@
 // (formats/catia/tessellation.cpp) and the CGR writer (encode/cgr_scene.cpp).
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -43,7 +44,58 @@ inline constexpr std::uint8_t kExplicitPoints = 0x01;         // after an explic
 // Attribute: <flags> <kind> 04 ff A B G R.
 inline constexpr std::uint8_t kFaceAttribute = 0x04, kEdgeAttribute = 0x24;
 inline constexpr std::uint8_t kAttributeTail[2] = {0x04, 0xff};
-inline constexpr std::uint8_t kSolid = 0x10, kTransparent = 0x80;
+// Face flags: kFaceBase is set on every face of the CGR, CATPart and 3DXML corpus (meaning not established); kSolid marks
+// the faces of a solid body, kTransparent a colour with alpha below 255. No other bit occurs.
+inline constexpr std::uint8_t kFaceBase = 0x20, kSolid = 0x10, kTransparent = 0x80;
+
+// Normal block after the point list, when normal_count = count:  P1g m, i16le[m], ceil(count / 2) bytes of 4-bit codes,
+// point i in the low nibble of byte i / 2 for even i, the high nibble for odd i (padding nibble 0).
+//   code 0..5   the normal's largest component is axis code / 2 (x, y, z), positive for even codes; the point takes the
+//               next two words: the other two components in axis order, each as trunc(v * kNormalScale); the largest
+//               is sqrt(1 - a^2 - b^2) with the code's sign
+//   code 6..11  exactly the axis (code - 6) / 2, positive for even codes; no words
+// Verified on the 3423 nodes of the CGR corpus: m = 2 * (codes below 6) in every node; every word is within
+// +-23169 (= trunc(32767 / sqrt 2): the components beside the largest); 0.5 is stored as 16383 and -0.5 as -16383
+// (truncation toward zero, 32767 as scale); no point with codes 0..5 has both words 0 (those are codes 6..11).
+inline constexpr std::uint8_t kNormalAxis = 6;  // first exact-axis code
+inline constexpr float kNormalScale = 32767.0f;
+
+struct NormalCode {
+    std::uint8_t code;
+    std::int16_t a, b;  // words (codes below kNormalAxis)
+};
+
+// Axis order of the two words of a code below kNormalAxis.
+inline constexpr int kNormalMinor[3][2] = {{1, 2}, {0, 2}, {0, 1}};
+
+inline void decode_normal(std::uint8_t code, std::int16_t a, std::int16_t b, float out[3]) {
+    out[0] = out[1] = out[2] = 0.0f;
+    if (code >= kNormalAxis) {
+        out[(code - kNormalAxis) / 2] = code % 2 ? -1.0f : 1.0f;
+        return;
+    }
+    const int axis = code / 2;
+    const float u = float(a) / kNormalScale, v = float(b) / kNormalScale;
+    out[kNormalMinor[axis][0]] = u;
+    out[kNormalMinor[axis][1]] = v;
+    const float major = std::sqrt(std::fmax(0.0f, 1.0f - u * u - v * v));
+    out[axis] = code % 2 ? -major : major;
+}
+
+// The code of a normal: its direction (n / |n|, in f32), the largest component's axis (the first of equal ones), the
+// others truncated; an exact axis when both truncate to 0. A zero or non-finite normal has no direction: +z.
+inline NormalCode encode_normal(const float n[3]) {
+    const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(len > 0.0f) || !std::isfinite(len)) return {std::uint8_t(kNormalAxis + 4), 0, 0};
+    const float u[3] = {n[0] / len, n[1] / len, n[2] / len};
+    int axis = 0;
+    for (int k = 1; k < 3; ++k)
+        if (std::fabs(u[k]) > std::fabs(u[axis])) axis = k;
+    const std::uint8_t sign = u[axis] < 0.0f ? 1 : 0;
+    const auto a = std::int16_t(u[kNormalMinor[axis][0]] * kNormalScale), b = std::int16_t(u[kNormalMinor[axis][1]] * kNormalScale);
+    if (a == 0 && b == 0) return {std::uint8_t(kNormalAxis + 2 * axis + sign), 0, 0};
+    return {std::uint8_t(2 * axis + sign), a, b};
+}
 
 // CFV2 references: big-endian, of the fewest bytes that hold every index below `count`.
 inline constexpr int cfv2_reference_bytes(std::uint32_t count) {

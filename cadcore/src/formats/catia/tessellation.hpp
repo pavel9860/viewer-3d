@@ -14,7 +14,8 @@
 //              encoding (CFV2: u8; CFV3: one bit): 0 = 2-bit prefix table over the points
 //              (ceil(count/4) bytes, P1g words, f32[words]; opcodes 0 xyz, 3 yz, 2 z, 1 repeat),
 //              1 = raw f32[3 count]
-//   normals    when normal_count > 0: P1g m, u16[m], ceil(normal_count/2) bytes
+//   normals    when normal_count > 0: P1g m, i16le[m], ceil(normal_count/2) bytes of 4-bit codes
+//              (catia/tessellation_format.hpp: decode_normal)
 //   face list  f32 sag, u8 nLOD, nLOD x {record, f32 lod_sag, attribute}, u8 groups,
 //              groups x { u8 attribute_mode (2 = per item, 1 = per group), u8 type,
 //                         P1g items, items, attribute(s) }
@@ -59,6 +60,7 @@ struct TessLines {
 struct TessBody {
     std::size_t offset = 0;        // of the node in the stream
     std::vector<float> positions;  // x, y, z per point (empty for a polyline node)
+    std::vector<float> normals;    // x, y, z per point, or empty (no normal block, or one of fewer normals)
     std::vector<TessFace> faces;
     std::vector<TessLines> lines;  // edge and wire polylines, resolved to coordinates
 };

@@ -19,10 +19,12 @@ struct Face {
     Color color;
 };
 
-// A geometry node: its point list (x, y, z per point, finite) and faces.
+// A geometry node: its point list (x, y, z per point, finite), normals (x, y, z per point, or none) and faces, all
+// flagged solid or not.
 struct Body {
-    std::span<const float> positions;
+    std::span<const float> positions, normals;
     std::vector<Face> faces;
+    bool solid = false;
 };
 
 // Polylines of one colour (x, y, z per point, finite).

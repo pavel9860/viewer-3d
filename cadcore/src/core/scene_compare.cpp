@@ -410,9 +410,9 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
     //    points of triangles are stored, unless there are no triangles: then the file is a point cloud).
     //  - CGR (CATIA V5 display tessellation, formats/catia/cgr_document.hpp): one geometry node per mesh instance in world
     //    coordinates (tree flattened), faces with one RGBA colour each, polylines with one colour per group. False entries: tree
-    //    (one root and one group node, as in the corpus), names (the decoder names a body after its offset), normals (the normal
-    //    block is not written), properties, unit (no unit field), points (a node is read through its faces), vertex_colors (a face
-    //    has one colour), unreferenced_vertices (only the points of meshes with a triangle are written).
+    //    (one root and one group node, as in the corpus), names (the decoder names a body after its offset), normal_exact
+    //    (an axis and two components truncated to 1/32767: formats/catia/tessellation_format.hpp), properties, unit (no
+    //    unit field), points (a node is read through its faces), vertex_colors (a face has one colour), unreferenced_vertices (only the points of meshes with a triangle are written).
     static const Row table[] = {
         {"stl", {.colors = false, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .points = false, .per_mesh = false}},
         {"stl/binary", {.colors = true, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .color_exact = false, .points = false, .per_mesh = false}},
@@ -427,8 +427,8 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
         {"drc/edgebreaker", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .points = false,
                              .per_mesh = false, .face_order = false, .face_colors = false, .unreferenced_vertices = false,
                              .position_bits = codec::draco::kPositionQuantizationBits, .normal_bits = codec::draco::kNormalQuantizationBits}},
-        {"cgr", {.colors = true, .tree = false, .names = false, .normals = false, .properties = false, .polylines = true, .unit = false, .points = false,
-                 .vertex_colors = false, .unreferenced_vertices = false}},
+        {"cgr", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = true, .unit = false, .points = false,
+                 .vertex_colors = false, .unreferenced_vertices = false, .normal_exact = false}},
         {"drc/lossless", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false,
                           .face_colors = false}},
     };
@@ -479,7 +479,7 @@ std::vector<std::string> allowed_losses(const Capability& cap) {
     allow(cap.face_colors, {"face-colors"});
     allow(cap.unreferenced_vertices, {"unreferenced-vertices"});
     allow(cap.position_bits == 0, {"position-quantization"});
-    allow(cap.normal_bits == 0, {"normal-quantization"});
+    allow(cap.normal_bits == 0 && cap.normal_exact, {"normal-quantization"});
     return out;
 }
 

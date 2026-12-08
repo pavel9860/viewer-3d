@@ -8,17 +8,18 @@
 //     coordinates of all its points (x, y, z as f32, bit for bit; the prefix table when it saves a word, as CATIA does)
 //     and one face per colour run (groups as stored, gaps in the mesh colour), each face its triangles in order as
 //     triangle strips (a strip only continues with the exact next triangle, so order and first corners are kept).
+//   - Normals are the per-point normal block; a mesh without normals has none (normal count 0).
 //   - Colours are the faces' attributes: R G B A as stored, the transparency flag when A < 255.
 //   - Polylines (world coordinates) are explicit point lists of polyline nodes, one group per run of equal colours
 //     (at most 255 groups per node), in scene order.
 // Not storable, returned as losses (tests/support/loss_model.cpp models each):
 //   node-tree, transforms (applied), node-properties, unreferenced-meshes / unreferenced-polylines, units, warnings,
 //   empty-meshes       as every flat format (collect)
-//   body-kind          every face is written with the flags of the corpus faces (0x20, never the solid flag 0x10 of
-//                      CATParts), which the decoder reads as a surface: solid and unmarked meshes come back as surfaces
+//   body-kind          faces carry the solid flag or not (formats/catia/tessellation_format.hpp): an unmarked mesh
+//                      (BodyKind::Unknown) comes back as a surface
 //   mesh-names         the decoder names a body after its offset in the stream
-//   normals            the per-point normal block of the corpus nodes is not written (its encoding is not established);
-//                      the decoder reads no normals
+//   normal-quantization  normals (world space) are written as the corpus nodes store them: the largest component's
+//                      axis and sign, the other two truncated to 1/32767 (tess::encode_normal), read back as unit vectors
 //   vertex-colors      a face has one colour; a triangle takes its first corner's
 //   groups             overlapping or unordered groups resolve to one colour per triangle (later groups win)
 //   degenerate-triangles  a triangle that repeats a point index: the decoder drops it
@@ -60,7 +61,7 @@ public:
         Losses losses;
         const Parts parts = collect(scene, losses, true);
         std::deque<std::vector<float>> zeroed;
-        std::size_t non_finite = 0, not_surface = 0, named = 0, with_normals = 0, clouds = 0, bare = 0, degenerate = 0, vertex_colored = 0, inexact = 0;
+        std::size_t non_finite = 0, unmarked = 0, named = 0, with_normals = 0, clouds = 0, bare = 0, degenerate = 0, vertex_colored = 0, inexact = 0;
         std::vector<cgr_file::Body> bodies;
         for (const Part& p : parts.meshes) {
             const Mesh& m = *p.mesh;
@@ -96,9 +97,11 @@ public:
                 if (!f.triangles.empty()) b.faces.push_back(std::move(f));
             }
             if (b.faces.empty()) { ++bare; continue; }
-            not_surface += m.kind != BodyKind::Surface;
+            unmarked += m.kind == BodyKind::Unknown;
+            b.solid = m.kind == BodyKind::Solid;
             with_normals += !m.normals.empty();
             b.positions = finite(p.positions(), zeroed, non_finite);
+            b.normals = p.normals();
             bodies.push_back(std::move(b));
         }
         std::vector<cgr_file::EdgeRun> edges;
@@ -107,9 +110,9 @@ public:
             edges.back().polylines.push_back(finite(l.points, zeroed, non_finite));
         }
 
-        if (not_surface) losses.add("body-kind", std::to_string(not_surface) + " meshes are solid or unmarked; every CGR face is read back as a surface face");
+        if (unmarked) losses.add("body-kind", std::to_string(unmarked) + " meshes are neither solid nor surface; their CGR faces are read back as surface faces");
         if (named) losses.add("mesh-names", std::to_string(named) + " mesh names not stored (the decoder names a body after its offset)");
-        if (with_normals) losses.add("normals", std::to_string(with_normals) + " meshes have normals; the CGR normal block is not written (the decoder reads none)");
+        if (with_normals) losses.add("normal-quantization", std::to_string(with_normals) + " meshes have normals; stored as an axis and two components truncated to 1/32767, read back as unit vectors");
         if (vertex_colored) losses.add("vertex-colors", std::to_string(vertex_colored) + " meshes have vertex colours; a face has one colour, a triangle takes its first corner's");
         if (inexact) losses.add("groups", std::to_string(inexact) + " meshes have overlapping or unordered groups: one colour per triangle, later groups win");
         if (degenerate) losses.add("degenerate-triangles", std::to_string(degenerate) + " triangles repeat a point index; the decoder drops them");

@@ -221,10 +221,10 @@ Bytes edge_record(std::size_t polylines) {
     return r;
 }
 
-void put_points(Bytes& out, std::span<const float> xyz) {
+void put_points(Bytes& out, std::span<const float> xyz, bool normals) {
     const std::size_t n = xyz.size() / 3;
     put_count(out, checked(n, "point count"));
-    put_count(out, 0);  // no normals
+    put_count(out, normals ? std::uint32_t(n) : 0);
     put_u8(out, 0);     // no texture coordinates
     put_u8(out, 0);
     put_u8(out, 0);
@@ -254,6 +254,24 @@ void put_points(Bytes& out, std::span<const float> xyz) {
         for (int k = 3 - tess::kOpWords[ops[i]]; k < 3; ++k) put_f32(out, xyz[3 * i + std::size_t(k)]);
 }
 
+// The normal block (formats/catia/tessellation_format.hpp): one code per point, two words for codes below kNormalAxis.
+void put_normals(Bytes& out, std::span<const float> normals) {
+    const std::size_t n = normals.size() / 3;
+    std::vector<tess::NormalCode> codes(n);
+    std::size_t words = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        codes[i] = tess::encode_normal(&normals[3 * i]);
+        words += codes[i].code < tess::kNormalAxis ? 2 : 0;
+    }
+    put_count(out, checked(words, "normal words"));
+    for (const tess::NormalCode& c : codes)
+        if (c.code < tess::kNormalAxis)
+            for (std::int16_t w : {c.a, c.b}) put_u8(out, std::uint8_t(std::uint16_t(w))), put_u8(out, std::uint8_t(std::uint16_t(w) >> 8));
+    const std::size_t at = out.size();
+    out.resize(at + (n + 1) / 2, 0);
+    for (std::size_t i = 0; i < n; ++i) out[at + i / 2] |= std::uint8_t(codes[i].code << (4 * (i % 2)));
+}
+
 struct Node {
     Bytes content;  // from the node tag on
     Bytes record;   // SurfacicReps
@@ -269,10 +287,11 @@ Node geometry_node(const Body& body) {
     const int width = tess::cfv2_reference_bytes(checked(points, "point count"));
     std::size_t refs = 0;
     for (const Face& f : body.faces) refs += f.triangles.size();
-    n.content.reserve(64 + 12 * points + refs * std::size_t(width) + 32 * body.faces.size());
+    n.content.reserve(64 + 16 * points + refs * std::size_t(width) + 32 * body.faces.size());
     put_header(n.content, false, n.sphere);
     put_token(n.content, tess::kGeometryLists);
-    put_points(n.content, body.positions);
+    put_points(n.content, body.positions, !body.normals.empty());
+    if (!body.normals.empty()) put_normals(n.content, body.normals);
     put_f32(n.content, kSag);
     put_u8(n.content, 0);  // no coarse levels of detail
     put_u8(n.content, 1);  // one group: the faces
@@ -280,7 +299,7 @@ Node geometry_node(const Body& body) {
     put_u8(n.content, tess::kFacetGroup);
     put_count(n.content, checked(body.faces.size(), "face count"));
     for (const Face& f : body.faces) put_record(n.content, f.triangles, width);
-    for (const Face& f : body.faces) put_attribute(n.content, doc::kFaceFlags, tess::kFaceAttribute, f.color);
+    for (const Face& f : body.faces) put_attribute(n.content, std::uint8_t(tess::kFaceBase | (body.solid ? tess::kSolid : 0)), tess::kFaceAttribute, f.color);
     n.record = face_record(body.positions);
     return n;
 }

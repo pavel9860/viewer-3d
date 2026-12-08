@@ -65,9 +65,9 @@ inline constexpr std::uint8_t kGroupNode = 0x62, kFramedNode = 0x95;
 inline constexpr std::uint8_t kNodeLead[2] = {0x00, 0x20};
 inline constexpr std::uint8_t kChildLead = 0x00;
 
-// Attribute flags of every face (0x20; with tess::kTransparent when its alpha is below 255, as CATParts mark it) and
-// edge group (0) of the corpus. The solid flag of CATParts (tess::kSolid) is set on no CGR face.
-inline constexpr std::uint8_t kFaceFlags = 0x20, kEdgeFlags = 0x00;
+// Attribute flags of every edge group of the corpus (faces: tess::kFaceBase with tess::kSolid and tess::kTransparent;
+// every face of the CGR corpus is 0x20, of a surface body).
+inline constexpr std::uint8_t kEdgeFlags = 0x00;
 
 // SurfacicReps.
 inline constexpr std::size_t kEdgeRecordZeros = 9, kFaceRecordZeros = 15, kFaceRecordBytes = 61;

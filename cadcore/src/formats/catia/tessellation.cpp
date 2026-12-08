@@ -140,11 +140,37 @@ std::vector<float> points(Reader& r, std::uint32_t& count, std::uint32_t& normal
     return xyz;
 }
 
-void skip_normals(Reader& r, std::uint32_t normal_count) {
-    if (normal_count == 0) return;
+// The normal block (tess::decode_normal). Per point when normal_count = count (every corpus node); a block of fewer
+// normals has no established mapping to the points and is consumed unread.
+std::vector<float> normals(Reader& r, std::uint32_t count, std::uint32_t normal_count) {
+    if (normal_count == 0) return {};
+    const std::size_t at = r.pos();
     const std::uint32_t m = r.count();
+    r.need(std::size_t(m) * 2);
+    const std::uint8_t* words = r.here();
     r.skip(std::size_t(m) * 2);
-    r.skip((std::size_t(normal_count) + 1) / 2);
+    const std::size_t nb = (std::size_t(normal_count) + 1) / 2;
+    r.need(nb);
+    const std::uint8_t* codes = r.here();
+    r.skip(nb);
+    if (normal_count != count) return {};
+    std::vector<float> out(std::size_t(count) * 3);
+    std::size_t q = 0;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint8_t code = (codes[i / 2] >> (4 * (i % 2))) & 15;
+        std::int16_t a = 0, b = 0;
+        if (code < kNormalAxis) {
+            if (q + 2 > m) bad("normal block has fewer words than its codes take", at);
+            a = std::int16_t(load_le<std::uint16_t>(words + 2 * q));
+            b = std::int16_t(load_le<std::uint16_t>(words + 2 * q + 2));
+            q += 2;
+        } else if (code >= kNormalAxis + 6) {
+            bad("normal code " + std::to_string(code), at);
+        }
+        decode_normal(code, a, b, &out[3 * std::size_t(i)]);
+    }
+    if (q != m) bad("normal block words do not match its codes", at);
+    return out;
 }
 
 // Facet record -> triangles (strips alternate orientation, fans pivot on their first point).
@@ -292,7 +318,7 @@ std::vector<TessBody> decode_tessellation(ByteView s, Generation generation) {
         if (geometry) {
             std::uint32_t count, normal_count;
             b.positions = points(r, count, normal_count);
-            skip_normals(r, normal_count);
+            b.normals = normals(r, count, normal_count);
             face_list(r, b, count);
         } else {
             face_list(r, b, 0);
@@ -330,6 +356,7 @@ void add_to_scene(std::vector<TessBody>&& bodies, const std::string& name, Scene
         m.kind = any_solid && !any_surface ? BodyKind::Solid : any_surface && !any_solid ? BodyKind::Surface : BodyKind::Unknown;
         m.color = m.groups[0].color;
         m.positions = std::move(b.positions);
+        m.normals = std::move(b.normals);
         scene.nodes[node].meshes.push_back(std::uint32_t(scene.meshes.size()));
         scene.meshes.push_back(std::move(m));
     }

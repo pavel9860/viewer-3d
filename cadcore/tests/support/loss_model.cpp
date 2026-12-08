@@ -12,6 +12,7 @@
 #include "codec/draco/quantization.hpp"
 #include "formats/dxf/transform.hpp"
 #include "core/scene_compare.hpp"
+#include "formats/catia/tessellation_format.hpp"
 
 namespace testsupport::rt {
 
@@ -826,13 +827,13 @@ bool cgr_written(const Mesh& m) {
     return false;
 }
 
-// Every written face is read back as a surface face (the corpus flags); a written mesh that is not a surface changes.
+// A written face carries the solid flag or not: a written mesh of neither kind is read back as a surface.
 bool cgr_kinds(Ctx& c) {
     bool r = false;
     for (std::uint32_t mi : c.meshes) {
         Mesh& m = c.s.meshes[mi];
-        if (!cgr_written(m)) continue;
-        r |= m.kind != BodyKind::Surface;
+        if (!cgr_written(m) || m.kind != BodyKind::Unknown) continue;
+        r = true;
         m.kind = BodyKind::Surface;
     }
     return r;
@@ -851,6 +852,27 @@ void cgr_decoder_form(Ctx& c, std::string& problem) {
     for (Polyline& p : f.polylines) zero(p.points);
     if (c.features.count("non-finite") != (non_finite > 0) && problem.empty())
         problem = non_finite ? "non-finite values are changed without a report" : "the encoder reported 'non-finite' but every value is finite";
+    // Normals (world space, as flatten has them) through the CGR normal code; the vertices of meshes without normals stay
+    // 0 0 0 in the flat mesh (no normal block), in the order flatten emits them.
+    std::vector<char> coded;
+    for_each_node(c.s, [&](const Node& n, const Matrix4&) {
+        for (std::uint32_t mi : n.meshes) {
+            const Mesh& m = c.s.meshes[mi];
+            if (m.topology != Topology::Points) coded.insert(coded.end(), m.vertex_count(), !m.normals.empty());
+        }
+    });
+    bool normals = false;
+    for (Mesh& m : f.meshes) {
+        if (m.topology == Topology::Points || m.normals.empty()) continue;
+        for (std::size_t v = 0; v < coded.size() && 3 * v + 2 < m.normals.size(); ++v) {
+            if (!coded[v]) continue;
+            normals = true;
+            const auto code = formats::catia::tess::encode_normal(&m.normals[3 * v]);
+            formats::catia::tess::decode_normal(code.code, code.a, code.b, &m.normals[3 * v]);
+        }
+    }
+    if (c.features.count("normal-quantization") != normals && problem.empty())
+        problem = normals ? "normals are quantized without a report" : "the encoder reported 'normal-quantization' without normals";
     c.s = std::move(f);
 }
 
@@ -1131,7 +1153,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return false;
          }},
         {"normals", [](Ctx& c, std::string& problem) {
-             if (c.is("3mf") || c.is("dxf") || c.is("cgr")) {  // the core specification has no normals; no DXF entity has them; CGR: not written
+             if (c.is("3mf") || c.is("dxf")) {  // the core specification has no normals; no DXF entity has them
                  bool r = false;
                  for (std::uint32_t mi : c.meshes)
                      if (!c.dropped.count(mi) && !c.s.meshes[mi].normals.empty()) { c.s.meshes[mi].normals.clear(); r = true; }
@@ -1282,7 +1304,8 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return true;
          }},
         {"normal-quantization", [](Ctx& c, std::string& problem) {
-             if (!(c.is("drc") && c.variant != "lossless")) return problem = "normal-quantization is a loss of quantized Draco only", false;
+             if (c.is("cgr")) return true;  // in world space: cgr_decoder_form()
+             if (!(c.is("drc") && c.variant != "lossless")) return problem = "normal-quantization is a loss of quantized Draco and CGR only", false;
              return true;
          }},
     };
