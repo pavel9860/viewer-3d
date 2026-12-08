@@ -8,7 +8,7 @@
 //     <InstanceRep id> IsAggregatedBy(reference3D) IsInstanceOf(referenceRep) </InstanceRep>
 // RelativeMatrix: x axis, y axis, z axis (3 values each), translation.
 // Representations (.3DRep): XML (format TESSELLATED; PolygonalRepType: Faces/Face
-// triangles|strips|fans, VertexBuffer Positions "x y z,x y z", Edges/Polyline) or binary
+// triangles|strips|fans, VertexBuffer Positions "x y z,x y z", Edges/LineAttributes/Color + Edges/Polyline) or binary
 // (format UVR): a V5_CFV3 store whose Skeleton stream holds the tessellation (catia/tessellation.hpp).
 // Colours: Face or Rep SurfaceAttributes/Color, or a MaterialId into CATMaterialRef.3dxml whose
 // rendering domain carries DiffuseColor / Transparency.
@@ -222,9 +222,12 @@ struct Decoder3dxml {
             }
         }
         if (const xml::Element* edges = rep.child("Edges")) {
+            // LineAttributes (line type, thickness, Color) apply to every polyline of the Edges element.
+            const std::optional<Color> line_color = surface_color(edges->child("LineAttributes"), where);
             for (const xml::Element* pl : edges->children) {
                 if (pl->local() != "Polyline") continue;
                 Polyline line;
+                if (line_color) line.color = *line_color;
                 numbers(pl->attr("vertices"), line.points, "Polyline");
                 if (line.points.size() % 3) bad("Polyline not a multiple of 3 (" + where + ")");
                 lines.push_back(std::uint32_t(scene.polylines.size()));

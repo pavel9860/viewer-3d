@@ -39,6 +39,13 @@ void report_unreferenced(Losses& losses, std::size_t meshes, std::size_t polylin
 // above U+10FFFF and truncated sequences included). `cp` receives the code point.
 std::size_t utf8_sequence(const std::string& s, std::size_t i, unsigned& cp);
 
+// XML 1.0 text (production Char: #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]): `s` with every byte
+// that is not part of a well-formed UTF-8 sequence of such a character replaced by U+FFFD; `bad` is set when one was.
+std::string xml_chars(const std::string& s, bool& bad);
+// Appends an attribute value or element text: xml_chars(s) with & < > " escaped and tab, line feed and carriage return as
+// character references (a parser turns literal ones in attributes into spaces). Returns whether a byte was replaced.
+bool put_xml_attr(std::string& out, const std::string& s);
+
 // --- output ---------------------------------------------------------------------------------------
 //
 // Text is formatted straight into preallocated buffers through raw pointers (no streams, no per-value

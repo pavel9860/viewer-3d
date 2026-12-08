@@ -413,6 +413,13 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
     //    (one root and one group node, as in the corpus), names (the decoder names a body after its offset), normal_exact
     //    (an axis and two components truncated to 1/32767: formats/catia/tessellation_format.hpp), properties, unit (no
     //    unit field), points (a node is read through its faces), vertex_colors (a face has one colour), unreferenced_vertices (only the points of meshes with a triangle are written).
+    //  - 3D XML (CATIA V5 3DXML 4.3, XML-tessellated representations, encode/threedxml.cpp): product structure as Reference3D /
+    //    Instance3D (names, 3x4 matrices) and ReferenceRep / InstanceRep, faces with one RGBA colour each, mesh colour, normals,
+    //    polylines with one colour per Edges element. False entries: properties (not read), unit (no unit field: millimetres),
+    //    points (a polygonal representation is read through its faces), unreferenced (geometry is reached through
+    //    representations), vertex_colors (a face has one colour), unreferenced_vertices (a mesh without triangles has no Face).
+    //    Also reported: root-node, reference-nodes, shared-nodes, mesh-instancing, mesh-file-names (the structure the decoder gives
+    //    back, encode/threedxml.cpp), node-matrix, name-encoding.
     static const Row table[] = {
         {"stl", {.colors = false, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .points = false, .per_mesh = false}},
         {"stl/binary", {.colors = true, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .color_exact = false, .points = false, .per_mesh = false}},
@@ -429,6 +436,8 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
                              .position_bits = codec::draco::kPositionQuantizationBits, .normal_bits = codec::draco::kNormalQuantizationBits}},
         {"cgr", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = true, .unit = false, .points = false,
                  .vertex_colors = false, .unreferenced_vertices = false, .normal_exact = false}},
+        {"3dxml", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = true, .unit = false, .points = false,
+                   .unreferenced = false, .vertex_colors = false, .unreferenced_vertices = false}},
         {"drc/lossless", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false,
                           .face_colors = false}},
     };
@@ -457,7 +466,7 @@ std::vector<std::string> allowed_losses(const Capability& cap) {
     // notion no mesh format stores; point clouds and triangle meshes may be told apart by no flat format.
     // (overlapping groups: a face has one colour in every format)
     std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes", "groups", "root-node", "node-matrix", "shared-nodes", "mesh-name-sharing", "name-encoding", "non-finite", "mesh-instancing", "empty-nodes", "mesh-nodes", "unnamed-meshes", "degenerate-triangles",
-                                    "node-blocks", "equal-blocks", "name-collisions", "point-colors", "point-mesh-names"};
+                                    "node-blocks", "equal-blocks", "name-collisions", "point-colors", "point-mesh-names", "reference-nodes", "mesh-file-names"};
     auto allow = [&](bool held, std::initializer_list<const char*> features) {
         if (!held) out.insert(out.end(), features.begin(), features.end());
     };

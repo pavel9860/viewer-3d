@@ -600,3 +600,59 @@ TEST_CASE("cause: DXF decodes what it encodes for a tree in decoder form without
         CHECK(!problem.empty());
     }
 }
+
+// --- 3D XML -------------------------------------------------------------------------------------------------------
+
+TEST_CASE("cause: 3DXML reports and models every structural loss (root, reference nodes, shared nodes, instancing, file names, matrices, names)") {
+    Scene s = gltf_awkward();
+    s.meshes[1].positions[3] = std::numeric_limits<float>::infinity();   // written as INF: no loss
+    s.meshes[0].indices.insert(s.meshes[0].indices.end(), {1, 1, 2});    // degenerate: kept
+    s.nodes[2].transform[3] = 0.25;                                      // not affine
+    s.nodes[3].transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 0, 0, 1};  // an instance under two parents
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml"), s);
+    const std::string what = o.describe();
+    CAPTURE(what);
+    CHECK(o.ok());
+    for (const char* f : {"root-node", "reference-nodes", "shared-nodes", "mesh-instancing", "mesh-file-names", "node-matrix", "name-encoding", "empty-meshes",
+                          "unreferenced-meshes", "groups", "node-properties", "point-clouds", "vertex-colors"}) {
+        CAPTURE(f);
+        bool seen = false;
+        for (const std::string& l : o.losses) seen |= l.compare(0, std::string(f).size() + 1, std::string(f) + ":") == 0;
+        CHECK(seen);
+    }
+    for (const char* f : {"non-finite", "degenerate-triangles", "normals", "polylines"}) {
+        CAPTURE(f);
+        for (const std::string& l : o.losses) CHECK(l.compare(0, std::string(f).size() + 1, std::string(f) + ":") != 0);
+    }
+}
+
+TEST_CASE("cause: 3DXML decodes what it encodes for a product in decoder form without any loss, and its loss keys are refused for other formats") {
+    Scene s;
+    s.meshes = {triangle()};
+    s.meshes[0].name = "part.3DRep";
+    s.meshes[0].groups = {{0, 1, {1, 2, 3, 4}}};
+    s.nodes.resize(5);
+    s.nodes[0].name = "product";
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "product";
+    s.nodes[1].children = {2};
+    s.nodes[2].name = "part.1";
+    s.nodes[2].transform[12] = 2;
+    s.nodes[2].children = {3};
+    s.nodes[3].name = "part";
+    s.nodes[3].children = {4};
+    s.nodes[4].name = "part rep";
+    s.nodes[4].meshes = {0};
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml"), s);
+    const std::string what = o.describe();
+    CAPTURE(what);
+    CHECK(o.ok());
+    CHECK(o.losses.empty());
+    std::string problem;
+    for (const char* f : {"reference-nodes", "mesh-file-names"}) {
+        problem.clear();
+        testsupport::rt::apply_losses(s, "3mf", "", {f}, problem);
+        CAPTURE(f);
+        CHECK(!problem.empty());
+    }
+}
