@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -187,6 +189,10 @@ GroupLoss group_loss(const Mesh& mesh);
 std::vector<Color> triangle_colors(const Mesh& mesh, bool& varying);
 
 bool has_vertex_colors(const Mesh& mesh);
+
+// `v` itself, or a copy kept in `keep` with every non-finite value set to 0 (counted in `count`): the coordinates of
+// formats whose readers refuse NaN and infinities (CATIA CGR and binary 3DXML representations).
+std::span<const float> finite(const std::vector<float>& v, std::deque<std::vector<float>>& keep, std::size_t& count);
 
 // --- one object from many -------------------------------------------------------------------------
 

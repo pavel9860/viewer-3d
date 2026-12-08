@@ -157,7 +157,7 @@ Structure structure_of(const std::vector<std::uint8_t>& bytes) {
 
 }  // namespace
 
-TEST_CASE("encode corpus: 3DXML samples re-encode to the same product structure, and decode(encode(decode(F))) is decode(F) with only the reported losses") {
+TEST_CASE("encode corpus: 3DXML samples re-encode (both variants) to the same product structure, and decode(encode(decode(F))) is decode(F) with only the reported losses") {
     const fs::path root = fs::path(CADCORE_SAMPLES_DIR);
     std::error_code ec;
     if (!fs::is_directory(root, ec)) return;  // no corpus on this machine
@@ -183,29 +183,33 @@ TEST_CASE("encode corpus: 3DXML samples re-encode to the same product structure,
             continue;  // not decodable: the decoder's corpus tests cover it
         }
         ++tested;
-        EncodeOptions opt;
-        opt.threads = 2;
-        RoundTrip r;
-        REQUIRE_NOTHROW(r = round_trip(scene, "3dxml", opt));
-        std::vector<std::string> features;
-        for (const Loss& l : r.encoded.losses) features.push_back(l.feature);
-        CAPTURE(features.size());
-        // The decoder's product structure is written back as it was: no structural loss.
-        for (const char* f : {"root-node", "reference-nodes", "shared-nodes", "mesh-instancing", "node-matrix", "name-encoding"})
-            CHECK(std::find(features.begin(), features.end(), f) == features.end());
-        std::string problem;
-        const Scene want = testsupport::rt::apply_losses(scene, "3dxml", "", features, problem);
-        CAPTURE(problem);
-        CHECK(problem.empty());
-        const auto diffs = compare::differences(compare::renumbered(want), compare::renumbered(r.decoded), compare::options_for(compare::capability_of("3dxml", "")));
-        CHECK(diffs.empty());
-        // Re-encode comparison: the same Reference3D, Instance3D, ReferenceRep and InstanceRep elements (names, matrices).
-        const Structure a = structure_of(bytes), b = structure_of(r.encoded.files.at(0).bytes);
-        CHECK(a.names == b.names);
-        CHECK(a.matrices == b.matrices);
-        if (a.formats == std::set<std::string>{"TESSELLATED"}) {
-            ++tessellated;  // XML representations: mesh names (their files) come back too
-            CHECK(std::find(features.begin(), features.end(), "mesh-file-names") == features.end());
+        for (const char* variant : {"xml", "uvr"}) {  // both forms of representation
+            CAPTURE(variant);
+            EncodeOptions opt;
+            opt.threads = 2;
+            opt.variant = variant;
+            RoundTrip r;
+            REQUIRE_NOTHROW(r = round_trip(scene, "3dxml", opt));
+            std::vector<std::string> features;
+            for (const Loss& l : r.encoded.losses) features.push_back(l.feature);
+            CAPTURE(features.size());
+            // The decoder's product structure is written back as it was: no structural loss.
+            for (const char* f : {"root-node", "reference-nodes", "shared-nodes", "mesh-instancing", "node-matrix", "name-encoding"})
+                CHECK(std::find(features.begin(), features.end(), f) == features.end());
+            std::string problem;
+            const Scene want = testsupport::rt::apply_losses(scene, "3dxml", variant, features, problem);
+            CAPTURE(problem);
+            CHECK(problem.empty());
+            const auto diffs = compare::differences(compare::renumbered(want), compare::renumbered(r.decoded), compare::options_for(compare::capability_of("3dxml", variant)));
+            CHECK(diffs.empty());
+            // Re-encode comparison: the same Reference3D, Instance3D, ReferenceRep and InstanceRep elements (names, matrices).
+            const Structure a = structure_of(bytes), b = structure_of(r.encoded.files.at(0).bytes);
+            CHECK(a.names == b.names);
+            CHECK(a.matrices == b.matrices);
+            if (a.formats == std::set<std::string>{"TESSELLATED"} && std::string(variant) == "xml") {
+                ++tessellated;  // XML representations: mesh names (their files) come back too
+                CHECK(std::find(features.begin(), features.end(), "mesh-file-names") == features.end());
+            }
         }
     }
     std::printf("encode corpus 3dxml: %d decodable samples, %d with XML-tessellated representations\n", tested, tessellated);

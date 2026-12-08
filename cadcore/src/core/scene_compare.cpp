@@ -255,7 +255,7 @@ void compare_corners(Diff& d, const std::string& path, const Mesh& a, const Mesh
 }
 
 void compare_mesh(Diff& d, const std::string& path, const Mesh& a, const Mesh& b, const CompareOptions& o) {
-    if (o.names && a.name != b.name) d.add(path + ".name", "'" + a.name + "' vs '" + b.name + "'");
+    if (o.names && o.mesh_names && a.name != b.name) d.add(path + ".name", "'" + a.name + "' vs '" + b.name + "'");
     if (o.kinds) {
         if (o.body_kind && a.kind != b.kind) d.add(path + ".kind", std::to_string(int(a.kind)) + " vs " + std::to_string(int(b.kind)));
         if (a.topology != b.topology) d.add(path + ".topology", std::to_string(int(a.topology)) + " vs " + std::to_string(int(b.topology)));
@@ -420,6 +420,11 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
     //    representations), vertex_colors (a face has one colour), unreferenced_vertices (a mesh without triangles has no Face).
     //    Also reported: root-node, reference-nodes, shared-nodes, mesh-instancing, mesh-file-names (the structure the decoder gives
     //    back, encode/threedxml.cpp), node-matrix, name-encoding.
+    //    Variant uvr (binary V5_CFV3 representations, formats/catia/uvr_document.hpp): the same structure, the representations
+    //    as CGR's geometry and polyline nodes in the CFV3 grammar. False entries besides: normal_exact (the CFV3 normal block,
+    //    as CGR's), mesh_names (the decoder names a mesh after its file and node offset), mesh_color (read back as the first
+    //    face's colour). Also reported: body-kind only for unmarked meshes (faces carry the solid flag), degenerate-triangles,
+    //    non-finite (the decoder refuses non-finite coordinates).
     static const Row table[] = {
         {"stl", {.colors = false, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .points = false, .per_mesh = false}},
         {"stl/binary", {.colors = true, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .color_exact = false, .points = false, .per_mesh = false}},
@@ -438,6 +443,8 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
                  .vertex_colors = false, .unreferenced_vertices = false, .normal_exact = false}},
         {"3dxml", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = true, .unit = false, .points = false,
                    .unreferenced = false, .vertex_colors = false, .unreferenced_vertices = false}},
+        {"3dxml/uvr", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = true, .unit = false, .points = false,
+                       .unreferenced = false, .vertex_colors = false, .unreferenced_vertices = false, .normal_exact = false, .mesh_names = false, .mesh_color = false}},
         {"drc/lossless", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false,
                           .face_colors = false}},
     };
@@ -457,6 +464,7 @@ CompareOptions options_for(const Capability& cap) {
     o.face_order = cap.face_order;
     o.tree = cap.tree;
     o.names = cap.names;
+    o.mesh_names = cap.mesh_names;
     o.properties = cap.properties;
     return o;
 }
@@ -480,7 +488,8 @@ std::vector<std::string> allowed_losses(const Capability& cap) {
     allow(cap.tree, {"node-tree", "transforms", "mesh-boundaries"});
     allow(cap.tree && cap.unreferenced, {"unreferenced-meshes", "unreferenced-polylines"});
     allow(cap.unit, {"units"});
-    allow(cap.names, {"mesh-names"});
+    allow(cap.names && cap.mesh_names, {"mesh-names"});
+    allow(cap.mesh_color, {"mesh-color"});
     allow(cap.normals, {"normals"});
     allow(cap.properties, {"node-properties"});
     allow(cap.polylines, {"polylines", "polyline-vertices", "line-color"});

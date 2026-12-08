@@ -111,6 +111,12 @@ Outcome run_pair(const Pair& pair, const Scene& input, unsigned threads) {
         }
         CompareOptions same = exact_options();
         same.transform = pair.expect.transform;   // a format that stores a transform as angle and scales states the tolerance of rebuilding it
+        same.mesh_names = pair.expect.mesh_names;  // a reader that names meshes after where it found them names them anew
+        if (!pair.expect.mesh_names) {  // ... and its messages name those places (3DXML uvr: an empty representation's file)
+            same.warnings = MessageRule::Ignore;
+            if (first.warnings.size() != second.warnings.size())
+                return fail("stable", std::to_string(first.warnings.size()) + " warnings vs " + std::to_string(second.warnings.size()));
+        }
         if (!pair.expect.face_order) {   // a format that orders triangles itself (and shares vertices its way) reorders them again
             same.face_order = false;
             same.expand_vertices = true;

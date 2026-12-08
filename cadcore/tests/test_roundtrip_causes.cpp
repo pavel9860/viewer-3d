@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <tuple>
 #ifdef __linux__
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -403,6 +404,81 @@ TEST_CASE("cause: PLY edges never end at a point of a point cloud") {
 }
 
 
+TEST_CASE("cause: 3DXML uvr reports and models every loss of binary representations (kinds, names, mesh colour, normals, degenerate and non-finite, an empty representation)") {
+    Scene s;
+    Mesh solid = triangle();
+    solid.kind = BodyKind::Solid;
+    solid.name = "solid";
+    solid.normals = {0.6f, 0.8f, 0.0f, 0, 0, 1, 0.1f, 0.2f, 0.3f, 0, 0, 0};
+    solid.positions.insert(solid.positions.end(), {5, 5, 5});           // a point no triangle uses: kept (its zero normal reads back as +z)
+    solid.indices.insert(solid.indices.end(), {0, 0, 1, 2, 1, 0});     // one degenerate triangle
+    solid.groups = {{0, 1, {9, 8, 7, 255}}};                            // a gap in the mesh colour after it
+    Mesh open = triangle(1);
+    open.positions[4] = std::numeric_limits<float>::quiet_NaN();
+    Mesh flat = triangle(2);
+    flat.indices = {0, 1, 1};                                           // every triangle degenerate: not written
+    s.meshes = {solid, open, flat};
+    s.polylines = {{{0, 0, 0, std::numeric_limits<float>::infinity(), 1, 1}, {1, 2, 3, 128}}};
+    s.nodes.resize(6);
+    s.nodes[0].name = "product";
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "product";
+    s.nodes[1].children = {2, 3, 4, 5};
+    s.nodes[2].name = "a";
+    s.nodes[2].meshes = {0, 1};
+    s.nodes[2].polylines = {0};
+    s.nodes[3].name = "b";
+    s.nodes[3].meshes = {2};                                            // left without geometry: the decoder warns
+    s.nodes[4].name = "c";
+    s.nodes[5].name = "d";
+    s.nodes[5].meshes = {1};
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml/uvr"), s);
+    const std::string what = o.describe();
+    CAPTURE(what);
+    CHECK(o.ok());
+    for (const char* f : {"body-kind", "mesh-names", "mesh-color", "normal-quantization", "degenerate-triangles", "unreferenced-vertices", "non-finite", "groups", "mesh-instancing"}) {
+        CAPTURE(f);
+        bool seen = false;
+        for (const std::string& l : o.losses) seen |= l.compare(0, std::string(f).size() + 1, std::string(f) + ":") == 0;
+        CHECK(seen);
+    }
+    for (const char* f : {"mesh-file-names", "warnings"}) {
+        CAPTURE(f);
+        for (const std::string& l : o.losses) CHECK(l.compare(0, std::string(f).size() + 1, std::string(f) + ":") != 0);
+    }
+    std::string problem;
+    for (const auto& [id, variant, f] : std::vector<std::tuple<std::string, std::string, std::string>>{
+             {"3mf", "", "mesh-color"}, {"3dxml", "xml", "mesh-color"}, {"3dxml", "", "mesh-color"}, {"3dxml", "uvr", "mesh-file-names"}, {"gltf", "", "degenerate-triangles"}}) {
+        problem.clear();
+        testsupport::rt::apply_losses(s, id, variant, {f}, problem);
+        CAPTURE(id);
+        CAPTURE(f);
+        CHECK(!problem.empty());
+    }
+}
+
+TEST_CASE("cause: 3DXML uvr decodes what it encodes for a product in decoder form with only the decoder's mesh names") {
+    Scene s;
+    s.meshes = {triangle(), triangle(3)};
+    s.meshes[0].groups = {{0, 1, {1, 2, 3, 4}}};
+    s.meshes[0].color = {1, 2, 3, 4};
+    s.meshes[0].kind = BodyKind::Solid;
+    s.meshes[1].groups = {{0, 1, {5, 6, 7, 255}}};
+    s.meshes[1].color = {5, 6, 7, 255};
+    s.meshes[1].kind = BodyKind::Surface;
+    s.nodes.resize(3);
+    s.nodes[0].name = s.nodes[1].name = "product";
+    s.nodes[0].children = {1};
+    s.nodes[1].children = {2};
+    s.nodes[2].name = "part rep";
+    s.nodes[2].meshes = {0, 1};
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml/uvr"), s);
+    const std::string what = o.describe();
+    CAPTURE(what);
+    CHECK(o.ok());
+    CHECK(o.losses.empty());
+}
+
 #endif
 
 // --- glTF ---------------------------------------------------------------------------------------------------
@@ -609,7 +685,7 @@ TEST_CASE("cause: 3DXML reports and models every structural loss (root, referenc
     s.meshes[0].indices.insert(s.meshes[0].indices.end(), {1, 1, 2});    // degenerate: kept
     s.nodes[2].transform[3] = 0.25;                                      // not affine
     s.nodes[3].transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 0, 0, 1};  // an instance under two parents
-    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml"), s);
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml/xml"), s);
     const std::string what = o.describe();
     CAPTURE(what);
     CHECK(o.ok());
@@ -643,7 +719,7 @@ TEST_CASE("cause: 3DXML decodes what it encodes for a product in decoder form wi
     s.nodes[3].children = {4};
     s.nodes[4].name = "part rep";
     s.nodes[4].meshes = {0};
-    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml"), s);
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml/xml"), s);
     const std::string what = o.describe();
     CAPTURE(what);
     CHECK(o.ok());

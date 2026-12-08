@@ -1,15 +1,25 @@
-// 3D XML encoder (CATIA V5 3DXML 4.3, the XML-tessellated form); the decoder is src/formats/threedxml.cpp.
+// 3D XML encoder (CATIA V5 3DXML 4.3); the decoder is src/formats/threedxml.cpp. Two variants, as the corpus archives write
+// representations:
+//   xml (default)  XML-tessellated representations (ReferenceRep format="TESSELLATED" version="1.2")
+//   uvr            binary representations (format="UVR" version="1.0"): a V5_CFV3 store (formats/catia/uvr_document.hpp;
+//                  encode/cgr_store.cpp) whose Skeleton stream holds the tessellation in the CFV3 grammar
+//                  (formats/catia/tessellation.hpp; encode/cgr_scene.cpp)
+// Everything below holds for both variants unless a variant is named.
 //
 // Archive (a zip written by formats/zip_writer.hpp), entries in the order of the corpus archives: the representation files
 // (<name>.3DRep), Manifest.xml (<Root> names the product structure file, <WithAuthoringData>false), then the product structure
 // file <base_name>.3dxml:
 //   <Model_3dxml> <Header> SchemaVersion 4.3, Title, Generator </Header>
 //   <ProductStructure root="1"> Reference3D / Instance3D / ReferenceRep / InstanceRep </ProductStructure>
-// Every ReferenceRep has format="TESSELLATED" version="1.2" and an XML representation file:
+// xml: every ReferenceRep has format="TESSELLATED" version="1.2" and an XML representation file:
 //   <XMLRepresentation version="1.2"> <Root xsi:type="BagRepType"> one Rep xsi:type="PolygonalRepType" per mesh
 //   ([SurfaceAttributes/Color] the mesh colour, Faces/Face triangles="..." with SurfaceAttributes/Color per colour run,
 //   VertexBuffer Positions / Normals as "x y z,x y z"), then one PolygonalRepType per run of polylines of one colour
 //   (Edges: LineAttributes/Color, Polyline vertices="x y z,..."; an empty VertexBuffer).
+// uvr: every ReferenceRep has format="UVR" version="1.0" and a binary representation file: the root frame over one group node
+//   per polyline node (the representation's polylines, explicit points, one group per run of one colour, 255 runs a node)
+//   and per geometry node (one per mesh: its points, x y z as f32 bit for bit, the per-point normal block, one face per colour
+//   run, as triangle strips, each face flagged solid or not; the node lead 0x30 for a solid, 0x20 otherwise).
 // The layout (element order, attribute spelling, the PLM_ExternalID / V_discipline / V_usage / V_nature of ReferenceReps,
 // RelativeMatrix on every Instance3D) follows the CATIA V5 archives of the corpus. Numbers are the shortest text that reads back
 // as the same float (coordinates, normals, colours as c / 255) or double (matrices); non-finite floats are the XML Schema
@@ -37,21 +47,38 @@
 //   one name N that is a file name of the form <name>.3DRep (printable ASCII without / \ : * ? " < > | # %) is the file N
 //   (first claim by ascending node index), every other one rep<node index>[_...].3DRep (mesh-file-names when a name changes).
 // Not storable, returned as losses (tests/support/loss_model.cpp models each):
-//   root-node, reference-nodes, shared-nodes, mesh-instancing, mesh-file-names   the structure above
+//   root-node, reference-nodes, shared-nodes, mesh-instancing, mesh-file-names (xml)   the structure above
 //   node-matrix        a transform that is not a finite 3x4 affine matrix is the identity (decided before the positions)
 //   name-encoding      names are XML 1.0 text (encode/common.hpp xml_chars)
-//   node-properties, units (the format has no unit field: millimetres), warnings, body-kind (the decoder reads no solid flag)
+//   node-properties, units (the format has no unit field: millimetres), warnings
+//   body-kind          xml: the decoder reads no solid flag; uvr: an unmarked mesh (BodyKind::Unknown) comes back as a surface
 //   vertex-colors      a face has one colour: a triangle takes its first corner's
 //   groups             faces are the colour runs (encode/common.hpp colour_runs): groups in order, gaps in the mesh colour
 //   empty-meshes, point-clouds, unreferenced-vertices   a mesh without vertices, of points, or without triangles has no Face
 //   unreferenced-meshes / unreferenced-polylines        geometry is reached through representations only
+// uvr only:
+//   mesh-names         the decoder names a mesh after its representation file and node offset (not mesh-file-names)
+//   mesh-color         a mesh's colour is read back as its first face's
+//   normal-quantization  normals are the CFV3 normal block: the largest component's axis and sign, the other two truncated
+//                      to 1/32767 (tess::encode_normal), read back as unit vectors
+//   degenerate-triangles  a triangle that repeats a point index: the decoder drops it (and a face left without triangles)
+//   unreferenced-vertices also a mesh whose every triangle is degenerate: a geometry node needs faces to be read
+//   non-finite         NaN and infinite coordinates (the decoder refuses them) are written as 0
+//   Not written, by design: the SurfacicReps stream (CATIA's analytic B-rep keyed by B-rep persistent tags, not derived
+//   from a mesh; the corpus representation without tessellation has none) and so every node's offset into it is 0; the
+//   time stamps and the root storage's name are fixed (encode/cgr_store.hpp); a representation without geometry is a
+//   Skeleton without nodes, which the decoder reports as "representation '<file>' holds no tessellation" (a warning of
+//   the decoded scene, as for the corpus representation without tessellation).
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <set>
 
 #include "core/parallel.hpp"
+#include "encode/cgr_scene.hpp"
+#include "encode/cgr_store.hpp"
 #include "encode/common.hpp"
 #include "encode/encoders.hpp"
 #include "formats/zip_writer.hpp"
@@ -297,15 +324,62 @@ std::string rep_xml(const Scene& s, const Rep& r, const std::vector<std::vector<
     return out;
 }
 
+// A written mesh's faces: its colour runs without degenerate triangles, runs left empty dropped.
+std::vector<cgr_file::Face> uvr_faces(const Mesh& m, const std::vector<Run>& runs) {
+    std::vector<cgr_file::Face> faces;
+    for (const Run& r : runs) {
+        cgr_file::Face f{{}, r.color};
+        f.triangles.reserve(std::size_t(r.count) * 3);
+        for (std::size_t k = std::size_t(r.first) * 3; k < (std::size_t(r.first) + r.count) * 3; k += 3) {
+            const std::uint32_t a = m.indices[k], b = m.indices[k + 1], c = m.indices[k + 2];
+            if (a != b && b != c && a != c) f.triangles.insert(f.triangles.end(), {a, b, c});
+        }
+        if (!f.triangles.empty()) faces.push_back(std::move(f));
+    }
+    return faces;
+}
+
+// The colour of a written mesh's first face (its first run with a triangle that does not repeat a point).
+Color first_face_color(const Mesh& m, const std::vector<Run>& runs) {
+    for (const Run& r : runs)
+        for (std::size_t k = std::size_t(r.first) * 3; k < (std::size_t(r.first) + r.count) * 3; k += 3)
+            if (m.indices[k] != m.indices[k + 1] && m.indices[k + 1] != m.indices[k + 2] && m.indices[k] != m.indices[k + 2]) return r.color;
+    return m.color;
+}
+
+// A binary representation file (counts non-finite coordinates written as 0 in `non_finite`).
+std::vector<std::uint8_t> rep_uvr(const Scene& s, const Rep& r, const std::vector<std::vector<Run>>& runs, std::size_t& non_finite) {
+    std::deque<std::vector<float>> zeroed;
+    std::vector<cgr_file::Body> bodies;
+    for (std::uint32_t mi : r.meshes) {
+        const Mesh& m = s.meshes[mi];
+        cgr_file::Body b;
+        b.faces = uvr_faces(m, runs[mi]);
+        b.solid = m.kind == BodyKind::Solid;
+        b.positions = finite(m.positions, zeroed, non_finite);
+        b.normals = m.normals;
+        bodies.push_back(std::move(b));
+    }
+    std::vector<cgr_file::EdgeRun> edges;
+    for (std::uint32_t li : s.nodes[r.node].polylines) {
+        const Polyline& l = s.polylines[li];
+        if (edges.empty() || !(edges.back().color == l.color)) edges.push_back({l.color, {}});
+        edges.back().polylines.push_back(finite(l.points, zeroed, non_finite));
+    }
+    const cgr_file::Tessellation t = cgr_file::write_tessellation(bodies, edges, 1, formats::catia::Generation::Cfv3);
+    return cgr_file::write_rep_store(t.scene_graph);
+}
+
 class ThreeDxmlEncoder final : public Encoder {
 public:
     const EncoderInfo& info() const override {
-        static const EncoderInfo i{"3dxml", "3D XML 4.3 (CATIA V5, XML-tessellated representations)", {"3dxml"}, {}};
+        static const EncoderInfo i{"3dxml", "3D XML 4.3 (CATIA V5; XML-tessellated or binary UVR representations)", {"3dxml"}, {"xml", "uvr"}};
         return i;
     }
 
     EncodeResult encode(const Scene& scene, const EncodeOptions& options) const override {
-        if (!options.variant.empty()) fail(EncodeErrorCode::UnknownVariant, "3dxml has no variant '" + options.variant + "'");
+        const bool uvr = options.variant == "uvr";
+        if (!options.variant.empty() && options.variant != "xml" && !uvr) fail(EncodeErrorCode::UnknownVariant, "3dxml has no variant '" + options.variant + "'");
         validate(scene);
         Losses losses;
         Scene empty_root;
@@ -336,7 +410,7 @@ public:
 
         // Meshes that can be written: triangles with vertices.
         std::vector<char> written(s.meshes.size(), 0);
-        std::size_t empty = 0, clouds = 0, bare = 0, kinds = 0, vertex_colored = 0, regrouped = 0;
+        std::size_t empty = 0, clouds = 0, bare = 0, kinds = 0, vertex_colored = 0, regrouped = 0, degenerate = 0;
         std::vector<std::vector<Run>> runs(s.meshes.size());
         for (std::uint32_t mi = 0; mi < s.meshes.size(); ++mi) {
             if (!mesh_used[mi]) continue;
@@ -345,6 +419,16 @@ public:
             if (m.positions.empty()) { ++empty; continue; }
             if (m.topology == Topology::Points) { ++clouds; continue; }
             if (m.indices.empty()) { ++bare; continue; }
+            if (uvr) {  // a geometry node is read through its faces: it needs a triangle that does not repeat a point
+                std::size_t kept = 0;
+                for (std::size_t k = 0; k < m.indices.size(); k += 3) {
+                    const std::uint32_t a = m.indices[k], b = m.indices[k + 1], c = m.indices[k + 2];
+                    const bool ok = a != b && b != c && a != c;
+                    kept += ok;
+                    degenerate += !ok;
+                }
+                if (!kept) { ++bare; continue; }
+            }
             written[mi] = 1;
             if (has_vertex_colors(m)) {
                 ++vertex_colored;
@@ -366,7 +450,24 @@ public:
         if (empty) losses.add("empty-meshes", std::to_string(empty) + " meshes without vertices carry nothing a representation could hold");
         if (clouds) losses.add("point-clouds", std::to_string(clouds) + " point clouds not stored (a polygonal representation is read through its faces)");
         if (bare) losses.add("unreferenced-vertices", std::to_string(bare) + " meshes have vertices but no triangle; not written");
-        if (kinds) losses.add("body-kind", std::to_string(kinds) + " meshes are marked solid or surface, not stored");
+        if (degenerate) losses.add("degenerate-triangles", std::to_string(degenerate) + " triangles repeat a point index; the decoder drops them");
+        if (uvr) {
+            std::size_t unmarked = 0, named = 0, with_normals = 0, recoloured = 0;
+            for (std::uint32_t mi = 0; mi < s.meshes.size(); ++mi) {
+                if (!written[mi]) continue;
+                const Mesh& m = s.meshes[mi];
+                unmarked += m.kind == BodyKind::Unknown;
+                named += !m.name.empty();
+                with_normals += !m.normals.empty();
+                recoloured += !(first_face_color(m, runs[mi]) == m.color);
+            }
+            if (unmarked) losses.add("body-kind", std::to_string(unmarked) + " meshes are neither solid nor surface; their faces are read back as surface faces");
+            if (named) losses.add("mesh-names", std::to_string(named) + " mesh names not stored (the decoder names a mesh after its representation file and node offset)");
+            if (with_normals) losses.add("normal-quantization", std::to_string(with_normals) + " meshes have normals; stored as an axis and two components truncated to 1/32767, read back as unit vectors");
+            if (recoloured) losses.add("mesh-color", std::to_string(recoloured) + " meshes have a colour other than their first face's; read back as the first face's");
+        } else if (kinds) {
+            losses.add("body-kind", std::to_string(kinds) + " meshes are marked solid or surface, not stored");
+        }
         if (vertex_colored) losses.add("vertex-colors", std::to_string(vertex_colored) + " meshes have vertex colours; a face has one colour, a triangle takes its first corner's");
         if (regrouped) losses.add("groups", std::to_string(regrouped) + " meshes have face groups that are not their colour runs (faces tile the triangles in order)");
 
@@ -422,19 +523,27 @@ public:
             }
             for (std::uint32_t l : s.nodes[r.node].polylines) ++lines_written, distinct_lines.insert(l);
         }
-        if (renamed) losses.add("mesh-file-names", std::to_string(renamed) + " meshes are named after their representation file, which differs from their name");
+        if (renamed && !uvr) losses.add("mesh-file-names", std::to_string(renamed) + " meshes are named after their representation file, which differs from their name");
         if (uses > distinct.size() || lines_written > distinct_lines.size())
             losses.add("mesh-instancing", "meshes or polylines used by several representations (or twice in one) are written once per use");
 
         // Representation files, in parallel.
-        std::vector<std::string> rep_text(p.reps.size());
+        std::vector<std::string> rep_text(uvr ? 0 : p.reps.size());
+        std::vector<std::vector<std::uint8_t>> rep_bin(uvr ? p.reps.size() : 0);
+        std::vector<std::size_t> non_finite(uvr ? p.reps.size() : 0, 0);
         std::size_t points = 0;
         for (const Rep& r : p.reps)
             for (std::uint32_t m : r.meshes) points += s.meshes[m].vertex_count();
         const std::size_t grain = std::max<std::size_t>(1, p.reps.size() / std::max<std::size_t>(1, pieces_for(points, 60, options.threads)));
         parallel_for(p.reps.size(), grain, options.threads, [&](std::size_t b, std::size_t e) {
-            for (std::size_t i = b; i < e; ++i) rep_text[i] = rep_xml(s, p.reps[i], runs);
+            for (std::size_t i = b; i < e; ++i) {
+                if (uvr) rep_bin[i] = rep_uvr(s, p.reps[i], runs, non_finite[i]);
+                else rep_text[i] = rep_xml(s, p.reps[i], runs);
+            }
         });
+        std::size_t zeroed = 0;
+        for (std::size_t n : non_finite) zeroed += n;
+        if (zeroed) losses.add("non-finite", std::to_string(zeroed) + " NaN or infinite coordinates written as 0 (the decoder refuses them)");
 
         // Product structure: depth first from the root reference; ids in writing order.
         std::string ps;
@@ -459,7 +568,7 @@ public:
                         put_u(ps, rep_id[it.target]);
                         ps += "\" name=\"";
                         put_name(ps, r.node);
-                        ps += "\" format=\"TESSELLATED\" version=\"1.2\" associatedFile=\"urn:3DXML:";
+                        ps += uvr ? "\" format=\"UVR\" version=\"1.0\" associatedFile=\"urn:3DXML:" : "\" format=\"TESSELLATED\" version=\"1.2\" associatedFile=\"urn:3DXML:";
                         ps += r.file;
                         ps += "\">\n\t\t\t<PLM_ExternalID>";
                         put_name(ps, r.node);
@@ -515,7 +624,8 @@ public:
 
         auto view = [](const std::string& t) { return ByteView(reinterpret_cast<const std::uint8_t*>(t.data()), t.size()); };
         std::vector<formats::ZipFile> files;
-        for (std::uint32_t i : order) files.push_back({p.reps[i].file, view(rep_text[i]), formats::ZipMethod::Smallest});
+        for (std::uint32_t i : order)
+            files.push_back({p.reps[i].file, uvr ? ByteView(rep_bin[i].data(), rep_bin[i].size()) : view(rep_text[i]), formats::ZipMethod::Smallest});
         files.push_back({"Manifest.xml", view(manifest), formats::ZipMethod::Smallest});
         files.push_back({root_file, view(doc), formats::ZipMethod::Smallest});
         formats::ZipOptions z;

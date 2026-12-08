@@ -24,6 +24,7 @@
 #include "codec/xml.hpp"
 #include "formats/catia/tessellation.hpp"
 #include "formats/catia/store.hpp"
+#include "formats/catia/uvr_document.hpp"
 #include "core/parallel.hpp"
 #include "formats/registry.hpp"
 #include "formats/zip.hpp"
@@ -273,7 +274,7 @@ struct Decoder3dxml {
                     const ByteView v(data->data(), data->size());
                     if (!v.starts_with(std::string_view("V5_CFV3\0", 8))) bad("UVR representation '" + file + "' is not a V5_CFV3 store");
                     const catia::Store store = catia::read_store(v);
-                    const catia::StreamInfo* sk = store.find("Skeleton");
+                    const catia::StreamInfo* sk = store.find(catia::uvr::kSkeleton);
                     if (!sk) bad("UVR representation '" + file + "' has no Skeleton stream");
                     const auto stream = catia::read_stream(v, store, *sk);
                     u.bodies = catia::decode_tessellation(ByteView(stream.data(), stream.size()), catia::Generation::Cfv3);

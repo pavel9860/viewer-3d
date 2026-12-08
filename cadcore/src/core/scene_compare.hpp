@@ -50,6 +50,7 @@ struct CompareOptions {
     bool triangle_colors = true;  // triangle_set only: colours are part of the match (false for formats that store none)
 
     bool names = true;          // mesh, node and polyline names
+    bool mesh_names = true;     // mesh names (also needs `names`)
     bool kinds = true;          // Mesh::kind and Mesh::topology
     bool body_kind = true;      // Mesh::kind (also needs `kinds`)
     bool points = true;         // point-cloud meshes (false: they are left out on both sides)
@@ -109,6 +110,8 @@ struct Capability {
     int position_bits = 0;    // positions quantized to this many bits over their bounding box (0 = float32 as they are)
     int normal_bits = 0;      // normals quantized to octahedral coordinates of this many bits (0 = float32 as they are)
     bool normal_exact = true; // normals come back as written (false: in a quantized code of the format's own, e.g. CGR's)
+    bool mesh_names = true;   // mesh names come back (false: a reader names meshes after where it found them; node names kept)
+    bool mesh_color = true;   // Mesh::color comes back as written (false: as the colour of the mesh's first face)
     double position = 0;  // absolute tolerance of coordinates (0 = exact float32)
     double transform = 0; // absolute tolerance of node matrix entries (0 = exact)
 };

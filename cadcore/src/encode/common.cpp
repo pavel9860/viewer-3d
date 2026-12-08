@@ -380,4 +380,15 @@ Merged merge(const Parts& parts, Losses& losses) {
     return out;
 }
 
+std::span<const float> finite(const std::vector<float>& v, std::deque<std::vector<float>>& keep, std::size_t& count) {
+    std::size_t bad = 0;
+    for (float x : v) bad += !std::isfinite(x);
+    if (!bad) return v;
+    count += bad;
+    keep.push_back(v);
+    for (float& x : keep.back())
+        if (!std::isfinite(x)) x = 0.0f;
+    return keep.back();
+}
+
 }  // namespace cadcore::enc

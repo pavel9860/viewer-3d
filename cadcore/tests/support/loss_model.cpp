@@ -32,6 +32,7 @@ struct Ctx {
     bool skip = false;                     // set by a handler of another format's stage: the key is left for a later entry
     std::set<std::string> features;        // every key the encoder reported
     bool is(const char* encoder) const { return id == encoder; }
+    bool uvr() const { return id == "3dxml" && variant == "uvr"; }  // 3DXML with binary (CFV3) representations
 };
 
 std::vector<Color> face_colors(const Mesh& m) { return compare::triangle_colors(m, false); }
@@ -897,6 +898,7 @@ struct ThreeDxmlForm {
     Scene out;
     std::map<std::uint32_t, std::uint32_t> ref, wrap, rep;     // source node -> expected node
     std::map<std::uint32_t, std::vector<std::uint32_t>> rep_meshes;  // source node of a representation -> expected meshes
+    std::vector<std::uint32_t> rep_order;                          // source nodes of the representations, in file order
     std::vector<int> roles, occurrences;
     bool reference_nodes = false;
     std::set<std::uint32_t> used_meshes, used_lines;
@@ -924,6 +926,7 @@ struct ThreeDxmlForm {
             ++line_uses;
         }
         rep_meshes[x] = n.meshes;
+        rep_order.push_back(x);
         return rep[x] = add(std::move(n));
     }
     std::uint32_t reference(std::uint32_t y) {
@@ -1020,7 +1023,42 @@ void threedxml_decoder_form(Ctx& c, std::string& problem) {
     check("reference-nodes", f.reference_nodes);
     check("shared-nodes", shared);
     check("mesh-instancing", instancing);
-    check("mesh-file-names", renamed);
+    if (!c.uvr()) check("mesh-file-names", renamed);
+    if (c.uvr()) {
+        // Binary representations (encode/threedxml.cpp, variant uvr): a face is a colour run without its degenerate
+        // triangles (a run left empty is no face), the mesh colour is the first face's, normals pass through the CFV3
+        // normal code, and a representation without geometry is reported by the decoder.
+        bool recoloured = false, normals = false;
+        for (Mesh& m : f.out.meshes) {
+            std::vector<std::uint32_t> before(m.triangle_count() + 1, 0), kept;
+            for (std::size_t t = 0; t < m.triangle_count(); ++t) {
+                const std::uint32_t* i = &m.indices[t * 3];
+                const bool keep = i[0] != i[1] && i[1] != i[2] && i[0] != i[2];
+                before[t + 1] = before[t] + keep;
+                if (keep) kept.insert(kept.end(), i, i + 3);
+            }
+            std::vector<FaceGroup> groups;
+            for (const FaceGroup& g : m.groups)
+                if (before[g.first + g.count] > before[g.first]) groups.push_back({before[g.first], before[g.first + g.count] - before[g.first], g.color});
+            m.indices = std::move(kept);
+            m.groups = std::move(groups);
+            if (!m.groups.empty()) {
+                recoloured |= !(m.color == m.groups[0].color);
+                m.color = m.groups[0].color;
+            }
+            for (std::size_t v = 0; v + 2 < m.normals.size(); v += 3) {
+                normals = true;
+                const auto code = formats::catia::tess::encode_normal(&m.normals[v]);
+                formats::catia::tess::decode_normal(code.code, code.a, code.b, &m.normals[v]);
+            }
+        }
+        check("mesh-color", recoloured);
+        check("normal-quantization", normals);
+        for (std::uint32_t x : f.rep_order) {
+            const Node& n = f.out.nodes[f.rep.at(x)];
+            if (n.meshes.empty() && n.polylines.empty()) f.out.warnings.push_back("representation '" + file[x] + "' holds no tessellation");
+        }
+    }
     c.s = std::move(f.out);
 }
 
@@ -1069,7 +1107,14 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
         {"non-finite", [](Ctx& c, std::string& problem) {
              if (c.is("drc") && c.variant != "lossless") return true;  // in world space: drc_decoder_form()
              if (c.is("cgr")) return true;                               // in world space: cgr_decoder_form()
-             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "non-finite is a loss of glTF, 3MF, DXF, CGR and quantized Draco only", false;
+             if (c.uvr()) {  // coordinates (normals pass through the normal code)
+                 bool r = false;
+                 auto zero = [&](std::vector<float>& v) { for (float& f : v) if (!std::isfinite(f)) { f = 0.0f; r = true; } };
+                 for (std::uint32_t mi : c.meshes) zero(c.s.meshes[mi].positions);
+                 for (Polyline& p : c.s.polylines) zero(p.points);
+                 return r;
+             }
+             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "non-finite is a loss of glTF, 3MF, DXF, CGR, 3DXML uvr and quantized Draco only", false;
              bool r = false;
              auto zero = [&](std::vector<float>& v) { for (float& f : v) if (!std::isfinite(f)) { f = 0.0f; r = true; } };
              for (std::uint32_t mi : c.meshes) { zero(c.s.meshes[mi].positions); zero(c.s.meshes[mi].normals); }
@@ -1077,7 +1122,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return r;
          }},
         {"body-kind", [](Ctx& c, std::string&) {
-             if (c.is("cgr")) return cgr_kinds(c);
+             if (c.is("cgr") || c.uvr()) return cgr_kinds(c);
              bool r = false;
              for (Mesh& m : c.s.meshes) {   // the DXF decoder reads triangles as surfaces
                  const BodyKind kept = c.is("dxf") && m.topology == Topology::Triangles && !is_bare(m) && !m.positions.empty() ? BodyKind::Surface : BodyKind::Unknown;
@@ -1087,7 +1132,16 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return r;
          }},
         {"degenerate-triangles", [](Ctx& c, std::string& problem) {
-             if (!c.is("3mf") && !c.is("cgr")) return problem = "degenerate-triangles is a loss of 3MF and CGR only", false;
+             if (c.uvr()) {  // dropped after the faces are the colour runs: threedxml_decoder_form()
+                 for (std::uint32_t mi : c.meshes) {
+                     const Mesh& m = c.s.meshes[mi];
+                     if (m.topology == Topology::Points || m.positions.empty()) continue;
+                     for (std::size_t t = 0; t < m.indices.size(); t += 3)
+                         if (m.indices[t] == m.indices[t + 1] || m.indices[t + 1] == m.indices[t + 2] || m.indices[t] == m.indices[t + 2]) return true;
+                 }
+                 return false;
+             }
+             if (!c.is("3mf") && !c.is("cgr")) return problem = "degenerate-triangles is a loss of 3MF, CGR and 3DXML uvr only", false;
              bool r = false;  // triangles with a repeated index go; a group keeps the triangles that remain of it
              for (std::uint32_t mi : c.meshes) {
                  Mesh& m = c.s.meshes[mi];
@@ -1161,10 +1215,12 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return bare || (!c.is("obj") && points && triangles);
          }},
         {"unreferenced-vertices", [](Ctx& c, std::string& problem) {
-             if (c.is("3dxml")) {  // a mesh without triangles has no Face: not written
+             if (c.is("3dxml")) {  // a mesh without triangles has no Face (uvr: none that does not repeat a point): not written
                  bool r = false;
-                 for (std::uint32_t mi : c.meshes)
-                     if (is_bare(c.s.meshes[mi])) { c.dropped.insert(mi); r = true; }
+                 for (std::uint32_t mi : c.meshes) {
+                     const Mesh& m = c.s.meshes[mi];
+                     if (is_bare(m) || (c.uvr() && m.topology == Topology::Triangles && !m.positions.empty() && !cgr_written(m))) { c.dropped.insert(mi); r = true; }
+                 }
                  return r;
              }
              if (!(c.is("drc") && c.variant == "edgebreaker") && !c.is("cgr")) return problem = "unreferenced-vertices is a loss of Draco EdgeBreaker, CGR and 3DXML only", false;
@@ -1427,7 +1483,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return true;  // threedxml_decoder_form()
          }},
         {"mesh-file-names", [](Ctx& c, std::string& problem) {
-             if (!c.is("3dxml")) return problem = "mesh-file-names is a loss of 3DXML only", false;
+             if (!c.is("3dxml") || c.uvr()) return problem = "mesh-file-names is a loss of 3DXML (xml) only", false;
              return true;  // threedxml_decoder_form()
          }},
         {"node-blocks", [](Ctx& c, std::string& problem) {
@@ -1482,8 +1538,13 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              if (!(c.is("drc") && c.variant != "lossless")) return problem = "position-quantization is a loss of quantized Draco only", false;
              return true;
          }},
+        {"mesh-color", [](Ctx& c, std::string& problem) {
+             if (!c.uvr()) return problem = "mesh-color is a loss of 3DXML uvr only", false;
+             return true;  // threedxml_decoder_form()
+         }},
         {"normal-quantization", [](Ctx& c, std::string& problem) {
              if (c.is("cgr")) return true;  // in world space: cgr_decoder_form()
+             if (c.uvr()) return true;      // threedxml_decoder_form()
              if (!(c.is("drc") && c.variant != "lossless")) return problem = "normal-quantization is a loss of quantized Draco and CGR only", false;
              return true;
          }},
