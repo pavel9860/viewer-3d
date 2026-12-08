@@ -22,6 +22,7 @@ add_library(cadcore STATIC
   src/core/text.cpp
   src/core/parallel.cpp
   src/codec/inflate.cpp
+  src/codec/deflate.cpp
   src/codec/xml.cpp
   src/codec/json.cpp
   src/codec/meshopt.cpp
@@ -32,6 +33,7 @@ add_library(cadcore STATIC
   src/codec/draco/kd_tree.cpp
   src/formats/registry.cpp
   src/formats/zip.cpp
+  src/formats/zip_writer.cpp
   src/formats/stl.cpp
   src/formats/obj.cpp
   src/formats/ply.cpp
@@ -68,7 +70,8 @@ add_library(cadcore STATIC
   src/encode/obj.cpp
   src/encode/ply.cpp
   src/encode/off.cpp
-  src/encode/gltf.cpp)
+  src/encode/gltf.cpp
+  src/encode/threemf.cpp)
 target_include_directories(cadcore PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(cadcore PUBLIC Threads::Threads)

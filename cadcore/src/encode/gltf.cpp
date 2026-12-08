@@ -97,18 +97,9 @@ bool put_string(std::string& out, const std::string& s) {
             ++i;
             continue;
         }
-        const std::size_t n = c >= 0xF0 && c <= 0xF4 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 && c < 0xE0 ? 2 : 0;
-        bool ok = n != 0 && c < 0xF5 && i + n <= s.size();
-        for (std::size_t k = 1; ok && k < n; ++k) ok = (static_cast<unsigned char>(s[i + k]) & 0xC0) == 0x80;
-        if (ok && n == 3) {
-            const unsigned cp = (c & 15u) << 12 | (static_cast<unsigned char>(s[i + 1]) & 63u) << 6 | (static_cast<unsigned char>(s[i + 2]) & 63u);
-            ok = cp >= 0x800 && (cp < 0xD800 || cp > 0xDFFF);
-        }
-        if (ok && n == 4) {
-            const unsigned cp = (c & 7u) << 18 | (static_cast<unsigned char>(s[i + 1]) & 63u) << 12 | (static_cast<unsigned char>(s[i + 2]) & 63u) << 6 |
-                                (static_cast<unsigned char>(s[i + 3]) & 63u);
-            ok = cp >= 0x10000 && cp <= 0x10FFFF;
-        }
+        unsigned cp;
+        const std::size_t n = utf8_sequence(s, i, cp);
+        const bool ok = n != 0;
         if (ok) { out.append(s, i, n); i += n; }
         else { out += "\xEF\xBF\xBD"; bad = true; ++i; }
     }

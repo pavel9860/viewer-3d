@@ -34,7 +34,8 @@
 #include "support/fixtures.hpp"
 #include "support/meshopt_cases.hpp"
 #include "testgen/testgen.hpp"
-#include "testgen/zipwriter.hpp"
+#include "codec/deflate.hpp"
+#include "formats/zip_writer.hpp"
 
 using namespace cadcore;
 using Bytes = std::vector<std::uint8_t>;
@@ -288,7 +289,7 @@ void walk_xml(const xml::Element& e, int depth) {
 // 3MF: the model XML mutated as text, the archive written again, so the zip layer stays valid.
 Bytes mutate_3mf(const Seed& seed, Rng& rng) {
     formats::ZipArchive zip(ByteView(seed.bytes.data(), seed.bytes.size()));
-    std::vector<testgen::ZipEntryIn> entries;
+    std::vector<std::string> names, texts;
     for (const std::string& name : zip.names()) {
         auto data = zip.read(name);
         std::string text(data->begin(), data->end());
@@ -302,9 +303,12 @@ Bytes mutate_3mf(const Seed& seed, Rng& rng) {
             }
             text.assign(m.begin(), m.end());
         }
-        entries.push_back({name, text, true});
+        names.push_back(name);
+        texts.push_back(std::move(text));
     }
-    return testgen::write_zip(entries);
+    std::vector<formats::ZipFile> entries;
+    for (std::size_t i = 0; i < names.size(); ++i) entries.push_back({names[i], ByteView(texts[i].data(), texts[i].size()), formats::ZipMethod::Deflate});
+    return formats::write_zip(entries);
 }
 
 std::vector<Target> targets() {
@@ -331,8 +335,11 @@ std::vector<Target> targets() {
                        Bytes a(300), b(5000);
                        for (std::size_t i = 0; i < a.size(); ++i) a[i] = std::uint8_t(i * 7);
                        for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::uint8_t((i / 13) ^ (i % 5));
-                       return std::vector<Seed>{{"mixed", testgen::write_zip({{"dir/a.bin", std::string(a.begin(), a.end()), true}, {"b.txt", std::string(b.begin(), b.end()), false},
-                                                                                {"c.xml", mixed_xml(), true}}), false}};
+                       const std::string xml = mixed_xml();
+                       const auto view = [](const Bytes& v) { return ByteView(v.data(), v.size()); };
+                       using formats::ZipMethod;
+                       return std::vector<Seed>{{"mixed", formats::write_zip({{"dir/a.bin", view(a), ZipMethod::Deflate}, {"b.txt", view(b), ZipMethod::Stored},
+                                                                              {"c.xml", ByteView(xml.data(), xml.size()), ZipMethod::Deflate}}), false}};
                    },
                    [](const Bytes& b) {
                        formats::ZipArchive zip(ByteView(b.data(), b.size()));
@@ -343,8 +350,8 @@ std::vector<Target> targets() {
                        for (std::size_t i = 0; i < plain.size(); ++i) plain[i] = std::uint8_t((i * i) >> 5);
                        std::string rep;
                        for (int i = 0; i < 200; ++i) rep += "vertex 0.125 -3.5e2 endloop\n";
-                       return std::vector<Seed>{{"noise", testgen::deflate_fixed(plain.data(), plain.size()), false},
-                                                {"repetitive", testgen::deflate_fixed(reinterpret_cast<const std::uint8_t*>(rep.data()), rep.size()), false},
+                       return std::vector<Seed>{{"noise", codec::deflate(plain.data(), plain.size(), {.blocks = codec::BlockKind::Fixed}), false},
+                                                {"repetitive", codec::deflate(reinterpret_cast<const std::uint8_t*>(rep.data()), rep.size(), {.blocks = codec::BlockKind::Dynamic}), false},
                                                 {"stored", Bytes{0x01, 0x05, 0x00, 0xfa, 0xff, 'h', 'e', 'l', 'l', 'o'}, false}};
                    },
                    [](const Bytes& b) {

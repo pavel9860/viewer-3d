@@ -9,7 +9,7 @@
 #include <string>
 
 #include "testgen/testgen.hpp"
-#include "testgen/zipwriter.hpp"
+#include "formats/zip_writer.hpp"
 
 namespace cadcore::testgen {
 namespace {
@@ -304,7 +304,9 @@ Files write_3mf(const Model& m) {
     const std::string types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>";
     const std::string rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>";
     // [Content_Types] stored, the rest deflated: both zip methods are exercised.
-    const Bytes out = write_zip({{"[Content_Types].xml", types, false}, {"_rels/.rels", rels, true}, {"3D/3dmodel.model", model, true}});
+    const auto view = [](const std::string& s) { return ByteView(s.data(), s.size()); };
+    using formats::ZipMethod;
+    const Bytes out = formats::write_zip({{"[Content_Types].xml", view(types), ZipMethod::Stored}, {"_rels/.rels", view(rels), ZipMethod::Deflate}, {"3D/3dmodel.model", view(model), ZipMethod::Deflate}});
     return {{m.name + ".3mf", out}};
 }
 

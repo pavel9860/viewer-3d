@@ -13,7 +13,8 @@
 #include "codec/inflate.hpp"
 #include "formats/zip.hpp"
 #include "harness.hpp"
-#include "testgen/zipwriter.hpp"
+#include "codec/deflate.hpp"
+#include "formats/zip_writer.hpp"
 
 using namespace cadcore;
 
@@ -46,7 +47,7 @@ TEST_CASE("deflate round trip through our encoder and decoder") {
             CAPTURE(n);
             CAPTURE(rep);
             const std::string src = sample_text(n, unsigned(n) + rep, rep);
-            const auto packed = testgen::deflate_fixed(reinterpret_cast<const std::uint8_t*>(src.data()), src.size());
+            const auto packed = codec::deflate(reinterpret_cast<const std::uint8_t*>(src.data()), src.size(), {.blocks = codec::BlockKind::Fixed});
             const auto out = codec::inflate(ByteView(packed.data(), packed.size()), src.size(), src.size());
             REQUIRE(out.size() == src.size());
             CHECK(std::equal(out.begin(), out.end(), reinterpret_cast<const std::uint8_t*>(src.data())));
@@ -63,7 +64,7 @@ TEST_CASE("stored DEFLATE blocks decode") {
 
 TEST_CASE("zip reader returns entries byte-exact and verifies CRC-32") {
     const std::string a = sample_text(50000, 7, true), b = sample_text(3000, 9, false);
-    auto zip = testgen::write_zip({{"dir/A.txt", a, true}, {"b.bin", b, false}});
+    auto zip = formats::write_zip({{"dir/A.txt", ByteView(a.data(), a.size()), formats::ZipMethod::Deflate}, {"b.bin", ByteView(b.data(), b.size()), formats::ZipMethod::Stored}});
     formats::ZipArchive arc(ByteView(zip.data(), zip.size()));
     auto ra = arc.read("DIR/a.TXT");  // part names compare case-insensitively
     REQUIRE(ra.has_value());
@@ -89,7 +90,7 @@ TEST_CASE("zip reader returns entries byte-exact and verifies CRC-32") {
 
 TEST_CASE("truncated DEFLATE streams raise errors, never crash") {
     const std::string src = sample_text(20000, 3, true);
-    const auto packed = testgen::deflate_fixed(reinterpret_cast<const std::uint8_t*>(src.data()), src.size());
+    const auto packed = codec::deflate(reinterpret_cast<const std::uint8_t*>(src.data()), src.size(), {.blocks = codec::BlockKind::Fixed});
     for (std::size_t cut = 0; cut < packed.size(); cut += 97) {
         bool ok = true;
         try {

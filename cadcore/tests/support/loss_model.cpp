@@ -227,9 +227,9 @@ bool gltf_unshare(Scene& s) {
     return shared;
 }
 
-// The root as a glTF scene holds it: its children are the scene's roots and the root keeps nothing; what the root held moves to an
+// The root as a scene of a tree format holds it: its children are the scene's roots and the root keeps nothing; what the root held moves to an
 // extra last child, its transform goes to its children too.
-bool gltf_root(Scene& s) {
+bool gltf_root(Scene& s, const char* root_name) {
     if (s.nodes.empty()) {
         s.nodes.emplace_back();
         for (std::uint32_t i = 0; i < s.meshes.size(); ++i) s.nodes[0].meshes.push_back(i);
@@ -238,7 +238,7 @@ bool gltf_root(Scene& s) {
     }
     Node root = s.nodes[0];
     const bool geometry = !root.meshes.empty() || !root.polylines.empty();
-    const bool real = geometry || root.transform != kIdentity || root.name != "root";
+    const bool real = geometry || root.transform != kIdentity || root.name != root_name;
     if (root.transform != kIdentity)
         for (std::uint32_t c : root.children) s.nodes[c].transform = multiply(root.transform, s.nodes[c].transform);
     if (geometry) {
@@ -250,12 +250,158 @@ bool gltf_root(Scene& s) {
         root.children.push_back(std::uint32_t(s.nodes.size()));
         s.nodes.push_back(std::move(payload));
     }
-    root.name = "root";
+    root.name = root_name;
     root.transform = kIdentity;
     root.meshes.clear();
     root.polylines.clear();
     s.nodes[0] = std::move(root);
     return real;
+}
+
+
+// --- 3MF --------------------------------------------------------------------------------------------------------------
+
+// A transform 3MF holds: finite, fourth column 0 0 0 1 (3.3).
+bool threemf_matrix_ok(const Matrix4& m) {
+    for (double v : m)
+        if (!std::isfinite(v)) return false;
+    return m[3] == 0 && m[7] == 0 && m[11] == 0 && m[15] == 1;
+}
+
+// XML 1.0 text: UTF-8 of the characters #x9 #xA #xD [#x20-#xD7FF] [#xE000-#xFFFD] [#x10000-#x10FFFF]; every other byte reads back as U+FFFD.
+std::string xml_clean(const std::string& s) {
+    std::string out;
+    for (std::size_t i = 0; i < s.size();) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) { out += (c >= 0x20 || c == 9 || c == 10 || c == 13) ? std::string(1, char(c)) : std::string("\xEF\xBF\xBD"); ++i; continue; }
+        const std::size_t n = c >= 0xF0 && c <= 0xF4 ? 4 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xC2 && c < 0xE0 ? 2 : 0;
+        bool ok = n != 0 && i + n <= s.size();
+        for (std::size_t k = 1; ok && k < n; ++k) ok = (static_cast<unsigned char>(s[i + k]) & 0xC0) == 0x80;
+        if (ok && n == 3) {
+            const unsigned cp = (c & 15u) << 12 | (static_cast<unsigned char>(s[i + 1]) & 63u) << 6 | (static_cast<unsigned char>(s[i + 2]) & 63u);
+            ok = cp >= 0x800 && (cp < 0xD800 || cp > 0xDFFF) && cp != 0xFFFE && cp != 0xFFFF;
+        }
+        if (ok && n == 4) {
+            const unsigned cp = (c & 7u) << 18 | (static_cast<unsigned char>(s[i + 1]) & 63u) << 12 | (static_cast<unsigned char>(s[i + 2]) & 63u) << 6 |
+                                (static_cast<unsigned char>(s[i + 3]) & 63u);
+            ok = cp >= 0x10000 && cp <= 0x10FFFF;
+        }
+        if (ok) { out.append(s, i, n); i += n; }
+        else { out += "\xEF\xBF\xBD"; ++i; }
+    }
+    return out;
+}
+
+// What a reader makes of the colours of a mesh: a group at every colour change (equal neighbours are one group), one run is
+// the mesh colour with no groups, several keep the mesh colour (it is the object's colour in the file).
+bool threemf_decoder_form(Mesh& m) {
+    bool exact;
+    std::vector<Run> runs;
+    for (const Run& r : runs_of(m, exact)) {
+        if (!runs.empty() && runs.back().color == r.color) runs.back().count += r.count;
+        else runs.push_back(r);
+    }
+    if (runs.empty()) return false;
+    std::vector<FaceGroup> groups;
+    Color color = m.color;
+    if (runs.size() == 1) color = runs[0].color;
+    else
+        for (const Run& r : runs) groups.push_back({r.first, r.count, r.color});
+    const bool changed = !(color == m.color) || groups.size() != m.groups.size() ||
+                         !std::equal(groups.begin(), groups.end(), m.groups.begin(), [](const FaceGroup& a, const FaceGroup& b) { return a.first == b.first && a.count == b.count && a.color == b.color; });
+    m.color = color;
+    m.groups = std::move(groups);
+    return changed;
+}
+
+// The written meshes of a node: those the format could write (not dropped).
+std::vector<std::uint32_t> written_meshes(const Ctx& c, const Node& n) {
+    std::vector<std::uint32_t> out;
+    for (std::uint32_t mi : n.meshes)
+        if (!c.dropped.count(mi)) out.push_back(mi);
+    return out;
+}
+
+// Nodes reachable from the root, preorder, each once.
+std::vector<std::uint32_t> reachable_nodes(const Scene& s) {
+    std::vector<std::uint32_t> order, stack{0};
+    std::vector<char> seen(s.nodes.size(), 0);
+    while (!stack.empty() && !s.nodes.empty()) {
+        const std::uint32_t id = stack.back();
+        stack.pop_back();
+        if (seen[id]) continue;
+        seen[id] = 1;
+        order.push_back(id);
+        for (std::size_t k = s.nodes[id].children.size(); k-- > 0;) stack.push_back(s.nodes[id].children[k]);
+    }
+    return order;
+}
+
+// Nodes without a written mesh in them or below them are not written: they leave their parents' child lists.
+bool threemf_prune(Ctx& c) {
+    std::vector<signed char> nonempty(c.s.nodes.size(), -1);
+    auto ne = [&](auto&& self, std::uint32_t x) -> bool {
+        if (nonempty[x] >= 0) return nonempty[x];
+        nonempty[x] = 0;
+        bool r = !written_meshes(c, c.s.nodes[x]).empty();
+        for (std::uint32_t k : c.s.nodes[x].children) r |= self(self, k);
+        nonempty[x] = r;
+        return r;
+    };
+    bool changed = false;
+    for (std::uint32_t id : reachable_nodes(c.s)) {
+        std::vector<std::uint32_t> kept;
+        for (std::uint32_t k : c.s.nodes[id].children) {
+            if (ne(ne, k)) kept.push_back(k);
+            else changed = true;
+        }
+        c.s.nodes[id].children = std::move(kept);
+    }
+    return changed;
+}
+
+// A node is its mesh's object when it has that mesh only and the same name; any other node with meshes gets a child node per mesh.
+bool threemf_mesh_nodes(Ctx& c) {
+    bool changed = false;
+    for (std::uint32_t id : reachable_nodes(c.s)) {
+        if (id == 0) continue;
+        const std::vector<std::uint32_t> wm = written_meshes(c, c.s.nodes[id]);
+        if (wm.empty()) continue;
+        if (wm.size() == 1 && c.s.nodes[id].children.empty() && c.s.nodes[id].name == c.s.meshes[wm[0]].name) continue;
+        std::vector<std::uint32_t> kids;
+        for (std::uint32_t mi : wm) {
+            Node w;
+            w.name = c.s.meshes[mi].name;
+            w.meshes = {mi};
+            kids.push_back(std::uint32_t(c.s.nodes.size()));
+            c.s.nodes.push_back(std::move(w));
+        }
+        Node& n = c.s.nodes[id];
+        kids.insert(kids.end(), n.children.begin(), n.children.end());
+        n.children = std::move(kids);
+        n.meshes.clear();
+        changed = true;
+    }
+    return changed;
+}
+
+// A mesh without a name is named "object <id>" by its object's id, the number of the mesh in order of first use (1-based); its node, which is the same object, too.
+bool threemf_unnamed(Ctx& c) {
+    std::map<std::uint32_t, std::size_t> rank;
+    bool changed = false;
+    for (std::uint32_t id : reachable_nodes(c.s))
+        for (std::uint32_t mi : c.s.nodes[id].meshes)
+            if (!c.dropped.count(mi) && !rank.count(mi)) rank.emplace(mi, rank.size() + 1);
+    for (const auto& [mi, r] : rank)
+        if (c.s.meshes[mi].name.empty()) {
+            c.s.meshes[mi].name = "object " + std::to_string(r);
+            changed = true;
+        }
+    for (std::uint32_t id : reachable_nodes(c.s)) {
+        Node& n = c.s.nodes[id];
+        if (n.name.empty() && n.meshes.size() == 1 && n.children.empty() && !c.dropped.count(n.meshes[0]) && id != 0) n.name = c.s.meshes[n.meshes[0]].name;
+    }
+    return changed;
 }
 
 // Removes the meshes in `drop` from the scene and from the nodes, the later ones move up.
@@ -324,29 +470,22 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
         {"units", [](Ctx& c, std::string&) { const bool r = c.s.unit_to_mm != 1.0; c.s.unit_to_mm = 1.0; return r; }},
         {"warnings", [](Ctx& c, std::string&) { const bool r = !c.s.warnings.empty(); c.s.warnings.clear(); return r; }},
         {"shared-nodes", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf")) return problem = "shared-nodes is a loss of glTF only", false;
+             if (!c.is("gltf") && !c.is("3mf")) return problem = "shared-nodes is a loss of glTF and 3MF only", false;
              return gltf_unshare(c.s);
          }},
         {"root-node", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf")) return problem = "root-node is a loss of glTF only", false;
-             return gltf_root(c.s);
+             if (!c.is("gltf") && !c.is("3mf")) return problem = "root-node is a loss of glTF and 3MF only", false;
+             return gltf_root(c.s, c.is("3mf") ? "build" : "root");
          }},
         {"node-matrix", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf")) return problem = "node-matrix is a loss of glTF only", false;
+             if (!c.is("gltf") && !c.is("3mf")) return problem = "node-matrix is a loss of glTF and 3MF only", false;
              bool r = false;
              for (Node& n : c.s.nodes)
-                 if (!gltf_matrix_ok(n.transform) && n.transform != kIdentity) { n.transform = kIdentity; r = true; }
-             return r;
-         }},
-        {"name-encoding", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf")) return problem = "name-encoding is a loss of glTF only", false;
-             bool r = false;
-             for (Node& n : c.s.nodes) { const std::string k = utf8_clean(n.name); r |= k != n.name; n.name = k; }
-             for (Mesh& m : c.s.meshes) { const std::string k = utf8_clean(m.name); r |= k != m.name; m.name = k; }
+                 if (!(c.is("3mf") ? threemf_matrix_ok(n.transform) : gltf_matrix_ok(n.transform)) && n.transform != kIdentity) { n.transform = kIdentity; r = true; }
              return r;
          }},
         {"non-finite", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf")) return problem = "non-finite is a loss of glTF only", false;
+             if (!c.is("gltf") && !c.is("3mf")) return problem = "non-finite is a loss of glTF and 3MF only", false;
              bool r = false;
              auto zero = [&](std::vector<float>& v) { for (float& f : v) if (!std::isfinite(f)) { f = 0.0f; r = true; } };
              for (std::uint32_t mi : c.meshes) { zero(c.s.meshes[mi].positions); zero(c.s.meshes[mi].normals); }
@@ -358,12 +497,37 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              for (Mesh& m : c.s.meshes) { r |= m.kind != BodyKind::Unknown; m.kind = BodyKind::Unknown; }
              return r;
          }},
+        {"degenerate-triangles", [](Ctx& c, std::string& problem) {
+             if (!c.is("3mf")) return problem = "degenerate-triangles is a loss of 3MF only", false;
+             bool r = false;  // triangles with a repeated index go; a group keeps the triangles that remain of it
+             for (std::uint32_t mi : c.meshes) {
+                 Mesh& m = c.s.meshes[mi];
+                 if (m.topology == Topology::Points) continue;
+                 std::vector<std::uint32_t> before(m.triangle_count() + 1, 0), kept;
+                 for (std::size_t t = 0; t < m.triangle_count(); ++t) {
+                     const std::uint32_t* i = &m.indices[t * 3];
+                     const bool keep = i[0] != i[1] && i[1] != i[2] && i[0] != i[2];
+                     before[t + 1] = before[t] + keep;
+                     if (keep) kept.insert(kept.end(), i, i + 3);
+                 }
+                 if (kept.size() == m.indices.size()) continue;
+                 r = true;
+                 for (FaceGroup& g : m.groups) g = {before[g.first], before[g.first + g.count] - before[g.first], g.color};
+                 m.indices = std::move(kept);
+             }
+             return r;
+         }},
         {"empty-meshes", [](Ctx& c, std::string&) {
              bool r = false;
              for (std::uint32_t mi : c.instances)
                  if (c.s.meshes[mi].positions.empty()) {
                      r = true;
                      if (c.is("gltf")) c.dropped.insert(mi);  // a primitive has at least one vertex
+                 }
+             if (c.is("3mf"))  // a mesh needs vertices and triangles (a point cloud is the loss point-clouds)
+                 for (std::uint32_t mi : c.instances) {
+                     const Mesh& m = c.s.meshes[mi];
+                     if ((m.topology == Topology::Points && m.positions.empty()) || (m.topology == Topology::Triangles && m.indices.empty())) { r = true; c.dropped.insert(mi); }
                  }
              return r;
          }},
@@ -377,7 +541,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return false;
          }},
         {"unreferenced-meshes", [](Ctx& c, std::string&) {
-             if (c.is("gltf"))
+             if (c.is("gltf") || c.is("3mf"))
                  for (std::uint32_t i = 0; i < c.src.meshes.size(); ++i)
                      if (!c.meshes.count(i)) c.dropped.insert(i);  // a glTF mesh is instantiated by nodes only
              return c.meshes.size() < c.src.meshes.size();
@@ -386,7 +550,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              std::set<std::uint32_t> used;
              for (const Node& n : c.s.nodes) used.insert(n.polylines.begin(), n.polylines.end());
              const bool r = used.size() < c.s.polylines.size();
-             if (c.is("gltf")) map_polylines(c.s, [](const Polyline& p) { return std::vector<Polyline>{p}; });  // only the referenced ones remain
+             if (c.is("gltf") || c.is("3mf")) map_polylines(c.s, [](const Polyline& p) { return std::vector<Polyline>{p}; });  // only the referenced ones remain
              return r;
          }},
         {"mesh-boundaries", [](Ctx& c, std::string&) { return c.instances.size() > 1; }},
@@ -405,6 +569,12 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return bare || (!c.is("obj") && points && triangles);
          }},
         {"point-clouds", [](Ctx& c, std::string& problem) {
+             if (c.is("3mf")) {  // a mesh needs triangles
+                 bool dropped = false;
+                 for (std::uint32_t mi : c.meshes)
+                     if (c.s.meshes[mi].topology == Topology::Points && !c.s.meshes[mi].positions.empty()) { c.dropped.insert(mi); dropped = true; }
+                 return dropped;
+             }
              if (!c.is("stl")) return problem = "point-clouds is not a loss of this format", false;
              bool r = false;
              for (std::uint32_t mi : c.meshes) {
@@ -441,10 +611,10 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
          }},
         {"vertex-colors", [](Ctx& c, std::string& problem) {
              bool r = false;
-             if (c.is("stl")) {  // a facet has one colour: the first corner's
+             if (c.is("stl") || c.is("3mf")) {  // a facet has one colour: the first corner's
                  for (std::uint32_t mi : c.meshes) {
                      Mesh& m = c.s.meshes[mi];
-                     if (m.topology == Topology::Points || m.colors.empty()) continue;
+                     if (m.topology == Topology::Points || m.colors.empty() || c.dropped.count(mi)) continue;
                      std::vector<Run> runs;
                      for (std::size_t t = 0; t < m.triangle_count(); ++t) {
                          const std::uint8_t* col = &m.colors[std::size_t(m.indices[t * 3]) * 4];
@@ -485,9 +655,9 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
          }},
         {"groups", [](Ctx& c, std::string&) {
              bool r = false;
-             if (c.is("gltf")) {
+             if (c.is("gltf") || c.is("3mf")) {
                  for (std::uint32_t mi : c.meshes)
-                     if (!c.dropped.count(mi)) r |= gltf_decoder_form(c.s.meshes[mi]);
+                     if (!c.dropped.count(mi)) r |= c.is("3mf") ? threemf_decoder_form(c.s.meshes[mi]) : gltf_decoder_form(c.s.meshes[mi]);
                  return r;
              }
              for (std::uint32_t mi : c.meshes) {
@@ -514,6 +684,12 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return false;
          }},
         {"normals", [](Ctx& c, std::string& problem) {
+             if (c.is("3mf")) {  // the core specification has no normals
+                 bool r = false;
+                 for (std::uint32_t mi : c.meshes)
+                     if (!c.dropped.count(mi) && !c.s.meshes[mi].normals.empty()) { c.s.meshes[mi].normals.clear(); r = true; }
+                 return r;
+             }
              if (c.is("ply") || c.is("off")) {  // one vertex list: meshes without normals get 0 0 0
                  std::size_t with = 0;
                  for (std::uint32_t mi : c.instances) with += !c.s.meshes[mi].normals.empty();
@@ -547,6 +723,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
         {"polylines", [](Ctx& c, std::string& problem) {
              if (c.is("stl") || c.is("off")) return map_polylines(c.s, [](const Polyline&) { return std::vector<Polyline>(); });
              if (c.is("gltf")) return map_polylines(c.s, [](const Polyline& p) { return p.points.size() >= 6 ? std::vector<Polyline>{p} : std::vector<Polyline>(); });
+             if (c.is("3mf")) return map_polylines(c.s, [](const Polyline&) { return std::vector<Polyline>(); });
              if (c.is("obj")) return map_polylines(c.s, [](const Polyline& p) { return p.points.size() >= 6 ? std::vector<Polyline>{p} : std::vector<Polyline>(); });
              if (c.is("ply"))  // edges of two points: longer polylines are split, shorter ones dropped
                  return map_polylines(c.s, [](const Polyline& p) {
@@ -572,6 +749,25 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
                          c.s.meshes[mi].name = c.s.meshes[kept.front()].name;
                      }
              }
+             return r;
+         }},
+        {"empty-nodes", [](Ctx& c, std::string& problem) {
+             if (!c.is("3mf")) return problem = "empty-nodes is a loss of 3MF only", false;
+             return threemf_prune(c);
+         }},
+        {"mesh-nodes", [](Ctx& c, std::string& problem) {
+             if (!c.is("3mf")) return problem = "mesh-nodes is a loss of 3MF only", false;
+             return threemf_mesh_nodes(c);
+         }},
+        {"unnamed-meshes", [](Ctx& c, std::string& problem) {
+             if (!c.is("3mf")) return problem = "unnamed-meshes is a loss of 3MF only", false;
+             return threemf_unnamed(c);
+         }},
+        {"name-encoding", [](Ctx& c, std::string& problem) {
+             if (!c.is("gltf") && !c.is("3mf")) return problem = "name-encoding is a loss of glTF and 3MF only", false;
+             bool r = false;
+             for (Node& n : c.s.nodes) { const std::string k = c.is("3mf") ? xml_clean(n.name) : utf8_clean(n.name); r |= k != n.name; n.name = k; }
+             for (Mesh& m : c.s.meshes) { const std::string k = c.is("3mf") ? xml_clean(m.name) : utf8_clean(m.name); r |= k != m.name; m.name = k; }
              return r;
          }},
         {"mesh-names", [](Ctx& c, std::string&) {

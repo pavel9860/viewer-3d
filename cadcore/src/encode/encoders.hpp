@@ -12,5 +12,6 @@ const Encoder& obj();
 const Encoder& ply();
 const Encoder& off();
 const Encoder& gltf();
+const Encoder& threemf();
 
 }  // namespace cadcore::enc

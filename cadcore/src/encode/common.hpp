@@ -32,6 +32,10 @@ private:
     std::vector<Loss> list_;
 };
 
+// Length (1..4) of the well-formed UTF-8 sequence at s[i], or 0 when the bytes there are not one (overlong forms, surrogates, values
+// above U+10FFFF and truncated sequences included). `cp` receives the code point.
+std::size_t utf8_sequence(const std::string& s, std::size_t i, unsigned& cp);
+
 // --- output ---------------------------------------------------------------------------------------
 //
 // Text is formatted straight into preallocated buffers through raw pointers (no streams, no per-value

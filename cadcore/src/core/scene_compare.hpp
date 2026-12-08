@@ -97,6 +97,7 @@ struct Capability {
     bool points = true;       // point clouds (meshes of topology Points)
     bool point_normals = true;  // normals of point clouds
     bool unreferenced = true; // meshes and polylines no node refers to (false: a reader instantiates geometry through nodes only)
+    bool vertex_colors = true; // per-vertex colours (false: a triangle has one colour)
     bool per_mesh = true;     // meshes keep their own normals / vertex colours (false: one vertex list for the file)
     double position = 0;  // absolute tolerance of coordinates (0 = exact float32)
 };

@@ -8,7 +8,7 @@
 namespace cadcore {
 
 const std::vector<const Encoder*>& encoders() {
-    static const std::vector<const Encoder*> all = {&enc::stl(), &enc::obj(), &enc::ply(), &enc::off(), &enc::gltf()};
+    static const std::vector<const Encoder*> all = {&enc::stl(), &enc::obj(), &enc::ply(), &enc::off(), &enc::gltf(), &enc::threemf()};
     return all;
 }
 

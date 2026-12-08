@@ -18,6 +18,7 @@
 #include "cadcore/traverse.hpp"
 #include "harness.hpp"
 #include "support/encode_adapter.hpp"
+#include "support/loss_model.hpp"
 #include "support/roundtrip.hpp"
 
 using namespace cadcore;
@@ -401,6 +402,7 @@ TEST_CASE("cause: PLY edges never end at a point of a point cloud") {
     CHECK((back.polylines[0].points == l.points));
 }
 
+
 #endif
 
 // --- glTF ---------------------------------------------------------------------------------------------------
@@ -476,5 +478,48 @@ TEST_CASE("cause: glTF decodes what it encodes for a plain tree without any loss
         const Outcome o = run_pair(pair_named(encoder_pairs(), name), s);
         CHECK(o.ok());
         CHECK(o.losses.empty());
+    }
+}
+
+// --- 3MF ----------------------------------------------------------------------------------------------------------
+
+TEST_CASE("cause: 3MF reports and models every structural loss (root, mesh nodes, empty nodes, unnamed meshes, degenerate triangles, shared nodes, matrices, names)") {
+    Scene s = gltf_awkward();
+    s.meshes[1].positions[3] = std::numeric_limits<float>::infinity();
+    s.meshes[0].indices.insert(s.meshes[0].indices.end(), {1, 1, 2});
+    s.meshes[0].groups = {{0, 1, {9, 9, 9, 255}}, {1, 1, {9, 9, 9, 255}}};
+    s.meshes[1].name.clear();
+    s.nodes[3].transform[3] = 0.25;   // not affine
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3mf"), s);
+    const std::string what = o.describe();
+    CAPTURE(what);
+    CHECK(o.ok());
+    for (const char* f : {"root-node", "shared-nodes", "node-matrix", "mesh-nodes", "name-encoding", "empty-meshes", "unreferenced-meshes", "polylines", "groups",
+                          "node-properties", "non-finite", "point-clouds", "unnamed-meshes", "degenerate-triangles", "normals", "vertex-colors"}) {
+        CAPTURE(f);
+        bool seen = false;
+        for (const std::string& l : o.losses) seen |= l.compare(0, std::string(f).size() + 1, std::string(f) + ":") == 0;
+        CHECK(seen);
+    }
+}
+
+TEST_CASE("cause: 3MF decodes what it encodes for a plain tree without any loss, and loss keys of 3MF are refused for other formats") {
+    Scene s;
+    s.meshes = {triangle()};
+    s.meshes[0].name = "part";
+    s.nodes.resize(2);
+    s.nodes[0].name = "build";
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "part";
+    s.nodes[1].meshes = {0};
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3mf"), s);
+    CHECK(o.ok());
+    CHECK(o.losses.empty());
+    std::string problem;
+    for (const char* f : {"empty-nodes", "mesh-nodes", "unnamed-meshes", "degenerate-triangles"}) {
+        problem.clear();
+        testsupport::rt::apply_losses(s, "ply", "ascii", {f}, problem);
+        CAPTURE(f);
+        CHECK(!problem.empty());
     }
 }

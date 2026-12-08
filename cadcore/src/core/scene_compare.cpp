@@ -327,6 +327,14 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
     //    possible: root-node (a scene has root nodes but no root of its own), node-matrix (a "matrix" must be
     //    decomposable into TRS), shared-nodes (a node has one parent), mesh-instancing (a glTF mesh is a node's list of primitives), mesh-name-sharing (the meshes of a node are the primitives of one named
     //    glTF mesh), name-encoding (JSON strings are UTF-8).
+    //  - 3MF (Core Specification 1.4): node tree as components and build items with 3x4 transforms, base materials with
+    //    #RRGGBBAA colours per object and per triangle, names on objects. False entries: normals (a triangle has none, 4.1.4);
+    //    properties (the decoder reads no metadata); polylines (no lines in the core); unit (only the six units of the
+    //    specification, other factors are reported); points (a mesh needs triangles, CT_Triangles); unreferenced (the build
+    //    reaches objects only through items); vertex_colors (a triangle has one property index, base materials have no gradients,
+    //    4.1.4.1). Also reported: root-node (the decoder's root is "build"), node-matrix (3x4 affine only), shared-nodes (the decoder
+    //    reads one node per reference), mesh-nodes / empty-nodes / unnamed-meshes (an object holds a mesh or components and has one
+    //    name; the decoder names an unnamed mesh "object <id>"), name-encoding (XML 1.0 characters).
     //  - PLY / OFF: one vertex list with optional normals and colours for the whole file (meshes cannot differ in what they
     //    carry), face colours as runs of faces; PLY has edges, OFF has none.
     static const Row table[] = {
@@ -336,7 +344,7 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
         {"ply", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false}},
         {"off", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false}},
         {"gltf", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false, .unit = false, .unreferenced = false}},
-        {"3mf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = false}},
+        {"3mf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = false, .unit = false, .points = false, .unreferenced = false, .vertex_colors = false}},
         {"dxf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = true}},
     };
     const std::string key = std::string(encoder) + "/" + std::string(variant);
@@ -361,13 +369,14 @@ std::vector<std::string> allowed_losses(const Capability& cap) {
     // Always possible: the messages of the source's decode are not content of the format; solid / surface is a CATIA
     // notion no mesh format stores; point clouds and triangle meshes may be told apart by no flat format.
     // (overlapping groups: a face has one colour in every format)
-    std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes", "groups", "root-node", "node-matrix", "shared-nodes", "mesh-name-sharing", "name-encoding", "non-finite", "mesh-instancing"};
+    std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes", "groups", "root-node", "node-matrix", "shared-nodes", "mesh-name-sharing", "name-encoding", "non-finite", "mesh-instancing", "empty-nodes", "mesh-nodes", "unnamed-meshes", "degenerate-triangles"};
     auto allow = [&](bool held, std::initializer_list<const char*> features) {
         if (!held) out.insert(out.end(), features.begin(), features.end());
     };
     allow(cap.colors, {"colors", "vertex-colors", "alpha", "color-precision"});
     allow(cap.color_exact, {"alpha", "color-precision"});
     allow(cap.per_mesh, {"normals", "vertex-colors"});
+    allow(cap.vertex_colors, {"vertex-colors"});
     allow(cap.points, {"point-clouds"});
     allow(cap.groups, {"group-boundaries"});
     allow(cap.point_normals, {"point-normals"});

@@ -14,6 +14,7 @@
 #include "codec/json.hpp"
 #include "cadcore/decode.hpp"
 #include "cadcore/encode.hpp"
+#include "core/scene_compare.hpp"
 #include "encode/round_trip.hpp"
 #include "harness.hpp"
 
@@ -107,8 +108,8 @@ std::string text_of(const OutputFile& f) { return std::string(f.bytes.begin(), f
 // --- API ----------------------------------------------------------------------------------------
 
 TEST_CASE("encode: registry, lookup by id and extension, file names, errors") {
-    CHECK(encoders().size() == 5);
-    for (const char* id : {"stl", "obj", "ply", "off", "gltf"}) {
+    CHECK(encoders().size() == 6);
+    for (const char* id : {"stl", "obj", "ply", "off", "gltf", "3mf"}) {
         const Encoder* e = find_encoder(id);
         REQUIRE(e != nullptr);
         CHECK(e->info().id == id);
@@ -540,7 +541,7 @@ TEST_CASE("encode: a mirrored instance keeps its outward side (winding reversed)
     REQUIRE(tris.size() == 4);
     // first triangle (0,2,1) mirrored: corners 0, 1, 2 after the reversal: (5,0,0) (4,0,0) (5,1,0)
     CHECK(tris[0][0] == 5 && tris[0][3] == 4 && tris[0][6] == 5 && tris[0][7] == 1);
-    for (const char* id : {"stl", "obj", "ply", "off", "gltf"}) {
+    for (const char* id : {"stl", "obj", "ply", "off", "gltf", "3mf"}) {
         const Round r = trip(s, id);
         CAPTURE(id);
         CHECK(std::fabs(measure(r.scene).signed_volume - 1.0 / 6.0) < 1e-6);
@@ -784,4 +785,176 @@ TEST_CASE("encode gltf: an unreferenced mesh is reported and not written") {
     const EncodeResult r = encode(s, "gltf");
     CHECK(has_loss(r, "unreferenced-meshes"));
     CHECK(gltf_json(r, false).get("meshes")->array.size() == 3);
+}
+
+// --- 3MF ------------------------------------------------------------------------------------------------------------
+
+#include "codec/xml.hpp"
+#include "formats/zip.hpp"
+
+namespace {
+
+// A scene in the form the 3MF decoder gives back: root "build"; nodes that are their mesh's object (equal names) sharing one
+// mesh with different transforms; an assembly; a mesh with groups, alpha and the default colour of a gap.
+Scene threemf_scene() {
+    Mesh a = strip(6, 11, "plate");
+    a.color = {10, 20, 30, 255};
+    a.groups = {{0, 5, {200, 100, 50, 128}}, {5, 3, {10, 20, 30, 255}}, {8, 4, {7, 7, 7, 255}}};
+    Mesh b = soup(3, 4, "wedge");
+    Scene s;
+    s.meshes = {a, b};
+    s.unit_to_mm = 25.4;
+    s.nodes.resize(7);
+    s.nodes[0].name = "build";
+    s.nodes[0].children = {1, 3, 4};
+    s.nodes[1].name = "plate";
+    s.nodes[1].meshes = {0};
+    s.nodes[1].transform = {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 3.1, 0.1, 5, 1};
+    s.nodes[2].name = "plate";
+    s.nodes[2].meshes = {0};
+    s.nodes[2].transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.1, 0.2, 0.3, 1};
+    s.nodes[3].name = "assembly";
+    s.nodes[3].children = {2, 5};
+    s.nodes[4].name = "";
+    s.nodes[4].children = {6};
+    s.nodes[5].name = "wedge";
+    s.nodes[5].meshes = {1};
+    s.nodes[6].name = "wedge";   // the same mesh again, in another place
+    s.nodes[6].meshes = {1};
+    return s;
+}
+
+std::vector<std::uint8_t> zip_entry(const EncodeResult& r, const char* name) {
+    formats::ZipArchive z(ByteView(r.files.front().bytes.data(), r.files.front().bytes.size()));
+    const auto e = z.read(name);
+    REQUIRE(e.has_value());
+    return std::vector<std::uint8_t>(e->begin(), e->end());
+}
+
+}  // namespace
+
+TEST_CASE("encode 3mf: a scene in decoder form (shared meshes, assembly, groups, alpha, unit, transforms in double) round-trips exactly without loss") {
+    Scene s = threemf_scene();
+    // nodes[1] and nodes[2] share the mesh: node 1 is a root item, node 2 sits below the assembly; the decoder numbers nodes in preorder
+    const Round r = trip(s, "3mf");
+    const Scene want = compare::renumbered(s);
+    check_exact(want, compare::renumbered(r.scene));
+    CHECK(r.encoded.losses.empty());
+    CHECK(r.encoded.files.size() == 1);
+    CHECK(r.encoded.files[0].path == "model.3mf");
+}
+
+TEST_CASE("encode 3mf: the package has the parts of the specification and the model is valid XML in the order its XSD requires") {
+    const EncodeResult r = encode(threemf_scene(), "3mf");
+    const auto types = zip_entry(r, "[Content_Types].xml"), rels = zip_entry(r, "_rels/.rels"), model = zip_entry(r, "3D/3dmodel.model");
+    xml::Document t{ByteView(types.data(), types.size())};
+    CHECK(t.root().local() == "Types");
+    xml::Document rl{ByteView(rels.data(), rels.size())};
+    REQUIRE(rl.root().children.size() == 1);
+    CHECK(rl.root().children[0]->attr("Target") == "/3D/3dmodel.model");
+    CHECK(rl.root().children[0]->attr("Type") == "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel");
+    xml::Document m{ByteView(model.data(), model.size())};
+    const xml::Element& root = m.root();
+    CHECK(root.attr("unit") == "inch");
+    const xml::Element* res = root.child("resources");
+    REQUIRE(res != nullptr);
+    CHECK(root.child("build") != nullptr);
+    std::map<std::string, int> defined;
+    bool group_first = true, seen_object = false;
+    for (const xml::Element* e : res->children) {
+        if (e->local() == "basematerials") group_first &= !seen_object;
+        if (e->local() != "object") continue;
+        seen_object = true;
+        CHECK(!defined.count(std::string(e->attr("id"))));   // unique ids
+        if (const xml::Element* c = e->child("components"))
+            for (const xml::Element* k : c->children) CHECK(defined.count(std::string(k->attr("objectid"))));   // defined before use
+        else if (const xml::Element* mesh = e->child("mesh")) CHECK(mesh->child("vertices") != nullptr);
+        defined[std::string(e->attr("id"))] = 1;
+    }
+    CHECK(group_first);
+    for (const xml::Element* it : root.child("build")->children) CHECK(defined.count(std::string(it->attr("objectid"))));
+}
+
+TEST_CASE("encode 3mf: bytes do not change between runs, thread counts or zip timestamps") {
+    const Scene s = threemf_scene();
+    EncodeOptions o1, o6;
+    o1.threads = 1;
+    o6.threads = 6;
+    const auto a = encode(s, "3mf", o1).files[0].bytes;
+    CHECK(a == encode(s, "3mf", o6).files[0].bytes);
+    CHECK(a == encode(s, "3mf", o1).files[0].bytes);
+}
+
+TEST_CASE("encode 3mf: the six units of the specification are kept, any other factor is reported as units") {
+    for (double u : {0.001, 1.0, 10.0, 25.4, 304.8, 1000.0}) {
+        Scene s = threemf_scene();
+        s.unit_to_mm = u;
+        const Round r = trip(s, "3mf");
+        CAPTURE(u);
+        CHECK(r.scene.unit_to_mm == u);
+        CHECK(!has_loss(r.encoded, "units"));
+    }
+    Scene s = threemf_scene();
+    s.unit_to_mm = 2.5;
+    const EncodeResult e = encode(s, "3mf");
+    CHECK(has_loss(e, "units"));
+    CHECK(trip(s, "3mf").scene.unit_to_mm == 1.0);
+}
+
+TEST_CASE("encode 3mf: names with markup and white space survive; bytes XML cannot hold are reported") {
+    Scene s = threemf_scene();
+    const std::string odd = "a&b <c> \"d\" 'e'\t\n\r end";
+    s.nodes[1].name = odd;
+    s.meshes[0].name = odd;
+    s.nodes[2].name = odd;
+    const Round r = trip(s, "3mf");
+    CHECK(r.encoded.losses.empty());
+    check_exact(compare::renumbered(s), compare::renumbered(r.scene));
+    const auto raw = zip_entry(r.encoded, "3D/3dmodel.model");   // a parser normalises literal tab / line breaks in attributes: they must be references
+    const std::string xml_text(raw.begin(), raw.end());
+    CHECK(xml_text.find("a&amp;b &lt;c&gt; &quot;d&quot; 'e'&#9;&#10;&#13; end") != std::string::npos);
+    s.nodes[1].name = s.meshes[0].name = s.nodes[2].name = std::string("bad \xFF \x01 ok");
+    const EncodeResult e = encode(s, "3mf");
+    CHECK(has_loss(e, "name-encoding"));
+    const Round back = trip(s, "3mf");
+    CHECK(back.scene.nodes[1].name == "bad \xEF\xBF\xBD \xEF\xBF\xBD ok");
+}
+
+TEST_CASE("encode 3mf: what a node cannot be becomes reported structure, never a silent change") {
+    Scene s;
+    s.meshes = {soup(2, 1, "m"), soup(2, 2, ""), soup(1, 3, "pts"), Mesh{}, soup(1, 4, "lost")};
+    s.meshes[2].topology = Topology::Points;
+    s.meshes[2].indices.clear();
+    s.meshes[1].normals.assign(s.meshes[1].positions.size(), 1.0f);
+    s.meshes[1].colors.assign(s.meshes[1].vertex_count() * 4, 9);
+    s.meshes[0].indices.insert(s.meshes[0].indices.end(), {0, 0, 1});   // a degenerate triangle
+    s.nodes.resize(5);
+    s.nodes[0].name = "product";
+    s.nodes[0].meshes = {0};
+    s.nodes[0].children = {1, 2, 4};
+    s.nodes[1].name = "x";
+    s.nodes[1].meshes = {0, 1};                                          // two meshes, one unnamed
+    s.nodes[1].children = {3};
+    s.nodes[2].meshes = {2, 3};                                          // only unwritable meshes
+    s.nodes[3].name = "under";
+    s.nodes[4].name = "shear";
+    s.nodes[4].meshes = {1};
+    s.nodes[4].transform = {1, 0, 0, 0.5, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    s.nodes[4].properties = {{"k", "v"}};
+    s.polylines.push_back({{0, 0, 0, 1, 1, 1}, {}});
+    s.nodes[1].polylines = {0};
+    const EncodeResult e = encode(s, "3mf");
+    for (const char* f : {"root-node", "mesh-nodes", "empty-nodes", "point-clouds", "empty-meshes", "unnamed-meshes", "normals", "vertex-colors", "groups",
+                          "degenerate-triangles", "node-matrix", "node-properties", "polylines", "unreferenced-meshes"}) {
+        CAPTURE(f);
+        CHECK(has_loss(e, f));
+    }
+    const Scene back = trip(s, "3mf").scene;
+    CHECK(back.nodes[0].name == "build");
+    for (const Mesh& m : back.meshes) {
+        CHECK(!m.name.empty());
+        CHECK(m.normals.empty());
+        CHECK(m.colors.empty());
+        for (std::size_t t = 0; t < m.triangle_count(); ++t) CHECK(m.indices[t * 3] != m.indices[t * 3 + 1]);
+    }
 }
