@@ -39,6 +39,7 @@ struct Edge {
     std::uint32_t curve = kNone;  // v3: index into curves; kNone with v0 == v1: a degenerate (point) edge
     double t0 = 0, t1 = 0;        // v3: curve parameter range, from v0 to v1 when sense > 0
     std::int32_t sense = 1;       // v3: +1 the curve runs from v0 to v1, -1 it is reversed
+    double tol = 0;               // stored tolerance (the TOLS section): the most a coedge's image may be off the shared edge; 0: none
 };
 struct Coedge { std::uint32_t pcurve = kNone, edge = 0; std::int32_t sense = 1; double t0 = 0, t1 = 0; };
 struct Loop { std::uint32_t first = 0, count = 0; };
@@ -72,7 +73,7 @@ struct Model {
     double unit_to_mm = 1.0;  // lengths in the model's own unit (not stored in the binary form)
 };
 
-// The CGMIR binary form, v2. Not stored in it: Model::warnings, unit_to_mm, Body::node.
+// The CGMIR binary form, v2 (an optional trailing TOLS section holds the edges' tolerances). Not stored in it: Model::warnings, unit_to_mm, Body::node.
 // encode throws EncodeError(Unsupported) for a model that needs v3 (3D geometry, edge curves, coedges without a p-curve)
 // and EncodeError(InvalidScene) for an index that points outside its table.
 std::vector<std::uint8_t> encode(const Model& model);

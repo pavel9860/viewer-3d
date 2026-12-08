@@ -404,7 +404,7 @@ not transcode (every part): codes 49 (448), 28 (170), 21 (29), 60 (20), 3, 72, 1
   rule, at most 12 otherwise. The IR has no hyperbola: it is written as the rational quadratic of its range (weights
   1, cosh h, 1) and each coedge's parameters are mapped to it (tanh((s - s_mid) / 2) = (2 w - 1) tanh(h / 2), s = asinh(t /
   b)), exact. Extrusions of a hyperbola are skipped with the reason (26 faces, 7 parts): their face p-curves (Hermite,
-  oblique lines) use the hyperbola's t, which the IR cannot keep (KERNEL_SPEC.md, Proposed P4).
+  oblique lines) use the hyperbola's t, which the rational quadratic cannot keep; written as p-curve kind 6 since 2026-12-08 (KERNEL_SPEC.md).
 - Code 21 = class 120, 3D Hermite curve: no refs; knot vector, i16 n (no x field, unlike 160), P D1 [3][n], i16 has2,
   [D2], t0 t1, -2, the 2018Fall+ tail of 160. All 27 records of 2011+ layouts (9 parts, raw and compact integers) consume
   exactly; the 2 of 2009Fall do not (another layout; still reported). It is the profile of an extrusion and the first curve
@@ -416,7 +416,7 @@ not transcode (every part): codes 49 (448), 28 (170), 21 (29), 60 (20), 3, 72, 1
   polar coordinates of q.xy, point = B(rho, R phi, q.z) (R = 11, the neutral radius of a 10..12 sheet bend): the flat
   pattern. Evidence: no stored tessellation (all 36 faces are in bodies CATIA does not show); every partner coedge (plane
   lines 1e-14, NURBS lines, Hermite p-curves on offsets: 110 partner curves; 16 coedges whose edge curves nest are not checked) lies on the surface within the stored tolerance of its
-  edge curve (7e-6 .. 3.8e-4, equal to it). The IR has no such kind: skipped with the reason (Proposed P3).
+  edge curve (7e-6 .. 3.8e-4, equal to it). Written as surface kind 14 since 2026-12-08 (KERNEL_SPEC.md).
 - V5R12 circle p-curves on NURBS (open): the varint NURBS (231) store after their weights 4 i16 and a box (0 10.2 0 10.2 on
   knots -5.1 .. 5.1 here). The box is not the p-curves' space: of the 840 varint NURBS records (117 parts), 89 carry p-curves
   (line ends, Hermite and B-spline poles); none of them lies in the box and outside the knots, and on these surfaces too the lines (u = +-5) and
@@ -453,3 +453,14 @@ Faces 545,212 -> 545,213; skipped by the decoder 63 -> 62; failed in the kernel 
   Hermite p-curve values (at knots, no interpolation) cross the face's own straight boundary: the torus face's curve
   reaches u = 235.592 against its line u = 235.619 (edge tolerance 8.4e-6), the revolution face's curve v = 184.385
   against its line v = 184.159. The loops self-intersect in CATIA's own parameters; the bytes do not say why.
+
+## Status 2026-12-08 (all 1,683 local parts, 1,657 with an exact B-rep, kernel `cgm` of main, against main)
+IR additions written (KERNEL_SPEC.md): the TOLS section (464 edges in the part below), tori with scales (56 carriers of offset
+surfaces, no warning), surface kind 14 (bent planes), p-curve kind 6 (hyperbolas).
+- Skipped faces 62 -> 0 (36 bent planes, 26 extrusions of hyperbolas): none of them fails in the kernel.
+- Kernel failed faces 76 -> 72 (boundary off the shared edge points 5 -> 1); open mesh edges 858 -> 659; open B-rep edges
+  186 -> 162; closed parts 1,648 -> 1,650 of 1,657; complete parts 1,641 -> 1,650; no part worse.
+- Open: the last "boundary off the shared edge points" face is a cylinder sliver of two coedges whose edges lie 4.84e-3 apart
+  in 3D between the same two vertices. Its own edge curves store tolerance 0 and 1.4e-10; the 4.84e-3 is stored on three
+  neighbouring edges (the other four faces of the part), so the tolerance of this face is not in its edges' map records.
+

@@ -7,15 +7,10 @@ kind 13, zero-length coedges, the IR tests.
 ## CGM (CATIA exact geometry)
 - [ ] Surface kind 13: the matrix is read row by row, as `cadcore/research/cgm/KERNEL_SPEC.md` says. The corpus
       matrices are symmetric, so the order is not proved; a part with an asymmetric one would settle it.
-- [ ] Edge tolerance (P1; kernel side done 2026-12-07): the kernel reads an optional trailing section `"TOLS"`, u32 n,
-      n x (u32 edge, f64 tol), edges increasing, after `skipped`; the magic stays v2 (no version 4). The mesher lets a
-      coedge lie that far off the shared points. Waiting for cadcore to write it (and its own v2 reader to accept it):
-      5 faces of 2 local parts still fail with "boundary off the shared edge points".
-- [ ] Torus scales (P2; kernel side done 2026-12-07): kind 4 reads 16 values (o X Y Z R r su sv); the IR writer writes 16
-      only where the scales differ from R, r. Waiting for cadcore to write the carriers of offset surfaces that way.
-- [ ] New kinds (KERNEL_SPEC.md, Proposed): P3 surface kind 14, a plane bent about its normal (CGM code 60; 36 faces
-      skipped in 2 parts, none shown); P4 p-curve kind 6, a hyperbola in its own parameter (26 faces of extrusions of
-      hyperbolas skipped in 7 parts). Kernel side done, waiting for cadcore to write them.
+- [ ] Edge tolerance (P1), torus scales (P2), bent planes (P3, surface kind 14), hyperbola p-curves (P4, kind 6): cadcore
+      writes all four (2026-12-08, KERNEL_SPEC.md). All local parts: skipped faces 62 -> 0, failed faces 76 -> 72, open mesh
+      edges 858 -> 659, complete parts 1,641 -> 1,650, none worse. Left: 1 face "boundary off the shared edge points" (a
+      two-coedge cylinder sliver; its own edges store tolerance 0 and 1.4e-10, the 0.0048 is on neighbouring edges).
 - [ ] Faces still failing on all 1,602 local parts (2026-12-07): 80 kernel messages before the fillet extension
       (FINDINGS.md, Status 2026-12-07); the fillet item is done (the 2011Spring and 2019Fall faces mesh).
 
