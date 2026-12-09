@@ -379,7 +379,7 @@ Open decoder cases (not decoded; listed so nobody adopts a guess):
   cos), a, b, t0, t1. The layout holds in every record. The parameter scale (e.g. t / sqrt(a^2 + b^2), by analogy with the
   ellipse) is not established by the bytes; the faces keep their skip reason.
 - Code 60 (planar surface with frames, 36 faces in 2 parts): not studied further; skip kept.
-- V5R12 circle p-curves on a NURBS surface (6 faces, 3 parts): the stored centre (5.1, 5.1) on knots [-5.1, 5.1] gives the right
+- (decoded 2026-12-09, see the last Status) V5R12 circle p-curves on a NURBS surface (6 faces, 3 parts): the stored centre (5.1, 5.1) on knots [-5.1, 5.1] gives the right
   ends only when read relative to the knot start. All 24 coedges lie on surfaces with a symmetric domain, so "relative to the
   knot start" and "relative to the domain middle" cannot be told apart. Not adopted.
 - 2011Spring: CGM edges shared by faces that carry two different 3D curves (2.7 apart); the stored tessellation follows one of
@@ -417,7 +417,7 @@ not transcode (every part): codes 49 (448), 28 (170), 21 (29), 60 (20), 3, 72, 1
   pattern. Evidence: no stored tessellation (all 36 faces are in bodies CATIA does not show); every partner coedge (plane
   lines 1e-14, NURBS lines, Hermite p-curves on offsets: 110 partner curves; 16 coedges whose edge curves nest are not checked) lies on the surface within the stored tolerance of its
   edge curve (7e-6 .. 3.8e-4, equal to it). Written as surface kind 14 since 2026-12-08 (KERNEL_SPEC.md).
-- V5R12 circle p-curves on NURBS (open): the varint NURBS (231) store after their weights 4 i16 and a box (0 10.2 0 10.2 on
+- (decoded 2026-12-09, see the last Status) V5R12 circle p-curves on NURBS: the varint NURBS (231) store after their weights 4 i16 and a box (0 10.2 0 10.2 on
   knots -5.1 .. 5.1 here). The box is not the p-curves' space: of the 840 varint NURBS records (117 parts), 89 carry p-curves
   (line ends, Hermite and B-spline poles); none of them lies in the box and outside the knots, and on these surfaces too the lines (u = +-5) and
   Hermite curves (poles -5 .. 5) are in the knots. Only the circles' centres (5.1, 5.1) are off. Circle p-curves on a NURBS
@@ -492,3 +492,34 @@ edge A (tolerance 0) on the cylinder side and edge B (1.4002e-10) on the plane s
   1,657, complete parts 1,650 -> 1,651 (within 1% of the stored area 1,166 -> 1,167); one part changed, none worse.
   cadcore unchanged (its TOLS already carries every tolerance the bytes store).
 
+
+## Status 2026-12-09 (the 71 failed faces: all three classes)
+All 1,683 local parts, base against branch (same kernel inputs except the 3 changed IRs): failed faces 71 -> 0 (33 boundary
+segments lost, 32 triangles not covering the UV area, 6 empty p-curve range, all 0); open mesh edges 651 -> 236; open
+B-rep edges 160 -> 50; complete parts 1,651 -> 1,657 of 1,657; 6 parts changed, every other part has the same triangles and
+area. One part (57 failed faces -> 0) has 11 more open mesh edges (207 -> 218), see the lobes below.
+- Empty p-curve range (6 faces, 3 V5R12 parts): not an edge that lost its range. The 4 circle p-curves of each face lie on a
+  NURBS surface and their centre (5.1, 5.1) is in the surface's parameter box (the 4 f64 after the 4 i16 behind the weights:
+  0 10.2 0 10.2), while the knots, lines and Hermite curves are in the knots (-5.1 .. 5.1). cadcore now adds knot start minus
+  box start to the centre (varint dialect, box finite and ordered; the 2015+ block that ends with two bytes 07 has another
+  layout and is skipped). Evidence: the loop then closes in UV and the shared edge matches the neighbour's 3D curve; the
+  3 IRs are the only ones that change (corpus-wide IR compare). Still not told apart: shift by the knot start or by the box
+  middle (all 12 coedges: box 0 .. 10.2 on knots of the same width), and ellipse p-curves on such surfaces (none in the corpus).
+  Across the corpus, valid boxes start at 0 in every varint NURBS record; those whose knots start elsewhere carry no other
+  circle p-curve.
+- The other 65 messages (34 faces, 3 parts) are one cause: the face's loop overlaps itself in UV. (a) A curve that should
+  touch a boundary line only tangentially overshoots it (a notch tip 0.023 past a straight edge of tolerance 0): the loop
+  crosses itself, 2 crossings in 26 faces, 1 in 10, 4 and 6 in a few. (b) A straight edge retraced past a corner over the
+  same line with different sample points (2 faces): a collinear overlap that the exact-slit cancelling did not catch.
+  The sweep triangulator cannot take either. `tri::triangulate_region` now resolves such rings first (`planarize`: crossings
+  and collinear overlaps become points of both segments, opposite overlaps cancel, cycles are traced, a clockwise cycle that
+  no counter-clockwise cycle contains is a lobe of negative winding and dropped): the region is the part of positive winding,
+  its area the target of the coverage check and its boundary the check of lost segments. Rings with no crossing or overlap
+  take the old path unchanged (the other 1,654 parts are identical).
+- The crossing points lie on two edge-sample segments the neighbours use whole: their triangles there are split at the point
+  (`split_at_crossings`). What stays open are the dropped lobes: the neighbour's edge between the two crossings and its
+  tongue edge to the tip. That is the geometry of the stored curves (tip outside the boundary), not a meshing loss.
+  A conforming mesh would need the tip's contact as an edge sample of both edges (a pre-pass over edge sampling): not done.
+- One failure was a wrong reading of the old check: the 3D area of such a face was 3,289 before and 1,014 after the fix on a
+  face whose UV area is 844 (the unresolved sweep made overlapping triangles); the stored-area indicator moves 0.13% -> 0.37%
+  on the two parts that share it, an indicator only.

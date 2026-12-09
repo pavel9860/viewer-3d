@@ -10,7 +10,7 @@ work by area, from the measurements below, not a formal metric. Delete this file
 | Booleans, fillets, sewing, functional layer (`fk`) | done for the verified cases | 15 CATIA STEP files: A-B, A^B, AuB hashes stable |
 | STEP import (AP203/214/242, units, colours, AP242 triangles) | done | 557 files, 159,832 faces; `step_edges` 27,782 edges, 0 misses |
 | STEP and IR writers, round trip | done | IR byte-identical on 15 files |
-| CATIA CGM IR -> B-rep -> mesh | done except 71 faces | 1,683 parts: 549,982 faces, 0 skipped, 71 failed; 1,651 of 1,657 complete |
+| CATIA CGM IR -> B-rep -> mesh | done | 1,683 parts: 549,982 faces, 0 skipped, 0 failed; 1,657 of 1,657 complete; 236 open mesh edges (dropped lobes of overshooting curves) |
 | IR additions agreed with cadcore (TOLS, torus scales, bent plane, hyperbola) | done, both sides | skipped faces 62 -> 0 |
 | Thread pool, determinism (1 vs 4 workers), load-aware speed tests | done | 358 tests pass, 1 ignored |
 
@@ -18,7 +18,7 @@ work by area, from the measurements below, not a formal metric. Delete this file
 | Area | Done | Left |
 |---|---|---|
 | STEP import | 95% | 18,313 validator violations, judged file data; not proved per file |
-| CATIA CGM to mesh | 98% | 71 failed faces (33 boundary segments lost, 32 triangles not covering the UV area, 6 empty p-curve range); surface kind 13 matrix order unproved (corpus matrices are symmetric) |
+| CATIA CGM to mesh | 100% | 0 failed faces; open: conforming mesh at tangent contacts (edge samples at the contact), circle p-curve frame on NURBS (knot start or box middle, not told apart); surface kind 13 matrix order unproved (corpus matrices are symmetric) |
 | Booleans and modelling | 80% | verified on 15 files with a cylinder tool only; no corpus-wide boolean or fillet run |
 | Writers (STEP, IR) | 90% | exact entities missing for kinds 13/14 (spline fits instead) |
 | CPU renderer, 60 fps at 4K | 60% | native <= 16.6 ms up to about 41k triangles; 63k: 21.5 ms, 99k: 28 ms; browser meets it only at 16.6k (13.1 ms with stripes) |
@@ -31,7 +31,7 @@ work by area, from the measurements below, not a formal metric. Delete this file
    user decides); stripes presenting as the page default (fastest in the browser, 1-3 ms under one opaque canvas: a
    page-structure change, the user decides); measure on a GPU-composited canvas (`--use-angle=gl-egl` gives WebGL on
    the Intel GPU headless; 2D canvas acceleration not verified).
-2. CGM: the 71 failed faces (`cadcore/research/cgm/FINDINGS.md`, Status 2026-12-09, and `brep` / `cgm` diagnostics).
+2. CGM: done (71 -> 0 failed faces, `cadcore/research/cgm/FINDINGS.md`, Status 2026-12-09, last section). Left: the 236 open mesh edges come from dropped lobes of curves that overshoot a boundary; a conforming mesh needs the contact as an edge sample of both edges. `cgm --out` on the 292k-face part takes minutes (main thread, writer) while meshing takes 4 s: not looked at.
 3. IR v3 (3D vertices and edge curves, faces without p-curves) to open IGES, SAT, Parasolid, OCCT BREP, 3DM: needs the
    user's go (proposal in `cadcore/research/cgm/KERNEL_SPEC.md`).
 4. Corpus-wide boolean and fillet checks (today 15 files, one tool shape).
