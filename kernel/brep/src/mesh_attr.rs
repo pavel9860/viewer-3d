@@ -79,35 +79,73 @@ pub fn classify(mut uses: Vec<EdgeUse>) -> Vec<MeshEdge> {
     out
 }
 
-/// nearest-point lookup over one face's vertices (normal per point): a hash grid of about two points per cell
-struct Cloud { pts: Vec<(V, [f32; 3])>, h: f64, lo: V, hi: V, cells: HashMap<[i32; 3], Vec<u32>> }
+/// nearest-point lookup over one face's vertices (normal per point): a k-d tree. Ties between equally near points go to
+/// the first one of the scan order of a grid of cells of about two points each (rings of cells around the query's cell,
+/// each ring in (dx, dy, dz) order, a cell's points in insertion order), the order the earlier grid search had: the key of
+/// a candidate is (squared distance, ring, offset of its cell, index), so the result does not depend on the tree.
+struct Cloud { pts: Vec<(V, [f32; 3])>, h: f64, lo: V, cells: Vec<[i32; 3]>, nodes: Vec<KdNode>, order: Vec<u32> }
+
+/// a node: its bounding box, and either (first child, 0) or (start in `order`, count | LEAF_BIT)
+struct KdNode { b: [f64; 6], a: u32, n: u32 }
+const LEAF_BIT: u32 = 1 << 31;
+const KD_LEAF: usize = 8;
+type Key = (f64, i32, [i32; 3], u32);
+
 impl Cloud {
     fn new(pts: Vec<(V, [f32; 3])>) -> Cloud {
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
         for (p, _) in &pts { for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); } }
         let ext = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f64::max);
         let h = (ext / (pts.len() as f64 / 2.0).sqrt().ceil().max(1.0)).max(1e-300);
-        let mut c = Cloud { pts, h, lo, hi, cells: HashMap::new() };
-        for i in 0..c.pts.len() { let k = c.cell(c.pts[i].0); c.cells.entry(k).or_default().push(i as u32); }
+        let mut c = Cloud { pts, h, lo, cells: vec![], nodes: vec![], order: vec![] };
+        c.cells = c.pts.iter().map(|x| c.cell(x.0)).collect();
+        c.order = (0..c.pts.len() as u32).collect();
+        let mut stack = vec![(0usize, c.pts.len(), 0usize)];
+        c.nodes.push(KdNode { b: [0.0; 6], a: 0, n: 0 });
+        while let Some((l, r, ni)) = stack.pop() {
+            let mut bb = [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN];
+            for &i in &c.order[l..r] { let q = c.pts[i as usize].0; for k in 0..3 { bb[k] = bb[k].min(q[k]); bb[k + 3] = bb[k + 3].max(q[k]); } }
+            if r - l <= KD_LEAF { c.nodes[ni] = KdNode { b: bb, a: l as u32, n: (r - l) as u32 | LEAF_BIT }; continue; }
+            let ax = (0..3).max_by(|&i, &j| (bb[i + 3] - bb[i]).total_cmp(&(bb[j + 3] - bb[j]))).unwrap();
+            let mid = (l + r) / 2;
+            let pts = &c.pts;
+            c.order[l..r].select_nth_unstable_by(mid - l, |&x, &y| pts[x as usize].0[ax].total_cmp(&pts[y as usize].0[ax]).then(x.cmp(&y)));
+            let first = c.nodes.len();
+            c.nodes.push(KdNode { b: [0.0; 6], a: 0, n: 0 });
+            c.nodes.push(KdNode { b: [0.0; 6], a: 0, n: 0 });
+            c.nodes[ni] = KdNode { b: bb, a: first as u32, n: 0 };
+            stack.push((l, mid, first));
+            stack.push((mid, r, first + 1));
+        }
         c
     }
     fn cell(&self, p: V) -> [i32; 3] { [0, 1, 2].map(|k| ((p[k] - self.lo[k]) / self.h).floor() as i32) }
     fn nearest(&self, p: V) -> [f32; 3] {
-        let c = self.cell(p);
-        // rings of cells around the query's: ring r holds nothing nearer than (r - 1) cells; beyond `last` there are no cells
-        let (a, b) = (self.cell(self.lo), self.cell(self.hi));
-        let last = (0..3).map(|k| (c[k] - a[k]).abs().max((c[k] - b[k]).abs())).max().unwrap();
-        let (mut best, mut bn) = (f64::MAX, [0.0f32; 3]);
-        for r in 0..=last {
-            for dx in -r..=r { for dy in -r..=r { for dz in -r..=r {
-                if dx.abs().max(dy.abs()).max(dz.abs()) != r { continue; }
-                if let Some(l) = self.cells.get(&[c[0] + dx, c[1] + dy, c[2] + dz]) {
-                    for &i in l { let (q, n) = &self.pts[i as usize]; let d = dot(sub(*q, p), sub(*q, p)); if d < best { best = d; bn = *n; } }
+        let qc = self.cell(p);
+        let key = |i: u32| -> Key {
+            let (q, _) = &self.pts[i as usize];
+            let off = [0, 1, 2].map(|k| self.cells[i as usize][k] - qc[k]);
+            (dot(sub(*q, p), sub(*q, p)), off[0].abs().max(off[1].abs()).max(off[2].abs()), off, i)
+        };
+        let less = |a: &Key, b: &Key| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)) == std::cmp::Ordering::Less;
+        let bd = |b: &[f64; 6]| (0..3).map(|k| { let d = (b[k] - p[k]).max(p[k] - b[k + 3]).max(0.0); d * d }).sum::<f64>();
+        let mut best: Option<Key> = None;
+        let mut stack = vec![(0u32, 0.0f64)];
+        while let Some((ni, d)) = stack.pop() {
+            // a box strictly farther than the best cannot hold a tie; the slack covers the rounding of the box distance
+            if let Some(b) = &best { if d > b.0 * (1.0 + 1e-12) + 1e-300 { continue; } }
+            let nd = &self.nodes[ni as usize];
+            if nd.n & LEAF_BIT != 0 {
+                for &i in &self.order[nd.a as usize..(nd.a + (nd.n & !LEAF_BIT)) as usize] {
+                    let k = key(i);
+                    if best.as_ref().map_or(true, |b| less(&k, b)) { best = Some(k); }
                 }
-            } } }
-            if best.sqrt() <= r as f64 * self.h { break; }
+                continue;
+            }
+            let (d0, d1) = (bd(&self.nodes[nd.a as usize].b), bd(&self.nodes[nd.a as usize + 1].b));
+            if d0 < d1 { stack.push((nd.a + 1, d1)); stack.push((nd.a, d0)); } else { stack.push((nd.a, d0)); stack.push((nd.a + 1, d1)); }
         }
-        bn
+        self.pts[best.map_or(0, |b| b.3) as usize].1
     }
 }
 
@@ -169,4 +207,31 @@ pub fn exact_normals(b: &crate::topo::Body, faces: &[crate::topo::Id<crate::topo
         }
     }
     (out, fell)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// the k-d tree returns what a scan of every point by the key (distance, ring, cell offset, index) returns, also on a
+    /// lattice where many points are equally near, and on a few points far from the queries
+    #[test]
+    fn cloud_nearest_matches_the_scan_order_key() {
+        let mut s = 12345u64;
+        let mut rnd = move || { s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (s >> 33) as f64 / (1u64 << 31) as f64 };
+        for lattice in [false, true] {
+            let pts: Vec<(V, [f32; 3])> = (0..300).map(|i| {
+                let p = if lattice { [(i % 7) as f64, ((i / 7) % 6) as f64, (i % 3) as f64] } else { [rnd() * 10.0, rnd() * 0.01, rnd() * 3.0] };
+                (p, [i as f32, 0.0, 0.0])
+            }).collect();
+            let c = Cloud::new(pts.clone());
+            for _ in 0..500 {
+                let q = if lattice { [rnd() * 8.0 - 1.0, rnd() * 7.0 - 0.5, rnd() * 4.0].map(|x| (x * 2.0).round() / 2.0) } else { [rnd() * 14.0 - 2.0, rnd() * 0.05, rnd() * 5.0] };
+                let qc = c.cell(q);
+                let key = |i: usize| { let off = [0, 1, 2].map(|k| c.cells[i][k] - qc[k]); let d = sub(pts[i].0, q); (dot(d, d), off[0].abs().max(off[1].abs()).max(off[2].abs()), off, i) };
+                let want = (0..pts.len()).map(key).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3))).unwrap().3;
+                assert_eq!(c.nearest(q), pts[want].1);
+            }
+        }
+    }
 }

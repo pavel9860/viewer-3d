@@ -18,11 +18,16 @@ fn num(x: f64) -> String { if x.is_finite() { format!("{x:.6}") } else { "null".
 
 /// DIR/NAME.mesh: the mesh with detail levels (tolerances from a quarter of the chord, doubling), normals and edges
 fn write_mesh(dir: &str, name: &str, m: brep::tess::Mesh, chord: f64) {
+    let timing = brep::debug("time");
+    let t0 = Instant::now();
     let tols: Vec<f64> = (0..10).map(|k| 0.25 * chord * (1u64 << k) as f64).collect();
     let lv = brep::simplify::levels(&m.pos, &m.tri, &m.face, &tols, WORKERS);
+    let t1 = t0.elapsed();
     let ln: Vec<Vec<brep::mesh_attr::Corner>> = lv.iter().map(|l| brep::mesh_attr::transfer_normals(&m, &l.pos, &l.tri, &l.tag, WORKERS)).collect();
+    let t2 = t0.elapsed();
     let levels: Vec<brep::mesh_file::Level> = lv.iter().zip(&ln).map(|(l, n)| brep::mesh_file::Level { err: l.err, pos: &l.pos, tri: &l.tri, face: &l.tag, nrm: n }).collect();
     brep::mesh_file::write(dir, &format!("{name}.mesh"), &m, Some((chord, &levels)), 1.0, None).expect("cannot write the mesh file");
+    if timing { eprintln!("write: levels {:.1} ms, normals {:.1} ms, file {:.1} ms", t1.as_secs_f64() * 1e3, (t2 - t1).as_secs_f64() * 1e3, (t0.elapsed() - t2).as_secs_f64() * 1e3); }
 }
 
 fn main() {
