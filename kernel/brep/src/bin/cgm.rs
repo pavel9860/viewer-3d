@@ -87,6 +87,13 @@ fn main() {
             let c = brep::cgm_mesh::open_causes(&mesh);
             eprintln!("open edges: {} on edges whose other face is not meshed ({} edges), {} on edges of two faces ({} edges: {:?}), {} inside faces {:?}", c.lone, c.lone_edges.len(), c.joined, c.joined_edges.len(), &c.joined_edges[..c.joined_edges.len().min(20)], c.inside, c.inside_faces);
         }
+        if brep::debug("openlist") {
+            let mut u: std::collections::HashMap<(u32, u32), Vec<usize>> = Default::default();
+            for (i, t) in mesh.tris.iter().enumerate() { for k in 0..3 { let (a, b) = (t[k], t[(k + 1) % 3]); u.entry((a.min(b), a.max(b))).or_default().push(i); } }
+            let mut o: Vec<_> = u.iter().filter(|x| x.1.len() == 1).collect();
+            o.sort();
+            for (e, ts) in o { eprintln!("open edge {} {}: face {} {:?} -> {:?}", e.0, e.1, mesh.faces[mesh.tri_face[ts[0]] as usize].0, mesh.p[e.0 as usize], mesh.p[e.1 as usize]); }
+        }
         if brep::debug("normals") {
             // corners whose normal is opposite to their triangle's, per face
             let mut per: std::collections::BTreeMap<u32, (usize, usize)> = Default::default();

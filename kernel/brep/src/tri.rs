@@ -43,8 +43,8 @@ fn pinch(r: Vec<(P2, (usize, usize))>) -> Vec<Vec<(P2, (usize, usize))>> {
 /// The rings as point lists with their source (ring, index). Where two segments coincide and run opposite ways (a slit:
 /// two loops of a face that share an edge, the face on both sides of it) the region lies on both sides, so the pair is
 /// no boundary: both are dropped and the rest is traced into new rings. Unchanged when there is no such pair.
-fn cancel_slits(rings: &[Vec<P2>], force: bool) -> Vec<Vec<(P2, (usize, usize))>> {
-    let plain = || rings.iter().enumerate().map(|(ri, r)| r.iter().enumerate().map(|(k, &x)| (x, (ri, k))).collect()).collect::<Vec<Vec<_>>>();
+fn cancel_slits(rings: &[Vec<P2>], force: bool) -> (Vec<Vec<(P2, (usize, usize))>>, Vec<Vec<(P2, (usize, usize))>>) {
+    let plain = || (rings.iter().enumerate().map(|(ri, r)| r.iter().enumerate().map(|(k, &x)| (x, (ri, k))).collect()).collect::<Vec<Vec<_>>>(), vec![]);
     let key = |p: P2| (p[0].to_bits(), p[1].to_bits());
     let seg = |ri: usize, k: usize| { let r = &rings[ri]; (r[k], r[(k + 1) % r.len()]) };
     let mut at: std::collections::HashMap<((u64, u64), (u64, u64)), Vec<(usize, usize)>> = Default::default();
@@ -81,14 +81,14 @@ fn cancel_slits(rings: &[Vec<P2>], force: bool) -> Vec<Vec<(P2, (usize, usize))>
         }
         cycles.push(cyc);
     }
-    if force { drop_outside_lobes(&mut cycles); }
-    cycles
+    let lobes = if force { drop_outside_lobes(&mut cycles) } else { vec![] };
+    (cycles, lobes)
 }
 
 /// Of the cycles traced from a ring set that crossed itself: a clockwise cycle that no counter-clockwise cycle contains is
 /// a lobe of negative winding (a tip that pokes out through a boundary, a bow-tie's inverted half), not a hole: it is no
 /// part of the region and is dropped. A clockwise cycle inside a counter-clockwise one is a hole and stays.
-fn drop_outside_lobes(cycles: &mut Vec<Vec<(P2, (usize, usize))>>) {
+fn drop_outside_lobes(cycles: &mut Vec<Vec<(P2, (usize, usize))>>) -> Vec<Vec<(P2, (usize, usize))>> {
     // a traced cycle may pass through a point twice (the loops it encloses touch there): one cycle per loop
     let mut simple = vec![];
     let mut stack: Vec<Vec<(P2, (usize, usize))>> = std::mem::take(cycles);
@@ -123,8 +123,9 @@ fn drop_outside_lobes(cycles: &mut Vec<Vec<(P2, (usize, usize))>>) {
             cycles[i].iter().find(|v| !cycles[j].iter().any(|u| u.0 == v.0)).is_some_and(|v| inside(v.0, &cycles[j]))
         })
     }).collect();
-    let mut k = 0;
-    cycles.retain(|_| { k += 1; keep[k - 1] });
+    let mut lobes = vec![];
+    for (c, k) in std::mem::take(cycles).into_iter().zip(keep) { if k { cycles.push(c); } else { lobes.push(c); } }
+    lobes
 }
 
 /// Rings whose segments cross one another or run along one another (a face outline that overlaps itself: a tip that
@@ -134,7 +135,8 @@ fn drop_outside_lobes(cycles: &mut Vec<Vec<(P2, (usize, usize))>>) {
 /// for each point its source: the original (ring, index), or (usize::MAX, n) for the n-th computed crossing, whose two
 /// segments (ring, index of the segment's first point) are listed in the third result. `None` when no
 /// two segments cross properly or overlap along a stretch (touching rings stay as they are).
-type Planar = (Vec<Vec<P2>>, Vec<Vec<(usize, usize)>>, Vec<[(usize, usize); 2]>);
+/// the fourth result: the ring points that lie on another segment (source of the point, (ring, index) of the segment)
+type Planar = (Vec<Vec<P2>>, Vec<Vec<(usize, usize)>>, Vec<[(usize, usize); 2]>, Vec<((usize, usize), (usize, usize))>);
 fn planarize(rings: &[Vec<P2>]) -> Option<Planar> {
     struct Seg { a: P2, b: P2, ri: usize, k: usize, lo: P2, hi: P2 }
     let mut segs: Vec<Seg> = vec![];
@@ -152,6 +154,7 @@ fn planarize(rings: &[Vec<P2>]) -> Option<Planar> {
     let end_src = |s: &Seg, at_b: bool| (s.ri, if at_b { (s.k + 1) % rings[s.ri].len() } else { s.k });
     let mut needed = false;
     let mut crossings: Vec<[(usize, usize); 2]> = vec![];
+    let mut on_seg: Vec<((usize, usize), (usize, usize))> = vec![];
     for (oi, &i) in order.iter().enumerate() {
         for &j in &order[oi + 1..] {
             if segs[j].lo[0] > segs[i].hi[0] { break; }
@@ -174,7 +177,7 @@ fn planarize(rings: &[Vec<P2>]) -> Option<Planar> {
             for (p, src) in [(t.a, end_src(t, false)), (t.b, end_src(t, true))] { if on_seg_exact(p, s.a, s.b) { touches.push((i, p, src)); } }
             for (p, src) in [(s.a, end_src(s, false)), (s.b, end_src(s, true))] { if on_seg_exact(p, t.a, t.b) { touches.push((j, p, src)); } }
             if o1 == 0 && o2_ == 0 && !touches.is_empty() { needed = true; }
-            for (target, p, src) in touches { extra.entry(target).or_default().push((param(&segs[target], p), p, src)); }
+            for (target, p, src) in touches { on_seg.push((src, (segs[target].ri, segs[target].k))); extra.entry(target).or_default().push((param(&segs[target], p), p, src)); }
         }
     }
     if !needed { return None; }
@@ -201,7 +204,7 @@ fn planarize(rings: &[Vec<P2>]) -> Option<Planar> {
         out.push(pts);
         origin.push(src);
     }
-    Some((out, origin, crossings))
+    Some((out, origin, crossings, on_seg))
 }
 
 /// q lies on the segment ab exactly, strictly between its ends
@@ -219,7 +222,12 @@ pub fn triangulate_src(rings: &[Vec<P2>]) -> (Vec<P2>, Vec<(usize, usize)>, Vec<
 /// A triangulated region: the points, their sources, the triangles, the region's area (the signed area of its boundary
 /// rings: the outer rings minus the holes) and the boundary segments as pairs of point indices.
 /// `crossings`: for a point with source (usize::MAX, n), the two input segments (ring, index of the first point) that cross there.
-pub struct Region { pub pts: Vec<P2>, pub src: Vec<(usize, usize)>, pub tris: Vec<[usize; 3]>, pub area: f64, pub boundary: Vec<(usize, usize)>, pub crossings: Vec<[(usize, usize); 2]> }
+pub struct Region { pub pts: Vec<P2>, pub src: Vec<(usize, usize)>, pub tris: Vec<[usize; 3]>, pub area: f64, pub boundary: Vec<(usize, usize)>, pub crossings: Vec<[(usize, usize); 2]>,
+    /// ring points that lie on another ring segment (the point's source, the segment as (ring, index of its first point)): where a
+    /// collinear overlap or a touch cancelled part of the outline, the neighbours' edges there need each other's points
+    pub touches: Vec<((usize, usize), (usize, usize))>,
+    /// triangles of the lobes of negative winding (clockwise, in the order the outline traces them), over `pts` (their points follow the region's)
+    pub folds: Vec<[usize; 3]> }
 
 /// The region the rings bound (counter-clockwise outer boundaries, clockwise holes). Rings that cross themselves or
 /// run along one another are first resolved to the region of positive winding (see `planarize`); other input is
@@ -237,12 +245,18 @@ fn region_of(rings: &[Vec<P2>], resolve: bool) -> Region {
     // rings that touch another ring at a point are spliced into it there (one weakly simple ring)
     let mut merged: Vec<Vec<(P2, (usize, usize))>> = vec![];
     let mut crossings = vec![];
+    let mut touches = vec![];
+    let mut lobes: Vec<Vec<(P2, (usize, usize))>> = vec![];
     let resolved = match if resolve { planarize(rings) } else { None } {
-        Some((r2, origin, cr)) => {
+        Some((r2, origin, cr, on)) => {
             crossings = cr;
-            cancel_slits(&r2, true).into_iter().map(|c| c.into_iter().map(|(x, (ri, k))| (x, origin[ri][k])).collect()).collect()
+            touches = on;
+            let (cycles, dropped) = cancel_slits(&r2, true);
+            let from = |cs: Vec<Vec<(P2, (usize, usize))>>| -> Vec<Vec<(P2, (usize, usize))>> { cs.into_iter().map(|c| c.into_iter().map(|(x, (ri, k))| (x, origin[ri][k])).collect()).collect() };
+            lobes = from(dropped);
+            from(cycles)
         }
-        None => cancel_slits(rings, false),
+        None => cancel_slits(rings, false).0,
     };
     for r in resolved {
         let mut q: Vec<(P2, (usize, usize))> = vec![];
@@ -355,7 +369,23 @@ fn region_of(rings: &[Vec<P2>], resolve: bool) -> Region {
         while !seen[h] { seen[h] = true; face.push(he[h].0); h = succ(h); }
         monotone(&p, &face, &above, &mut tris);
     }
-    Region { pts: p, src, tris, area, boundary, crossings }
+    // The lobes of negative winding: clockwise cycles of the resolved rings that lie outside the region. They are folds of
+    // the face's boundary (a tip that pokes out through the edge it nearly touches); they are kept as triangles of the
+    // opposite orientation (the signed area of the boundary rings, as the winding number says), so that the neighbour
+    // that owns the tip's edges meets a face there. Their points are copies of the cycle's (same coordinates and source).
+    let mut folds: Vec<[usize; 3]> = vec![];
+    for c in lobes {
+        let mut q: Vec<(P2, (usize, usize))> = vec![];
+        for &(x, from) in c.iter().rev() { if q.last().map(|l| l.0) != Some(x) { q.push((x, from)); } }
+        while q.len() > 1 && q[0].0 == q[q.len() - 1].0 { q.pop(); }
+        if q.len() < 3 { continue; }
+        let sub = region_of(&[q.iter().map(|x| x.0).collect()], false);
+        let s = p.len();
+        for &(x, from) in &q { p.push(x); src.push(from); }
+        let at = |i: usize| s + q.iter().position(|y| y.0 == sub.pts[i]).unwrap();
+        for t in &sub.tris { folds.push([at(t[2]), at(t[1]), at(t[0])]); }
+    }
+    Region { pts: p, src, tris, area, boundary, crossings, touches, folds }
 }
 
 /// ear clipping of a simple counter-clockwise polygon (a monotone piece: no holes, no bridges). A corner is an ear

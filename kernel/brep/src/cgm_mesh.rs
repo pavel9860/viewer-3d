@@ -348,6 +348,8 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
         if timing { slow.push((fo.t.iter().sum(), fo.id, tri.len())); }
         let base = out.p.len() as u32;
         out.p.extend(new);
+        if crate::debug("cross") { for (j, segs) in &fm.tj { eprintln!("cross: face {} pt {} segs {:?} at {:?} edges {:?}", fo.id, j, segs, out.p.get((base + *j as u32) as usize), segs.map(|(a, b)| (on_edge.get(&a).cloned().unwrap_or_default(), on_edge.get(&b).cloned().unwrap_or_default()))); } }
+        crossed.extend(fm.touch.iter().map(|&(pt, seg)| (out.faces.len() as u32, pt, [seg, seg])));
         crossed.extend(fm.tj.iter().map(|&(j, segs)| ((out.faces.len()) as u32, base + j as u32, segs)));
         let n0 = index.len();
         let at = |i: usize| if i < n0 { index[i] } else { base + (i - n0) as u32 };
@@ -357,6 +359,15 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
         for t in tri {
             let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
             // a triangle on a pole segment has the pole twice: no area, no part of the surface
+            if a == b || b == c || c == a { continue; }
+            out.tris.push(if flip { [a, c, b] } else { [a, b, c] });
+            let n = |k: usize| fm.nrm[k].map(|x| x as f32);
+            out.nrm.push(if flip { [n(t[0]), n(t[2]), n(t[1])] } else { [n(t[0]), n(t[1]), n(t[2])] });
+            out.tri_face.push((out.faces.len() - 1) as u32);
+        }
+        // the folds (lobes of negative winding) are clockwise in UV: emitted the same way, they face the other way
+        for t in fm.folds {
+            let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
             if a == b || b == c || c == a { continue; }
             out.tris.push(if flip { [a, c, b] } else { [a, b, c] });
             let n = |k: usize| fm.nrm[k].map(|x| x as f32);
@@ -395,23 +406,42 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
 /// per crossing point its face (the face index it was made for), its mesh point and the two segments.
 fn split_at_crossings(out: &mut Mesh, crossed: &[(u32, u32, [(u32, u32); 2])]) {
     let key = |a: u32, b: u32| (a.min(b), a.max(b));
-    let mut at: HashMap<(u32, u32), Vec<(u32, u32)>> = HashMap::new();
-    for &(face, pt, segs) in crossed { for (a, b) in segs { if a != b { at.entry(key(a, b)).or_default().push((face, pt)); } } }
+    // per edge-sample segment: its end points and every crossing point on it (from any face), in order along it. Two
+    // faces can cross the same segment at different points, and a face that uses only a piece of the segment (its own
+    // crossing cut the rest away) meets the other's point on that piece, so a triangle edge is split by every chain
+    // point strictly between its ends.
+    let mut on: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+    for &(_, pt, segs) in crossed { for (a, b) in segs { if a != b { on.entry(key(a, b)).or_default().push(pt); } } }
+    let mut pos: HashMap<u32, Vec<((u32, u32), usize)>> = HashMap::new();
+    let mut chains: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+    for (k, mut pts) in on {
+        let (pa, pb) = (out.p[k.0 as usize], out.p[k.1 as usize]);
+        let ab = sub(pb, pa);
+        let along = |x: u32| dot(sub(out.p[x as usize], pa), ab) / dot(ab, ab).max(1e-300);
+        pts.sort_by(|&x, &y| along(x).total_cmp(&along(y)).then(x.cmp(&y)));
+        pts.dedup();
+        let chain: Vec<u32> = std::iter::once(k.0).chain(pts.into_iter().filter(|&x| x != k.0 && x != k.1)).chain(std::iter::once(k.1)).collect();
+        for (i, &x) in chain.iter().enumerate() { pos.entry(x).or_default().push((k, i)); }
+        chains.insert(k, chain);
+    }
     let mut i = 0;
     while i < out.tris.len() {
         let t = out.tris[i];
-        let owner = out.tri_face[i];
         let hit = (0..3).find_map(|k| {
-            let pts: Vec<u32> = at.get(&key(t[k], t[(k + 1) % 3])).into_iter().flatten().filter(|x| x.0 != owner).map(|x| x.1).collect();
-            (!pts.is_empty()).then_some((k, pts))
+            let (u, v) = (t[k], t[(k + 1) % 3]);
+            let (pu, pv) = (pos.get(&u)?, pos.get(&v)?);
+            pu.iter().find_map(|&(s, a)| pv.iter().find(|&&(s2, b)| s2 == s && a.abs_diff(b) >= 2).map(|&(_, b)| {
+                let c = &chains[&s];
+                let mid: Vec<u32> = if a < b { c[a + 1..b].to_vec() } else { c[b + 1..a].iter().rev().copied().collect() };
+                (k, mid)
+            }))
         });
-        let Some((k, mut pts)) = hit else { i += 1; continue };
+        let Some((k, pts)) = hit else { i += 1; continue };
+        let owner = out.tri_face[i];
         let (a, b, apex) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
         let (pa, pb) = (out.p[a as usize], out.p[b as usize]);
         let ab = sub(pb, pa);
         let along = |x: u32| dot(sub(out.p[x as usize], pa), ab) / dot(ab, ab).max(1e-300);
-        pts.sort_by(|&x, &y| along(x).total_cmp(&along(y)));
-        pts.dedup();
         let n = out.nrm[i];
         let (na, nb, nc) = (n[k], n[(k + 1) % 3], n[(k + 2) % 3]);
         let mix = |u: f32| { let v = [0, 1, 2].map(|c| na[c] * (1.0 - u) + nb[c] * u); let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-30); [v[0] / l, v[1] / l, v[2] / l] };
@@ -451,7 +481,7 @@ struct FaceOut {
 /// a meshed face: its record, global indices of the local points that are edge points, the new interior points (local
 /// indices after those), triangles, whether to reverse them, the outward normal of every local point, and per use of
 /// an edge its normals along the edge's samples
-struct FaceMeshOut { rec: (u32, i32, i32, i32, i32), index: Vec<u32>, new: Vec<V>, tri: Vec<[usize; 3]>, flip: bool, nrm: Vec<V>, uses: Vec<(usize, Vec<V>)>, tj: Vec<(usize, [(u32, u32); 2])> }
+struct FaceMeshOut { rec: (u32, i32, i32, i32, i32), index: Vec<u32>, new: Vec<V>, tri: Vec<[usize; 3]>, flip: bool, nrm: Vec<V>, uses: Vec<(usize, Vec<V>)>, tj: Vec<(usize, [(u32, u32); 2])>, folds: Vec<[usize; 3]>, touch: Vec<(u32, (u32, u32))> }
 
 /// A coedge of no length (a collapsed edge) is a point of the loop. One whose neighbours do not both reach that point
 /// is an edge that lost its range (both ends of its p-curve at one parameter): the loop is open in 3D. Its edge.
@@ -554,15 +584,21 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     fo.t[1] = t0.elapsed().as_secs_f64();
     // Where the face's own loops cross themselves the region is the part of positive winding and has points that are no
     // edge points (the crossings): those are put after the edge points, as the points refinement adds
-    let shared: Vec<usize> = (0..region.pts.len()).filter(|&i| region.src[i].0 != usize::MAX).collect();
-    let private: Vec<usize> = (0..region.pts.len()).filter(|&i| region.src[i].0 == usize::MAX).collect();
+    // (a point met twice, where cycles of the resolved outline touch, or in a fold: one point)
+    let canon: Vec<usize> = { let mut first: HashMap<(usize, usize), usize> = HashMap::new(); (0..region.pts.len()).map(|i| *first.entry(region.src[i]).or_insert(i)).collect() };
+    let uniq: Vec<usize> = (0..region.pts.len()).filter(|&i| canon[i] == i).collect();
+    let shared: Vec<usize> = uniq.iter().copied().filter(|&i| region.src[i].0 != usize::MAX).collect();
+    let private: Vec<usize> = uniq.iter().copied().filter(|&i| region.src[i].0 == usize::MAX).collect();
     let mut place = vec![0usize; region.pts.len()];
     for (n, &i) in shared.iter().chain(&private).enumerate() { place[i] = n; }
-    let mut pts = vec![[0.0; 2]; region.pts.len()];
-    for (i, &q) in region.pts.iter().enumerate() { pts[place[i]] = q; }
+    for i in 0..region.pts.len() { place[i] = place[canon[i]]; }
+    let mut pts = vec![[0.0; 2]; shared.len() + private.len()];
+    for &i in shared.iter().chain(&private) { pts[place[i]] = region.pts[i]; }
     let tris: Vec<[usize; 3]> = region.tris.iter().map(|t| [place[t[0]], place[t[1]], place[t[2]]]).collect();
+    let folds: Vec<[usize; 3]> = region.folds.iter().map(|t| [place[t[0]], place[t[1]], place[t[2]]]).collect();
     let index: Vec<u32> = shared.iter().map(|&i| { let (r, k) = region.src[i]; rings[r].1[k] }).collect();
     // where the loops crossed: each crossing point (the first new points) with the two edge-sample segments that cross there
+    let touch: Vec<(u32, (u32, u32))> = region.touches.iter().map(|&((pr, pk), (sr, sk))| (rings[pr].1[pk], (rings[sr].1[sk], rings[sr].1[(sk + 1) % rings[sr].1.len()]))).collect();
     let tj: Vec<(usize, [(u32, u32); 2])> = private.iter().enumerate().map(|(j, &i)| {
         let seg = |(r, k): (usize, usize)| (rings[r].1[k], rings[r].1[(k + 1) % rings[r].1.len()]);
         let c = region.crossings[region.src[i].1];
@@ -617,7 +653,7 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let normal = |q: P2| surface_normal(&ev, q, toward).map_or([0.0; 3], |n| mulv(n, sg));
     let nrm: Vec<V> = uvs.iter().map(|&q| normal(q)).collect();
     let uses: Vec<(usize, Vec<V>)> = edge_uv.iter().map(|(e, uv)| (*e, uv.iter().map(|&q| normal(q)).collect())).collect();
-    fo.mesh = Some(FaceMeshOut { rec: (face.id, face.sense, shell_sense, dirs[outer], chained), index, new: pos.split_off(n0), tri, flip: shell_sense > 0, nrm, uses, tj });
+    fo.mesh = Some(FaceMeshOut { rec: (face.id, face.sense, shell_sense, dirs[outer], chained), index, new: pos.split_off(n0), tri, flip: shell_sense > 0, nrm, uses, tj, folds, touch });
     fo
 }
 
