@@ -452,13 +452,13 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
         if along(a, b) && along(b, a) { return fail(fo, "a loop of two coedges runs along itself: the face encloses no area".into()); }
     }
     let s = m.surfaces[face.surface].as_ref();
-    // UV rings with their mesh point indices
+    // UV rings with their mesh point indices and the edge whose coedge gave each point
     let t0 = std::time::Instant::now();
     let (mut rings, dirs, edge_uv) = match face_rings(m, fi, cx.fr, cx.along) {
         Ok((_, _, winds)) if !winds_balance(&winds) => return fail(fo, format!("the loops wind around the surface (net {:?} periods per loop, in no way that cancels): the face would be unbounded", winds)),
         Ok((r, edge_uv, _)) => {
             let dirs: Vec<i32> = r.iter().map(|x| x.2).collect();
-            (r.into_iter().filter(|x| x.0.len() >= 3).map(|(uv, refs, _)| (uv, refs.iter().map(|&(e, k, _)| cx.edges[&e].idx[k]).collect::<Vec<u32>>())).collect::<Vec<_>>(), dirs, edge_uv)
+            (r.into_iter().filter(|x| x.0.len() >= 3).map(|(uv, refs, _)| (uv, refs.iter().map(|&(e, k, _)| cx.edges[&e].idx[k]).collect::<Vec<u32>>(), refs.iter().map(|r| r.0).collect::<Vec<usize>>())).collect::<Vec<_>>(), dirs, edge_uv)
         }
         Err(why) => return fail(fo, why),
     };
@@ -470,9 +470,15 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     }
     if rings.is_empty() { return fail(fo, "no loop with 3 points".into()); }
     // the face's own p-curves must put its boundary on the shared edge points (within the chord tolerance)
-    // (a coedge may lie off the shared points up to its edge's stored tolerance: tolerant CATIA geometry)
-    let allowed = |i: u32| cx.on_edge.get(&i).map_or(0.0, |es| es.iter().map(|&e| m.edge_tol(e)).fold(0.0, f64::max)).max(sag);
-    let (off, excess) = rings.iter().flat_map(|r| r.0.iter().zip(&r.1)).map(|(q, &i)| { let d = norm(sub(s.ev(q[0], q[1]).p, cx.p[i as usize])); (d, d / allowed(i)) }).fold((0.0, 0.0), |a: (f64, f64), x| (a.0.max(x.0), a.1.max(x.1)));
+    // (a coedge may lie off the shared points up to its edge's stored tolerance: tolerant CATIA geometry). At a vertex
+    // the shared point is where other edges' coedges end, each within its own edge's tolerance (CGM stores no vertex
+    // tolerance: a vertex is a macro point of points on its edges' curves), so a coedge end lies within its edge's
+    // tolerance plus the largest of the other edges meeting there, the bound `vertex_points` uses for two ends
+    let allowed = |i: u32, e: usize| {
+        let other = cx.on_edge.get(&i).map_or(0.0, |es| es.iter().filter(|&&f| f != e).map(|&f| m.edge_tol(f)).fold(0.0, f64::max));
+        (m.edge_tol(e) + other).max(sag)
+    };
+    let (off, excess) = rings.iter().flat_map(|r| r.0.iter().zip(&r.1).zip(&r.2)).map(|((q, &i), &e)| { let d = norm(sub(s.ev(q[0], q[1]).p, cx.p[i as usize])); (d, d / allowed(i, e)) }).fold((0.0, 0.0), |a: (f64, f64), x| (a.0.max(x.0), a.1.max(x.1)));
     if off > sag && std::env::var("BREP_FACE").ok().and_then(|x| x.parse::<u32>().ok()) == Some(face.id) {
         for (ri, r) in rings.iter().enumerate() { for (k, q) in r.0.iter().enumerate() { let a = s.ev(q[0], q[1]).p; let b = cx.p[r.1[k] as usize]; eprintln!("off ring {ri} {k} idx {} uv {:?} surface {:?} mesh {:?} d {:.3e}", r.1[k], q, a, b, norm(sub(a, b))); } }
     }
@@ -488,7 +494,7 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let chained = if area(&rings[outer].0) > 0.0 { 1 } else { -1 };
     for (i, r) in rings.iter_mut().enumerate() {
         let a = area(&r.0);
-        if (i == outer) != (a > 0.0) { r.0.reverse(); r.1.reverse(); }
+        if (i == outer) != (a > 0.0) { r.0.reverse(); r.1.reverse(); r.2.reverse(); }
     }
     // outer ring first, then the holes
     rings.swap(0, outer);
@@ -999,6 +1005,33 @@ mod tests {
         // below the deviation the tolerance does not cover it
         let low = tessellate(&pillow(0.01, 1.0), 1e-3, &[0], 1);
         assert!(low.failed.iter().any(|f| f.1.contains("off the shared edge points")), "{:?}", low.failed);
+    }
+
+    /// a unit square x in [-1, 0] (edges A up x = 0, E1, E2, E3 into vertex 0) and a sliver between A and an edge B
+    /// from vertex 0 to vertex 1 along x = `gap` (plane z = 0). Vertex 0 lies where A and E3 end, (0, 0); B starts `gap`
+    /// off it. E3 stores `t3`, B stores `tb` (a CATIA vertex: no tolerance of its own, its edges' tolerances).
+    fn sliver(gap: f64, t3: f64, tb: f64) -> Model {
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        let mut m = model(vec![line([0.0, 0.0], [0.0, 1.0]), line([0.0, 1.0], [-1.0, 0.0]), line([-1.0, 1.0], [0.0, -1.0]), line([-1.0, 0.0], [1.0, 0.0]), line([gap, 0.0], [0.0, 1.0])],
+            vec![[0, 1], [1, 2], [2, 3], [3, 0], [0, 1]],
+            vec![(0, 0, 1, [0.0, 1.0]), (1, 1, 1, [0.0, 1.0]), (2, 2, 1, [0.0, 1.0]), (3, 3, 1, [0.0, 1.0]), (0, 0, -1, [0.0, 1.0]), (4, 4, 1, [0.0, 1.0])], Some(0..4));
+        m.faces.push(Face { surface: 0, sense: 1, loops: vec![4..6], id: 2 });
+        m.shells[0].faces.push((1, 1));
+        m.tol = vec![0.0, 0.0, 0.0, t3, tb];
+        m
+    }
+
+    /// a coedge end at a vertex lies within its own edge's tolerance plus the largest tolerance of the other edges
+    /// there (the CATPart case: 4.8428084e-3 off = 4.8428083e-3 of a neighbouring edge + 1.4e-10 of its own); the larger
+    /// of the two alone does not cover it, and beyond the sum it is a mismatch
+    #[test]
+    fn a_coedge_end_off_a_vertex_by_its_edge_and_the_vertex_tolerances_meshes() {
+        let ok = tessellate(&sliver(0.035, 0.03, 0.01), 1e-3, &[0], 1);
+        assert!(ok.failed.is_empty(), "{:?}", ok.failed);
+        let sl = ok.faces.iter().position(|f| f.0 == 2).expect("the sliver is meshed") as u32;
+        assert!(ok.tri_face.contains(&sl), "the sliver has no triangles");
+        let bad = tessellate(&sliver(0.045, 0.03, 0.01), 1e-3, &[0], 1);
+        assert!(bad.failed.iter().any(|f| f.1.contains("off the shared edge points")), "{:?}", bad.failed);
     }
 
     /// IR bytes (v2) of one face on the last surface: surfaces (kind, values), p-curves (kind, surface, values), edges
