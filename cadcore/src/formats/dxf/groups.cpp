@@ -134,6 +134,22 @@ template <class Out> bool read_ascii_range(std::string_view t, std::size_t base,
 
 bool is_terminator(std::string_view t, std::size_t i) { return t[i] == '\n' || (t[i] == '\r' && (i + 1 == t.size() || t[i + 1] != '\n')); }
 
+// Line terminators in t[b, e): '\n' plus the '\r' not followed by '\n' (is_terminator). Counting runs in blocks of at most
+// 255 bytes with one-byte counters, which compilers turn into whole-vector compares.
+std::size_t count_terminators(std::string_view t, std::size_t b, std::size_t e) {
+    const char* const p = t.data();
+    const std::size_t stop = std::min(e, t.size() - 1);  // p[i + 1] is read below
+    std::size_t n = 0, i = b;
+    while (i < stop) {
+        const std::size_t end = std::min(stop, i + 255);
+        std::uint8_t c = 0;
+        for (; i < end; ++i) c += (p[i] == '\n') | ((p[i] == '\r') & (p[i + 1] != '\n'));
+        n += c;
+    }
+    for (; i < e; ++i) n += is_terminator(t, i);
+    return n;
+}
+
 // Large files: pieces cut at line starts with an even line number (code lines), read in
 // parallel and joined in order up to the first "0 EOF". A piece's error counts only when no
 // EOF comes before it, as in a sequential read.
@@ -142,7 +158,10 @@ GroupStream read_ascii(ByteView data, unsigned threads) {
     const std::string_view t = without_bom(data.text());
     const std::size_t base = data.size - t.size();
     constexpr double kNsPerByte = 4;  // groups read and typed (measured: 10 MB in about 40 ms on one thread)
-    const std::size_t parts = pieces_for(t.size(), kNsPerByte, threads, 4);
+    // Below kMinParallelNs of work the split pays less than it costs (the line count, cold caches in the other cores, the
+    // join): over the corpus, keeping files below 600 kB on one thread cost 1 % of the total wall time at 4 threads and saved about a quarter of the CPU time spent splitting.
+    constexpr double kMinParallelNs = 2.4e6;
+    const std::size_t parts = double(t.size()) * kNsPerByte < kMinParallelNs ? 1 : pieces_for(t.size(), kNsPerByte, threads, 4);
     if (parts == 1) {
         gs.groups.reserve(t.size() / kBytesPerGroup + 16);
         gs.saw_eof = read_ascii_range(t, base, 0, t.size(), true, gs.groups);
@@ -154,9 +173,7 @@ GroupStream read_ascii(ByteView data, unsigned threads) {
     std::vector<Slot<std::size_t>> count(parts);
     parallel_for(parts, 1, threads, [&](std::size_t b0, std::size_t e0) {
         for (std::size_t k = b0; k < e0; ++k) {
-            std::size_t c = 0;
-            for (std::size_t i = lo[k]; i < lo[k + 1]; ++i) c += is_terminator(t, i);
-            count[k].value = c;
+            count[k].value = count_terminators(t, lo[k], lo[k + 1]);
         }
     });
     std::vector<std::size_t> cut{0}, line_no{0};  // piece starts and their line numbers
