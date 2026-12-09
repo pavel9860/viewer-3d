@@ -69,8 +69,17 @@ Builds: edition 2024, workspace lints in the root Cargo.toml, release profile `o
   Not done: instancing (the mesh file bakes every instance into one triangle column, so it needs a new part + transform
   format, writer and renderer changes together), a cheaper reciprocal square root (changes pixels). Browser (headless Chrome,
   software canvas): render 6-10 ms but copy-out 4-7 ms + putImageData 4-6 ms; an opaque canvas (`alpha: false`, the default
-  of `cpu_bench`; `setPresent(canvases, ctxOptions)`) looked cheaper in putImageData in runs on a loaded machine, to be
-  repeated on a quiet one; `desynchronized` and `ImageBitmapRenderingContext` did not help; a copy-free present is
+  of `cpu_bench`; `setPresent(canvases, ctxOptions)`) measured on a quiet machine (headless Chrome, SwiftShader software canvas,
+  3840x2160, 4 threads, 7 modes interleaved over 3 rounds, median ms): total frame, opaque vs
+  alpha canvas: 5.4k triangles 21.7 vs 32.4, 16.6k 15.0 vs 23.8, 99k 34.3 vs 43.9. putImageData itself gains only 0.2 to 0.5 ms
+  (3.0 vs 3.4, 3.0 vs 3.5, 2.7 vs 2.9); most of the gain shows up in the render phase (14.0 vs 20.1, 6.0 vs 10.8, 26.5 vs
+  34.2), so the compositing of an alpha canvas competes with the render threads. `desynchronized` (opaque) equals opaque (20.6,
+  14.9, 33.7 total); `ImageBitmapRenderingContext` is 2-7x slower in the put (20 ms); `VideoFrame` + drawImage is slower
+  (put 9-16 ms). Stripes (one opaque canvas per thread, each thread puts its quarter, so no separate copy/put) are the fastest
+  present: 18.6, 13.1, 33.5 total (1 to 3 ms under opaque, ranges do not overlap), at the price of four stacked canvases in
+  the page; with alpha canvases 26.9, 21.4, 39.9. Copy-out stays 4.6 to 5.2 ms in the single-canvas modes. A GPU-composited
+  canvas was not measured: headless Chrome gives WebGL on the Intel GPU with `--use-angle=gl-egl`, but the machine was busy
+  again before the run (not verified that the 2D canvas is accelerated); a copy-free present is
   impossible without WebGL (ImageData cannot wrap shared wasm memory).
 - Tessellation: edges are sampled 10x finer than faces by default (`tess::Opts::edge_ratio` 0.1): 2-3x the triangles.
 - Waiting for the user: faces that fail after triangulation still emit triangles; presenting the CPU frame through a
