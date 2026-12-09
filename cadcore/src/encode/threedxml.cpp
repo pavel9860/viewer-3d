@@ -45,7 +45,7 @@
 //   Meshes: a mesh written in several representations (or twice in one) comes back as one mesh per occurrence
 //   (mesh-instancing); the decoder names a mesh after its representation file: a representation whose written meshes all have
 //   one name N that is a file name of the form <name>.3DRep (printable ASCII without / \ : * ? " < > | # %) is the file N
-//   (first claim in writing order; xml only: uvr stores no mesh name, so a claim would not survive a decode), every other one rep_base(<its node's name>)[_...].3DRep (mesh-file-names when a name
+//   (first claim in writing order; xml only: uvr stores no mesh name, so a claim would not survive a decode), every other one rep_base(<its node's name>)[_2, _3, ...].3DRep (mesh-file-names when a name
 //   changes); representations are written depth first from the root reference, the order the decoder reads them in.
 // Not storable, returned as losses (tests/support/loss_model.cpp models each):
 //   root-node, reference-nodes, shared-nodes, mesh-instancing, mesh-file-names (xml)   the structure above
@@ -505,10 +505,11 @@ public:
         if (p.shared()) losses.add("shared-nodes", "a node reached by several instances, or as both reference, instance or representation, comes back as one node per instance and position");
 
         // Representation files, in writing order (the order the decoder meets them): names claimed by meshes first, then
-        // the representation's name as a file name (rep_base), made unique by appending '_'.
+        // the representation's name as a file name (rep_base), made unique as base_2, base_3, ...
         std::vector<std::uint32_t> order(p.reps.size());
         for (std::uint32_t i = 0; i < order.size(); ++i) order[i] = i;
         std::set<std::string> taken;
+        std::map<std::string, std::size_t> suffix;  // names given per base so far
         for (std::uint32_t i : order) {
             Rep& r = p.reps[i];
             if (r.meshes.empty() || uvr) continue;  // uvr stores no mesh name: the file follows the representation's name only
@@ -521,8 +522,11 @@ public:
             Rep& r = p.reps[i];
             if (!r.file.empty()) continue;
             std::string base = rep_base(names[r.node]);
-            while (taken.count(base + std::string(kRepExtension))) base += '_';
-            r.file = base + std::string(kRepExtension);
+            std::size_t& k = suffix[base];  // the first free of base, base_2, base_3, ...
+            std::string name = k ? base + "_" + std::to_string(k + 1) : base;
+            while (taken.count(name + ".3DRep")) name = base + "_" + std::to_string(++k + 1);
+            ++k;
+            r.file = name + ".3DRep";
             taken.insert(r.file);
         }
         std::size_t renamed = 0, uses = 0, lines_written = 0;
