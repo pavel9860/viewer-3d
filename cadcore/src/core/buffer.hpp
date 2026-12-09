@@ -64,10 +64,10 @@ template <class T> struct NoInitAllocator : HugeAllocator<T> {
 // For arrays of trivially copyable records that are assigned whole right after sizing: resize leaves the new elements
 // unconstructed (not even their default member initialisers run), so a record array written in parallel is not zeroed
 // by the thread that sizes it. Reading an element before it is assigned is a bug.
-template <class T> struct UninitAllocator : HugeAllocator<T> {
+template <class T> struct UnconstructedAllocator : HugeAllocator<T> {
     static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>);
     using HugeAllocator<T>::HugeAllocator;
-    template <class U> struct rebind { using other = UninitAllocator<U>; };
+    template <class U> struct rebind { using other = UnconstructedAllocator<U>; };
     template <class U> void construct(U*) noexcept {}
     template <class U, class... A> void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
 };
