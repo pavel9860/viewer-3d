@@ -18,7 +18,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! { core::arch::wasm32::unreachable() }
 
 // ---- CPU rasterizer (kcore::raster). Blocks laid out by raster.js:
 // mesh: v f64[3nv], t u32[3nt], n f64[3nt], c f32[3nt], corner normals i16[9nt] (or none), clusters Cluster[nt / CL];
-// cache: Vtx[nv]; edges: points f32[3np], words u32[4ne] (first point, count, kind, packed rgb);
+// cache: Vtx[nv]; edges: points f32[3np], words u32[EW ne] (first point, count, kind, packed rgb, bounding sphere f32 bits x4);
 // chunk descriptor (DESC words): [rec ptr, tile starts ptr, list ptr, list capacity, need, record capacity,
 //   seg ptr, seg tile starts ptr, seg list ptr, seg list capacity, seg need, seg capacity];
 // frame: colour u32[w h], then (with KEEP_DEPTH) depth f32[w h] and triangle id i32[w h].
@@ -46,7 +46,7 @@ unsafe fn mesh<'a>(v: *const f64, t: *const u32, n: *const f64, c: *const f32, n
     Mesh { v: sl(v, 3 * nv), t: sl(t, 3 * nt), n: sl(n, 3 * nt), c: sl(c, 3 * nt), nc: if nc.is_null() { &[] } else { sl(nc, 9 * nt) } }
 }
 #[unsafe(no_mangle)] pub extern "C" fn raster_sizes(what: u32) -> usize {
-    match what { 0 => core::mem::size_of::<Vtx>(), 1 => core::mem::size_of::<Rec>(), 2 => core::mem::size_of::<Cluster>(), 3 => CL, 4 => kcore::raster::RECS_PER_TRI, 5 => core::mem::size_of::<Seg>(), 6 => core::mem::size_of::<Cam>(), 8 => kcore::raster::TW, 9 => kcore::raster::TH, _ => DESC }
+    match what { 0 => core::mem::size_of::<Vtx>(), 1 => core::mem::size_of::<Rec>(), 2 => core::mem::size_of::<Cluster>(), 3 => CL, 4 => kcore::raster::RECS_PER_TRI, 5 => core::mem::size_of::<Seg>(), 6 => core::mem::size_of::<Cam>(), 8 => kcore::raster::TW, 9 => kcore::raster::TH, 10 => kcore::raster::EW, _ => DESC }
 }
 /// the position of the first triangle vertex index at or above `nv`, or u32::MAX when every index is valid
 #[unsafe(no_mangle)] pub unsafe extern "C" fn raster_validate(t: *const u32, nv: usize, nt: usize) -> u32 {
@@ -68,6 +68,8 @@ unsafe fn mesh<'a>(v: *const f64, t: *const u32, n: *const f64, c: *const f32, n
 /// 8 descriptors, 9 chunk count, 10 frame, 11 corner normals (0: none), 12 edge points, 13 edge words, 14 edge count, 15 point count,
 /// 16.. per chunk: vertex cache; then per chunk the triangle range (2 words) and the edge range (2 words)
 const HEAD: usize = 16;
+/// fills the bounding spheres of the edge words
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_edge_bounds(p: *const f32, np: usize, e: *mut u32, ne: usize) { kcore::raster::edge_bounds(sl(p, 3 * np), slm(e, kcore::raster::EW * ne)) }
 /// phase 1 of chunk `i`: its triangles, then its edges, into its bins
 #[unsafe(no_mangle)] pub unsafe extern "C" fn raster_bin(a: *const u32, i: usize) {
     let u = |k: usize| *a.add(k);
@@ -80,7 +82,7 @@ const HEAD: usize = 16;
     let (t0, t1) = (u(HEAD + nw + 2 * i) as usize, u(HEAD + nw + 2 * i + 1) as usize);
     kcore::raster::bin(&m, sl(u(7) as *const Cluster, (u(6) as usize).div_ceil(CL)), cam, slm(cache, nv), &mut b, t0, t1);
     if u(14) > 0 {
-        let es = Edges { p: sl(u(12) as *const f32, 3 * u(15) as usize), e: sl(u(13) as *const u32, 4 * u(14) as usize) };
+        let es = Edges { p: sl(u(12) as *const f32, 3 * u(15) as usize), e: sl(u(13) as *const u32, kcore::raster::EW * u(14) as usize) };
         kcore::raster::bin_edges(&es, cam, &mut b, u(HEAD + 3 * nw + 2 * i) as usize, u(HEAD + 3 * nw + 2 * i + 1) as usize);
     } else {
         b.sstart.fill(0);

@@ -9,6 +9,7 @@ page posts its log to the server (web/results/); this script waits for it (at mo
 import glob
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -27,6 +28,7 @@ def main():
     before = set(glob.glob(os.path.join(results, "*.txt")))
     server = subprocess.Popen([sys.executable, os.path.join(WEB, "serve.py"), PORT], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # the finally below runs: the profile directory is removed
     prof = subprocess.run(["mktemp", "-d"], capture_output=True, text=True).stdout.strip()
     browser = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", f"--user-data-dir={prof}", "--window-size=3840,2160",
                                 "--disable-gpu-vsync", "--disable-frame-rate-limit", "--enable-unsafe-swiftshader", "--use-gl=angle", "--use-angle=swiftshader",
