@@ -83,7 +83,10 @@ add_library(cadcore STATIC
   src/encode/cgr_scene.cpp
   src/encode/cgr_store.cpp
   src/encode/cgr.cpp
-  src/encode/threedxml.cpp)
+  src/encode/threedxml.cpp
+  src/encode/catpart/cgm_writer.cpp
+  src/encode/catpart/cgm_from_ir.cpp
+  src/encode/catpart/ir_compare.cpp)
 target_include_directories(cadcore PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(cadcore PUBLIC Threads::Threads)
