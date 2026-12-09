@@ -187,7 +187,7 @@ public:
                 d = put_float(put_text(d, "\nd "), unit_of(c.a));
                 m.commit(put_char(d, '\n'));
             }
-            r.files.push_back({mtl_name, std::vector<std::uint8_t>(m.data(), m.data() + m.size())});
+            r.files.push_back({mtl_name, Bytes(m.data(), m.data() + m.size())});
         }
         r.losses = losses.take();
         return r;

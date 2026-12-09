@@ -16,7 +16,7 @@ RoundTrip round_trip(const Scene& scene, std::string_view encoder_id, const Enco
     d.threads = options.threads;
     d.load_resource = [&](std::string_view path) -> std::optional<std::vector<std::uint8_t>> {
         for (const OutputFile& f : r.encoded.files)
-            if (f.path == path) return f.bytes;
+            if (f.path == path) return std::vector<std::uint8_t>(f.bytes.begin(), f.bytes.end());
         return std::nullopt;
     };
     const OutputFile& main = r.encoded.files.front();

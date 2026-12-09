@@ -7,6 +7,8 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -50,9 +52,24 @@ struct EncodeOptions {
     unsigned threads = 0;                // threads an encode may use (0 = all cores, at most 6); the bytes never depend on it
 };
 
+// An allocator whose default construction leaves the element uninitialised, so that resizing a vector does not
+// write zeros over memory the caller is about to fill (for 100 MB outputs that pass is a sizeable part of the time).
+// Everything else is std::allocator.
+template <class T> struct UninitAllocator : std::allocator<T> {
+    template <class U> struct rebind { using other = UninitAllocator<U>; };
+    UninitAllocator() = default;
+    template <class U> UninitAllocator(const UninitAllocator<U>&) noexcept {}
+    template <class U> void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }
+    template <class U, class... A> void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
+};
+
+// The bytes of an output file: a std::vector<std::uint8_t> (same interface, ==, data(), iterators) whose resize and
+// size constructor leave new bytes uninitialised. Encoders size it once and write every byte.
+using Bytes = std::vector<std::uint8_t, UninitAllocator<std::uint8_t>>;
+
 struct OutputFile {
     std::string path;                    // relative, '/' separated, exactly as the main file references it
-    std::vector<std::uint8_t> bytes;
+    Bytes bytes;
 };
 
 // Something the scene carries and the target format cannot store (or stores only approximately).

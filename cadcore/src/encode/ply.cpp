@@ -36,6 +36,10 @@ struct Layout {
 template <class Order>
 void write_binary(const Layout& L, std::uint8_t* base, unsigned threads) {
     const Merged& m = L.m;
+    const float* const mx = m.xyz.data();  // raw pointers: the loops write through byte pointers, which would make the compiler reload the arrays
+    const float* const mnorm = m.normals.data();
+    const std::uint8_t* const mrgba = m.rgba.data();
+    const std::uint32_t* const midx = m.indices.data();
     const std::size_t nv = m.xyz.size() / 3, nf = m.indices.size() / 3, ne = L.edges.size() / 2;
     const std::size_t vrec = 12 + (L.normals ? 12 : 0) + (L.vcolor ? 4 : 0);
     const std::size_t frec = 13 + (L.fcolor ? 4 : 0);
@@ -45,10 +49,10 @@ void write_binary(const Layout& L, std::uint8_t* base, unsigned threads) {
     parallel_for(nv, kGrain, threads, [&](std::size_t b, std::size_t e) {
         std::uint8_t* q = base + b * vrec;
         for (std::size_t i = b; i < e; ++i) {
-            for (int k = 0; k < 3; ++k) q = Order::f32(q, m.xyz[i * 3 + std::size_t(k)]);
+            for (int k = 0; k < 3; ++k) q = Order::f32(q, mx[i * 3 + std::size_t(k)]);
             if (L.normals)
-                for (int k = 0; k < 3; ++k) q = Order::f32(q, m.normals[i * 3 + std::size_t(k)]);
-            if (L.vcolor) { std::memcpy(q, &m.rgba[i * 4], 4); q += 4; }
+                for (int k = 0; k < 3; ++k) q = Order::f32(q, mnorm[i * 3 + std::size_t(k)]);
+            if (L.vcolor) { std::memcpy(q, &mrgba[i * 4], 4); q += 4; }
         }
     });
     if (!m.points_only)
@@ -56,7 +60,7 @@ void write_binary(const Layout& L, std::uint8_t* base, unsigned threads) {
             std::uint8_t* q = faces + b * frec;
             for (std::size_t t = b; t < e; ++t) {
                 *q++ = 3;
-                for (int k = 0; k < 3; ++k) q = Order::u32(q, m.indices[t * 3 + std::size_t(k)]);
+                for (int k = 0; k < 3; ++k) q = Order::u32(q, midx[t * 3 + std::size_t(k)]);
                 if (L.fcolor) { std::memcpy(q, &m.face_colors[t], 4); q += 4; }
             }
         });
@@ -72,16 +76,20 @@ void write_binary(const Layout& L, std::uint8_t* base, unsigned threads) {
 
 void write_ascii(const Layout& L, Pieces& file, unsigned threads) {
     const Merged& m = L.m;
+    const float* const mx = m.xyz.data();  // raw pointers: the loops write through byte pointers, which would make the compiler reload the arrays
+    const float* const mnorm = m.normals.data();
+    const std::uint8_t* const mrgba = m.rgba.data();
+    const std::uint32_t* const midx = m.indices.data();
     const std::size_t nv = m.xyz.size() / 3, nf = m.indices.size() / 3, ne = L.edges.size() / 2;
     file.add(format_ranges(nv, 80, threads, [&](std::size_t b, std::size_t e, TextBuf& out) {
         for (std::size_t i = b; i < e; ++i) {
             char* d = out.reserve(200);
-            d = put_float(d, m.xyz[i * 3]);
-            for (int k = 1; k < 3; ++k) d = put_float(put_char(d, ' '), m.xyz[i * 3 + std::size_t(k)]);
+            d = put_float(d, mx[i * 3]);
+            for (int k = 1; k < 3; ++k) d = put_float(put_char(d, ' '), mx[i * 3 + std::size_t(k)]);
             if (L.normals)
-                for (int k = 0; k < 3; ++k) d = put_float(put_char(d, ' '), m.normals[i * 3 + std::size_t(k)]);
+                for (int k = 0; k < 3; ++k) d = put_float(put_char(d, ' '), mnorm[i * 3 + std::size_t(k)]);
             if (L.vcolor)
-                for (int k = 0; k < 4; ++k) d = put_uint(put_char(d, ' '), m.rgba[i * 4 + std::size_t(k)]);
+                for (int k = 0; k < 4; ++k) d = put_uint(put_char(d, ' '), mrgba[i * 4 + std::size_t(k)]);
             out.commit(put_char(d, '\n'));
         }
     }));
@@ -89,7 +97,7 @@ void write_ascii(const Layout& L, Pieces& file, unsigned threads) {
         file.add(format_ranges(nf, 40, threads, [&](std::size_t b, std::size_t e, TextBuf& out) {
             for (std::size_t t = b; t < e; ++t) {
                 char* d = put_char(out.reserve(120), '3');
-                for (int k = 0; k < 3; ++k) d = put_uint(put_char(d, ' '), m.indices[t * 3 + std::size_t(k)]);
+                for (int k = 0; k < 3; ++k) d = put_uint(put_char(d, ' '), midx[t * 3 + std::size_t(k)]);
                 if (L.fcolor) {
                     const Color c = m.face_colors[t];
                     for (std::uint8_t v : {c.r, c.g, c.b, c.a}) d = put_uint(put_char(d, ' '), v);
@@ -139,7 +147,7 @@ public:
 
         Losses losses;
         const Parts parts = collect(scene, losses);
-        Merged m = merge(parts, losses);
+        Merged m = merge(parts, losses, options.threads);
 
         // Polyline segments as vertex pairs; points that are not vertices yet are appended.
         std::vector<std::uint32_t> edges;
@@ -163,9 +171,9 @@ public:
                     auto it = at.find(k);
                     if (it == at.end()) {
                         const auto id = std::uint32_t(m.xyz.size() / 3);
-                        m.xyz.insert(m.xyz.end(), &l.points[i * 3], &l.points[i * 3] + 3);
-                        if (!m.normals.empty()) m.normals.insert(m.normals.end(), {0.0f, 0.0f, 0.0f});
-                        if (!m.rgba.empty()) m.rgba.insert(m.rgba.end(), {l.color.r, l.color.g, l.color.b, l.color.a});
+                        m.xyz.edit().insert(m.xyz.edit().end(), &l.points[i * 3], &l.points[i * 3] + 3);
+                        if (!m.normals.empty()) m.normals.edit().insert(m.normals.edit().end(), {0.0f, 0.0f, 0.0f});
+                        if (!m.rgba.empty()) m.rgba.edit().insert(m.rgba.edit().end(), {l.color.r, l.color.g, l.color.b, l.color.a});
                         it = at.emplace(k, id).first;
                     }
                     ids.push_back(it->second);
@@ -209,7 +217,7 @@ public:
             r.files.push_back({options.base_name + ".ply", file.finish(options.threads)});
         } else {
             const std::size_t body = nv * (12 + (normals ? 12 : 0) + (vcolor ? 4 : 0)) + (m.points_only ? 0 : nf * (13 + (fcolor ? 4 : 0))) + ne * (8 + (edge_color ? 4 : 0));
-            std::vector<std::uint8_t> out(h.size() + body);
+            Bytes out(h.size() + body);
             put_bytes(out.data(), h);
             if (enc == Enc::LE) write_binary<LE>(layout, out.data() + h.size(), options.threads);
             else write_binary<BE>(layout, out.data() + h.size(), options.threads);
