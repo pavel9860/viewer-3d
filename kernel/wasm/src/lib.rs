@@ -22,6 +22,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! { core::arch::wasm32::unreachable() }
 // chunk descriptor (DESC words): [rec ptr, tile starts ptr, list ptr, list capacity, need, record capacity,
 //   seg ptr, seg tile starts ptr, seg list ptr, seg list capacity, seg need, seg capacity];
 // frame: colour u32[w h], then (with KEEP_DEPTH) depth f32[w h] and triangle id i32[w h].
+use kcore::instance::{Inst, Part};
 use kcore::raster::{Bins, Cam, Cluster, Edges, Frame, Mesh, Rec, Seg, Vtx, CL, KEEP_DEPTH};
 const MAXCH: usize = 32;
 const DESC: usize = 16;
@@ -46,7 +47,7 @@ unsafe fn mesh<'a>(v: *const f64, t: *const u32, n: *const f64, c: *const f32, n
     Mesh { v: sl(v, 3 * nv), t: sl(t, 3 * nt), n: sl(n, 3 * nt), c: sl(c, 3 * nt), nc: if nc.is_null() { &[] } else { sl(nc, 9 * nt) } }
 }
 #[unsafe(no_mangle)] pub extern "C" fn raster_sizes(what: u32) -> usize {
-    match what { 0 => core::mem::size_of::<Vtx>(), 1 => core::mem::size_of::<Rec>(), 2 => core::mem::size_of::<Cluster>(), 3 => CL, 4 => kcore::raster::RECS_PER_TRI, 5 => core::mem::size_of::<Seg>(), 6 => core::mem::size_of::<Cam>(), 8 => kcore::raster::TW, 9 => kcore::raster::TH, 10 => kcore::raster::EW, _ => DESC }
+    match what { 0 => core::mem::size_of::<Vtx>(), 1 => core::mem::size_of::<Rec>(), 2 => core::mem::size_of::<Cluster>(), 3 => CL, 4 => kcore::raster::RECS_PER_TRI, 5 => core::mem::size_of::<Seg>(), 6 => core::mem::size_of::<Cam>(), 8 => kcore::raster::TW, 9 => kcore::raster::TH, 10 => kcore::raster::EW, 11 => core::mem::size_of::<Part>(), 12 => core::mem::size_of::<Inst>(), _ => DESC }
 }
 /// the position of the first triangle vertex index at or above `nv`, or u32::MAX when every index is valid
 #[unsafe(no_mangle)] pub unsafe extern "C" fn raster_validate(t: *const u32, nv: usize, nt: usize) -> u32 {
@@ -104,4 +105,43 @@ const HEAD: usize = 16;
         if t >= tiles { break; }
         kcore::raster::draw_tile(cam, ch, &mut fr, t);
     }
+}
+
+// ---- instanced scenes (kcore::instance, the mesh file "KINS"). Blocks laid out by raster.js:
+// part table: `raster_sizes(11)` bytes per part, written by `raster_part_set`; instances: `raster_sizes(12)` bytes each (`Inst`:
+// f64 m[9] at 0, f64 t[3] at 72, f64 s at 96, u32 part at 104, u32 face0 at 108, u32 tri0 at 112); palette: two u32 per face
+// (triangle colour, edge colour); per chunk a list of instance indices (ascending) and a vertex cache (`Vtx` x the parts'
+// vertex counts plus one each, laid out by the parts' `cache` offsets).
+/// the clusters of a part's triangles (its colours come from the palette: no colour column); `closed` as for `raster_clusters`
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_part_clusters(v: *const f64, t: *const u32, n: *const f64, nc: *const i16, nv: usize, nt: usize, closed: *const u8, out: *mut Cluster) {
+    let m = Mesh { v: sl(v, 3 * nv), t: sl(t, 3 * nt), n: sl(n, 3 * nt), c: &[], nc: if nc.is_null() { &[] } else { sl(nc, 9 * nt) } };
+    kcore::raster::clusters(&m, if closed.is_null() { &[] } else { sl(closed, nt) }, slm(out, nt.div_ceil(CL)))
+}
+/// write part `i` of the table: its mesh (`face`: the part-local face of each triangle, `nc` corner normals or null), clusters,
+/// edge points (`np` points), edge words (`ne` edges, bounds filled) and the face of each edge, and the offset of its vertex cache
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_part_set(table: *mut Part, i: usize, v: *const f64, t: *const u32, n: *const f64, face: *const u32, nc: *const i16, cl: *const Cluster, nv: usize, nt: usize, ep: *const f32, np: usize, ew: *const u32, ne: usize, ef: *const u32, cache: usize) {
+    let m = Mesh { v: sl(v, 3 * nv), t: sl(t, 3 * nt), n: sl(n, 3 * nt), c: &[], nc: if nc.is_null() { &[] } else { sl(nc, 9 * nt) } };
+    let (epl, ewl) = (if np > 0 { sl(ep, 3 * np) } else { &[] }, if ne > 0 { sl(ew, kcore::raster::EW * ne) } else { &[] });
+    let part = Part { mesh: m, face: sl(face, nt), cl: sl(cl, nt.div_ceil(CL)), bound: kcore::instance::part_bound(sl(v, 3 * nv), epl), edges: Edges { p: epl, e: ewl }, ef: if ne > 0 { sl(ef, ne) } else { &[] }, cache };
+    core::ptr::write(table.add(i), part);
+}
+/// the triangle colours of a palette: `n` faces of three f32 each in `src`, packed into the even words of `dst`
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_palette(src: *const f32, n: usize, dst: *mut u32) {
+    for g in 0..n {
+        let c = |k: usize| kcore::raster::pack(*src.add(3 * g + k));
+        *dst.add(2 * g) = c(0) | c(1) << 8 | c(2) << 16;
+    }
+}
+/// phase 1 of chunk `i` of an instanced frame: its instances, triangles and edges, into its bins. The argument block (u32
+/// words, built by raster.js): 0 camera, 1 part table, 2 instances, 3 palette, 4 palette words, 5 per chunk (list pointer,
+/// length), 6 per chunk vertex cache pointer, 7 cache entries, 8 descriptors, 9 chunk count, 10 frame, 11 parts, 12 instances
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_scene_bin(a: *const u32, i: usize) {
+    let u = |k: usize| *a.add(k);
+    let cam = &*(u(0) as *const Cam);
+    let tiles = (cam.ntx * cam.nty) as usize;
+    let mut b = bins((u(8) as *mut u32).add(DESC * i), tiles);
+    let (parts, insts) = (sl(u(1) as *const Part, u(11) as usize), sl(u(2) as *const Inst, u(12) as usize));
+    let mine = (u(5) as *const u32).add(2 * i);
+    let cache = slm(*(u(6) as *const u32).add(i) as *mut Vtx, u(7) as usize);
+    kcore::instance::bin_scene(parts, insts, sl(*mine as *const u32, *mine.add(1) as usize), cache, sl(u(3) as *const u32, u(4) as usize), cam, &mut b);
 }

@@ -335,6 +335,26 @@ pub struct Placed { pub tree: String, pub mesh: Mesh, pub levels: Vec<PlacedLeve
 /// Tessellate every distinct part once (chord relative to the placed model's diagonal) and bake its instances.
 /// None when the file has no assembly structure.
 pub fn placed_mesh(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R<Option<Placed>> {
+    with_parts(raw, chord, edge_ratio, workers, bake_placed)
+}
+
+/// every distinct part of an assembly file, tessellated once (the common step of the baked and the instanced placed meshes)
+pub(crate) struct Parts<'a> {
+    pub st: Structure,
+    pub im: &'a crate::step::Import,
+    pub parts: Vec<Body>,
+    pub meshes: Vec<(Mesh, usize)>,
+    pub extras: Vec<Vec<&'a crate::tessellated::TriSet>>,
+    pub index: HashMap<u32, usize>,
+    pub chord: f64,
+    pub diag: f64,
+    pub off: V,
+    pub workers: usize,
+}
+
+/// import the assembly's faces, split them into distinct parts, measure the placed model and tessellate each part, then hand
+/// them to `f`; None when the file has no assembly structure
+pub(crate) fn with_parts<T>(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize, f: impl FnOnce(Parts) -> T) -> R<Option<T>> {
     let (mut m, tol) = model(raw, workers)?;
     let st = structure(raw, &m)?;
     if st.instances.is_empty() { return Ok(None); }
@@ -362,12 +382,20 @@ pub fn placed_mesh(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R
     }
     if lo[0] > hi[0] { return Ok(None); }
     let diag = norm(sub(hi, lo)).max(1e-9);
-    let (off, sc) = (mulv(addv(lo, hi), 0.5), 1.0 / diag);
+    let off = mulv(addv(lo, hi), 0.5);
     let o = Opts { chord: chord * diag, edge_ratio, ..Default::default() };
     let meshes: Vec<(Mesh, usize)> = crate::par::map(parts.len(), workers.min(parts.len()).max(1), |k| {
         let faces: Vec<Id<Face>> = parts[k].shell_faces().collect();
         (tessellate(&parts[k], &faces, &o, 1).0, faces.len())
     });
+    Ok(Some(f(Parts { st, im: &im, parts, meshes, extras, index, chord, diag, off, workers })))
+}
+
+/// bake every instance of the parts into one mesh (and its levels)
+fn bake_placed(p: Parts) -> Placed {
+    let Parts { st, im, parts, meshes, extras, index, chord, diag, off, workers } = p;
+
+    let sc = 1.0 / diag;
     let mut out = Mesh::default();
     let mut colors: Vec<Rgba> = vec![];
     let mut face0 = 0u32;
@@ -380,34 +408,41 @@ pub fn placed_mesh(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R
         let (mirror, nrows, ex) = (i.xf.det() < 0.0, i.xf.normal_rows(), &extras[index[&i.node]]);
         bake(&mut out, pm, &xf, mirror, &nrows, face0);
         bake_sets(&mut out, ex, &xf, mirror, face0 + *nf as u32);
-        // an instance's own colour (a styled MAPPED_ITEM on its path, outermost first) overrides the faces'
-        match i.path.iter().find_map(|p| im.styles.mapped.get(p)) {
-            Some(&c) => colors.extend(std::iter::repeat(c).take(*nf + ex.len())),
-            None => {
-                colors.extend(crate::step::colors_of(&parts[index[&i.node]], &parts[index[&i.node]].shell_faces().collect::<Vec<_>>(), &im.styles.leaf));
-                colors.extend(ex.iter().map(|t| im.styles.leaf.get(&t.id).copied().unwrap_or(0)));
-            }
-        }
+        colors.extend(instance_colors(i, &parts[index[&i.node]], ex, im));
         face0 += (*nf + ex.len()) as u32;
         ranges.push([t0, out.tri.len() - t0, e0, out.edges.len() - e0, f0, *nf + ex.len()]);
     }
     let tree = tree_json(&st, &ranges);
     let levels = placed_levels(&st, &parts, &meshes, &extras, &index, chord, diag, off, workers);
-    Ok(Some(Placed { tree, mesh: out, levels, diag, off, parts: parts.len(), structure: st, colors }))
+    Placed { tree, mesh: out, levels, diag, off, parts: parts.len(), structure: st, colors }
 }
 
-/// Detail levels of the placed model: every distinct part is simplified once (tolerances from a quarter of the chord,
-/// doubling, in normalized units; parts are in model units, so times `diag`), its corner normals are evaluated on the
-/// surface at the simplified vertices (the nearest-vertex normal where that fails), and each instance bakes the part's
-/// level k. A level is kept when it has fewer triangles than the one before; its error is the largest of the parts'.
-#[allow(clippy::too_many_arguments)]
-fn placed_levels(st: &Structure, parts: &[Body], meshes: &[(Mesh, usize)], extras: &[Vec<&crate::tessellated::TriSet>], index: &HashMap<u32, usize>, chord: f64, diag: f64, off: V, workers: usize) -> Vec<PlacedLevel> {
+/// the colour of each face of an instance of `part` (its faces, then its triangulated sets `ex`): an instance's own colour (a
+/// styled MAPPED_ITEM on its path, outermost first) overrides the faces'
+fn instance_colors(i: &Instance, part: &Body, ex: &[&crate::tessellated::TriSet], im: &crate::step::Import) -> Vec<Rgba> {
+    let nf = part.shell_faces().count();
+    match i.path.iter().find_map(|p| im.styles.mapped.get(p)) {
+        Some(&c) => vec![c; nf + ex.len()],
+        None => {
+            let mut v = crate::step::colors_of(part, &part.shell_faces().collect::<Vec<_>>(), &im.styles.leaf);
+            v.extend(ex.iter().map(|t| im.styles.leaf.get(&t.id).copied().unwrap_or(0)));
+            v
+        }
+    }
+}
+
+/// simplification levels per part
+const N: usize = 10;
+/// a part's simplified level with its corner normals and the number of corners that fell back to the nearest vertex's normal
+type PartLevelData = (crate::simplify::Level, Vec<Corner>, usize);
+
+/// Every distinct part simplified at the tolerances from a quarter of the chord, doubling (`diag`: the chord is relative to
+/// the placed model's diagonal, parts are in model units), with corner normals evaluated on the surface at the simplified
+/// vertices (the nearest-vertex normal where that fails): `[part][level]`.
+fn part_levels(parts: &[Body], meshes: &[(Mesh, usize)], chord: f64, diag: f64, workers: usize) -> Vec<Vec<PartLevelData>> {
     use crate::simplify::levels_each;
-    const N: usize = 10;
-    let sc = 1.0 / diag;
     let tols: Vec<f64> = (0..N).map(|k| 0.25 * chord * (1u64 << k) as f64 * diag).collect();
-    // per part: its levels with normals
-    let per: Vec<Vec<(crate::simplify::Level, Vec<Corner>, usize)>> = crate::par::map(parts.len(), workers.min(parts.len()).max(1), |k| {
+    crate::par::map(parts.len(), workers.min(parts.len()).max(1), |k| {
         let (pm, _) = &meshes[k];
         if pm.tri.is_empty() { return (0..N).map(|_| (crate::simplify::Level::default(), vec![], 0)).collect(); }
         let faces: Vec<Id<Face>> = parts[k].shell_faces().collect();
@@ -417,7 +452,17 @@ fn placed_levels(st: &Structure, parts: &[Body], meshes: &[(Mesh, usize)], extra
             let (n, fell) = crate::mesh_attr::exact_normals(&parts[k], &faces, &l.pos, &l.tri, &l.tag, 2.0 * (l.err + chord * diag), &fb, 1);
             (l, n, fell)
         }).collect()
-    });
+    })
+}
+
+/// Detail levels of the placed model: every distinct part is simplified once (tolerances from a quarter of the chord,
+/// doubling, in normalized units; parts are in model units, so times `diag`), its corner normals are evaluated on the
+/// surface at the simplified vertices (the nearest-vertex normal where that fails), and each instance bakes the part's
+/// level k. A level is kept when it has fewer triangles than the one before; its error is the largest of the parts'.
+#[allow(clippy::too_many_arguments)]
+fn placed_levels(st: &Structure, parts: &[Body], meshes: &[(Mesh, usize)], extras: &[Vec<&crate::tessellated::TriSet>], index: &HashMap<u32, usize>, chord: f64, diag: f64, off: V, workers: usize) -> Vec<PlacedLevel> {
+    let sc = 1.0 / diag;
+    let per = part_levels(parts, meshes, chord, diag, workers);
     let mut out: Vec<PlacedLevel> = vec![];
     let mut last = usize::MAX;
     for k in 0..N {
@@ -455,6 +500,91 @@ fn placed_levels(st: &Structure, parts: &[Body], meshes: &[(Mesh, usize)], extra
         if lv.tri.len() < last { last = lv.tri.len(); out.push(lv); }
     }
     out
+}
+
+/// An assembly's placed mesh kept as instances (`inst_file`): each distinct part once with its levels and edges, the instances as
+/// placements. A mirrored instance is a part of its own (reflected in x, so its placement keeps a positive determinant).
+pub struct Instanced { pub scene: crate::inst_file::Scene, pub diag: f64, pub structure: Structure, /** distinct parts, mirrored uses counted apart */ pub parts: usize }
+
+/// `placed_mesh` as instances; None when the file has no assembly structure; an error when an instance's transform is not a
+/// rotation times a uniform scale (a viewer's instance transform; `placed_mesh` bakes any transform).
+pub fn placed_instanced(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> R<Option<Instanced>> {
+    match with_parts(raw, chord, edge_ratio, workers, instance_scene)? { None => Ok(None), Some(r) => r.map(Some) }
+}
+
+/// is `m` (rows) a rotation times a uniform scale, to rounding? Returns the scale
+fn similarity(m: &[V; 3]) -> Option<f64> {
+    let col = |j: usize| [m[0][j], m[1][j], m[2][j]];
+    let (a, b, c) = (col(0), col(1), col(2));
+    let s2 = dot(a, a);
+    let tol = 1e-9 * s2;
+    if !(s2 > 0.0) || (dot(b, b) - s2).abs() > tol || (dot(c, c) - s2).abs() > tol || dot(a, b).abs() > tol || dot(a, c).abs() > tol || dot(b, c).abs() > tol { return None; }
+    Some(s2.sqrt())
+}
+
+/// reflect a part block in x (and reverse its winding: the same surface seen from the same side)
+fn reflect(l: &mut crate::inst_file::PartLevel) {
+    for p in &mut l.pos { p[0] = -p[0]; }
+    for t in &mut l.tri { t.swap(1, 2); }
+    for c in &mut l.nrm {
+        for n in c.iter_mut() { n[0] = -n[0]; }
+        c.swap(1, 2);
+    }
+}
+
+fn instance_scene(p: Parts) -> R<Instanced> {
+    use crate::inst_file::{Part, PartLevel, Placement, Scene};
+    let Parts { st, im, parts, meshes, extras, index, chord, diag, off, workers } = p;
+    let per = part_levels(&parts, &meshes, chord, diag, workers);
+    // the distinct (part, mirrored) variants in order of first use, the placements, the tree's ranges and the face colours
+    let mut variants: Vec<(usize, bool)> = vec![];
+    let mut vindex: HashMap<(usize, bool), u32> = HashMap::new();
+    let (mut insts, mut ranges, mut colors) = (vec![], vec![], vec![]);
+    let (mut face0, mut t0, mut e0) = (0u32, 0usize, 0usize);
+    let set_tris = |pi: usize| extras[pi].iter().map(|t| t.tri.len()).sum::<usize>();
+    for i in &st.instances {
+        let pi = index[&i.node];
+        let mirror = i.xf.det() < 0.0;
+        // M p = M' (-x, y, z) with M' = M with its first column negated
+        let mut m = i.xf.r;
+        if mirror { for row in &mut m { row[0] = -row[0]; } }
+        if similarity(&m).is_none() { return Err(Error { at: UNLOCATED, msg: format!("the instance of product #{} is placed by a transform that is not a rotation times a uniform scale", i.node) }); }
+        let v = *vindex.entry((pi, mirror)).or_insert_with(|| { variants.push((pi, mirror)); variants.len() as u32 - 1 });
+        let (nf, ex) = (meshes[pi].1, &extras[pi]);
+        insts.push(Placement { part: v, face0, m, t: sub(i.xf.t, off) });
+        colors.extend(instance_colors(i, &parts[pi], ex, im));
+        let (nt, ne) = (meshes[pi].0.tri.len() + set_tris(pi), meshes[pi].0.edges.len());
+        ranges.push([t0, nt, e0, ne, face0 as usize, nf + ex.len()]);
+        (t0, e0, face0) = (t0 + nt, e0 + ne, face0 + (nf + ex.len()) as u32);
+    }
+    // a level is kept when it has fewer triangles (over all instances) than the one before
+    let mut keep: Vec<usize> = vec![];
+    let mut last = usize::MAX;
+    for k in 0..N {
+        let total: usize = st.instances.iter().map(|i| { let pi = index[&i.node]; per[pi][k].0.tri.len() + set_tris(pi) }).sum();
+        if total < last { last = total; keep.push(k); }
+    }
+    let mut errs = vec![0.0];
+    for &k in &keep { errs.push(st.instances.iter().map(|i| per[index[&i.node]][k].0.err).fold(0.0, f64::max)); }
+    let scene_parts: Vec<Part> = variants.iter().map(|&(pi, mirror)| {
+        let (pm, nf) = (&meshes[pi].0, meshes[pi].1 as u32);
+        let with_sets = |mut m: Mesh| {
+            bake_sets(&mut m, &extras[pi], &Xf::ID, false, nf);
+            let mut l = PartLevel { pos: m.pos, tri: m.tri, face: m.face, nrm: m.nrm };
+            if mirror { reflect(&mut l); }
+            l
+        };
+        let mut levels = vec![with_sets(Mesh { pos: pm.pos.clone(), tri: pm.tri.clone(), face: pm.face.clone(), nrm: pm.nrm.clone(), edges: vec![] })];
+        for &k in &keep {
+            let (l, nrm, _) = &per[pi][k];
+            levels.push(with_sets(Mesh { pos: l.pos.clone(), tri: l.tri.clone(), face: l.tag.clone(), nrm: nrm.clone(), edges: vec![] }));
+        }
+        let mut edges = pm.edges.clone();
+        if mirror { for e in &mut edges { for q in &mut e.pts { q[0] = -q[0]; } } }
+        Part { levels, edges }
+    }).collect();
+    let scene = Scene { chord: chord * diag, errs, parts: scene_parts, insts, faces: face0, tree: tree_json(&st, &ranges), colors };
+    Ok(Instanced { scene, diag, structure: st, parts: variants.len() })
 }
 
 /// append the instance `xf` of `pm` to `out`; `mirror`: reverse the winding; `nrows`: the normal transform

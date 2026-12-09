@@ -35,6 +35,7 @@ pub mod geom;
 pub mod make;
 pub mod mesh;
 pub mod mesh_attr;
+pub mod inst_file;
 pub mod mesh_file;
 pub mod nurbs;
 pub mod p21;

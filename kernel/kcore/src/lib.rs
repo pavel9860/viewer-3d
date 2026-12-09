@@ -2,6 +2,7 @@
 //! identical code. Every function uses only IEEE add/sub/mul/div and own implementations of sin and sqrt.
 #![no_std]
 
+pub mod instance;
 pub mod raster;
 pub mod simd;
 

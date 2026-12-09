@@ -26,8 +26,11 @@ work by area, from the measurements below, not a formal metric. Delete this file
 | **Kernel overall** | **about 80%** | weighted by remaining effort: renderer and other formats are the largest parts |
 
 ## To finish (by payoff)
-1. Renderer: instancing (new mesh format: parts stored once + per-instance transforms and culling; writer, `raster.js`
-   and renderer together); shading cost (about 30% of thread time; a cheaper reciprocal square root changes pixels, the
+1. Renderer: instancing is DONE on branch `kernel/instancing` (KINS file: parts stored once, per-instance similarity
+   transforms, per-instance culling; `brep mesh --instanced`, `kcore::instance`, `raster.js` `createInstRenderer`, native
+   `raster_bench` with `kins.rs`; baked files still work). Left: record buffers are still allocated for the worst case
+   (no overflow growth), the WebGL/preview path expands the instances lazily (no instanced WebGL), `wip/cpu-raster` was
+   not used. Still open: shading cost (about 30% of thread time; a cheaper reciprocal square root changes pixels, the
    user decides); stripes presenting as the page default (fastest in the browser, 1-3 ms under one opaque canvas: a
    page-structure change, the user decides); measure on a GPU-composited canvas (`--use-angle=gl-egl` gives WebGL on
    the Intel GPU headless; 2D canvas acceleration not verified).
@@ -51,5 +54,5 @@ work by area, from the measurements below, not a formal metric. Delete this file
 - Corpus: `BREP_STEP_LIST` or `kernel/data/catia_steps.tsv` (git-ignored); CGM corpus via `tools/cgm_corpus.py`.
 - Renderer: `cargo run --release -p kcore --example raster_bench FILE.mesh 3840 2160` (`DUMP`, `NOBOUNDS`, `LEVEL`);
   browser: `web/cpu_bench.py`; measure only on an idle machine.
-- Branches left: `wip/cpu-raster` (unfinished multi-item `bin_append`, a possible start for instancing).
+- Branches left: `wip/cpu-raster` (unfinished multi-item `bin_append`; superseded by `kernel/instancing`).
 - Rules: public repo, no data, sample names or local paths (`tools/private_guard.py`); at most 4 workers, 8 GB.
