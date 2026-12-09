@@ -22,11 +22,15 @@
 #include "formats/catia/tessellation.hpp"
 #include "formats/catia/tessellation_format.hpp"
 #include "formats/dxf/groups.hpp"
+#include "formats/zip.hpp"
+#include "codec/xml.hpp"
 #include "harness.hpp"
 
 using namespace cadcore;
 
 namespace {
+
+constexpr Color kDefaultColorForTests{200, 200, 200, 255};
 
 std::uint32_t lcg(std::uint32_t& s) {
     s = s * 1664525u + 1013904223u;
@@ -114,8 +118,8 @@ std::string text_of(const OutputFile& f) { return std::string(f.bytes.begin(), f
 // --- API ----------------------------------------------------------------------------------------
 
 TEST_CASE("encode: registry, lookup by id and extension, file names, errors") {
-    CHECK(encoders().size() == 9);
-    for (const char* id : {"stl", "obj", "ply", "off", "gltf", "3mf", "dxf", "drc", "cgr"}) {
+    CHECK(encoders().size() == 10);
+    for (const char* id : {"stl", "obj", "ply", "off", "gltf", "3mf", "dxf", "drc", "cgr", "3dxml"}) {
         const Encoder* e = find_encoder(id);
         REQUIRE(e != nullptr);
         CHECK(e->info().id == id);
@@ -1672,4 +1676,218 @@ TEST_CASE("encode cgr: the store has the containers, streams and order of the co
     CHECK(box[0] == 0.0f);
     CHECK(box[3] == 339.0f);
     CHECK(box[4] == 1.0f);
+}
+
+// --- 3D XML -------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// A scene in the form the 3DXML decoder gives back: root "Product" over the reference "Product", which instances the
+// reference "Part" twice (shared) and holds a representation of its own; meshes named after their files, groups tiling the
+// triangles, normals, polylines of two colours.
+Scene threedxml_scene() {
+    Mesh a = strip(5, 3, "Part.3DRep");
+    a.normals.assign(a.positions.size(), 0.0f);
+    for (std::size_t i = 1; i < a.normals.size(); i += 3) a.normals[i] = -1.0f;
+    a.color = {10, 20, 30, 40};
+    a.groups = {{0, 4, {1, 2, 3, 255}}, {4, 3, {1, 2, 3, 255}}, {7, 3, {250, 0, 9, 128}}};
+    Mesh b = soup(2, 8, "Part.3DRep");
+    b.groups = {{0, 2, kDefaultColorForTests}};
+    Mesh c = soup(1, 9, "Frame.3DRep");
+    c.groups = {{0, 1, {5, 5, 5, 255}}};
+    Scene s;
+    s.meshes = {a, b, c};
+    s.polylines = {{{0, 0, 0, 1, 2, 3}, {0, 0, 0, 255}}, {{}, {0, 0, 0, 255}}, {{4, 5, 6, 7, 8, 9, 1, 1, 1}, {9, 8, 7, 6}}};
+    s.nodes.resize(7);
+    s.nodes[0].name = "Product";
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "Product";
+    s.nodes[1].children = {2, 6, 4};
+    s.nodes[2].name = "Part.1";
+    s.nodes[2].transform = {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 1.0 / 3.0, -2.5e-7, 1e10, 1};
+    s.nodes[2].children = {3};
+    s.nodes[3].name = "Part";
+    s.nodes[3].children = {5};
+    s.nodes[4].name = "Part.2";
+    s.nodes[4].transform = {-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.1, 0.2, 0.3, 1};
+    s.nodes[4].children = {3};
+    s.nodes[5].name = "Part_ReferenceRep";
+    s.nodes[5].meshes = {0, 1};
+    s.nodes[5].polylines = {0, 1, 2};
+    s.nodes[6].name = "Frame & <rep>";
+    s.nodes[6].meshes = {2};
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("encode 3dxml: a scene in decoder form (product structure, shared reference, names, matrices, colours, normals, polylines) round-trips exactly without loss") {
+    const Scene s = threedxml_scene();
+    const Round r = trip(s, "3dxml");
+    CAPTURE(join([&] { std::vector<std::string> v; for (const Loss& l : r.encoded.losses) v.push_back(l.feature + ": " + l.detail); return v; }()));
+    CHECK(r.encoded.losses.empty());
+    REQUIRE(r.encoded.files.size() == 1);
+    CHECK(r.encoded.files[0].path == "model.3dxml");
+    check_exact(compare::renumbered(s), compare::renumbered(r.scene));
+}
+
+TEST_CASE("encode 3dxml: the archive has the corpus layout (representations, Manifest.xml, product structure) and valid XML") {
+    const EncodeResult e = encode(threedxml_scene(), "3dxml");
+    const auto& bytes = e.files[0].bytes;
+    formats::ZipArchive zip(ByteView(bytes.data(), bytes.size()));
+    const std::vector<std::string> names = zip.names();
+    const std::vector<std::string> want = {"Part.3DRep", "Frame.3DRep", "Manifest.xml", "ProductStructure.3dxml"};
+    CHECK(names == want);
+    const auto manifest = zip.read("Manifest.xml");
+    REQUIRE(manifest);
+    xml::Document md(ByteView(manifest->data(), manifest->size()));
+    CHECK(md.root().child("Root")->text == "ProductStructure.3dxml");
+    const auto root = zip.read("ProductStructure.3dxml");
+    REQUIRE(root);
+    xml::Document d(ByteView(root->data(), root->size()));
+    CHECK(d.root().child("Header")->child("SchemaVersion")->text == "4.3");
+    const xml::Element* ps = d.root().child("ProductStructure");
+    REQUIRE(ps);
+    CHECK(ps->attr("root") == "1");
+    std::map<std::string, int> count;
+    for (const xml::Element* x : ps->children) {
+        ++count[std::string(x->local())];
+        if (x->local() == "ReferenceRep") {
+            CHECK(x->attr("format") == "TESSELLATED");
+            CHECK(x->attr("associatedFile").substr(0, 10) == "urn:3DXML:");
+        }
+        if (x->local() == "Instance3D") CHECK(x->child("RelativeMatrix") != nullptr);
+    }
+    CHECK(count["Reference3D"] == 2);
+    CHECK(count["Instance3D"] == 2);
+    CHECK(count["ReferenceRep"] == 2);
+    CHECK(count["InstanceRep"] == 2);
+    const auto rep = zip.read("Part.3DRep");
+    REQUIRE(rep);
+    xml::Document rd(ByteView(rep->data(), rep->size()));
+    CHECK(rd.root().local() == "XMLRepresentation");
+    CHECK(rd.root().child("Root")->attr("xsi:type") == "BagRepType");
+}
+
+TEST_CASE("encode 3dxml: bytes do not change between runs or thread counts") {
+    const Scene s = threedxml_scene();
+    EncodeOptions o1, o6;
+    o1.threads = 1;
+    o6.threads = 6;
+    const auto a = encode(s, "3dxml", o1).files[0].bytes;
+    CHECK(a == encode(s, "3dxml", o6).files[0].bytes);
+    CHECK(a == encode(s, "3dxml", o1).files[0].bytes);
+}
+
+TEST_CASE("encode 3dxml uvr: binary representations in the corpus store layout; solid and surface bodies, colours and polylines come back") {
+    Scene s = threedxml_scene();
+    for (Mesh& m : s.meshes) {
+        m.normals.clear();  // exact here; the normal code has its own case
+        m.color = m.groups.empty() ? m.color : m.groups[0].color;
+    }
+    s.meshes[0].kind = BodyKind::Solid;
+    s.meshes[1].kind = s.meshes[2].kind = BodyKind::Surface;
+    EncodeOptions o;
+    o.variant = "uvr";
+    const EncodeResult e = encode(s, "3dxml", o);
+    std::vector<std::string> features;
+    for (const Loss& l : e.losses) features.push_back(l.feature);
+    CAPTURE(join(features));
+    CHECK((features == std::vector<std::string>{"mesh-names"}));
+    const auto& bytes = e.files[0].bytes;
+    const Scene back = decode(ByteView(bytes.data(), bytes.size()), "model.3dxml");
+    compare::CompareOptions co = exact_round_trip();
+    co.mesh_names = false;
+    check_exact(compare::renumbered(s), compare::renumbered(back), co);
+    formats::ZipArchive zip(ByteView(bytes.data(), bytes.size()));
+    CHECK((zip.names() == std::vector<std::string>{"Part_ReferenceRep.3DRep", "Frame & _rep_.3DRep", "Manifest.xml", "ProductStructure.3dxml"}));
+    const auto root = zip.read("ProductStructure.3dxml");
+    REQUIRE(root);
+    xml::Document d(ByteView(root->data(), root->size()));
+    for (const xml::Element* x : d.root().child("ProductStructure")->children)
+        if (x->local() == "ReferenceRep") CHECK((x->attr("format") == "UVR" && x->attr("version") == "1.0"));
+    // The store (formats/catia/uvr_document.hpp): catalog split at 0x40 + 0x1c0, the corpus entries less SurfacicReps.
+    const auto rep = zip.read("Part_ReferenceRep.3DRep");
+    REQUIRE(rep);
+    const std::vector<std::uint8_t> f(rep->begin(), rep->end());
+    CHECK(std::memcmp(f.data(), "V5_CFV3\0", 8) == 0);
+    const ByteView v(f.data(), f.size());
+    const auto store = formats::catia::read_store(v);
+    const auto* sk = store.find("Skeleton");
+    REQUIRE(sk);
+    CHECK(sk->segments.size() == 1);
+    const auto stream = formats::catia::read_stream(v, store, *sk);
+    CHECK(stream[0] == 0xa3);
+    CHECK(load_le<std::uint32_t>(stream.data() + 2) + 2 == stream.size());
+    const auto bodies = formats::catia::decode_tessellation(ByteView(stream.data(), stream.size()), formats::catia::Generation::Cfv3);
+    std::size_t solid = 0, surface = 0;
+    for (const auto& b : bodies) {
+        if (b.faces.empty()) continue;
+        const std::uint8_t lead = stream[b.offset - 1];
+        for (const auto& fc : b.faces) CHECK((fc.flags & formats::catia::tess::kSolid) == (lead == 0x30 ? formats::catia::tess::kSolid : 0));
+        (lead == 0x30 ? solid : surface) += 1;
+    }
+    CHECK(solid == 1);
+    CHECK(surface == 1);
+    CHECK(store.find("SurfacicReps") == nullptr);
+}
+
+TEST_CASE("encode 3dxml uvr: CFV3 fields — long strips split where a length outgrows its field, the bit stream runs across nodes, bytes do not depend on threads") {
+    // A strip over 4 points (fields of 3 bits: lengths up to 7) of 20 triangles, then meshes of 300 and 70000 points
+    // (references of 9 and 17 bits), several per representation.
+    Mesh band;
+    band.positions = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
+    std::vector<std::uint32_t> refs;
+    for (int k = 0; k < 22; ++k) refs.push_back(std::uint32_t(k % 4));
+    for (std::size_t t = 0; t + 2 < refs.size(); ++t)
+        if (t % 2 == 0) band.indices.insert(band.indices.end(), {refs[t], refs[t + 1], refs[t + 2]});
+        else band.indices.insert(band.indices.end(), {refs[t + 1], refs[t], refs[t + 2]});
+    band.kind = BodyKind::Solid;
+    Mesh a = soup(100, 3, "a"), b = soup(23334, 5, "b");
+    a.kind = b.kind = BodyKind::Surface;
+    Scene s;
+    s.meshes = {band, a, b, band};
+    for (Mesh& m : s.meshes) m.groups = {{0, std::uint32_t(m.triangle_count()), {10, 20, 30, 200}}};
+    s.polylines = {{{0, 0, 0, 1, 2, 3}, {1, 2, 3, 255}}};
+    s.nodes.resize(3);
+    s.nodes[0].name = s.nodes[1].name = "P";
+    s.nodes[0].children = {1};
+    s.nodes[1].children = {2};
+    s.nodes[2].name = "r";
+    s.nodes[2].meshes = {0, 1, 2, 3};
+    s.nodes[2].polylines = {0};
+    EncodeOptions o1, o6;
+    o1.variant = o6.variant = "uvr";
+    o1.threads = 1;
+    o6.threads = 6;
+    const EncodeResult e = encode(s, "3dxml", o1);
+    CHECK(e.files[0].bytes == encode(s, "3dxml", o6).files[0].bytes);
+    const auto& bytes = e.files[0].bytes;
+    const Scene back = decode(ByteView(bytes.data(), bytes.size()), "x.3dxml");
+    for (Mesh& m : s.meshes) m.color = m.groups[0].color;
+    compare::CompareOptions co = exact_round_trip();
+    co.mesh_names = false;
+    check_exact(compare::renumbered(s), compare::renumbered(back), co);
+    std::set<std::string> features;
+    for (const Loss& l : e.losses) features.insert(l.feature);
+    CHECK((features == std::set<std::string>{"mesh-names", "mesh-color"}));
+}
+
+TEST_CASE("encode 3dxml: non-finite coordinates are written as INF / NaN and read back") {
+    Mesh m = soup(1, 2, "x.3DRep");
+    m.positions[0] = std::numeric_limits<float>::infinity();
+    m.positions[1] = -std::numeric_limits<float>::infinity();
+    m.positions[2] = std::numeric_limits<float>::quiet_NaN();
+    m.groups = {{0, 1, kDefaultColorForTests}};
+    Scene s;
+    s.meshes = {m};
+    s.nodes.resize(3);
+    s.nodes[0].name = s.nodes[1].name = "P";
+    s.nodes[0].children = {1};
+    s.nodes[1].children = {2};
+    s.nodes[2].name = "r";
+    s.nodes[2].meshes = {0};
+    const Round r = trip(s, "3dxml");
+    CHECK(r.encoded.losses.empty());
+    check_exact(compare::renumbered(s), compare::renumbered(r.scene));
 }

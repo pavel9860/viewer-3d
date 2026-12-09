@@ -97,34 +97,8 @@ void put_u(std::string& out, std::uint64_t v) {
     out.append(b, put_uint(b, v));
 }
 
-// An attribute value: & < > " escaped; tab, line feed and carriage return as character references (a parser turns literal ones
-// into spaces); every byte that is not part of a well-formed UTF-8 sequence of a character XML 1.0 allows (production Char:
-// #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]) becomes U+FFFD. Returns whether any did.
-bool put_attr(std::string& out, const std::string& s) {
-    bool bad = false;
-    for (std::size_t i = 0; i < s.size();) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        if (c < 0x80) {
-            if (c == '&') out += "&amp;";
-            else if (c == '<') out += "&lt;";
-            else if (c == '>') out += "&gt;";
-            else if (c == '"') out += "&quot;";
-            else if (c == '\t') out += "&#9;";
-            else if (c == '\n') out += "&#10;";
-            else if (c == '\r') out += "&#13;";
-            else if (c < 0x20) { out += "\xEF\xBF\xBD"; bad = true; }
-            else out += char(c);
-            ++i;
-            continue;
-        }
-        unsigned cp;
-        const std::size_t n = utf8_sequence(s, i, cp);
-        const bool ok = n != 0 && cp != 0xFFFE && cp != 0xFFFF;
-        if (ok) { out.append(s, i, n); i += n; }
-        else { out += "\xEF\xBF\xBD"; bad = true; ++i; }
-    }
-    return bad;
-}
+// An attribute value (encode/common.hpp put_xml_attr). Returns whether a byte had to be replaced.
+bool put_attr(std::string& out, const std::string& s) { return put_xml_attr(out, s); }
 
 void put_transform(std::string& out, const Matrix4& m) {
     out += " transform=\"";

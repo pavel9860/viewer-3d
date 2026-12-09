@@ -53,6 +53,40 @@ std::size_t utf8_sequence(const std::string& s, std::size_t i, unsigned& cp) {
     return n;
 }
 
+std::string xml_chars(const std::string& s, bool& bad) {
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') { out += "\xEF\xBF\xBD"; bad = true; }
+            else out += char(c);
+            ++i;
+            continue;
+        }
+        unsigned cp;
+        const std::size_t n = utf8_sequence(s, i, cp);
+        if (n != 0 && cp != 0xFFFE && cp != 0xFFFF) { out.append(s, i, n); i += n; }
+        else { out += "\xEF\xBF\xBD"; bad = true; ++i; }
+    }
+    return out;
+}
+
+bool put_xml_attr(std::string& out, const std::string& s) {
+    bool bad = false;
+    for (char c : xml_chars(s, bad)) {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '"') out += "&quot;";
+        else if (c == '\t') out += "&#9;";
+        else if (c == '\n') out += "&#10;";
+        else if (c == '\r') out += "&#13;";
+        else out += c;
+    }
+    return bad;
+}
+
 char* put_uint(char* d, std::uint64_t v) {
     static const char pairs[] =
         "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
@@ -344,6 +378,17 @@ Merged merge(const Parts& parts, Losses& losses) {
     if (boundaries_lost) losses.add("group-boundaries", "adjacent face groups of equal colour are stored as one run of faces");
     out.lines = parts.lines;
     return out;
+}
+
+std::span<const float> finite(const std::vector<float>& v, std::deque<std::vector<float>>& keep, std::size_t& count) {
+    std::size_t bad = 0;
+    for (float x : v) bad += !std::isfinite(x);
+    if (!bad) return v;
+    count += bad;
+    keep.push_back(v);
+    for (float& x : keep.back())
+        if (!std::isfinite(x)) x = 0.0f;
+    return keep.back();
 }
 
 }  // namespace cadcore::enc

@@ -9,10 +9,16 @@
 #include <fstream>
 #include <iterator>
 #include <algorithm>
+#include <charconv>
 #include <map>
+#include <set>
 #include <string>
 
 #include "cadcore/decode.hpp"
+#include "cadcore/encode.hpp"
+#include "codec/xml.hpp"
+#include "core/scene_compare.hpp"
+#include "formats/zip.hpp"
 #include "encode/round_trip.hpp"
 #include "harness.hpp"
 #include "support/loss_model.hpp"
@@ -101,4 +107,111 @@ TEST_CASE("encode corpus: decode(encode(decode(F))) == decode(F) for STL, OBJ, P
     }
     CHECK(total > 0 || files.empty());
     CHECK(exact + 8 >= total);  // at most a few explained mismatches in the current corpus
+}
+
+namespace {
+
+// The product structure of a 3DXML archive, order free: per element kind the sorted names, and the sorted Instance3D
+// matrices (12 doubles each); the formats of the ReferenceReps.
+struct Structure {
+    std::map<std::string, std::vector<std::string>> names;
+    std::vector<std::vector<double>> matrices;
+    std::set<std::string> formats;
+};
+
+Structure structure_of(const std::vector<std::uint8_t>& bytes) {
+    Structure out;
+    formats::ZipArchive zip(ByteView(bytes.data(), bytes.size()));
+    const auto manifest = zip.read("Manifest.xml");
+    REQUIRE(manifest);
+    xml::Document md(ByteView(manifest->data(), manifest->size()));
+    const auto root = zip.read(std::string(md.root().child("Root")->text));
+    REQUIRE(root);
+    xml::Document d(ByteView(root->data(), root->size()));
+    const xml::Element* ps = d.root().child("ProductStructure");
+    REQUIRE(ps);
+    for (const xml::Element* e : ps->children) {
+        const std::string kind(e->local());
+        if (kind != "InstanceRep") out.names[kind].push_back(std::string(e->attr("name")));
+        else out.names[kind].push_back({});  // the decoder does not read InstanceRep names: counted only
+        if (kind == "ReferenceRep") out.formats.insert(std::string(e->attr("format")));
+        if (kind == "Instance3D") {
+            std::vector<double> m;
+            const std::string_view t = e->child("RelativeMatrix")->text;
+            for (std::size_t i = 0; i < t.size();) {
+                while (i < t.size() && (t[i] == ' ' || t[i] == '\t' || t[i] == '\n')) ++i;
+                if (i == t.size()) break;
+                double v = 0;
+                const auto r = std::from_chars(t.data() + i, t.data() + t.size(), v);
+                REQUIRE(r.ec == std::errc());
+                m.push_back(v);
+                i = std::size_t(r.ptr - t.data());
+            }
+            out.matrices.push_back(std::move(m));
+        }
+    }
+    for (auto& [k, v] : out.names) std::sort(v.begin(), v.end());
+    std::sort(out.matrices.begin(), out.matrices.end());
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("encode corpus: 3DXML samples re-encode (both variants) to the same product structure, and decode(encode(decode(F))) is decode(F) with only the reported losses") {
+    const fs::path root = fs::path(CADCORE_SAMPLES_DIR);
+    std::error_code ec;
+    if (!fs::is_directory(root, ec)) return;  // no corpus on this machine
+    std::vector<fs::path> files;
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+        if (ec || !it->is_regular_file(ec)) continue;
+        std::string ext = it->path().extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (ext == ".3dxml") files.push_back(it->path());
+    }
+    std::sort(files.begin(), files.end());
+    int tested = 0, tessellated = 0;
+    for (std::size_t k = 0; k < files.size(); ++k) {
+        const fs::path& p = files[k];
+        CAPTURE(k);  // the index in the sorted list (sample names stay out of the output)
+        const auto bytes = slurp(p);
+        DecodeOptions dopt;
+        dopt.threads = 2;
+        Scene scene;
+        try {
+            scene = decode(ByteView(bytes.data(), bytes.size()), "sample.3dxml", dopt);
+        } catch (const DecodeError&) {
+            continue;  // not decodable: the decoder's corpus tests cover it
+        }
+        ++tested;
+        for (const char* variant : {"xml", "uvr"}) {  // both forms of representation
+            CAPTURE(variant);
+            EncodeOptions opt;
+            opt.threads = 2;
+            opt.variant = variant;
+            RoundTrip r;
+            REQUIRE_NOTHROW(r = round_trip(scene, "3dxml", opt));
+            std::vector<std::string> features;
+            for (const Loss& l : r.encoded.losses) features.push_back(l.feature);
+            CAPTURE(features.size());
+            // The decoder's product structure is written back as it was: no structural loss.
+            for (const char* f : {"root-node", "reference-nodes", "shared-nodes", "mesh-instancing", "node-matrix", "name-encoding"})
+                CHECK(std::find(features.begin(), features.end(), f) == features.end());
+            std::string problem;
+            const Scene want = testsupport::rt::apply_losses(scene, "3dxml", variant, features, problem);
+            CAPTURE(problem);
+            CHECK(problem.empty());
+            const auto diffs = compare::differences(compare::renumbered(want), compare::renumbered(r.decoded), compare::options_for(compare::capability_of("3dxml", variant)));
+            CHECK(diffs.empty());
+            // Re-encode comparison: the same Reference3D, Instance3D, ReferenceRep and InstanceRep elements (names, matrices).
+            const Structure a = structure_of(bytes), b = structure_of(r.encoded.files.at(0).bytes);
+            CHECK(a.names == b.names);
+            CHECK(a.matrices == b.matrices);
+            if (a.formats == std::set<std::string>{"TESSELLATED"} && std::string(variant) == "xml") {
+                ++tessellated;  // XML representations: mesh names (their files) come back too
+                CHECK(std::find(features.begin(), features.end(), "mesh-file-names") == features.end());
+            }
+        }
+    }
+    std::printf("encode corpus 3dxml: %d decodable samples, %d with XML-tessellated representations\n", tested, tessellated);
+    CHECK(tested > 0 || files.empty());
 }

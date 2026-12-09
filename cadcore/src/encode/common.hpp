@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,6 +40,13 @@ void report_unreferenced(Losses& losses, std::size_t meshes, std::size_t polylin
 // Length (1..4) of the well-formed UTF-8 sequence at s[i], or 0 when the bytes there are not one (overlong forms, surrogates, values
 // above U+10FFFF and truncated sequences included). `cp` receives the code point.
 std::size_t utf8_sequence(const std::string& s, std::size_t i, unsigned& cp);
+
+// XML 1.0 text (production Char: #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]): `s` with every byte
+// that is not part of a well-formed UTF-8 sequence of such a character replaced by U+FFFD; `bad` is set when one was.
+std::string xml_chars(const std::string& s, bool& bad);
+// Appends an attribute value or element text: xml_chars(s) with & < > " escaped and tab, line feed and carriage return as
+// character references (a parser turns literal ones in attributes into spaces). Returns whether a byte was replaced.
+bool put_xml_attr(std::string& out, const std::string& s);
 
 // --- output ---------------------------------------------------------------------------------------
 //
@@ -180,6 +189,10 @@ GroupLoss group_loss(const Mesh& mesh);
 std::vector<Color> triangle_colors(const Mesh& mesh, bool& varying);
 
 bool has_vertex_colors(const Mesh& mesh);
+
+// `v` itself, or a copy kept in `keep` with every non-finite value set to 0 (counted in `count`): the coordinates of
+// formats whose readers refuse NaN and infinities (CATIA CGR and binary 3DXML representations).
+std::span<const float> finite(const std::vector<float>& v, std::deque<std::vector<float>>& keep, std::size_t& count);
 
 // --- one object from many -------------------------------------------------------------------------
 

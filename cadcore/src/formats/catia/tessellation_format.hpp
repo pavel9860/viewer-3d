@@ -2,6 +2,8 @@
 // (formats/catia/tessellation.cpp) and the CGR writer (encode/cgr_scene.cpp).
 #pragma once
 
+#include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -101,5 +103,9 @@ inline NormalCode encode_normal(const float n[3]) {
 inline constexpr int cfv2_reference_bytes(std::uint32_t count) {
     return count < 0x100 ? 1 : count < 0x10000 ? 2 : count < 0x1000000 ? 3 : 4;
 }
+
+// CFV3 lengths and references of a node of `count` points: fields of bit_width(count) bits (at least 1), LSB first, from
+// the stream-wide bit stream, refilled with a u32le word at the byte position where the reader stands when it runs out.
+inline constexpr int cfv3_field_bits(std::uint32_t count) { return std::max(1, int(std::bit_width(count))); }
 
 }  // namespace cadcore::formats::catia::tess

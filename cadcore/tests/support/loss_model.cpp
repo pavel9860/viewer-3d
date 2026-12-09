@@ -32,6 +32,7 @@ struct Ctx {
     bool skip = false;                     // set by a handler of another format's stage: the key is left for a later entry
     std::set<std::string> features;        // every key the encoder reported
     bool is(const char* encoder) const { return id == encoder; }
+    bool uvr() const { return id == "3dxml" && variant == "uvr"; }  // 3DXML with binary (CFV3) representations
 };
 
 std::vector<Color> face_colors(const Mesh& m) { return compare::triangle_colors(m, false); }
@@ -876,6 +877,200 @@ void cgr_decoder_form(Ctx& c, std::string& problem) {
     c.s = std::move(f);
 }
 
+// --- 3D XML -----------------------------------------------------------------------------------------------------------
+//
+// What the 3DXML decoder gives back (encode/threedxml.cpp states the mapping): built from the scene left by the other losses
+// (dropped meshes removed, transforms that are no 3x4 affine matrix already the identity, names XML text). Each structural key
+// must be reported exactly when the construction needs it.
+
+// A representation file name a mesh name may claim: <name>.3DRep of printable ASCII without / \ : * ? " < > | # %.
+bool threedxml_file_name(const std::string& n) {
+    const std::string ext = ".3DRep";
+    if (n.size() <= ext.size() || n.compare(n.size() - ext.size(), ext.size(), ext) != 0 || n[0] == ' ' || n[0] == '.') return false;
+    for (char ch : n)
+        if (ch < 0x20 || ch > 0x7e || std::string("/\\:*?\"<>|#%").find(ch) != std::string::npos) return false;
+    return true;
+}
+
+struct ThreeDxmlForm {
+    explicit ThreeDxmlForm(const Scene& scene) : s(scene), roles(scene.nodes.size(), 0), occurrences(scene.nodes.size(), 0) {}
+    const Scene& s;
+    Scene out;
+    std::map<std::uint32_t, std::uint32_t> ref, wrap, rep;     // source node -> expected node
+    std::map<std::uint32_t, std::vector<std::uint32_t>> rep_meshes;  // source node of a representation -> expected meshes
+    std::vector<std::uint32_t> rep_order;                          // source nodes of the representations, in file order
+    std::vector<int> roles, occurrences;
+    bool reference_nodes = false;
+    std::set<std::uint32_t> used_meshes, used_lines;
+    std::size_t mesh_uses = 0, line_uses = 0;
+
+    bool geometry(std::uint32_t x) const { return !s.nodes[x].meshes.empty() || !s.nodes[x].polylines.empty(); }
+    std::uint32_t add(Node n) {
+        out.nodes.push_back(std::move(n));
+        return std::uint32_t(out.nodes.size() - 1);
+    }
+    std::uint32_t representation(std::uint32_t x) {
+        if (auto it = rep.find(x); it != rep.end()) return it->second;
+        Node n;
+        n.name = s.nodes[x].name;
+        for (std::uint32_t mi : s.nodes[x].meshes) {
+            out.meshes.push_back(s.meshes[mi]);
+            n.meshes.push_back(std::uint32_t(out.meshes.size() - 1));
+            used_meshes.insert(mi);
+            ++mesh_uses;
+        }
+        for (std::uint32_t li : s.nodes[x].polylines) {
+            out.polylines.push_back(s.polylines[li]);
+            n.polylines.push_back(std::uint32_t(out.polylines.size() - 1));
+            used_lines.insert(li);
+            ++line_uses;
+        }
+        rep_meshes[x] = n.meshes;
+        rep_order.push_back(x);
+        return rep[x] = add(std::move(n));
+    }
+    std::uint32_t reference(std::uint32_t y) {
+        if (auto it = ref.find(y); it != ref.end()) return it->second;
+        Node n;
+        n.name = s.nodes[y].name;
+        const std::uint32_t id = ref[y] = add(std::move(n));
+        std::vector<std::uint32_t> kids;
+        if (s.nodes[y].transform == kIdentity && !geometry(y)) {
+            roles[y] |= 1;
+            for (std::uint32_t c : s.nodes[y].children) kids.push_back(child(c));
+        } else {
+            reference_nodes = true;
+            kids.push_back(child(y));
+        }
+        out.nodes[id].children = std::move(kids);
+        return id;
+    }
+    std::uint32_t wrapper(std::uint32_t x) {
+        if (auto it = wrap.find(x); it != wrap.end()) return it->second;
+        reference_nodes = true;
+        Node n;
+        n.name = s.nodes[x].name;
+        const std::uint32_t id = wrap[x] = add(std::move(n));
+        std::vector<std::uint32_t> kids;
+        if (geometry(x)) kids.push_back(representation(x));
+        for (std::uint32_t c : s.nodes[x].children) kids.push_back(child(c));
+        out.nodes[id].children = std::move(kids);
+        return id;
+    }
+    std::uint32_t child(std::uint32_t c) {
+        const Node& n = s.nodes[c];
+        if (n.children.empty() && n.transform == kIdentity) {
+            roles[c] |= 2;
+            return representation(c);
+        }
+        roles[c] |= 4;
+        ++occurrences[c];
+        Node inst;
+        inst.name = n.name;
+        inst.transform = n.transform;
+        const std::uint32_t id = add(std::move(inst));
+        const std::uint32_t target = !geometry(c) && n.children.size() == 1 ? reference(n.children[0]) : wrapper(c);
+        out.nodes[id].children = {target};
+        return id;
+    }
+};
+
+void threedxml_decoder_form(Ctx& c, std::string& problem) {
+    const Scene& s = c.s;
+    if (s.nodes.empty()) return;
+    ThreeDxmlForm f(s);
+    f.out.format = s.format;
+    f.out.unit_to_mm = s.unit_to_mm;
+    f.out.warnings = s.warnings;
+    f.out.notes = s.notes;
+    f.out.nodes.push_back({});
+    const Node& n0 = s.nodes[0];
+    const bool root_shaped = n0.transform == kIdentity && !f.geometry(0) && n0.children.size() == 1 && n0.name == s.nodes[n0.children[0]].name;
+    const std::uint32_t root = f.reference(root_shaped ? n0.children[0] : 0);
+    f.out.nodes[0].name = f.out.nodes[root].name;
+    f.out.nodes[0].children = {root};
+    bool shared = false;
+    for (std::size_t x = 0; x < s.nodes.size(); ++x) shared |= f.occurrences[x] > 1 || ((f.roles[x] & 1) + ((f.roles[x] >> 1) & 1) + ((f.roles[x] >> 2) & 1)) > 1;
+    // Representation files in writing order (depth first): mesh names claimed first, then the node's name as a file name
+    // (encode/threedxml.cpp rep_base) made unique as base_2, base_3, ...
+    std::set<std::string> taken;
+    std::map<std::string, std::size_t> suffix;  // names given per base so far
+    std::map<std::uint32_t, std::string> file;
+    for (std::uint32_t x : f.rep_order) {
+        const std::vector<std::uint32_t>& ms = f.rep_meshes[x];
+        if (ms.empty() || c.uvr()) continue;  // uvr: no claims (mesh names are not stored)
+        const std::string& n = f.out.meshes[ms[0]].name;
+        bool one = threedxml_file_name(n);
+        for (std::uint32_t m : ms) one &= f.out.meshes[m].name == n;
+        if (one && taken.insert(n).second) file[x] = n;
+    }
+    bool renamed = false;
+    for (std::uint32_t x : f.rep_order) {
+        const std::vector<std::uint32_t>& ms = f.rep_meshes[x];
+        if (!file.count(x)) {
+            std::string base = s.nodes[x].name.empty() || s.nodes[x].name[0] == ' ' || s.nodes[x].name[0] == '.' ? "rep" + s.nodes[x].name : s.nodes[x].name;
+            for (char& ch : base)
+                if (ch < 0x20 || ch > 0x7e || std::string("/\\:*?\"<>|#%").find(ch) != std::string::npos) ch = '_';
+            std::size_t& k = suffix[base];  // the first free of base, base_2, base_3, ...
+            std::string name = k ? base + "_" + std::to_string(k + 1) : base;
+            while (taken.count(name + ".3DRep")) name = base + "_" + std::to_string(++k + 1);
+            ++k;
+            file[x] = name + ".3DRep";
+            taken.insert(file[x]);
+        }
+        for (std::uint32_t m : ms) {
+            renamed |= f.out.meshes[m].name != file[x];
+            f.out.meshes[m].name = file[x];
+        }
+    }
+    const bool instancing = f.mesh_uses > f.used_meshes.size() || f.line_uses > f.used_lines.size();
+    auto check = [&](const char* key, bool happens) {
+        if (c.features.count(key) != std::size_t(happens) && problem.empty())
+            problem = std::string(key) + (happens ? " happens without a report" : " is reported but does not happen");
+    };
+    check("root-node", !root_shaped);
+    check("reference-nodes", f.reference_nodes);
+    check("shared-nodes", shared);
+    check("mesh-instancing", instancing);
+    if (!c.uvr()) check("mesh-file-names", renamed);
+    if (c.uvr()) {
+        // Binary representations (encode/threedxml.cpp, variant uvr): a face is a colour run without its degenerate
+        // triangles (a run left empty is no face), the mesh colour is the first face's, normals pass through the CFV3
+        // normal code, and a representation without geometry is reported by the decoder.
+        bool recoloured = false, normals = false;
+        for (Mesh& m : f.out.meshes) {
+            std::vector<std::uint32_t> before(m.triangle_count() + 1, 0), kept;
+            for (std::size_t t = 0; t < m.triangle_count(); ++t) {
+                const std::uint32_t* i = &m.indices[t * 3];
+                const bool keep = i[0] != i[1] && i[1] != i[2] && i[0] != i[2];
+                before[t + 1] = before[t] + keep;
+                if (keep) kept.insert(kept.end(), i, i + 3);
+            }
+            std::vector<FaceGroup> groups;
+            for (const FaceGroup& g : m.groups)
+                if (before[g.first + g.count] > before[g.first]) groups.push_back({before[g.first], before[g.first + g.count] - before[g.first], g.color});
+            m.indices = std::move(kept);
+            m.groups = std::move(groups);
+            if (!m.groups.empty()) {
+                recoloured |= !(m.color == m.groups[0].color);
+                m.color = m.groups[0].color;
+            }
+            for (std::size_t v = 0; v + 2 < m.normals.size(); v += 3) {
+                normals = true;
+                const auto code = formats::catia::tess::encode_normal(&m.normals[v]);
+                formats::catia::tess::decode_normal(code.code, code.a, code.b, &m.normals[v]);
+            }
+        }
+        check("mesh-color", recoloured);
+        check("normal-quantization", normals);
+        for (std::uint32_t x : f.rep_order) {
+            const Node& n = f.out.nodes[f.rep.at(x)];
+            if (n.meshes.empty() && n.polylines.empty()) f.out.warnings.push_back("representation '" + file[x] + "' holds no tessellation");
+        }
+    }
+    c.s = std::move(f.out);
+}
+
 using Handler = std::function<bool(Ctx&, std::string&)>;  // returns whether the source contains the loss
 
 // Handlers in the order they must apply.
@@ -902,24 +1097,33 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return r;
          }},
         {"shared-nodes", [](Ctx& c, std::string& problem) {
+             if (c.is("3dxml")) return true;  // threedxml_decoder_form()
              if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "shared-nodes is a loss of glTF, 3MF and DXF only", false;
              return gltf_unshare(c.s);
          }},
         {"root-node", [](Ctx& c, std::string& problem) {
+             if (c.is("3dxml")) return true;  // threedxml_decoder_form()
              if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "root-node is a loss of glTF, 3MF and DXF only", false;
              return c.is("dxf") ? dxf_root(c.s) : gltf_root(c.s, c.is("3mf") ? "build" : "root");
          }},
         {"node-matrix", [](Ctx& c, std::string& problem) {
-             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "node-matrix is a loss of glTF, 3MF and DXF only", false;
+             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf") && !c.is("3dxml")) return problem = "node-matrix is a loss of glTF, 3MF, DXF and 3DXML only", false;
              bool r = false;
              for (Node& n : c.s.nodes)
-                 if (!(c.is("dxf") ? dxf_matrix_ok(n.transform) : c.is("3mf") ? threemf_matrix_ok(n.transform) : gltf_matrix_ok(n.transform)) && n.transform != kIdentity) { n.transform = kIdentity; r = true; }
+                 if (!(c.is("dxf") ? dxf_matrix_ok(n.transform) : c.is("3mf") || c.is("3dxml") ? threemf_matrix_ok(n.transform) : gltf_matrix_ok(n.transform)) && n.transform != kIdentity) { n.transform = kIdentity; r = true; }
              return r;
          }},
         {"non-finite", [](Ctx& c, std::string& problem) {
              if (c.is("drc") && c.variant != "lossless") return true;  // in world space: drc_decoder_form()
              if (c.is("cgr")) return true;                               // in world space: cgr_decoder_form()
-             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "non-finite is a loss of glTF, 3MF, DXF, CGR and quantized Draco only", false;
+             if (c.uvr()) {  // coordinates (normals pass through the normal code)
+                 bool r = false;
+                 auto zero = [&](std::vector<float>& v) { for (float& f : v) if (!std::isfinite(f)) { f = 0.0f; r = true; } };
+                 for (std::uint32_t mi : c.meshes) zero(c.s.meshes[mi].positions);
+                 for (Polyline& p : c.s.polylines) zero(p.points);
+                 return r;
+             }
+             if (!c.is("gltf") && !c.is("3mf") && !c.is("dxf")) return problem = "non-finite is a loss of glTF, 3MF, DXF, CGR, 3DXML uvr and quantized Draco only", false;
              bool r = false;
              auto zero = [&](std::vector<float>& v) { for (float& f : v) if (!std::isfinite(f)) { f = 0.0f; r = true; } };
              for (std::uint32_t mi : c.meshes) { zero(c.s.meshes[mi].positions); zero(c.s.meshes[mi].normals); }
@@ -927,7 +1131,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return r;
          }},
         {"body-kind", [](Ctx& c, std::string&) {
-             if (c.is("cgr")) return cgr_kinds(c);
+             if (c.is("cgr") || c.uvr()) return cgr_kinds(c);
              bool r = false;
              for (Mesh& m : c.s.meshes) {   // the DXF decoder reads triangles as surfaces
                  const BodyKind kept = c.is("dxf") && m.topology == Topology::Triangles && !is_bare(m) && !m.positions.empty() ? BodyKind::Surface : BodyKind::Unknown;
@@ -937,7 +1141,16 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return r;
          }},
         {"degenerate-triangles", [](Ctx& c, std::string& problem) {
-             if (!c.is("3mf") && !c.is("cgr")) return problem = "degenerate-triangles is a loss of 3MF and CGR only", false;
+             if (c.uvr()) {  // dropped after the faces are the colour runs: threedxml_decoder_form()
+                 for (std::uint32_t mi : c.meshes) {
+                     const Mesh& m = c.s.meshes[mi];
+                     if (m.topology == Topology::Points || m.positions.empty()) continue;
+                     for (std::size_t t = 0; t < m.indices.size(); t += 3)
+                         if (m.indices[t] == m.indices[t + 1] || m.indices[t + 1] == m.indices[t + 2] || m.indices[t] == m.indices[t + 2]) return true;
+                 }
+                 return false;
+             }
+             if (!c.is("3mf") && !c.is("cgr")) return problem = "degenerate-triangles is a loss of 3MF, CGR and 3DXML uvr only", false;
              bool r = false;  // triangles with a repeated index go; a group keeps the triangles that remain of it
              for (std::uint32_t mi : c.meshes) {
                  Mesh& m = c.s.meshes[mi];
@@ -961,7 +1174,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              for (std::uint32_t mi : c.instances)
                  if (c.s.meshes[mi].positions.empty()) {
                      r = true;
-                     if (c.is("gltf") || c.is("dxf")) c.dropped.insert(mi);  // a primitive has at least one vertex; a DXF has no entity for a mesh without vertices
+                     if (c.is("gltf") || c.is("dxf") || c.is("3dxml")) c.dropped.insert(mi);  // a primitive has at least one vertex; a DXF has no entity for a mesh without vertices
                  }
              if (c.is("3mf"))  // a mesh needs vertices and triangles (a point cloud is the loss point-clouds)
                  for (std::uint32_t mi : c.instances) {
@@ -980,7 +1193,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return false;
          }},
         {"unreferenced-meshes", [](Ctx& c, std::string&) {
-             if (c.is("gltf") || c.is("3mf") || c.is("dxf"))
+             if (c.is("gltf") || c.is("3mf") || c.is("dxf") || c.is("3dxml"))
                  for (std::uint32_t i = 0; i < c.src.meshes.size(); ++i)
                      if (!c.meshes.count(i)) c.dropped.insert(i);  // a glTF mesh is instantiated by nodes only
              return c.meshes.size() < c.src.meshes.size();
@@ -989,7 +1202,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              std::set<std::uint32_t> used;
              for (const Node& n : c.s.nodes) used.insert(n.polylines.begin(), n.polylines.end());
              const bool r = used.size() < c.s.polylines.size();
-             if (c.is("gltf") || c.is("3mf") || c.is("dxf")) map_polylines(c.s, [](const Polyline& p) { return std::vector<Polyline>{p}; });  // only the referenced ones remain
+             if (c.is("gltf") || c.is("3mf") || c.is("dxf") || c.is("3dxml")) map_polylines(c.s, [](const Polyline& p) { return std::vector<Polyline>{p}; });  // only the referenced ones remain
              return r;
          }},
         {"mesh-boundaries", [](Ctx& c, std::string&) { return c.instances.size() > 1; }},
@@ -1011,7 +1224,15 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return bare || (!c.is("obj") && points && triangles);
          }},
         {"unreferenced-vertices", [](Ctx& c, std::string& problem) {
-             if (!(c.is("drc") && c.variant == "edgebreaker") && !c.is("cgr")) return problem = "unreferenced-vertices is a loss of Draco EdgeBreaker and CGR only", false;
+             if (c.is("3dxml")) {  // a mesh without triangles has no Face (uvr: none that does not repeat a point): not written
+                 bool r = false;
+                 for (std::uint32_t mi : c.meshes) {
+                     const Mesh& m = c.s.meshes[mi];
+                     if (is_bare(m) || (c.uvr() && m.topology == Topology::Triangles && !m.positions.empty() && !cgr_written(m))) { c.dropped.insert(mi); r = true; }
+                 }
+                 return r;
+             }
+             if (!(c.is("drc") && c.variant == "edgebreaker") && !c.is("cgr")) return problem = "unreferenced-vertices is a loss of Draco EdgeBreaker, CGR and 3DXML only", false;
              bool r = false;  // meshes without triangles lose every vertex, triangle meshes those no triangle uses (Draco; CGR stores them)
              for (std::uint32_t mi : c.meshes) {
                  Mesh& m = c.s.meshes[mi];
@@ -1028,7 +1249,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return r;
          }},
         {"point-clouds", [](Ctx& c, std::string& problem) {
-             if (c.is("3mf")) {  // a mesh needs triangles
+             if (c.is("3mf") || c.is("3dxml")) {  // a mesh needs triangles
                  bool dropped = false;
                  for (std::uint32_t mi : c.meshes)
                      if (c.s.meshes[mi].topology == Topology::Points && !c.s.meshes[mi].positions.empty()) { c.dropped.insert(mi); dropped = true; }
@@ -1070,7 +1291,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
          }},
         {"vertex-colors", [](Ctx& c, std::string& problem) {
              bool r = false;
-             if (c.is("stl") || c.is("3mf") || c.is("dxf") || c.is("cgr")) {  // a facet has one colour: the first corner's
+             if (c.is("stl") || c.is("3mf") || c.is("dxf") || c.is("cgr") || c.is("3dxml")) {  // a facet has one colour: the first corner's
                  for (std::uint32_t mi : c.meshes) {
                      Mesh& m = c.s.meshes[mi];
                      if (m.topology == Topology::Points || m.colors.empty() || c.dropped.count(mi)) continue;
@@ -1121,6 +1342,20 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
          }},
         {"groups", [](Ctx& c, std::string&) {
              bool r = false;
+             if (c.is("3dxml")) {  // the faces are the colour runs: groups in order, gaps in the mesh colour
+                 for (std::uint32_t mi : c.meshes) {
+                     Mesh& m = c.s.meshes[mi];
+                     if (c.dropped.count(mi) || m.topology == Topology::Points || m.indices.empty()) continue;
+                     bool exact;
+                     const std::vector<Run> runs = runs_of(m, exact);
+                     bool same = runs.size() == m.groups.size();
+                     for (std::size_t k = 0; same && k < runs.size(); ++k) same = runs[k].first == m.groups[k].first && runs[k].count == m.groups[k].count && runs[k].color == m.groups[k].color;
+                     if (same) continue;
+                     set_groups(m, runs);
+                     r = true;
+                 }
+                 return r;
+             }
              if (c.is("gltf") || c.is("3mf") || c.is("dxf")) {
                  for (std::uint32_t mi : c.meshes) {
                      if (c.dropped.count(mi)) continue;
@@ -1214,6 +1449,7 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return problem = "polylines is not a loss of this format", false;
          }},
         {"mesh-instancing", [](Ctx& c, std::string& problem) {
+             if (c.is("3dxml")) return true;  // threedxml_decoder_form()
              if (!c.is("gltf") && !c.is("dxf")) return problem = "mesh-instancing is a loss of glTF and DXF only", false;
              return c.is("dxf") ? dxf_instancing(c) : gltf_instancing(c);
          }},
@@ -1245,11 +1481,19 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
          }},
         {"name-encoding", [](Ctx& c, std::string& problem) {
              if (c.is("dxf")) return c.skip = true, false;   // done early: the names decide the structure
-             if (!c.is("gltf") && !c.is("3mf")) return problem = "name-encoding is a loss of glTF, 3MF and DXF only", false;
+             if (!c.is("gltf") && !c.is("3mf") && !c.is("3dxml")) return problem = "name-encoding is a loss of glTF, 3MF, DXF and 3DXML only", false;
              bool r = false;
-             for (Node& n : c.s.nodes) { const std::string k = c.is("3mf") ? xml_clean(n.name) : utf8_clean(n.name); r |= k != n.name; n.name = k; }
+             for (Node& n : c.s.nodes) { const std::string k = c.is("3mf") || c.is("3dxml") ? xml_clean(n.name) : utf8_clean(n.name); r |= k != n.name; n.name = k; }
              for (Mesh& m : c.s.meshes) { const std::string k = c.is("3mf") ? xml_clean(m.name) : utf8_clean(m.name); r |= k != m.name; m.name = k; }
              return r;
+         }},
+        {"reference-nodes", [](Ctx& c, std::string& problem) {
+             if (!c.is("3dxml")) return problem = "reference-nodes is a loss of 3DXML only", false;
+             return true;  // threedxml_decoder_form()
+         }},
+        {"mesh-file-names", [](Ctx& c, std::string& problem) {
+             if (!c.is("3dxml") || c.uvr()) return problem = "mesh-file-names is a loss of 3DXML (xml) only", false;
+             return true;  // threedxml_decoder_form()
          }},
         {"node-blocks", [](Ctx& c, std::string& problem) {
              if (!c.is("dxf")) return problem = "node-blocks is a loss of DXF only", false;
@@ -1303,8 +1547,13 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              if (!(c.is("drc") && c.variant != "lossless")) return problem = "position-quantization is a loss of quantized Draco only", false;
              return true;
          }},
+        {"mesh-color", [](Ctx& c, std::string& problem) {
+             if (!c.uvr()) return problem = "mesh-color is a loss of 3DXML uvr only", false;
+             return true;  // threedxml_decoder_form()
+         }},
         {"normal-quantization", [](Ctx& c, std::string& problem) {
              if (c.is("cgr")) return true;  // in world space: cgr_decoder_form()
+             if (c.uvr()) return true;      // threedxml_decoder_form()
              if (!(c.is("drc") && c.variant != "lossless")) return problem = "normal-quantization is a loss of quantized Draco and CGR only", false;
              return true;
          }},
@@ -1338,6 +1587,7 @@ Scene apply_losses(const Scene& input, const std::string& encoder, const std::st
     if (!c.dropped.empty()) remove_meshes(s, c.dropped);
     if (c.is("drc")) drc_decoder_form(c, problem);
     if (c.is("cgr")) cgr_decoder_form(c, problem);
+    if (c.is("3dxml")) threedxml_decoder_form(c, problem);
     for (const std::string& f : left)
         if (problem.empty()) problem = "the encoder reported '" + f + "', which has no model of what it loses";
     return s;

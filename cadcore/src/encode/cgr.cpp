@@ -37,18 +37,6 @@
 namespace cadcore::enc {
 namespace {
 
-// `v` itself, or a copy in `keep` with every non-finite value set to 0 (counted in `count`).
-std::span<const float> finite(const std::vector<float>& v, std::deque<std::vector<float>>& keep, std::size_t& count) {
-    std::size_t bad = 0;
-    for (float x : v) bad += !std::isfinite(x);
-    if (!bad) return v;
-    count += bad;
-    keep.push_back(v);
-    for (float& x : keep.back())
-        if (!std::isfinite(x)) x = 0.0f;
-    return keep.back();
-}
-
 class CgrEncoder final : public Encoder {
 public:
     const EncoderInfo& info() const override {

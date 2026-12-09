@@ -76,7 +76,7 @@ struct Fields {
     int width;  // CFV2: bytes per reference; CFV3: bits per field
 
     static Fields for_count(Generation g, std::uint32_t count) {
-        if (g == Generation::Cfv3) return {g, std::max(1, int(std::bit_width(count)))};
+        if (g == Generation::Cfv3) return {g, cfv3_field_bits(count)};
         return {g, cfv2_reference_bytes(count)};
     }
     std::uint32_t length(Reader& r) const { return g == Generation::Cfv3 ? r.bits(width) : r.count(); }
