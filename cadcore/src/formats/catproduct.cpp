@@ -223,8 +223,8 @@ std::uint32_t decode_product(ByteView data, const std::string& label, Context& c
     auto streams = object_streams(data, scene.warnings);
     const Stream& s = product_stream(streams);
 
-    // References.
-    const std::string app_containers = application_containers(data);
+    // References. The application containers are listed when a reference has application data.
+    std::optional<std::string> app_containers;
     std::map<std::uint32_t, std::uint32_t> ref_node;  // object id -> node
     for (const Object& o : s.objects) {
         const catia::Chunk* pn = s.find(o, "_PartNumber");
@@ -238,9 +238,10 @@ std::uint32_t decode_product(ByteView data, const std::string& label, Context& c
         for (const catia::Chunk& c : o.chunks)
             if (c.value.kind != catia::Value::Kind::Empty && s.name(c.attr) != "_PartNumber") props.emplace_back(s.name(c.attr), catia::value_text(s, c.value));
         std::string name = pn->value.kind == catia::Value::Kind::Name ? s.name(std::uint32_t(pn->value.i)) : s.name(o.name);
-        if (application && !app_containers.empty())
+        if (application && !app_containers) app_containers = application_containers(data);
+        if (application && !app_containers->empty())
             scene.warnings.push_back("reference '" + name + "'" + (props.empty() || props[0].first != "type" ? std::string(" has application attributes") : " is a " + props[0].second) +
-                                     ": its application data (containers " + app_containers + ") is not decoded");
+                                     ": its application data (containers " + *app_containers + ") is not decoded");
         const std::uint32_t node = add_node(scene, name);
         scene.nodes[node].properties = std::move(props);
         ref_node.emplace(o.id, node);

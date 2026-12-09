@@ -95,6 +95,13 @@ Store read_store(ByteView file, std::size_t origin) {
     std::size_t p = 0;
     while (p + 4 <= len) {
         const std::uint32_t nl = load_be<std::uint32_t>(c + p);
+        if (nl == 0) {  // zero fill: the next position whose name length is not 0 ends at the next nonzero byte
+            std::size_t q = p + 4;
+            while (q + 8 <= len && load_le<std::uint64_t>(c + q) == 0) q += 8;
+            while (q < len && c[q] == 0) ++q;
+            p = q - 3;
+            continue;
+        }
         if (nl >= 4 && nl <= kMaxName && p + 4 + nl + 26 <= len) {
             std::string name = utf16_name(c + p + 4, nl);
             const std::size_t r = p + 4 + nl;

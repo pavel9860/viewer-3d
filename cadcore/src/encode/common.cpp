@@ -320,11 +320,27 @@ Merged merge(const Parts& parts, Losses& losses) {
     if (with_colors && with_colors < parts.meshes.size()) losses.add("vertex-colors", "meshes without vertex colours get their mesh colour as vertex colours");
     const bool face_colors = face_colored > 0;
     bool groups_inexact = false, boundaries_lost = false;
-    for (const Part& p : parts.meshes) {
+    // Vertex splits first, so that every array is sized once.
+    std::vector<VertexNormals> splits(parts.meshes.size());
+    std::size_t vertices = 0, corners = 0;
+    for (std::size_t i = 0; i < parts.meshes.size(); ++i) {
+        const Mesh& m = *parts.meshes[i].mesh;
+        if (!m.triangle_normals.empty()) splits[i] = vertex_normals(parts.meshes[i]);
+        vertices += m.vertex_count() + splits[i].copy_of.size();
+        corners += m.topology == Topology::Triangles ? m.indices.size() : 0;
+    }
+    out.xyz.reserve(vertices * 3);
+    if (with_normals) out.normals.reserve(vertices * 3);
+    if (with_colors) out.rgba.reserve(vertices * 4);
+    out.indices.resize(corners);
+    if (face_colors) out.face_colors.reserve(corners / 3);
+    std::uint32_t* idx = out.indices.data();
+    for (std::size_t i = 0; i < parts.meshes.size(); ++i) {
+        const Part& p = parts.meshes[i];
         const Mesh& m = *p.mesh;
+        const VertexNormals& split = splits[i];
         const std::uint32_t base = std::uint32_t(out.xyz.size() / 3);
         const std::size_t nv = m.vertex_count();
-        const VertexNormals split = m.triangle_normals.empty() ? VertexNormals{} : vertex_normals(p);
         out.xyz.insert(out.xyz.end(), p.positions().begin(), p.positions().end());
         for (std::uint32_t v : split.copy_of) out.xyz.insert(out.xyz.end(), &p.positions()[std::size_t(v) * 3], &p.positions()[std::size_t(v) * 3] + 3);
         if (with_normals) {
@@ -337,15 +353,15 @@ Merged merge(const Parts& parts, Losses& losses) {
                 out.rgba.insert(out.rgba.end(), m.colors.begin(), m.colors.end());
                 for (std::uint32_t v : split.copy_of) out.rgba.insert(out.rgba.end(), &m.colors[std::size_t(v) * 4], &m.colors[std::size_t(v) * 4] + 4);
             } else {
-                for (std::size_t i = 0; i < nv + split.copy_of.size(); ++i) out.rgba.insert(out.rgba.end(), {m.color.r, m.color.g, m.color.b, m.color.a});
+                for (std::size_t k = 0; k < nv + split.copy_of.size(); ++k) out.rgba.insert(out.rgba.end(), {m.color.r, m.color.g, m.color.b, m.color.a});
             }
         }
         if (m.topology == Topology::Triangles) {
             if (!m.triangle_normals.empty())
-                for (std::uint32_t i : split.indices) out.indices.push_back(base + i);
+                for (std::uint32_t v : split.indices) *idx++ = base + v;
             else
                 for (std::size_t t = 0; t < m.triangle_count(); ++t)
-                    for (std::size_t k = 0; k < 3; ++k) out.indices.push_back(base + p.index(t, k));
+                    for (std::size_t k = 0; k < 3; ++k) *idx++ = base + p.index(t, k);
             if (face_colors) {
                 bool exact;
                 const GroupLoss gl = group_loss(m);
