@@ -49,7 +49,7 @@ struct Group {
 // code line, a truncated binary value, a value that does not parse as its code's type).
 // Groups after the first "0 EOF" are ignored; a missing EOF is accepted (`saw_eof` false).
 struct GroupStream {
-    std::vector<Group, HugeAllocator<Group>> groups;  // millions of groups: backed by huge pages (core/buffer.hpp)
+    std::vector<Group, UninitAllocator<Group>> groups;  // millions of groups: backed by huge pages, resized without zeroing (core/buffer.hpp)
     bool binary = false;
     bool saw_eof = false;
 };
