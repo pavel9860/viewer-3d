@@ -106,10 +106,13 @@ fn main() {
             ep = (0..3 * np).map(|i| f32::from_le_bytes(b[off + 16 + 4 * i..off + 20 + 4 * i].try_into().unwrap())).collect();
             for k in 0..3 * np { ep[k] = ((ep[k] as f64 - (lo[k % 3] + hi[k % 3]) / 2.0) * s) as f32; }
             let q = off + 16 + 12 * np;
-            for e in 0..ne { ee.extend([u(q + 24 * e), u(q + 24 * e + 4), u(q + 24 * e + 8), 0x00d2_d2ff]); }
+            for e in 0..ne { ee.extend([u(q + 24 * e), u(q + 24 * e + 4), u(q + 24 * e + 8), 0x00d2_d2ff, 0, 0, 0, 0]); }
         }
         off += 8 + len;
     }
+    edge_bounds(&ep, &mut ee);
+    // NOBOUNDS=1: every edge's sphere covers everything (no edge is rejected from its sphere), to measure the rejection
+    if std::env::var("NOBOUNDS").is_ok() { for w in ee.chunks_mut(EW) { w[7] = 1e30f32.to_bits(); } }
     let mut at = nrm_at;
     for bl in blocks.iter_mut() { if let Some(x) = at { bl.nrm_at = x; at = Some(x + 18 * bl.t.len() / 3); } }
     let sc = {
@@ -154,7 +157,7 @@ fn main() {
         cam
     };
     let npx = (w * h) as usize;
-    let nseg: usize = (0..ee.len() / 4).map(|e| ee[4 * e + 1] as usize).sum::<usize>() + 64;
+    let nseg: usize = (0..ee.len() / EW).map(|e| ee[EW * e + 1] as usize).sum::<usize>() + 64;
     let mode = std::env::var("MODE").unwrap_or_else(|_| "both".into());
     println!("{} tris (level {level} of {}), {} edge segments, {w}x{h}", nt, blocks.len() - 1, nseg - 64);
     if mode != "mt" {
@@ -179,7 +182,7 @@ fn main() {
                 if *bi.need as usize > bi.list.len() { let n = *bi.need as usize * 5 / 4; drop(bi); list = vec![0u32; n]; bi = Bins { rec: &mut rec, start: &mut start, list: &mut list, need: &mut need, seg: &mut seg, sstart: &mut sstart, slist: &mut slist, sneed: &mut sneed }; bin(&m, &cls, &cam, &mut vc, &mut bi, 0, nt); }
                 assert!(*bi.need as usize <= bi.list.len(), "list too small: {}", *bi.need);
                 let t1 = cpu();
-                bin_edges(&es, &cam, &mut bi, 0, ee.len() / 4);
+                bin_edges(&es, &cam, &mut bi, 0, ee.len() / EW);
                 let t2 = cpu();
                 pairs = *bi.need;
                 let ch = [bi];
@@ -196,6 +199,20 @@ fn main() {
             for k in 0..5 { tt[k] += best[k] / views.len() as f64; }
         }
         if let Ok(p) = std::env::var("PROF") { prof::dump(&p); }
+        if let Ok(p) = std::env::var("DUMP") {
+            let cam = mkcam(0.6, -0.5, 77, 0);
+            let mut bi = Bins { rec: &mut rec, start: &mut start, list: &mut list, need: &mut need, seg: &mut seg, sstart: &mut sstart, slist: &mut slist, sneed: &mut sneed };
+            bin(&m, &cls, &cam, &mut vc, &mut bi, 0, nt);
+            bin_edges(&es, &cam, &mut bi, 0, ee.len() / EW);
+            let ch = [bi];
+            let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
+            for tile in 0..ntl { draw_tile(&cam, &ch, &mut fr, tile); }
+            // DUMP=file writes the frame; with the file present, it is compared instead: the number of pixels that differ
+            match std::fs::read(&p) {
+                Ok(old) => println!("frame differs from {p} in {} pixels", col.iter().zip(old.chunks(4)).filter(|(x, o)| x.to_le_bytes() != **o).count()),
+                Err(_) => std::fs::write(p, col.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap(),
+            }
+        }
         if std::env::var("VIS").is_ok() {
             let cam = mkcam(0.6, -0.5, 99, KEEP_DEPTH);
             let mut idb = vec![0i32; npx];
@@ -213,7 +230,7 @@ fn main() {
         }
         println!("one thread CPU time, ms per frame (best of 9, mean of 6 views): bin tris {:.2}, bin edges {:.2}, tris {:.2}, shade {:.2}, edges {:.2}; {pairs} triangle-tile pairs (last view)", tt[0] * 1e3, tt[1] * 1e3, tt[2] * 1e3, tt[3] * 1e3, tt[4] * 1e3);
     }
-    if mode != "st" { mt(&m, &cls, &es, &mkcam, &views, nthreads, nt, nv, ntl, nseg, ee.len() / 4, npx); }
+    if mode != "st" { mt(&m, &cls, &es, &mkcam, &views, nthreads, nt, nv, ntl, nseg, ee.len() / EW, npx); }
 }
 
 /// raw pointer that may cross threads (each thread writes its own chunk or tiles; the barriers order the phases)

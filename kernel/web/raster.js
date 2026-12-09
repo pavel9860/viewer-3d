@@ -150,7 +150,7 @@ const workerSrc = `
     X.__stack_pointer.value = m.sp;
     const ctl = new Int32Array(m.mem.buffer, m.ctl, 8);
     // the stripe of the frame this thread presents (an OffscreenCanvas of the page), if the page set one
-    const cv = m.canvas, cx = cv && cv.getContext('2d'), img = cv && new ImageData(cv.width, cv.height);
+    const cv = m.canvas, cx = cv && cv.getContext('2d', m.ctxOpts), img = cv && new ImageData(cv.width, cv.height);
     postMessage(0);
     let seen = Atomics.load(ctl, 0);
     const DESC = ${16};
@@ -184,8 +184,8 @@ let shared = null; // { mod, mem, X, workers, ctl, top }
 // Stripes for presenting from the threads: one canvas per thread, stacked top to bottom, each w x h/threads. Call
 // before the first renderer is made; frames then come out on the canvases (thread i copies and puts stripe i, in
 // parallel), and `render` returns after all stripes are put.
-let stripes = null;
-export function setPresent(canvases) { stripes = canvases; }
+let stripes = null, ctxOpts = {};
+export function setPresent(canvases, opts = {}) { stripes = canvases; ctxOpts = opts; }
 async function runtime(nthreads) {
   if (shared) return shared;
   const mod = await WebAssembly.compile(await (await fetch(new URL('k.wasm', import.meta.url))).arrayBuffer());
@@ -199,7 +199,7 @@ async function runtime(nthreads) {
     rt.workers = await Promise.all([...Array(nthreads - 1).keys()].map(i => new Promise(r => {
       const w = new Worker(url); w.onmessage = () => r(w);
       const canvas = stripes && stripes[i + 1].transferControlToOffscreen();
-      w.postMessage({ mod, mem, sp: 8 * MB + (i + 1) * MB, ctl: rt.ctl, index: i + 1, canvas }, canvas ? [canvas] : []);
+      w.postMessage({ mod, mem, sp: 8 * MB + (i + 1) * MB, ctl: rt.ctl, index: i + 1, canvas, ctxOpts }, canvas ? [canvas] : []);
     })));
   }
   return (shared = rt);
@@ -213,20 +213,27 @@ const u8 = rt => new Uint8Array(rt.mem.buffer), u32 = rt => new Uint32Array(rt.m
 const put = (rt, arr) => { const p = alloc(rt, arr.byteLength); u8(rt).set(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength), p); return p; };
 const pack = c => Math.round(c[0] * 255) | Math.round(c[1] * 255) << 8 | Math.round(c[2] * 255) << 16;
 
-/** the B-rep edges of a prepared mesh in the renderer's memory: points, and four words per edge (first point, count, kind, colour) */
+/**
+ * the B-rep edges of a prepared mesh in the renderer's memory: points, and EW words per edge (first point, count, kind,
+ * colour, bounding sphere filled here)
+ */
 function loadEdges(rt, ed) {
-  const ne = ed.ne, face = new Uint32Array(ne), plain = new Uint32Array(ne), words = new Uint32Array(4 * ne);
+  const ne = ed.ne, EW = rt.X.raster_sizes(10), face = new Uint32Array(ne), plain = new Uint32Array(ne), words = new Uint32Array(EW * ne);
   const part = pack(LOOK.part.map(x => x / 255));
-  for (let e = 0; e < ne; e++) { face[e] = pack(hue(ed.E[6 * e + 3])); plain[e] = part; words[4 * e] = ed.E[6 * e]; words[4 * e + 1] = ed.E[6 * e + 1]; words[4 * e + 2] = ed.E[6 * e + 2]; }
-  const o = { ne, np: ed.np, p: put(rt, ed.P), w: put(rt, words), words, face, plain, faces: null, E: ed.E };
-  return o;
+  for (let e = 0; e < ne; e++) {
+    face[e] = pack(hue(ed.E[6 * e + 3])); plain[e] = part;
+    words[EW * e] = ed.E[6 * e]; words[EW * e + 1] = ed.E[6 * e + 1]; words[EW * e + 2] = ed.E[6 * e + 2];
+  }
+  const pp = put(rt, ed.P), pw = put(rt, words);
+  rt.X.raster_edge_bounds(pp, ed.np, pw, ne);
+  return { ne, np: ed.np, p: pp, w: pw, words: new Uint32Array(rt.mem.buffer.slice(pw, pw + 4 * EW * ne)), EW, face, plain, faces: null, E: ed.E };
 }
 /** the edge colours for per-face colours or the plain part colour (the words' fourth entry) */
 function edgeColours(rt, o, faces) {
   if (o.faces === faces) return;
   o.faces = faces;
   const src = faces ? o.face : o.plain, U = u32(rt), at = o.w >>> 2;
-  for (let e = 0; e < o.ne; e++) U[at + 4 * e + 3] = src[e];
+  for (let e = 0; e < o.ne; e++) U[at + o.EW * e + 3] = src[e];
 }
 
 /**
@@ -280,11 +287,11 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
   const ed = edges, ne = ed ? ed.ne : 0;
   const eranges = [...Array(nw)].map(() => [0, 0]), esegs = Array(nw).fill(0);
   if (ed) {
-    const total = ed.words.reduce((s, _, i) => i % 4 === 1 ? s + Math.max(0, ed.words[i] - 1) : s, 0);
+    const total = ed.words.reduce((s, _, i) => i % ed.EW === 1 ? s + Math.max(0, ed.words[i] - 1) : s, 0);
     let e = 0;
     for (let i = 0; i < nw; i++) {
       eranges[i][0] = e;
-      for (let acc = 0; e < ne && (i === nw - 1 || acc < total / nw); e++) { const s = Math.max(0, ed.words[4 * e + 1] - 1); acc += s; esegs[i] += s; }
+      for (let acc = 0; e < ne && (i === nw - 1 || acc < total / nw); e++) { const s = Math.max(0, ed.words[ed.EW * e + 1] - 1); acc += s; esegs[i] += s; }
       eranges[i][1] = e;
     }
   }
@@ -299,7 +306,7 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
   const growSegList = (c, n) => { c.snp = n; c.slist = alloc(rt, 4 * n); };
   chunk.forEach((c, i) => { growList(c, 4 * recs[i] + 1024); growSegList(c, 2 * c.nseg + 1024); });
   const ctl = () => new Int32Array(rt.mem.buffer, rt.ctl, 8);
-  const main = stripes ? { ctx: stripes[0].getContext('2d'), img: new ImageData(stripes[0].width, stripes[0].height) } : null;
+  const main = stripes ? { ctx: stripes[0].getContext('2d', ctxOpts), img: new ImageData(stripes[0].width, stripes[0].height) } : null;
 
   // wait without spinning (a spinning thread competes with the workers for cores)
   async function until(c, k, n) {

@@ -48,15 +48,18 @@ fn render_with(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], 
     let (nv, nt) = (v.len() / 3, t.len() / 3);
     let c = vec![0.6f32; 3 * nt];
     let m = Mesh { v, t, n, c: &c, nc };
-    let edges = Edges { p: ed.map_or(&[], |e| e.0), e: ed.map_or(&[], |e| e.1) };
-    let ne = edges.e.len() / 4;
+    // the tests give four words per edge; the bounding spheres are added here
+    let mut words: Vec<u32> = ed.map_or(&[][..], |e| e.1).chunks(4).flat_map(|w| [w[0], w[1], w[2], w[3], 0, 0, 0, 0]).collect();
+    edge_bounds(ed.map_or(&[], |e| e.0), &mut words);
+    let edges = Edges { p: ed.map_or(&[], |e| e.0), e: &words };
+    let ne = edges.e.len() / EW;
     let mut cl = vec![Cluster::default(); nt.div_ceil(CL)];
     clusters(&m, &[], &mut cl);
     let (ntx, nty) = ((cam.w as usize).div_ceil(TW), (cam.h as usize).div_ceil(TH));
     let cam = Cam { ntx: ntx as u32, nty: nty as u32, flags: cam.flags | KEEP_DEPTH, ..cam };
     let ncl = nt.div_ceil(CL);
     let ranges: Vec<(usize, usize)> = (0..nch).map(|i| ((CL * (ncl * i / nch)).min(nt), (CL * (ncl * (i + 1) / nch)).min(nt))).collect();
-    let nseg: usize = (0..ne).map(|e| edges.e[4 * e + 1] as usize).sum::<usize>() + 64;
+    let nseg: usize = (0..ne).map(|e| edges.e[EW * e + 1] as usize).sum::<usize>() + 64;
     // per chunk: records, tile starts, list, need, segments, tile starts, list, need
     type Store = (Vec<Rec>, Vec<u32>, Vec<u32>, u32, Vec<Seg>, Vec<u32>, Vec<u32>, u32);
     let nt_ = ntx * nty;
@@ -412,4 +415,25 @@ fn equal_depths_go_to_the_lower_triangle_index() {
             }
         }
     }
+}
+
+/// the bounding sphere holds every point of its edge, and an edge whose sphere is under a pixel across is not drawn
+#[test]
+fn edges_under_a_pixel_are_rejected_by_their_sphere() {
+    let p = vec![-0.3f32, 0.1, 0.2, 0.5, -0.4, 0.0, 0.0, 0.7, -0.6];
+    let mut w = vec![0u32, 3, 0, 0, 0, 0, 0, 0];
+    edge_bounds(&p, &mut w);
+    let (c, r) = ([f32::from_bits(w[4]), f32::from_bits(w[5]), f32::from_bits(w[6])], f32::from_bits(w[7]));
+    for q in p.chunks(3) { assert!((0..3).map(|k| (q[k] - c[k]).powi(2)).sum::<f32>().sqrt() <= r); }
+    let v = vec![-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0];
+    let (t, n) = (vec![0u32, 1, 2, 0, 2, 3], vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+    let mut c = cam(0.0, 0.0, 3.0, 128, 128, 2);
+    c.look.bias = 0.01;
+    let black = |o: &Out| o.color.iter().filter(|&&q| q == 0xff00_0000).count();
+    // one pixel is 3 / f long at distance 3: a segment of 0.4 of that is under a pixel, one of 4 pixels is drawn
+    let px = 3.0 / c.f as f32;
+    let seg = |len: f32| [0.0f32, 0.0, 0.01, len, 0.0, 0.01];
+    let e = [0u32, 2, 0, 0];
+    assert_eq!(black(&render_with(&v, &t, &n, &[], Some((&seg(0.4 * px), &e)), c, 1)), 0);
+    assert!(black(&render_with(&v, &t, &n, &[], Some((&seg(4.0 * px), &e)), c, 1)) >= 3);
 }

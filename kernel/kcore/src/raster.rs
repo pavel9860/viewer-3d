@@ -84,8 +84,11 @@ pub struct Mesh<'a> {
     pub nc: &'a [i16],
 }
 
-/// B-rep edge polylines: points (x, y, z f32 triples) and four words per edge: first point, point count, kind (0 sharp,
-/// 1 smooth (tangent), 2 boundary) and the packed RGB (0xBBGGRR) the edge mixes with
+/// B-rep edge polylines: points (x, y, z f32 triples) and `EW` words per edge: first point, point count, kind (0 sharp,
+/// 1 smooth (tangent), 2 boundary), the packed RGB (0xBBGGRR) the edge mixes with, and the f32 bits of the centre and
+/// radius of a sphere holding its points (`edge_bounds` fills them): an edge is rejected from the sphere alone when it is
+/// off screen or its sphere is under a pixel across
+pub const EW: usize = 8;
 pub struct Edges<'a> {
     pub p: &'a [f32],
     pub e: &'a [u32],
@@ -1067,6 +1070,22 @@ fn view(cam: &Cam, p: &[f32]) -> (f64, f64, f64) {
     (r[0] * x + r[1] * y + r[2] * z + t[0], r[3] * x + r[4] * y + r[5] * z + t[1], -(r[6] * x + r[7] * y + r[8] * z + t[2]))
 }
 
+/// the bounding spheres of the edges (words 4..8 of each `EW`): the centre of the points' box, the half diagonal (plus
+/// the rounding of the f32 centre) as radius
+pub fn edge_bounds(p: &[f32], e: &mut [u32]) {
+    for w in e.chunks_exact_mut(EW) {
+        let (first, n) = (w[0] as usize, w[1] as usize);
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for q in p[3 * first..3 * (first + n)].chunks_exact(3) { for k in 0..3 { lo[k] = lo[k].min(q[k]); hi[k] = hi[k].max(q[k]); } }
+        if n == 0 { w[4..8].fill(0); continue; }
+        let c: [f32; 3] = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
+        let half = (0..3).map(|k| { let d = 0.5 * (hi[k] as f64 - lo[k] as f64); d * d }).sum::<f64>();
+        let rad = crate::own_sqrt(half) + 2e-7 * (c[0].abs() + c[1].abs() + c[2].abs()) as f64 + 1e-30;
+        for k in 0..3 { w[4 + k] = c[k].to_bits(); }
+        w[7] = (rad as f32).next_up().to_bits();
+    }
+}
+
 /// phase 1 for edges [e0, e1): clip each polyline segment to the near plane, project, and bin it into the tiles it
 /// overlaps (call after `bin`). Smooth (tangent) edges are skipped when the look hides them, else their colour is
 /// mixed `look.smooth` of the way to the edge colour.
@@ -1076,9 +1095,20 @@ pub fn bin_edges(es: &Edges, cam: &Cam, b: &mut Bins, e0: usize, e1: usize) {
     let mut nr = 0usize;
     let look = &cam.look;
     for e in e0..e1 {
-        let (first, n, kind, base) = (es.e[4 * e] as usize, es.e[4 * e + 1] as usize, es.e[4 * e + 2], es.e[4 * e + 3]);
+        let w = &es.e[EW * e..EW * e + EW];
+        let (first, n, kind, base) = (w[0] as usize, w[1] as usize, w[2], w[3]);
         let mix = if kind == 1 { look.smooth } else { 1.0 };
         if mix <= 0.0 || n < 2 { continue; }
+        // the sphere alone decides edges wholly behind the eye, off screen, or under a pixel across (the chord rule below
+        // draws one pixel for anything shorter); the bound on the sphere's screen radius is f r sqrt(1 + (x^2 + y^2) / z^2)
+        // / (z - r) (a point at most r from the centre is at least z - r deep and moves by at most r sqrt(1 + ..) / z * f)
+        let (c, rad) = (view(cam, &[f32::from_bits(w[4]), f32::from_bits(w[5]), f32::from_bits(w[6])]), f32::from_bits(w[7]) as f64);
+        if c.2 + rad <= NEAR { continue; }
+        if c.2 - rad > NEAR {
+            let rp = cam.f * rad * crate::own_sqrt(1.0 + (c.0 * c.0 + c.1 * c.1) / (c.2 * c.2)) / (c.2 - rad);
+            let (sx, sy) = (cxs + cam.f * c.0 / c.2, cys - cam.f * c.1 / c.2);
+            if 2.0 * rp < 1.0 || sx + rp < 0.0 || sx - rp > cam.w as f64 || sy + rp < 0.0 || sy - rp > cam.h as f64 { continue; }
+        }
         let col = |q: usize| { let c = ((base >> (8 * q)) & 255) as f32 / 255.0; byte(c + (look.edge[q] - c) * mix) };
         let rgb = 0xff00_0000 | col(0) | col(1) << 8 | col(2) << 16;
         let mut prev = view(cam, &es.p[3 * first..3 * first + 3]);
