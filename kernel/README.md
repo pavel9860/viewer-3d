@@ -66,8 +66,14 @@ Builds: edition 2024, workspace lints in the root Cargo.toml, release profile `o
   pixels of 8.3M (sub-pixel edges). The 16.6 ms goal is not reached on these meshes either.
   What keeps the frame over 16.6 ms: the draw phase (triangles + shading + edge pixels, about 75 ms of thread time for the
   99k assembly, shading about 30 percent), and for small meshes the full-screen shading and background of 8.3M pixels.
-  Not done: instancing (the mesh file bakes every instance into one triangle column, so it needs a new part + transform
-  format, writer and renderer changes together), a cheaper reciprocal square root (changes pixels). Browser (headless Chrome,
+  Instancing: `brep mesh --instanced` writes a KINS file (format: `brep/src/inst_file.rs`: every part once per detail level,
+  per-instance rotation x uniform scale + translation, edges per part, tree, colours); instances outside the view are culled by
+  their part's bounding sphere and instances of one part share its vertex cache (`kcore::instance`, `raster.js`
+  `createInstRenderer`). Assembly with 43 instances of 19 parts: 86 MB baked, 12.7 MB instanced. Frames match the baked path
+  except for a few pixels (largest channel difference 1: the baked file rounds placed positions to f32 and re-quantizes
+  rotated normals); with flat shading they are identical. Times at 3840x2160 are about equal (load 7-11, noisy). Mirrored or
+  non-similarity placements fall back to the baked file. `raster_bench` takes `DIST`, `EXPAND`, `NONC`, `LEVEL`, `DUMP`.
+  Not done: a cheaper reciprocal square root (changes pixels). Browser (headless Chrome,
   software canvas): render 6-10 ms but copy-out 4-7 ms + putImageData 4-6 ms; an opaque canvas (`alpha: false`, the default
   of `cpu_bench`; `setPresent(canvases, ctxOptions)`) measured on a quiet machine (headless Chrome, SwiftShader software canvas,
   3840x2160, 4 threads, 7 modes interleaved over 3 rounds, median ms): total frame, opaque vs

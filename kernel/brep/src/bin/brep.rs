@@ -13,10 +13,11 @@
 //!   brep ir FILE.stp|LIST.tsv [OUT.cgmir]  (write CGM IR, read it back, mesh it, compare with the body's exact area and volume)
 //!       write each file to memory and read it back: topology counts, geometry deviation, volume, area, validator,
 //!       a second write; read and write times
-//!   brep mesh FILE.stp|LIST.tsv [CHORD] [--out DIR]
+//!   brep mesh FILE.stp|LIST.tsv [CHORD] [--out DIR] [--instanced]
 //!       sew open shells, tessellate (chord relative to the model diagonal, default 1e-3; edges at 0.1 x chord, or
 //!       --edge-ratio R x chord); --out writes DIR/<name>.mesh (triangles, detail levels, corner normals, edge
-//!       polylines: format in brep::mesh_file) and DIR/index.json for the web viewer
+//!       polylines: format in brep::mesh_file) and DIR/index.json for the web viewer; --instanced writes an assembly with
+//!       repeated parts as a KINS file (each part once, instances placed: brep::inst_file)
 use brep::boolean::{boolean, Op};
 use brep::geom::*;
 use brep::topo::*;
@@ -47,7 +48,8 @@ fn main() {
             let out = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).cloned();
             let c = args.get(3).filter(|a| !a.starts_with("--")).and_then(|s| s.parse().ok()).unwrap_or(1e-3);
             let er = args.iter().position(|a| a == "--edge-ratio").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(brep::tess::Opts::default().edge_ratio);
-            files.iter().map(|f| mesh_file(f, c, er, out.as_deref())).sum()
+            let inst = args.iter().any(|a| a == "--instanced");
+            files.iter().map(|f| mesh_file(f, c, er, out.as_deref(), inst)).sum()
         }
         _ => { eprintln!("unknown command {}", args[1]); 2 }
     };
@@ -174,7 +176,7 @@ fn unmatched(r: &Body) {
 
 /// tessellate every shell; closed shells must give closed meshes. Volume and area vs the exact face integrals are
 /// indicators (area per face catches facets that cut across their surface, which volume does not).
-fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
+fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>, instanced: bool) -> usize {
     use brep::tess::{open_edges, tessellate, Opts};
     let Some(mut im) = import(f) else { return 1 };
     let tol = im.body.tol;
@@ -238,10 +240,23 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
     let mut tree: Option<String> = None;
     let mut placed_levels: Option<Vec<brep::assembly::PlacedLevel>> = None;
     let mut placed_colors: Option<Vec<u32>> = None;
+    let mut scene: Option<brep::assembly::Instanced> = None;
     if out.is_some() {
         all = whole;
-        // an assembly is written placed: each part tessellated once, instances baked
-        match std::fs::read(f).map_err(|e| e.to_string()).and_then(|raw| brep::assembly::placed_mesh(&raw, chord, edge_ratio, WORKERS).map_err(|e| e.to_string())) {
+        // an assembly is written placed: each part tessellated once, instances baked (or, with --instanced, kept as instances;
+        // an assembly the instanced file cannot hold is baked)
+        if instanced {
+            match std::fs::read(f).map_err(|e| e.to_string()).and_then(|raw| brep::assembly::placed_instanced(&raw, chord, edge_ratio, WORKERS).map_err(|e| e.to_string())) {
+                Ok(Some(p)) => {
+                    placed_note = format!(" | assembly: {} instances of {} parts ({} triangles placed, {} notes)", p.structure.instances.len(), p.parts, p.scene.triangles(), p.structure.notes.len());
+                    for n in &p.structure.notes { eprintln!("  note: {n}"); }
+                    scene = Some(p);
+                }
+                Ok(None) => {}
+                Err(e) => placed_note = format!(" | instanced file FAILED ({e}), baked instead"),
+            }
+        }
+        if scene.is_none() { match std::fs::read(f).map_err(|e| e.to_string()).and_then(|raw| brep::assembly::placed_mesh(&raw, chord, edge_ratio, WORKERS).map_err(|e| e.to_string())) {
             Ok(Some(p)) => {
                 placed_note = format!(" | assembly: {} instances of {} parts -> {} triangles ({} notes)", p.structure.instances.len(), p.parts, p.mesh.tri.len(), p.structure.notes.len());
                 for n in &p.structure.notes { eprintln!("  note: {n}"); }
@@ -253,10 +268,15 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>) -> usize {
             }
             Ok(None) => {}
             Err(e) => placed_note = format!(" | assembly placement FAILED: {e}"),
-        }
+        } }
     }
     let mut lods = String::new();
-    if let Some(dir) = out {
+    if let (Some(dir), Some(p)) = (out, &scene) {
+        let t1 = Instant::now();
+        let name = format!("{}.mesh", base(f).trim_end_matches(".stp"));
+        brep::inst_file::write(dir, &name, &p.scene).unwrap();
+        lods = format!(" | KINS file: {} levels ({}) in {:.0} ms", p.scene.errs.len(), p.scene.errs.iter().map(|e| format!("{e:.1e}")).collect::<Vec<_>>().join(" "), ms(t1));
+    } else if let Some(dir) = out {
         let t1 = Instant::now();
         // tolerances from a quarter of the chord, doubling; an assembly's levels come from its parts (simplified once, the
         // instances baked), a single body's from the whole mesh. Corner normals are exact: the surface evaluated at the
