@@ -55,15 +55,23 @@ Resources: at most 4 workers (`brep::par::WORKERS`), 8 GB per process. Results d
 Builds: edition 2024, workspace lints in the root Cargo.toml, release profile `opt-level = 3` (thin lto and codegen-units=1 shrink the binaries by 14 to 20 percent, but no CPU-time gain was measurable above the 10 percent noise of a loaded machine, so the defaults stay).
 
 ## Open work
-- CPU renderer: 60 fps at 3840x2160 on 4 threads (<= 16.6 ms per frame). Native (`raster_bench`, level picked as the page
-  does, load average <= 2): 6 to 21 ms render + copy for 7k to 99k triangles (was 8 to 27 ms), see the 2026-12 commits.
-  Done: exact empty-tile reject, nearest-first cluster order with per-block least depth (equal depths go to the lower
-  triangle index, so the frame does not depend on draw order), cheaper shading run scan. Browser (headless Chrome,
-  software canvas): render 6-10 ms but copy-out 4-7 ms + putImageData 4-6 ms, so 17-20 ms per frame: the present path
-  is now the largest part (per-thread stripe canvases, `present=stripes`, gain about 2 ms there; VideoFrame is slower).
-  Next by payoff: edge binning (45 ns per segment, 900k segments in the largest assembly: edge detail levels in the
-  mesh file), instancing in the mesh file and renderer, shading (about 30 percent of the thread time; a cheaper
-  reciprocal square root changes pixels), a faster present path measured on a GPU-composited canvas.
+- CPU renderer: 60 fps at 3840x2160 on 4 threads (<= 16.6 ms per frame). Edges are always drawn in full; every edge has a
+  bounding sphere (`raster::edge_bounds`) that rejects it before its points are transformed when it is off screen, behind
+  the eye or under a pixel across (the chord rule draws one pixel for anything shorter). Measured (4 threads, 3840x2160, load average about 2,
+  render + copy-out, before -> after, noise about 1 ms): 1.8k triangles (546 edge segments) 15.6 -> 17.3, 3.0k (3.5k) 16.8 -> 18.5,
+  4.5k (4.9k) 21.4 -> 22.9, 5.4k (7.4k) 19.9 -> 21.1, 8.1k (5.0k) 17.7 -> 18.5, 23k (82k) 29.8 -> 30.9; repeated in reversed
+  order the two are equal within the noise (the second run of a pair is slower by up to 1 ms), so meshes with few edge
+  segments do not change. The gain is where segments are many: in one loaded window a 99k-triangle assembly with 898k
+  segments binned its edges in 82 ms of one thread before and 22 ms after. Frames differ from the unrejected frame in 0 to 29
+  pixels of 8.3M (sub-pixel edges). The 16.6 ms goal is not reached on these meshes either.
+  What keeps the frame over 16.6 ms: the draw phase (triangles + shading + edge pixels, about 75 ms of thread time for the
+  99k assembly, shading about 30 percent), and for small meshes the full-screen shading and background of 8.3M pixels.
+  Not done: instancing (the mesh file bakes every instance into one triangle column, so it needs a new part + transform
+  format, writer and renderer changes together), a cheaper reciprocal square root (changes pixels). Browser (headless Chrome,
+  software canvas): render 6-10 ms but copy-out 4-7 ms + putImageData 4-6 ms; an opaque canvas (`alpha: false`, the default
+  of `cpu_bench`; `setPresent(canvases, ctxOptions)`) looked cheaper in putImageData in runs on a loaded machine, to be
+  repeated on a quiet one; `desynchronized` and `ImageBitmapRenderingContext` did not help; a copy-free present is
+  impossible without WebGL (ImageData cannot wrap shared wasm memory).
 - Tessellation: edges are sampled 10x finer than faces by default (`tess::Opts::edge_ratio` 0.1): 2-3x the triangles.
 - Waiting for the user: faces that fail after triangulation still emit triangles; presenting the CPU frame through a
   WebGL texture is not approved; the user judges colours, edges, the preview UI and the detail levels.

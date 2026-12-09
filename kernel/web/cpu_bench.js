@@ -14,9 +14,13 @@ const present = q.get('present') || 'image';
 if (present === 'stripes') {
   const cvs = [...Array(threads)].map(() => { const c = document.createElement('canvas'); c.width = W; c.height = H / threads; c.style.cssText = 'display:block;width:100vw;height:auto'; document.body.append(c); return c; });
   document.getElementById('c').remove();
-  setPresent(cvs);
+  setPresent(cvs, q.get('canvas') !== 'default' ? { alpha: false } : {});
 }
-const cv = document.getElementById('c'), ctx = cv && cv.getContext('2d'), out = document.getElementById('o');
+// canvas: 'opaque' (default: alpha false, so putImageData does not premultiply; the frame's alpha is 255), 'default' (with
+// alpha), 'desync' (desynchronized, opaque), 'bitmap'
+// (createImageBitmap of the ImageData, drawn by an ImageBitmapRenderingContext)
+const canvasMode = q.get('canvas') || 'opaque';
+const cv = document.getElementById('c'), ctx = cv && (canvasMode === 'bitmap' ? cv.getContext('bitmaprenderer') : cv.getContext('2d', canvasMode === 'opaque' ? { alpha: false } : canvasMode === 'desync' ? { alpha: false, desynchronized: true } : {})), out = document.getElementById('o');
 if (cv) { cv.width = W; cv.height = H; }
 const lines = [];
 const log = s => { lines.push(s); out.textContent = lines.join('\n'); };
@@ -61,7 +65,7 @@ for (const name of names) {
     } else {
       img.data.set(px);
       t2 = performance.now();
-      ctx.putImageData(img, 0, 0);
+      if (canvasMode === 'bitmap') ctx.transferFromImageBitmap(await createImageBitmap(img, { premultiplyAlpha: 'none' })); else ctx.putImageData(img, 0, 0);
       t3 = performance.now();
     }
     lvl = fr.level; nt = fr.nt;
