@@ -33,7 +33,7 @@ public:
 
         Losses losses;
         const Parts parts = collect(scene, losses);
-        const Merged m = merge(parts, losses);
+        const Merged m = merge(parts, losses, options.threads);
         if (!m.lines.empty()) losses.add("polylines", std::to_string(m.lines.size()) + " polylines not stored (OFF has no edge list)");
 
         const std::size_t nv = m.xyz.size() / 3, nf = m.indices.size() / 3;

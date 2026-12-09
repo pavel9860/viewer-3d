@@ -139,7 +139,7 @@ public:
 
         Losses losses;
         const Parts parts = collect(scene, losses);
-        Merged m = merge(parts, losses);
+        Merged m = merge(parts, losses, options.threads);
 
         // Polyline segments as vertex pairs; points that are not vertices yet are appended.
         std::vector<std::uint32_t> edges;

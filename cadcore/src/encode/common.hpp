@@ -219,16 +219,26 @@ bool has_vertex_colors(const Mesh& mesh);
 
 // --- one object from many -------------------------------------------------------------------------
 
+// A vector whose resize leaves new elements uninitialised: for arrays that are sized once and then filled in parallel.
+template <class T> struct RawAllocator : std::allocator<T> {
+    template <class U> struct rebind { using other = RawAllocator<U>; };
+    RawAllocator() = default;
+    template <class U> RawAllocator(const RawAllocator<U>&) noexcept {}
+    template <class U> void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }
+    template <class U, class... A> void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
+};
+template <class T> using RawVector = std::vector<T, RawAllocator<T>>;
+
 // All meshes as one indexed triangle list (PLY and OFF hold exactly one).
 struct Merged {
-    std::vector<float> xyz;
-    std::vector<float> normals;            // per vertex: empty when no part has normals; else 0 0 0 for vertices without
-    std::vector<std::uint8_t> rgba;        // empty when no part has vertex colours; else the mesh colour for parts without
-    std::vector<std::uint32_t> indices;
+    RawVector<float> xyz;
+    RawVector<float> normals;              // per vertex: empty when no part has normals; else 0 0 0 for vertices without
+    RawVector<std::uint8_t> rgba;          // empty when no part has vertex colours; else the mesh colour for parts without
+    RawVector<std::uint32_t> indices;
     std::vector<Color> face_colors;        // one per triangle; empty when every face has the default colour
     std::vector<Line> lines;
     bool points_only = false;              // no triangle in any part, only point-cloud vertices
 };
-Merged merge(const Parts& parts, Losses& losses);
+Merged merge(const Parts& parts, Losses& losses, unsigned threads);
 
 }  // namespace cadcore::enc

@@ -130,42 +130,53 @@ void bake(const Matrix4& t, Part& p) {
 // the normal of the first triangle using it, and a vertex used by triangles of different normals is split (a copy per
 // normal, appended after the part's vertices), so every corner keeps its normal. Unused vertices get 0 0 0.
 struct VertexNormals {
-    std::vector<float> normals;            // per vertex, the part's vertices then the copies
+    std::vector<float> normals;            // per vertex of the part
+    std::vector<float> copy_normals;       // 3 per copy
     std::vector<std::uint32_t> copy_of;    // the source vertex of each copy
-    std::vector<std::uint32_t> indices;    // 3 per triangle, local to the part (corners in written order)
 };
 
-VertexNormals vertex_normals(const Part& p) {
-    constexpr std::uint32_t kNone = 0xFFFFFFFFu;
+// The corner indices, local to the part and in written order, go to ix (3 per triangle).
+VertexNormals vertex_normals(const Part& p, std::uint32_t* const ix) {
+    constexpr std::uint32_t kNone = 0xFFFFFFFFu, kUnset = 0xFFFFFFFEu;
     const Mesh& m = *p.mesh;
-    const std::size_t nv = m.vertex_count();
-    const std::vector<float>& tn = p.triangle_normals();
+    const std::size_t nv = m.vertex_count(), tris = m.triangle_count();
+    const float* tn = p.triangle_normals().data();
     VertexNormals out;
     out.normals.assign(nv * 3, 0.0f);
-    out.indices.resize(m.indices.size());
-    std::vector<std::uint32_t> next(nv, kNone);  // per vertex and copy: the next copy of the same source vertex
-    std::vector<char> set(nv, 0);
-    for (std::size_t t = 0; t < m.triangle_count(); ++t)
+    // Per vertex: kUnset until a triangle uses it, then the first copy of it (kNone when there is none); the copies
+    // chain through next_copy.
+    std::vector<std::uint32_t> next(nv, kUnset), next_copy;
+    float* const vn = out.normals.data();
+    const std::uint32_t* const src = m.indices.data();
+    const std::size_t c1 = p.flip ? 2 : 1, c2 = p.flip ? 1 : 2;
+    for (std::size_t t = 0; t < tris; ++t) {
+        const float* n = tn + t * 3;
+        const std::uint32_t corner[3] = {src[t * 3], src[t * 3 + c1], src[t * 3 + c2]};
         for (std::size_t k = 0; k < 3; ++k) {
-            const std::uint32_t v = p.index(t, k);
-            const float* n = &tn[t * 3];
+            const std::uint32_t v = corner[k];
             std::uint32_t s = v;
-            if (!set[v]) {
-                set[v] = 1;
-                std::memcpy(&out.normals[std::size_t(v) * 3], n, 12);
-            } else {
-                std::uint32_t last = v;
-                while (s != kNone && std::memcmp(&out.normals[std::size_t(s) * 3], n, 12) != 0) last = s, s = next[s];
-                if (s == kNone) {
-                    s = std::uint32_t(nv + out.copy_of.size());
-                    out.copy_of.push_back(v);
-                    out.normals.insert(out.normals.end(), n, n + 3);
-                    next.push_back(kNone);
-                    next[last] = s;
+            if (next[v] == kUnset) {
+                next[v] = kNone;
+                std::memcpy(vn + std::size_t(v) * 3, n, 12);
+            } else if (std::memcmp(vn + std::size_t(v) * 3, n, 12) != 0) {
+                std::uint32_t* link = &next[v];
+                for (;;) {
+                    if (*link == kNone) {
+                        s = std::uint32_t(nv + out.copy_of.size());
+                        *link = s;
+                        out.copy_of.push_back(v);
+                        out.copy_normals.insert(out.copy_normals.end(), n, n + 3);
+                        next_copy.push_back(kNone);
+                        break;
+                    }
+                    s = *link;
+                    if (std::memcmp(&out.copy_normals[(std::size_t(s) - nv) * 3], n, 12) == 0) break;
+                    link = &next_copy[std::size_t(s) - nv];
                 }
             }
-            out.indices[t * 3 + k] = s;
+            ix[t * 3 + k] = s;
         }
+    }
     return out;
 }
 
@@ -298,7 +309,7 @@ std::vector<Color> triangle_colors(const Mesh& m, bool& varying) {
 
 // --- merge ----------------------------------------------------------------------------------------
 
-Merged merge(const Parts& parts, Losses& losses) {
+Merged merge(const Parts& parts, Losses& losses, unsigned threads) {
     Merged out;
     std::size_t named = 0, point_parts = 0, triangle_parts = 0, with_normals = 0, with_colors = 0, face_colored = 0;
     for (const Part& p : parts.meshes) {
@@ -319,58 +330,113 @@ Merged merge(const Parts& parts, Losses& losses) {
     if (with_normals && with_normals < parts.meshes.size()) losses.add("normals", "meshes without normals get 0 0 0 normals");
     if (with_colors && with_colors < parts.meshes.size()) losses.add("vertex-colors", "meshes without vertex colours get their mesh colour as vertex colours");
     const bool face_colors = face_colored > 0;
-    bool groups_inexact = false, boundaries_lost = false;
-    // Vertex splits first, so that every array is sized once.
-    std::vector<VertexNormals> splits(parts.meshes.size());
-    std::size_t vertices = 0, corners = 0;
-    for (std::size_t i = 0; i < parts.meshes.size(); ++i) {
+    const std::size_t np = parts.meshes.size();
+    std::vector<std::size_t> vbase(np + 1, 0), cbase(np + 1, 0);  // first vertex and first corner of each part
+    for (std::size_t i = 0; i < np; ++i) {
         const Mesh& m = *parts.meshes[i].mesh;
-        if (!m.triangle_normals.empty()) splits[i] = vertex_normals(parts.meshes[i]);
-        vertices += m.vertex_count() + splits[i].copy_of.size();
-        corners += m.topology == Topology::Triangles ? m.indices.size() : 0;
+        cbase[i + 1] = cbase[i] + (m.topology == Topology::Triangles ? m.indices.size() : 0);
     }
-    out.xyz.reserve(vertices * 3);
-    if (with_normals) out.normals.reserve(vertices * 3);
-    if (with_colors) out.rgba.reserve(vertices * 4);
+    const std::size_t corners = cbase[np];
+    // Waking the workers for a batch costs about 0.4 ms of CPU time (measured), so the merge runs on the calling thread
+    // unless it holds several milliseconds of work: about 3.5 ns per vertex or triangle.
+    std::size_t items = corners / 3;
+    for (const Part& p : parts.meshes) items += p.mesh->vertex_count();
+    constexpr double kNsPerItem = 3.5, kParallelMinNs = 4e6;
+    if (double(items) * kNsPerItem < kParallelMinNs) threads = 1;
     out.indices.resize(corners);
-    if (face_colors) out.face_colors.reserve(corners / 3);
-    std::uint32_t* idx = out.indices.data();
-    for (std::size_t i = 0; i < parts.meshes.size(); ++i) {
+    // Vertex splits first (parts are independent; the corners of a split part are written part-local), so that every
+    // other array is sized once.
+    std::vector<VertexNormals> splits(np);
+    {
+        std::vector<std::size_t> todo;
+        for (std::size_t i = 0; i < np; ++i)
+            if (!parts.meshes[i].mesh->triangle_normals.empty()) todo.push_back(i);
+        parallel_for(todo.size(), 1, threads, [&](std::size_t b, std::size_t e) {
+            for (std::size_t k = b; k < e; ++k) splits[todo[k]] = vertex_normals(parts.meshes[todo[k]], out.indices.data() + cbase[todo[k]]);
+        });
+    }
+    for (std::size_t i = 0; i < np; ++i) vbase[i + 1] = vbase[i] + parts.meshes[i].mesh->vertex_count() + splits[i].copy_of.size();
+    const std::size_t vertices = vbase[np];
+    out.xyz.resize(vertices * 3);
+    if (with_normals) out.normals.resize(vertices * 3);
+    if (with_colors) out.rgba.resize(vertices * 4);
+    if (face_colors) out.face_colors.resize(corners / 3);
+    std::vector<char> inexact(np, 0), boundaries(np, 0);
+
+    // One task per piece of a part's arrays: whole parts when small, ranges of vertices or triangles when large.
+    constexpr std::size_t kPiece = 1u << 17;
+    std::vector<std::function<void()>> tasks;
+    for (std::size_t i = 0; i < np; ++i) {
         const Part& p = parts.meshes[i];
         const Mesh& m = *p.mesh;
         const VertexNormals& split = splits[i];
-        const std::uint32_t base = std::uint32_t(out.xyz.size() / 3);
-        const std::size_t nv = m.vertex_count();
-        out.xyz.insert(out.xyz.end(), p.positions().begin(), p.positions().end());
-        for (std::uint32_t v : split.copy_of) out.xyz.insert(out.xyz.end(), &p.positions()[std::size_t(v) * 3], &p.positions()[std::size_t(v) * 3] + 3);
-        if (with_normals) {
-            if (!m.triangle_normals.empty()) out.normals.insert(out.normals.end(), split.normals.begin(), split.normals.end());
-            else if (m.normals.empty()) out.normals.insert(out.normals.end(), nv * 3, 0.0f);
-            else out.normals.insert(out.normals.end(), p.normals().begin(), p.normals().end());
-        }
-        if (with_colors) {
-            if (has_vertex_colors(m)) {
-                out.rgba.insert(out.rgba.end(), m.colors.begin(), m.colors.end());
-                for (std::uint32_t v : split.copy_of) out.rgba.insert(out.rgba.end(), &m.colors[std::size_t(v) * 4], &m.colors[std::size_t(v) * 4] + 4);
-            } else {
-                for (std::size_t k = 0; k < nv + split.copy_of.size(); ++k) out.rgba.insert(out.rgba.end(), {m.color.r, m.color.g, m.color.b, m.color.a});
+        const std::size_t nv = m.vertex_count(), nc = split.copy_of.size();
+        const bool tris = m.topology == Topology::Triangles;
+        const std::uint32_t base = std::uint32_t(vbase[i]);
+        const std::size_t ntri = tris ? m.triangle_count() : 0;
+        // vertices [b, e) of the part (copies are vertices nv + k): positions, normals, colours
+        auto vertex_task = [&, i, nv](std::size_t b, std::size_t e) {
+            const float* pos = p.positions().data();
+            float* xyz = out.xyz.data() + vbase[i] * 3;
+            const std::size_t be = std::min(e, nv);
+            if (b < be) std::memcpy(xyz + b * 3, pos + b * 3, (be - b) * 12);
+            for (std::size_t k = std::max(b, nv); k < e; ++k) std::memcpy(xyz + k * 3, pos + std::size_t(split.copy_of[k - nv]) * 3, 12);
+            if (with_normals) {
+                float* dst = out.normals.data() + vbase[i] * 3;
+                if (!m.triangle_normals.empty()) {
+                    if (b < be) std::memcpy(dst + b * 3, split.normals.data() + b * 3, (be - b) * 12);
+                    for (std::size_t k = std::max(b, nv); k < e; ++k) std::memcpy(dst + k * 3, &split.copy_normals[(k - nv) * 3], 12);
+                } else if (m.normals.empty()) {
+                    std::fill(dst + b * 3, dst + e * 3, 0.0f);
+                } else {
+                    std::memcpy(dst + b * 3, p.normals().data() + b * 3, (e - b) * 12);
+                }
             }
+            if (with_colors) {
+                std::uint8_t* dst = out.rgba.data() + vbase[i] * 4;
+                if (has_vertex_colors(m)) {
+                    if (b < be) std::memcpy(dst + b * 4, m.colors.data() + b * 4, (be - b) * 4);
+                    for (std::size_t k = std::max(b, nv); k < e; ++k) std::memcpy(dst + k * 4, &m.colors[std::size_t(split.copy_of[k - nv]) * 4], 4);
+                } else {
+                    for (std::size_t k = b; k < e; ++k) std::memcpy(dst + k * 4, &m.color, 4);
+                }
+            }
+        };
+        auto index_task = [&, i, base](std::size_t b, std::size_t e) {
+            std::uint32_t* dst = out.indices.data() + cbase[i];
+            if (!m.triangle_normals.empty()) {
+                if (base)
+                    for (std::size_t k = b * 3; k < e * 3; ++k) dst[k] += base;
+            } else {
+                const std::uint32_t* src = m.indices.data();
+                const std::size_t c1 = p.flip ? 2 : 1, c2 = p.flip ? 1 : 2;
+                for (std::size_t t = b; t < e; ++t) {
+                    dst[t * 3] = base + src[t * 3];
+                    dst[t * 3 + 1] = base + src[t * 3 + c1];
+                    dst[t * 3 + 2] = base + src[t * 3 + c2];
+                }
+            }
+        };
+        const std::size_t total_v = nv + nc;
+        if (total_v + ntri <= kPiece) {
+            tasks.push_back([=] { vertex_task(0, total_v); index_task(0, ntri); });
+        } else {
+            for (std::size_t b = 0; b < total_v; b += kPiece) tasks.push_back([=] { vertex_task(b, std::min(total_v, b + kPiece)); });
+            for (std::size_t b = 0; b < ntri; b += kPiece) tasks.push_back([=] { index_task(b, std::min(ntri, b + kPiece)); });
         }
-        if (m.topology == Topology::Triangles) {
-            if (!m.triangle_normals.empty())
-                for (std::uint32_t v : split.indices) *idx++ = base + v;
-            else
-                for (std::size_t t = 0; t < m.triangle_count(); ++t)
-                    for (std::size_t k = 0; k < 3; ++k) *idx++ = base + p.index(t, k);
-            if (face_colors) {
+        if (tris && face_colors)
+            tasks.push_back([&, i] {
                 bool exact;
                 const GroupLoss gl = group_loss(m);
-                groups_inexact |= gl.inexact;
-                boundaries_lost |= gl.boundaries;
-                for (const Run& run : colour_runs(m, exact)) out.face_colors.insert(out.face_colors.end(), run.count, run.color);
-            }
-        }
+                inexact[i] = gl.inexact;
+                boundaries[i] = gl.boundaries;
+                Color* dst = out.face_colors.data() + cbase[i] / 3;
+                for (const Run& run : colour_runs(m, exact)) dst = std::fill_n(dst, run.count, run.color);
+            });
     }
+    run_all(tasks, threads);
+    const bool groups_inexact = std::find(inexact.begin(), inexact.end(), 1) != inexact.end();
+    const bool boundaries_lost = std::find(boundaries.begin(), boundaries.end(), 1) != boundaries.end();
     if (groups_inexact) losses.add("groups", "overlapping or unordered face groups resolved to one colour per triangle");
     if (boundaries_lost) losses.add("group-boundaries", "adjacent face groups of equal colour are stored as one run of faces");
     out.lines = parts.lines;
