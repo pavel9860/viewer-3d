@@ -334,6 +334,8 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
     let faces_out = crate::par::map(faces.len(), workers, |i| mesh_face(&cx, faces[i].0, faces[i].1));
     let (mut t_rings, mut t_tri, mut t_ref) = (0.0, 0.0, 0.0);
     let mut uses: Vec<(usize, u32, Vec<V>)> = vec![];
+    // crossing points of faces' loops: (face, mesh point, the two edge segments through it)
+    let mut crossed: Vec<(u32, u32, [(u32, u32); 2])> = vec![];
     let mut slow: Vec<(f64, u32, usize)> = vec![];
     for fo in faces_out {
         t_rings += fo.t[0];
@@ -346,6 +348,7 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
         if timing { slow.push((fo.t.iter().sum(), fo.id, tri.len())); }
         let base = out.p.len() as u32;
         out.p.extend(new);
+        crossed.extend(fm.tj.iter().map(|&(j, segs)| ((out.faces.len()) as u32, base + j as u32, segs)));
         let n0 = index.len();
         let at = |i: usize| if i < n0 { index[i] } else { base + (i - n0) as u32 };
         out.faces.push(rec);
@@ -361,6 +364,7 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
             out.tri_face.push((out.faces.len() - 1) as u32);
         }
     }
+    if !crossed.is_empty() { split_at_crossings(&mut out, &crossed); }
     // the B-rep edges: each use of an edge has the edge's points and its face's normals there
     let epts: HashMap<usize, Vec<V>> = out.edge_pts.iter().map(|(e, idx)| (*e, idx.iter().map(|&i| out.p[i as usize]).collect())).collect();
     out.edges = classify(uses.into_iter().map(|(e, face, nrm)| EdgeUse { edge: e as u32, face, pts: epts[&e].clone(), nrm }).collect());
@@ -374,6 +378,41 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
 }
 
 
+
+/// Where a face's loops cross (a tip that pokes out through the boundary it nearly touches), the face's boundary runs
+/// through the crossing points, which lie on two edge-sample segments the neighbouring faces use whole. Those faces' triangles
+/// on the segments are split at the points (a fan from the opposite corner), so the meshes meet there; `crossed` lists
+/// per crossing point its face (the face index it was made for), its mesh point and the two segments.
+fn split_at_crossings(out: &mut Mesh, crossed: &[(u32, u32, [(u32, u32); 2])]) {
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    let mut at: HashMap<(u32, u32), Vec<(u32, u32)>> = HashMap::new();
+    for &(face, pt, segs) in crossed { for (a, b) in segs { if a != b { at.entry(key(a, b)).or_default().push((face, pt)); } } }
+    let mut i = 0;
+    while i < out.tris.len() {
+        let t = out.tris[i];
+        let owner = out.tri_face[i];
+        let hit = (0..3).find_map(|k| {
+            let pts: Vec<u32> = at.get(&key(t[k], t[(k + 1) % 3])).into_iter().flatten().filter(|x| x.0 != owner).map(|x| x.1).collect();
+            (!pts.is_empty()).then_some((k, pts))
+        });
+        let Some((k, mut pts)) = hit else { i += 1; continue };
+        let (a, b, apex) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+        let (pa, pb) = (out.p[a as usize], out.p[b as usize]);
+        let ab = sub(pb, pa);
+        let along = |x: u32| dot(sub(out.p[x as usize], pa), ab) / dot(ab, ab).max(1e-300);
+        pts.sort_by(|&x, &y| along(x).total_cmp(&along(y)));
+        pts.dedup();
+        let n = out.nrm[i];
+        let (na, nb, nc) = (n[k], n[(k + 1) % 3], n[(k + 2) % 3]);
+        let mix = |u: f32| { let v = [0, 1, 2].map(|c| na[c] * (1.0 - u) + nb[c] * u); let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-30); [v[0] / l, v[1] / l, v[2] / l] };
+        let chain: Vec<(u32, [f32; 3])> = std::iter::once((a, na)).chain(pts.iter().map(|&x| (x, mix(along(x).clamp(0.0, 1.0) as f32)))).chain(std::iter::once((b, nb))).collect();
+        let mut pieces = chain.windows(2).map(|w| ([w[0].0, w[1].0, apex], [w[0].1, w[1].1, nc]));
+        let first = pieces.next().unwrap();
+        out.tris[i] = first.0;
+        out.nrm[i] = first.1;
+        for (tr, nr) in pieces { out.tris.push(tr); out.nrm.push(nr); out.tri_face.push(owner); }
+    }
+}
 
 /// what `mesh_face` reads: the model, the edge samples and their mesh points
 struct FaceCtx<'a> {
@@ -402,7 +441,7 @@ struct FaceOut {
 /// a meshed face: its record, global indices of the local points that are edge points, the new interior points (local
 /// indices after those), triangles, whether to reverse them, the outward normal of every local point, and per use of
 /// an edge its normals along the edge's samples
-struct FaceMeshOut { rec: (u32, i32, i32, i32, i32), index: Vec<u32>, new: Vec<V>, tri: Vec<[usize; 3]>, flip: bool, nrm: Vec<V>, uses: Vec<(usize, Vec<V>)> }
+struct FaceMeshOut { rec: (u32, i32, i32, i32, i32), index: Vec<u32>, new: Vec<V>, tri: Vec<[usize; 3]>, flip: bool, nrm: Vec<V>, uses: Vec<(usize, Vec<V>)>, tj: Vec<(usize, [(u32, u32); 2])> }
 
 /// A coedge of no length (a collapsed edge) is a point of the loop. One whose neighbours do not both reach that point
 /// is an edge that lost its range (both ends of its p-curve at one parameter): the loop is open in 3D. Its edge.
@@ -501,22 +540,44 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let uv_rings: Vec<Vec<P2>> = rings.iter().map(|r| r.0.clone()).collect();
     fo.t[0] = t0.elapsed().as_secs_f64();
     let t0 = std::time::Instant::now();
-    let (pts, src, tris) = crate::tri::triangulate_src(&uv_rings);
+    let region = crate::tri::triangulate_region(&uv_rings);
     fo.t[1] = t0.elapsed().as_secs_f64();
-    let index: Vec<u32> = src.iter().map(|&(r, k)| rings[r].1[k]).collect();
-    let target = area(&rings[0].0).abs() - rings[1..].iter().map(|h| area(&h.0).abs()).sum::<f64>();
+    // Where the face's own loops cross themselves the region is the part of positive winding and has points that are no
+    // edge points (the crossings): those are put after the edge points, as the points refinement adds
+    let shared: Vec<usize> = (0..region.pts.len()).filter(|&i| region.src[i].0 != usize::MAX).collect();
+    let private: Vec<usize> = (0..region.pts.len()).filter(|&i| region.src[i].0 == usize::MAX).collect();
+    let mut place = vec![0usize; region.pts.len()];
+    for (n, &i) in shared.iter().chain(&private).enumerate() { place[i] = n; }
+    let mut pts = vec![[0.0; 2]; region.pts.len()];
+    for (i, &q) in region.pts.iter().enumerate() { pts[place[i]] = q; }
+    let tris: Vec<[usize; 3]> = region.tris.iter().map(|t| [place[t[0]], place[t[1]], place[t[2]]]).collect();
+    let index: Vec<u32> = shared.iter().map(|&i| { let (r, k) = region.src[i]; rings[r].1[k] }).collect();
+    // where the loops crossed: each crossing point (the first new points) with the two edge-sample segments that cross there
+    let tj: Vec<(usize, [(u32, u32); 2])> = private.iter().enumerate().map(|(j, &i)| {
+        let seg = |(r, k): (usize, usize)| (rings[r].1[k], rings[r].1[(k + 1) % rings[r].1.len()]);
+        let c = region.crossings[region.src[i].1];
+        (j, [seg(c[0]), seg(c[1])])
+    }).collect();
+    let target = region.area.abs();
     let got: f64 = tris.iter().map(|t| area(&[pts[t[0]], pts[t[1]], pts[t[2]]]).abs()).sum();
     let covered = (got - target).abs() <= 1e-6 * target.max(1e-300);
     if !covered { fo.failed.push(format!("triangulation covered {got:.6e} of {target:.6e} (UV area)")); }
-    // every ring segment between distinct points must be a triangle edge
-    let mut tedges: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
-    for t in &tris { for k in 0..3 { let (x, y) = (index[t[k]], index[t[(k + 1) % 3]]); tedges.insert((x.min(y), x.max(y))); } }
-    let lost = rings.iter().flat_map(|r| (0..r.1.len()).map(move |k| (r.1[k], r.1[(k + 1) % r.1.len()]))).filter(|&(x, y)| x != y && cx.p[x as usize] != cx.p[y as usize] && !tedges.contains(&(x.min(y), x.max(y)))).count();
+    // every boundary segment between distinct points must be a triangle edge
+    let mut tedges: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    for t in &tris { for k in 0..3 { let (x, y) = (t[k], t[(k + 1) % 3]); tedges.insert((x.min(y), x.max(y))); } }
+    let lost = region.boundary.iter().filter(|&&(x, y)| {
+        let (x, y) = (place[x], place[y]);
+        // a pole segment (two parameter points, one surface point) is no triangle edge
+        let pole = x < index.len() && y < index.len() && (index[x] == index[y] || cx.p[index[x] as usize] == cx.p[index[y] as usize]);
+        !pole && !tedges.contains(&(x.min(y), x.max(y)))
+    }).count();
     let dump = std::env::var("BREP_FACE").ok().and_then(|x| x.parse::<u32>().ok()) == Some(face.id);
     // BREP_FACE=ID: the face's UV rings and triangles
     if dump {
         for (ri, r) in rings.iter().enumerate() { for (k, q) in r.0.iter().enumerate() { eprintln!("ring {ri} {k} idx {} uv {:?} {:?}", r.1[k], q[0], q[1]); } }
-        for t in &tris { eprintln!("tri {:?} idx {:?}", t, t.map(|i| index[i])); }
+        for (i, q) in region.pts.iter().enumerate() { eprintln!("pt {i} src {:?} uv {:?}", region.src[i], q); }
+        eprintln!("boundary {:?}", region.boundary);
+        for t in &tris { eprintln!("tri {:?}", t); }
     }
     if lost > 0 { fo.failed.push(format!("{lost} boundary segments are not triangle edges")); }
     let mut uvs = pts;
@@ -524,9 +585,9 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     // refined to the chord with the STEP mesher's refinement (metric Delaunay flips, longest-edge bisection). Its
     // input must be a conforming triangulation of the face; one that overlaps or lost boundary segments (already
     // reported above) is emitted as triangulated
-    let mut pos: Vec<V> = index.iter().map(|&i| cx.p[i as usize]).collect();
+    let mut pos: Vec<V> = (0..uvs.len()).map(|i| if i < index.len() { cx.p[index[i] as usize] } else { s.ev(uvs[i][0], uvs[i][1]).p }).collect();
     let same_edge = |a: usize, c: usize| a < index.len() && c < index.len() && cx.on_edge.get(&index[a]).zip(cx.on_edge.get(&index[c])).is_some_and(|(x, y)| x.iter().any(|e| y.contains(e)));
-    let n0 = uvs.len();
+    let n0 = index.len();
     if covered && lost == 0 {
         let t0 = std::time::Instant::now();
         let r = crate::refine::refine(&|q: P2| s.ev(q[0], q[1]), &mut uvs, &mut pos, &mut tri, &same_edge, &cx.ropts);
@@ -546,7 +607,7 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let normal = |q: P2| surface_normal(&ev, q, toward).map_or([0.0; 3], |n| mulv(n, sg));
     let nrm: Vec<V> = uvs.iter().map(|&q| normal(q)).collect();
     let uses: Vec<(usize, Vec<V>)> = edge_uv.iter().map(|(e, uv)| (*e, uv.iter().map(|&q| normal(q)).collect())).collect();
-    fo.mesh = Some(FaceMeshOut { rec: (face.id, face.sense, shell_sense, dirs[outer], chained), index, new: pos.split_off(n0), tri, flip: shell_sense > 0, nrm, uses });
+    fo.mesh = Some(FaceMeshOut { rec: (face.id, face.sense, shell_sense, dirs[outer], chained), index, new: pos.split_off(n0), tri, flip: shell_sense > 0, nrm, uses, tj });
     fo
 }
 
@@ -1032,6 +1093,35 @@ mod tests {
         assert!(ok.tri_face.contains(&sl), "the sliver has no triangles");
         let bad = tessellate(&sliver(0.045, 0.03, 0.01), 1e-3, &[0], 1);
         assert!(bad.failed.iter().any(|f| f.1.contains("off the shared edge points")), "{:?}", bad.failed);
+    }
+
+    /// a square with a notch cut in from the right whose tip pokes 0.1 out through the left side (an intersection curve
+    /// that should touch the boundary line and overshoots it): the loop crosses itself twice, the face is the two parts
+    /// above and below the notch (the tip's lobe outside the square has negative winding), covering the square minus the notch
+    #[test]
+    fn a_notch_poking_through_the_boundary_meshes_both_parts() {
+        let pts: [[f64; 2]; 9] = [[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [1.0, 4.5], [-0.1, 5.0], [1.0, 5.5], [10.0, 6.0], [10.0, 10.0], [0.0, 10.0]];
+        let n = pts.len();
+        let mut pcs = vec![];
+        let mut edges = vec![];
+        let mut coedges = vec![];
+        for k in 0..n {
+            let (a, b) = (pts[k], pts[(k + 1) % n]);
+            let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+            pcs.push(PCurve::Line { o: a, d: [(b[0] - a[0]) / l, (b[1] - a[1]) / l] });
+            edges.push([k, (k + 1) % n]);
+            coedges.push((k, k, 1, [0.0, l]));
+        }
+        let m = model(pcs, edges, coedges, Some(0..n));
+        let mesh = tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
+        // the square minus the part of the notch inside it (the tip's end beyond x = 0 is outside the square)
+        let (y0, y1) = (4.5 + 0.5 / 1.1, 5.0 + 0.5 * 0.1 / 1.1);
+        let notch = [[10.0, 4.0], [1.0, 4.5], [0.0, y0], [0.0, y1], [1.0, 5.5], [10.0, 6.0]];
+        let notch_area = 0.5 * (0..notch.len()).map(|k| { let (a, b) = (notch[k], notch[(k + 1) % notch.len()]); a[0] * b[1] - a[1] * b[0] }).sum::<f64>().abs();
+        let want = 100.0 - notch_area;
+        let area: f64 = mesh.tris.iter().map(|t| { let (a, b, c) = (mesh.p[t[0] as usize], mesh.p[t[1] as usize], mesh.p[t[2] as usize]); 0.5 * norm(cross(sub(b, a), sub(c, a))) }).sum();
+        assert!((area - want).abs() < 1e-9, "area {area}, want {want}");
     }
 
     /// IR bytes (v2) of one face on the last surface: surfaces (kind, values), p-curves (kind, surface, values), edges

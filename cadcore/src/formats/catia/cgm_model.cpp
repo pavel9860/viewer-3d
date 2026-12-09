@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <optional>
 
 #include "cadcore/error.hpp"
@@ -180,6 +181,7 @@ private:
     Arena<std::uint32_t> refs_;
     Arena<std::uint8_t> bytes_;            // canonical payloads of compact records
     FlatMap<std::uint32_t> surface_, pcurve_, edge_, vertex_, shell_;
+    std::map<std::uint32_t, std::array<double, 2>> box_shift_;  // NURBS surface (IR index): knot start - box start, per parameter
     FlatMap<std::optional<std::uint32_t>> face_;
     FlatMap<bool> solid_;
     Ir out_;
@@ -516,6 +518,16 @@ private:
                 vec(int(3 * nu * nv));
                 if (rat) vec(int(nu * nv));
                 if (o.warned) warn(warnings_.at(index_.at(id)), id);
+                // After the weights: 4 i16, the parameter box u0 u1 v0 v1 (the varint dialect; the 2015+ block, which ends with
+                // two bytes 07, has another layout). A circle p-curve's centre is in the box, the other p-curves in the knots
+                const bool closing = r.left() >= 2 && r.b[r.b.size - 1] == 0x07 && r.b[r.b.size - 2] == 0x07;
+                if (!r.fixed && !closing && r.left() >= 8 + 32) {
+                    r.k += 8;
+                    double bx[4];
+                    for (double& x : bx) x = r.f64();
+                    if (std::isfinite(bx[0] + bx[1] + bx[2] + bx[3]) && bx[1] > bx[0] && bx[3] > bx[2])
+                        box_shift_[std::uint32_t(out_.surfaces.size())] = {sf.p[5] - bx[0], sf.p[5 + u.expanded().size()] - bx[2]};
+                }
                 break;
             }
             default: throw DecodeError(ErrorCode::Unsupported, "surface type " + std::to_string(o.type), o.at);
@@ -670,6 +682,8 @@ private:
                 r.k += 16;  // t0 t1
                 pc.p.push_back(rad);
                 pc.p.push_back(r.f64());
+                // on a NURBS surface the centre is in the surface's parameter box, the other p-curves are in its knots
+                if (auto it = box_shift_.find(pc.surface); it != box_shift_.end()) { pc.p[0] += it->second[0]; pc.p[1] += it->second[1]; }
                 break;
             }
             case 152: {

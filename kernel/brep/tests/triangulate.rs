@@ -125,3 +125,34 @@ fn thin_ring_with_pinches_and_slits() {
     assert!((got - want).abs() <= 1e-9 * want, "area {got} vs {want}");
     assert!(tris.iter().all(|t| brep::exact::orient2d(pts[t[0]], pts[t[1]], pts[t[2]]).0 > 0));
 }
+
+/// a notch cut in from the right whose tip pokes 0.1 out through the left side: the loop crosses itself twice and the
+/// region is the two parts above and below the notch (the tip's lobe, outside the square, has negative winding)
+#[test]
+fn notch_poking_through_the_boundary() {
+    let ring = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [1.0, 4.5], [-0.1, 5.0], [1.0, 5.5], [10.0, 6.0], [10.0, 10.0], [0.0, 10.0]];
+    let rings = vec![ring];
+    let region = brep::tri::triangulate_region(&rings);
+    assert_eq!(region.crossings.len(), 2);
+    assert!(region.src.iter().filter(|s| s.0 == usize::MAX).count() >= 2);
+    // the square minus the notch (the part of it inside the square: the part left of x = 0 is outside)
+    let got: f64 = region.tris.iter().map(|t| area(&[region.pts[t[0]], region.pts[t[1]], region.pts[t[2]]])).sum();
+    assert!((got - region.area).abs() <= 1e-9 * got, "{got} vs {}", region.area);
+    assert!(region.tris.iter().all(|t| brep::exact::orient2d(region.pts[t[0]], region.pts[t[1]], region.pts[t[2]]).0 > 0));
+    // every boundary segment is a triangle edge
+    let mut edges = std::collections::HashSet::new();
+    for t in &region.tris { for k in 0..3 { let (a, b) = (t[k], t[(k + 1) % 3]); edges.insert((a.min(b), a.max(b))); } }
+    assert!(region.boundary.iter().all(|&(a, b)| edges.contains(&(a.min(b), a.max(b)))));
+}
+
+/// an outline that runs past its corner and back along itself (a collinear overlap with different sample points):
+/// the overlap cancels and the square stays
+#[test]
+fn edge_retraced_past_the_corner() {
+    let ring = vec![[0.0, 0.0], [3.0, 0.0], [10.0, 0.0], [12.0, 0.0], [11.0, 0.0], [9.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    // the outline goes out to 12 and comes back to 10 over the same line
+    let region = brep::tri::triangulate_region(&[ring]);
+    let got: f64 = region.tris.iter().map(|t| area(&[region.pts[t[0]], region.pts[t[1]], region.pts[t[2]]])).sum();
+    assert!((got - 100.0).abs() < 1e-9, "{got}");
+    assert!((region.area - 100.0).abs() < 1e-9);
+}
