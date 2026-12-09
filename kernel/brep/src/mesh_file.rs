@@ -89,6 +89,11 @@ pub fn write_with(dir: &str, name: &str, m: &crate::tess::Mesh, lods: Option<(f6
     }
     std::fs::create_dir_all(dir)?;
     std::fs::write(format!("{dir}/{name}"), b)?;
+    register(dir, name)
+}
+
+/// add NAME to DIR/index.json (sorted, once)
+pub fn register(dir: &str, name: &str) -> std::io::Result<()> {
     let idx = format!("{dir}/index.json");
     let mut list: Vec<String> = std::fs::read_to_string(&idx).ok().map(|s| s.trim().trim_matches(|c| c == '[' || c == ']').split(',').map(|x| x.trim().trim_matches('"').to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
     if !list.iter().any(|x| x == name) { list.push(name.to_string()); }

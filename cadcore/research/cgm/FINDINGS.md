@@ -379,7 +379,7 @@ Open decoder cases (not decoded; listed so nobody adopts a guess):
   cos), a, b, t0, t1. The layout holds in every record. The parameter scale (e.g. t / sqrt(a^2 + b^2), by analogy with the
   ellipse) is not established by the bytes; the faces keep their skip reason.
 - Code 60 (planar surface with frames, 36 faces in 2 parts): not studied further; skip kept.
-- V5R12 circle p-curves on a NURBS surface (6 faces, 3 parts): the stored centre (5.1, 5.1) on knots [-5.1, 5.1] gives the right
+- (decoded 2026-12-09, see the last Status) V5R12 circle p-curves on a NURBS surface (6 faces, 3 parts): the stored centre (5.1, 5.1) on knots [-5.1, 5.1] gives the right
   ends only when read relative to the knot start. All 24 coedges lie on surfaces with a symmetric domain, so "relative to the
   knot start" and "relative to the domain middle" cannot be told apart. Not adopted.
 - 2011Spring: CGM edges shared by faces that carry two different 3D curves (2.7 apart); the stored tessellation follows one of
@@ -404,7 +404,7 @@ not transcode (every part): codes 49 (448), 28 (170), 21 (29), 60 (20), 3, 72, 1
   rule, at most 12 otherwise. The IR has no hyperbola: it is written as the rational quadratic of its range (weights
   1, cosh h, 1) and each coedge's parameters are mapped to it (tanh((s - s_mid) / 2) = (2 w - 1) tanh(h / 2), s = asinh(t /
   b)), exact. Extrusions of a hyperbola are skipped with the reason (26 faces, 7 parts): their face p-curves (Hermite,
-  oblique lines) use the hyperbola's t, which the IR cannot keep (KERNEL_SPEC.md, Proposed P4).
+  oblique lines) use the hyperbola's t, which the rational quadratic cannot keep; written as p-curve kind 6 since 2026-12-08 (KERNEL_SPEC.md).
 - Code 21 = class 120, 3D Hermite curve: no refs; knot vector, i16 n (no x field, unlike 160), P D1 [3][n], i16 has2,
   [D2], t0 t1, -2, the 2018Fall+ tail of 160. All 27 records of 2011+ layouts (9 parts, raw and compact integers) consume
   exactly; the 2 of 2009Fall do not (another layout; still reported). It is the profile of an extrusion and the first curve
@@ -416,8 +416,8 @@ not transcode (every part): codes 49 (448), 28 (170), 21 (29), 60 (20), 3, 72, 1
   polar coordinates of q.xy, point = B(rho, R phi, q.z) (R = 11, the neutral radius of a 10..12 sheet bend): the flat
   pattern. Evidence: no stored tessellation (all 36 faces are in bodies CATIA does not show); every partner coedge (plane
   lines 1e-14, NURBS lines, Hermite p-curves on offsets: 110 partner curves; 16 coedges whose edge curves nest are not checked) lies on the surface within the stored tolerance of its
-  edge curve (7e-6 .. 3.8e-4, equal to it). The IR has no such kind: skipped with the reason (Proposed P3).
-- V5R12 circle p-curves on NURBS (open): the varint NURBS (231) store after their weights 4 i16 and a box (0 10.2 0 10.2 on
+  edge curve (7e-6 .. 3.8e-4, equal to it). Written as surface kind 14 since 2026-12-08 (KERNEL_SPEC.md).
+- (decoded 2026-12-09, see the last Status) V5R12 circle p-curves on NURBS: the varint NURBS (231) store after their weights 4 i16 and a box (0 10.2 0 10.2 on
   knots -5.1 .. 5.1 here). The box is not the p-curves' space: of the 840 varint NURBS records (117 parts), 89 carry p-curves
   (line ends, Hermite and B-spline poles); none of them lies in the box and outside the knots, and on these surfaces too the lines (u = +-5) and
   Hermite curves (poles -5 .. 5) are in the knots. Only the circles' centres (5.1, 5.1) are off. Circle p-curves on a NURBS
@@ -453,3 +453,73 @@ Faces 545,212 -> 545,213; skipped by the decoder 63 -> 62; failed in the kernel 
   Hermite p-curve values (at knots, no interpolation) cross the face's own straight boundary: the torus face's curve
   reaches u = 235.592 against its line u = 235.619 (edge tolerance 8.4e-6), the revolution face's curve v = 184.385
   against its line v = 184.159. The loops self-intersect in CATIA's own parameters; the bytes do not say why.
+
+## Status 2026-12-08 (all 1,683 local parts, 1,657 with an exact B-rep, kernel `cgm` of main, against main)
+IR additions written (KERNEL_SPEC.md): the TOLS section (464 edges in the part below), tori with scales (56 carriers of offset
+surfaces, no warning), surface kind 14 (bent planes), p-curve kind 6 (hyperbolas).
+- Skipped faces 62 -> 0 (36 bent planes, 26 extrusions of hyperbolas): none of them fails in the kernel.
+- Kernel failed faces 76 -> 72 (boundary off the shared edge points 5 -> 1); open mesh edges 858 -> 659; open B-rep edges
+  186 -> 162; closed parts 1,648 -> 1,650 of 1,657; complete parts 1,641 -> 1,650; no part worse.
+- Open: the last "boundary off the shared edge points" face is a cylinder sliver of two coedges whose edges lie 4.84e-3 apart
+  in 3D between the same two vertices. Its own edge curves store tolerance 0 and 1.4e-10; the 4.84e-3 is stored on three
+  neighbouring edges (the other four faces of the part), so the tolerance of this face is not in its edges' map records.
+  Closed on 2026-12-09 (next section): CGM stores no vertex tolerance; the stored edge tolerances cover the face.
+
+## Status 2026-12-09 (the sliver face: where its tolerance is)
+The face (2015Fall part, 190 faces): a cylinder strip between two line p-curves 4.8428e-3 apart (u 0.89100 and 0.89584),
+edge A (tolerance 0) on the cylinder side and edge B (1.4002e-10) on the plane side, both from vertex V to vertex W.
+- No stored vertex tolerance, corpus-wide (all 1,657 parts with a B-rep). A vertex (510) is a reference to a macro point
+  (13) and one u8: 1,037,620 vertices store 00, 4,948 store 04, 2,726 store 80; in 13 varint parts (V5R9-V5R11) 31
+  vertices with 04 carry a further block of ints and references (no f64); the fixed-width dialect (CGA-V2, CGM-CXR4/5)
+  writes its 1,991 vertices as 11 or 7 bytes of ints (one with a further block, no f64). The macro point is references
+  only (1,042,930 records; 2,318 in 26 varint parts add one count byte; the fixed-width dialect's 1,991 are inline
+  ints), its points (14) are (f64 parameter, i32 segment) per edge curve, consumed exactly. Both vertices of the sliver
+  store 00, like every vertex of the part; all 489 edges of the part store the u8 21. The edge curves' other fields hold
+  nothing more: the 24 bytes after the maps repeat the range and the largest tolerance, the last 4 are 0.
+- The stored edge tolerances cover it. At V the edges are A, B and C (tolerance 4.842808290e-3; its two coedges end at
+  the cylinder side and the plane side of V). A's and C's cylinder ends agree (the vertex point); B's ends lie
+  4.842808430e-3 from it = tol(C) + tol(B) = 4.842808430e-3 (difference 5e-15): B's end is within its own tolerance of
+  C's plane end, which is within C's tolerance of the vertex point. At W the third edge stores 4.842808694e-3, which
+  covers the same 4.842808430e-3 alone. So a vertex of CGM is tolerant through its edges: a coedge end lies within its
+  edge's tolerance plus the largest tolerance of the other edges at the vertex (the sum the kernel's vertex placement
+  already used for two ends). The kernel's face check took the largest tolerance at the vertex only (4.842808290e-3 <
+  4.842808430e-3) and now takes that sum (`cgm_mesh.rs`, unit test with a sliver).
+- CATIA's stored tessellation (the part has one) meshes the sliver: two triangles inside the strip, both vertices at the
+  plane-side point (x 1.3015517, z 1.24), A's middle sample at the cylinder side (x 1.3063942, z 1.2400414): 4.84e-3 wide
+  in the middle, closing to the vertex at both ends. CATIA puts the vertex at one point and lets A's end meet it there.
+- All 1,683 local parts, kernel of main against the branch (same IRs): failed faces 72 -> 71 (no "boundary off the
+  shared edge points" left), open mesh edges 659 -> 651, open B-rep edges 162 -> 160, closed parts 1,650 -> 1,651 of
+  1,657, complete parts 1,650 -> 1,651 (within 1% of the stored area 1,166 -> 1,167); one part changed, none worse.
+  cadcore unchanged (its TOLS already carries every tolerance the bytes store).
+
+
+## Status 2026-12-09 (the 71 failed faces: all three classes)
+All 1,683 local parts, base against branch (same kernel inputs except the 3 changed IRs): failed faces 71 -> 0 (33 boundary
+segments lost, 32 triangles not covering the UV area, 6 empty p-curve range, all 0); open mesh edges 651 -> 236; open
+B-rep edges 160 -> 50; complete parts 1,651 -> 1,657 of 1,657; 6 parts changed, every other part has the same triangles and
+area. One part (57 failed faces -> 0) has 11 more open mesh edges (207 -> 218), see the lobes below.
+- Empty p-curve range (6 faces, 3 V5R12 parts): not an edge that lost its range. The 4 circle p-curves of each face lie on a
+  NURBS surface and their centre (5.1, 5.1) is in the surface's parameter box (the 4 f64 after the 4 i16 behind the weights:
+  0 10.2 0 10.2), while the knots, lines and Hermite curves are in the knots (-5.1 .. 5.1). cadcore now adds knot start minus
+  box start to the centre (varint dialect, box finite and ordered; the 2015+ block that ends with two bytes 07 has another
+  layout and is skipped). Evidence: the loop then closes in UV and the shared edge matches the neighbour's 3D curve; the
+  3 IRs are the only ones that change (corpus-wide IR compare). Still not told apart: shift by the knot start or by the box
+  middle (all 12 coedges: box 0 .. 10.2 on knots of the same width), and ellipse p-curves on such surfaces (none in the corpus).
+  Across the corpus, valid boxes start at 0 in every varint NURBS record; those whose knots start elsewhere carry no other
+  circle p-curve.
+- The other 65 messages (34 faces, 3 parts) are one cause: the face's loop overlaps itself in UV. (a) A curve that should
+  touch a boundary line only tangentially overshoots it (a notch tip 0.023 past a straight edge of tolerance 0): the loop
+  crosses itself, 2 crossings in 26 faces, 1 in 10, 4 and 6 in a few. (b) A straight edge retraced past a corner over the
+  same line with different sample points (2 faces): a collinear overlap that the exact-slit cancelling did not catch.
+  The sweep triangulator cannot take either. `tri::triangulate_region` now resolves such rings first (`planarize`: crossings
+  and collinear overlaps become points of both segments, opposite overlaps cancel, cycles are traced, a clockwise cycle that
+  no counter-clockwise cycle contains is a lobe of negative winding and dropped): the region is the part of positive winding,
+  its area the target of the coverage check and its boundary the check of lost segments. Rings with no crossing or overlap
+  take the old path unchanged (the other 1,654 parts are identical).
+- The crossing points lie on two edge-sample segments the neighbours use whole: their triangles there are split at the point
+  (`split_at_crossings`). What stays open are the dropped lobes: the neighbour's edge between the two crossings and its
+  tongue edge to the tip. That is the geometry of the stored curves (tip outside the boundary), not a meshing loss.
+  A conforming mesh would need the tip's contact as an edge sample of both edges (a pre-pass over edge sampling): not done.
+- One failure was a wrong reading of the old check: the 3D area of such a face was 3,289 before and 1,014 after the fix on a
+  face whose UV area is 844 (the unresolved sweep made overlapping triangles); the stored-area indicator moves 0.13% -> 0.37%
+  on the two parts that share it, an indicator only.

@@ -8,7 +8,7 @@
 //     <InstanceRep id> IsAggregatedBy(reference3D) IsInstanceOf(referenceRep) </InstanceRep>
 // RelativeMatrix: x axis, y axis, z axis (3 values each), translation.
 // Representations (.3DRep): XML (format TESSELLATED; PolygonalRepType: Faces/Face
-// triangles|strips|fans, VertexBuffer Positions "x y z,x y z", Edges/Polyline) or binary
+// triangles|strips|fans, VertexBuffer Positions "x y z,x y z", Edges/LineAttributes/Color + Edges/Polyline) or binary
 // (format UVR): a V5_CFV3 store whose Skeleton stream holds the tessellation (catia/tessellation.hpp).
 // Colours: Face or Rep SurfaceAttributes/Color, or a MaterialId into CATMaterialRef.3dxml whose
 // rendering domain carries DiffuseColor / Transparency.
@@ -24,6 +24,7 @@
 #include "codec/xml.hpp"
 #include "formats/catia/tessellation.hpp"
 #include "formats/catia/store.hpp"
+#include "formats/catia/uvr_document.hpp"
 #include "core/parallel.hpp"
 #include "formats/registry.hpp"
 #include "formats/zip.hpp"
@@ -222,9 +223,12 @@ struct Decoder3dxml {
             }
         }
         if (const xml::Element* edges = rep.child("Edges")) {
+            // LineAttributes (line type, thickness, Color) apply to every polyline of the Edges element.
+            const std::optional<Color> line_color = surface_color(edges->child("LineAttributes"), where);
             for (const xml::Element* pl : edges->children) {
                 if (pl->local() != "Polyline") continue;
                 Polyline line;
+                if (line_color) line.color = *line_color;
                 numbers(pl->attr("vertices"), line.points, "Polyline");
                 if (line.points.size() % 3) bad("Polyline not a multiple of 3 (" + where + ")");
                 lines.push_back(std::uint32_t(scene.polylines.size()));
@@ -270,7 +274,7 @@ struct Decoder3dxml {
                     const ByteView v(data->data(), data->size());
                     if (!v.starts_with(std::string_view("V5_CFV3\0", 8))) bad("UVR representation '" + file + "' is not a V5_CFV3 store");
                     const catia::Store store = catia::read_store(v);
-                    const catia::StreamInfo* sk = store.find("Skeleton");
+                    const catia::StreamInfo* sk = store.find(catia::uvr::kSkeleton);
                     if (!sk) bad("UVR representation '" + file + "' has no Skeleton stream");
                     const auto stream = catia::read_stream(v, store, *sk);
                     u.bodies = catia::decode_tessellation(ByteView(stream.data(), stream.size()), catia::Generation::Cfv3);

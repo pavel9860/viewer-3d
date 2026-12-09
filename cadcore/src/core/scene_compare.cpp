@@ -9,6 +9,7 @@
 
 #include "cadcore/compare.hpp"
 #include "cadcore/traverse.hpp"
+#include "codec/draco/quantization.hpp"
 
 namespace cadcore::compare {
 namespace {
@@ -177,6 +178,53 @@ bool compare_vertex(Diff& d, At&& at, const Mesh& a, std::size_t va, const Mesh&
     return true;
 }
 
+// Value order of two vertices (position, then normal and colour when compared); NaN after every number, equal to NaN.
+// Order of two triangle corners (indices into m.indices): position, corner normal, vertex colour.
+int corner_order(const Mesh& m, std::size_t ca, std::size_t cb, bool normals, bool colors) {
+    const std::size_t va = m.indices[ca], vb = m.indices[cb];
+    auto cmp = [](float x, float y) {
+        if (std::isnan(x) || std::isnan(y)) return std::isnan(x) == std::isnan(y) ? 0 : std::isnan(x) ? 1 : -1;
+        return x < y ? -1 : y < x ? 1 : 0;
+    };
+    for (std::size_t k = 0; k < 3; ++k)
+        if (int r = cmp(m.positions[3 * va + k], m.positions[3 * vb + k])) return r;
+    if (normals) {
+        const float* na = m.corner_normal(ca / 3, ca % 3);
+        const float* nb = m.corner_normal(cb / 3, cb % 3);
+        if (na && nb)
+            for (std::size_t k = 0; k < 3; ++k)
+                if (int r = cmp(na[k], nb[k])) return r;
+    }
+    if (colors)
+        for (std::size_t k = 0; k < 4; ++k)
+            if (m.colors[4 * va + k] != m.colors[4 * vb + k]) return m.colors[4 * va + k] < m.colors[4 * vb + k] ? -1 : 1;
+    return 0;
+}
+
+// Positions in m.indices of the corners in canonical order: every triangle rotated to its smallest corner sequence, the
+// triangles sorted by those sequences (CompareOptions::face_order). Indices must be in range.
+std::vector<std::size_t> canonical_corners(const Mesh& m, bool normals, bool colors) {
+    const std::size_t n = m.triangle_count();
+    auto corner = [&](std::size_t t, std::size_t rot, std::size_t k) { return 3 * t + (rot + k) % 3; };
+    auto seq_order = [&](std::size_t ta, std::size_t ra, std::size_t tb, std::size_t rb) {
+        for (std::size_t k = 0; k < 3; ++k)
+            if (int r = corner_order(m, corner(ta, ra, k), corner(tb, rb, k), normals, colors)) return r;
+        return 0;
+    };
+    std::vector<std::size_t> rot(n, 0), tris(n);
+    for (std::size_t t = 0; t < n; ++t) {
+        tris[t] = t;
+        for (std::size_t r = 1; r < 3; ++r)
+            if (seq_order(t, r, t, rot[t]) < 0) rot[t] = r;
+    }
+    std::stable_sort(tris.begin(), tris.end(), [&](std::size_t x, std::size_t y) { return seq_order(x, rot[x], y, rot[y]) < 0; });
+    std::vector<std::size_t> out;
+    out.reserve(3 * n);
+    for (std::size_t t : tris)
+        for (std::size_t k = 0; k < 3; ++k) out.push_back(3 * t + (rot[t] + k) % 3);
+    return out;
+}
+
 // Corner by corner in triangle order (a point cloud: vertex by vertex): position, normal, vertex colour.
 void compare_corners(Diff& d, const std::string& path, const Mesh& a, const Mesh& b, const CompareOptions& o) {
     const bool points = a.topology == Topology::Points || b.topology == Topology::Points;
@@ -193,17 +241,30 @@ void compare_corners(Diff& d, const std::string& path, const Mesh& a, const Mesh
     if (o.normals && a.has_normals() != b.has_normals()) d.add(path + ".normals", "present in only one scene");
     if (o.vertex_colors && a.colors.empty() != b.colors.empty()) d.add(path + ".colors", "present in only one scene");
     const std::size_t n = points ? a.vertex_count() : a.indices.size();
+    std::vector<std::size_t> ca, cb;  // canonical corner order when the face order is the format's own
+    if (!points && !o.face_order) {
+        for (const Mesh* m : {&a, &b})
+            for (std::uint32_t i : m->indices)
+                if (3 * std::size_t(i) + 2 >= m->positions.size()) { d.add(path + ".indices", "index out of range"); return; }
+        ca = canonical_corners(a, normals, colors);
+        cb = canonical_corners(b, normals, colors);
+    }
     for (std::size_t i = 0; i < n && !d.full(); ++i) {
-        const std::size_t va = points ? i : a.indices[i], vb = points ? i : b.indices[i];
-        const auto at = [&] { return points ? path + ".point[" + std::to_string(i) + "]" : path + ".triangle[" + std::to_string(i / 3) + "].corner[" + std::to_string(i % 3) + "]"; };
-        const float* na = !normals ? nullptr : points ? (a.normals.empty() ? nullptr : &a.normals[va * 3]) : a.corner_normal(i / 3, i % 3);
-        const float* nb = !normals ? nullptr : points ? (b.normals.empty() ? nullptr : &b.normals[vb * 3]) : b.corner_normal(i / 3, i % 3);
+        const std::size_t ia = ca.empty() ? i : ca[i], ib = cb.empty() ? i : cb[i];
+        const std::size_t va = points ? i : a.indices[ia], vb = points ? i : b.indices[ib];
+        const auto at = [&] {
+            if (points) return path + ".point[" + std::to_string(i) + "]";
+            const std::string where = path + ".triangle[" + std::to_string(ia / 3) + "].corner[" + std::to_string(ia % 3) + "]";
+            return ca.empty() ? where : where + " (canonical order " + std::to_string(i / 3) + "; b: triangle " + std::to_string(ib / 3) + ")";
+        };
+        const float* na = !normals ? nullptr : points ? (a.normals.empty() ? nullptr : &a.normals[va * 3]) : a.corner_normal(ia / 3, ia % 3);
+        const float* nb = !normals ? nullptr : points ? (b.normals.empty() ? nullptr : &b.normals[vb * 3]) : b.corner_normal(ib / 3, ib % 3);
         if (!compare_vertex(d, at, a, va, b, vb, o, na, nb, colors)) return;
     }
 }
 
 void compare_mesh(Diff& d, const std::string& path, const Mesh& a, const Mesh& b, const CompareOptions& o) {
-    if (o.names && a.name != b.name) d.add(path + ".name", "'" + a.name + "' vs '" + b.name + "'");
+    if (o.names && o.mesh_names && a.name != b.name) d.add(path + ".name", "'" + a.name + "' vs '" + b.name + "'");
     if (o.kinds) {
         if (o.body_kind && a.kind != b.kind) d.add(path + ".kind", std::to_string(int(a.kind)) + " vs " + std::to_string(int(b.kind)));
         if (a.topology != b.topology) d.add(path + ".topology", std::to_string(int(a.topology)) + " vs " + std::to_string(int(b.topology)));
@@ -326,18 +387,78 @@ Capability capability_of(std::string_view encoder, std::string_view variant) {
     //    only as the object colour), no tree, no names beyond the one header/solid name, no points, edges or units.
     //  - OBJ: vn per face corner, o/g names, usemtl per run (every group boundary, any colour with alpha as Kd/d) also for
     //    l statements, v-colour extension without alpha; a p statement has no normal index.
+    //  - glTF / GLB (glTF 2.0 spec): COLOR_0, NORMAL, node tree with names and matrices, meshes with primitives per colour run,
+    //    points and line strips are all held. False entries: properties (the decoder reads no extras, so named node
+    //    properties are not stored); polylines (a line strip needs >= 2 vertices, 3.7.2.1 topology); unit (units are metres
+    //    and there is no unit field, 3.4); unreferenced (a mesh is instantiated by a node, 3.7.3.1). Also reported, always
+    //    possible: root-node (a scene has root nodes but no root of its own), node-matrix (a "matrix" must be
+    //    decomposable into TRS), shared-nodes (a node has one parent), mesh-instancing (a glTF mesh is a node's list of primitives), mesh-name-sharing (the meshes of a node are the primitives of one named
+    //    glTF mesh), name-encoding (JSON strings are UTF-8).
+    //  - 3MF (Core Specification 1.4): node tree as components and build items with 3x4 transforms, base materials with
+    //    #RRGGBBAA colours per object and per triangle, names on objects. False entries: normals (a triangle has none, 4.1.4);
+    //    properties (the decoder reads no metadata); polylines (no lines in the core); unit (only the six units of the
+    //    specification, other factors are reported); points (a mesh needs triangles, CT_Triangles); unreferenced (the build
+    //    reaches objects only through items); vertex_colors (a triangle has one property index, base materials have no gradients,
+    //    4.1.4.1). Also reported: root-node (the decoder's root is "build"), node-matrix (3x4 affine only), shared-nodes (the decoder
+    //    reads one node per reference), mesh-nodes / empty-nodes / unnamed-meshes (an object holds a mesh or components and has one
+    //    name; the decoder names an unnamed mesh "object <id>"), name-encoding (XML 1.0 characters).
+    //  - DXF (Autodesk DXF Reference, R2010): MESH, POINT and 3D POLYLINE entities, true colour (420) and transparency (440),
+    //    node tree as BLOCK + INSERT with names (the block's), $INSUNITS. False entries: normals (no entity has them); properties
+    //    (the decoder reads no extended data); polylines (a polyline needs two points, so shorter ones are lost); unit (only the
+    //    $INSUNITS list: another factor is reported); unreferenced (the decoder draws a block only where it is inserted);
+    //    vertex_colors (an entity has one colour: a MESH one colour, the colour runs are one entity each). Transforms are read back
+    //    from an INSERT's angle, extrusion and scales (tolerance 1e-6 = kInsertTolerance in formats/dxf/transform.hpp). Also reported: root-node (the model
+    //    space has a fixed name and no transform), node-matrix (an INSERT is a translation, a rotation about an axis and scales),
+    //    shared-nodes (every INSERT is a node), node-blocks (the decoder makes a node over the block's node for every INSERT),
+    //    equal-blocks and mesh-instancing (nodes of equal content share one block, a block's geometry is its own copy), mesh-nodes
+    //    (a block holds a triangle mesh and a point cloud named after it), name-encoding and name-collisions (block names),
+    //    point-colors and point-mesh-names (a point cloud is POINT entities in a block), non-finite (a DXF number is finite), topology.
     //  - PLY / OFF: one vertex list with optional normals and colours for the whole file (meshes cannot differ in what they
     //    carry), face colours as runs of faces; PLY has edges, OFF has none.
+    //  - Draco (bitstream 2.2): one mesh or point cloud with POSITION, NORMAL and COLOR per point (like PLY: one vertex list for
+    //    the file). No face colours: face-colors (they become the colours of the triangles' corners). Quantized variants
+    //    (sequential, edgebreaker): position_bits / normal_bits (draco/quantization.hpp), modelled exactly by the loss model.
+    //    EdgeBreaker: face_order (triangles in traversal order, corners rotated), unreferenced_vertices and points (only the
+    //    points of triangles are stored, unless there are no triangles: then the file is a point cloud).
+    //  - CGR (CATIA V5 display tessellation, formats/catia/cgr_document.hpp): one geometry node per mesh instance in world
+    //    coordinates (tree flattened), faces with one RGBA colour each, polylines with one colour per group. False entries: tree
+    //    (one root and one group node, as in the corpus), names (the decoder names a body after its offset), normal_exact
+    //    (an axis and two components truncated to 1/32767: formats/catia/tessellation_format.hpp), properties, unit (no
+    //    unit field), points (a node is read through its faces), vertex_colors (a face has one colour), unreferenced_vertices (only the points of meshes with a triangle are written).
+    //  - 3D XML (CATIA V5 3DXML 4.3, XML-tessellated representations, encode/threedxml.cpp): product structure as Reference3D /
+    //    Instance3D (names, 3x4 matrices) and ReferenceRep / InstanceRep, faces with one RGBA colour each, mesh colour, normals,
+    //    polylines with one colour per Edges element. False entries: properties (not read), unit (no unit field: millimetres),
+    //    points (a polygonal representation is read through its faces), unreferenced (geometry is reached through
+    //    representations), vertex_colors (a face has one colour), unreferenced_vertices (a mesh without triangles has no Face).
+    //    Also reported: root-node, reference-nodes, shared-nodes, mesh-instancing, mesh-file-names (the structure the decoder gives
+    //    back, encode/threedxml.cpp), node-matrix, name-encoding.
+    //    Variant uvr (binary V5_CFV3 representations, formats/catia/uvr_document.hpp): the same structure, the representations
+    //    as CGR's geometry and polyline nodes in the CFV3 grammar. False entries besides: normal_exact (the CFV3 normal block,
+    //    as CGR's), mesh_names (the decoder names a mesh after its file and node offset), mesh_color (read back as the first
+    //    face's colour). Also reported: body-kind only for unmarked meshes (faces carry the solid flag), degenerate-triangles,
+    //    non-finite (the decoder refuses non-finite coordinates).
     static const Row table[] = {
         {"stl", {.colors = false, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .points = false, .per_mesh = false}},
         {"stl/binary", {.colors = true, .tree = false, .names = false, .normals = false, .properties = false, .polylines = false, .groups = false, .unit = false, .color_exact = false, .points = false, .per_mesh = false}},
         {"obj", {.colors = true, .tree = false, .names = true, .normals = true, .properties = false, .polylines = false, .groups = true, .unit = false, .color_exact = false, .point_normals = false}},
         {"ply", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false}},
         {"off", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false}},
-        {"gltf", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false}},
-        {"glb", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false}},
-        {"3mf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = false}},
-        {"dxf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = true}},
+        {"gltf", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = false, .unit = false, .unreferenced = false}},
+        {"3mf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = false, .unit = false, .points = false, .unreferenced = false, .vertex_colors = false}},
+        {"dxf", {.colors = true, .tree = true, .names = true, .normals = false, .properties = false, .polylines = false, .unit = false, .unreferenced = false, .vertex_colors = false, .transform = 1e-6}},
+        {"drc", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false,
+                 .face_colors = false, .position_bits = codec::draco::kPositionQuantizationBits, .normal_bits = codec::draco::kNormalQuantizationBits}},
+        {"drc/edgebreaker", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .points = false,
+                             .per_mesh = false, .face_order = false, .face_colors = false, .unreferenced_vertices = false,
+                             .position_bits = codec::draco::kPositionQuantizationBits, .normal_bits = codec::draco::kNormalQuantizationBits}},
+        {"cgr", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = true, .unit = false, .points = false,
+                 .vertex_colors = false, .unreferenced_vertices = false, .normal_exact = false}},
+        {"3dxml", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = true, .unit = false, .points = false,
+                   .unreferenced = false, .vertex_colors = false, .unreferenced_vertices = false}},
+        {"3dxml/uvr", {.colors = true, .tree = true, .names = true, .normals = true, .properties = false, .polylines = true, .unit = false, .points = false,
+                       .unreferenced = false, .vertex_colors = false, .unreferenced_vertices = false, .normal_exact = false, .mesh_names = false, .mesh_color = false}},
+        {"drc/lossless", {.colors = true, .tree = false, .names = false, .normals = true, .properties = false, .polylines = false, .groups = false, .unit = false, .per_mesh = false,
+                          .face_colors = false}},
     };
     const std::string key = std::string(encoder) + "/" + std::string(variant);
     const Row* best = nullptr;
@@ -351,8 +472,11 @@ CompareOptions options_for(const Capability& cap) {
     o.position = cap.position;
     o.expand_vertices = true;
     o.unit = 1e-9;
+    o.transform = cap.transform;
+    o.face_order = cap.face_order;
     o.tree = cap.tree;
     o.names = cap.names;
+    o.mesh_names = cap.mesh_names;
     o.properties = cap.properties;
     return o;
 }
@@ -361,22 +485,70 @@ std::vector<std::string> allowed_losses(const Capability& cap) {
     // Always possible: the messages of the source's decode are not content of the format; solid / surface is a CATIA
     // notion no mesh format stores; point clouds and triangle meshes may be told apart by no flat format.
     // (overlapping groups: a face has one colour in every format)
-    std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes", "groups"};
+    std::vector<std::string> out = {"warnings", "body-kind", "topology", "empty-meshes", "groups", "root-node", "node-matrix", "shared-nodes", "mesh-name-sharing", "name-encoding", "non-finite", "mesh-instancing", "empty-nodes", "mesh-nodes", "unnamed-meshes", "degenerate-triangles",
+                                    "node-blocks", "equal-blocks", "name-collisions", "point-colors", "point-mesh-names", "reference-nodes", "mesh-file-names"};
     auto allow = [&](bool held, std::initializer_list<const char*> features) {
         if (!held) out.insert(out.end(), features.begin(), features.end());
     };
     allow(cap.colors, {"colors", "vertex-colors", "alpha", "color-precision"});
     allow(cap.color_exact, {"alpha", "color-precision"});
     allow(cap.per_mesh, {"normals", "vertex-colors"});
+    allow(cap.vertex_colors, {"vertex-colors"});
     allow(cap.points, {"point-clouds"});
     allow(cap.groups, {"group-boundaries"});
     allow(cap.point_normals, {"point-normals"});
-    allow(cap.tree, {"node-tree", "transforms", "unreferenced-meshes", "unreferenced-polylines", "mesh-boundaries"});
+    allow(cap.tree, {"node-tree", "transforms", "mesh-boundaries"});
+    allow(cap.tree && cap.unreferenced, {"unreferenced-meshes", "unreferenced-polylines"});
     allow(cap.unit, {"units"});
-    allow(cap.names, {"mesh-names"});
+    allow(cap.names && cap.mesh_names, {"mesh-names"});
+    allow(cap.mesh_color, {"mesh-color"});
     allow(cap.normals, {"normals"});
     allow(cap.properties, {"node-properties"});
     allow(cap.polylines, {"polylines", "polyline-vertices", "line-color"});
+    allow(cap.face_order, {"face-order"});
+    allow(cap.face_colors, {"face-colors"});
+    allow(cap.unreferenced_vertices, {"unreferenced-vertices"});
+    allow(cap.position_bits == 0, {"position-quantization"});
+    allow(cap.normal_bits == 0 && cap.normal_exact, {"normal-quantization"});
+    return out;
+}
+
+Scene renumbered(const Scene& scene) {
+    if (scene.nodes.empty()) return scene;
+    constexpr std::uint32_t kNone = 0xFFFFFFFFu;
+    std::vector<std::uint32_t> node_id(scene.nodes.size(), kNone), order;
+    std::vector<std::uint32_t> stack{0};
+    while (!stack.empty()) {  // preorder, children in order
+        const std::uint32_t id = stack.back();
+        stack.pop_back();
+        if (node_id[id] != kNone) continue;
+        node_id[id] = std::uint32_t(order.size());
+        order.push_back(id);
+        const auto& ch = scene.nodes[id].children;
+        for (std::size_t k = ch.size(); k-- > 0;) stack.push_back(ch[k]);
+    }
+    Scene out;
+    out.format = scene.format;
+    out.unit_to_mm = scene.unit_to_mm;
+    out.warnings = scene.warnings;
+    out.notes = scene.notes;
+    std::vector<std::uint32_t> mesh_id(scene.meshes.size(), kNone), line_id(scene.polylines.size(), kNone);
+    std::vector<std::uint32_t> mesh_order, line_order;
+    auto number = [](std::vector<std::uint32_t>& ids, std::vector<std::uint32_t>& list, std::uint32_t i) {
+        if (ids[i] == kNone) { ids[i] = std::uint32_t(list.size()); list.push_back(i); }
+        return ids[i];
+    };
+    for (std::uint32_t id : order) {
+        Node n = scene.nodes[id];
+        for (auto& m : n.meshes) m = number(mesh_id, mesh_order, m);
+        for (auto& l : n.polylines) l = number(line_id, line_order, l);
+        for (auto& c : n.children) c = node_id[c];
+        out.nodes.push_back(std::move(n));
+    }
+    for (std::uint32_t i = 0; i < scene.meshes.size(); ++i) number(mesh_id, mesh_order, i);
+    for (std::uint32_t i = 0; i < scene.polylines.size(); ++i) number(line_id, line_order, i);
+    for (std::uint32_t i : mesh_order) out.meshes.push_back(scene.meshes[i]);
+    for (std::uint32_t i : line_order) out.polylines.push_back(scene.polylines[i]);
     return out;
 }
 

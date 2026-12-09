@@ -33,6 +33,60 @@ void Losses::add(std::string feature, std::string detail) {
     list_.push_back({std::move(feature), std::move(detail)});
 }
 
+void report_unreferenced(Losses& losses, std::size_t meshes, std::size_t polylines) {
+    if (meshes) losses.add("unreferenced-meshes", std::to_string(meshes) + " meshes are not reachable from the root node and were not written");
+    if (polylines) losses.add("unreferenced-polylines", std::to_string(polylines) + " polylines are not reachable from the root node and were not written");
+}
+
+std::size_t utf8_sequence(const std::string& s, std::size_t i, unsigned& cp) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) { cp = c; return 1; }
+    const std::size_t n = c >= 0xF0 && c <= 0xF4 ? 4 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xC2 && c < 0xE0 ? 2 : 0;
+    if (n == 0 || i + n > s.size()) return 0;
+    cp = c & (0xFFu >> (n + 1));
+    for (std::size_t k = 1; k < n; ++k) {
+        const unsigned char t = static_cast<unsigned char>(s[i + k]);
+        if ((t & 0xC0) != 0x80) return 0;
+        cp = cp << 6 | (t & 63u);
+    }
+    if ((n == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (n == 4 && (cp < 0x10000 || cp > 0x10FFFF))) return 0;
+    return n;
+}
+
+std::string xml_chars(const std::string& s, bool& bad) {
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') { out += "\xEF\xBF\xBD"; bad = true; }
+            else out += char(c);
+            ++i;
+            continue;
+        }
+        unsigned cp;
+        const std::size_t n = utf8_sequence(s, i, cp);
+        if (n != 0 && cp != 0xFFFE && cp != 0xFFFF) { out.append(s, i, n); i += n; }
+        else { out += "\xEF\xBF\xBD"; bad = true; ++i; }
+    }
+    return out;
+}
+
+bool put_xml_attr(std::string& out, const std::string& s) {
+    bool bad = false;
+    for (char c : xml_chars(s, bad)) {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '"') out += "&quot;";
+        else if (c == '\t') out += "&#9;";
+        else if (c == '\n') out += "&#10;";
+        else if (c == '\r') out += "&#13;";
+        else out += c;
+    }
+    return bad;
+}
+
 std::vector<TextBuf> format_ranges(std::size_t n, std::size_t bytes_per_item, unsigned threads,
                                    const std::function<void(std::size_t, std::size_t, TextBuf&)>& fn) {
     const std::size_t parts = n < 2 * kGrain ? 1 : thread_count(threads);
@@ -182,7 +236,31 @@ VertexNormals vertex_normals(const Part& p, std::uint32_t* const ix) {
 
 }  // namespace
 
-Parts collect(const Scene& scene, Losses& losses) {
+VertexNormalScene::VertexNormalScene(const Scene& source) : source_(&source) {
+    bool any = false;
+    for (const Mesh& m : source.meshes) any |= !m.triangle_normals.empty();
+    if (!any) return;
+    validate(source);
+    own_ = std::make_unique<Scene>(source);
+    for (Mesh& m : own_->meshes) {
+        if (m.triangle_normals.empty()) continue;
+        Part p;
+        p.mesh = &m;
+        std::vector<std::uint32_t> ix(m.indices.size());
+        VertexNormals split = vertex_normals(p, ix.data());
+        for (std::uint32_t v : split.copy_of) {
+            m.positions.insert(m.positions.end(), m.positions.begin() + std::ptrdiff_t(v) * 3, m.positions.begin() + std::ptrdiff_t(v) * 3 + 3);
+            if (!m.colors.empty()) m.colors.insert(m.colors.end(), m.colors.begin() + std::ptrdiff_t(v) * 4, m.colors.begin() + std::ptrdiff_t(v) * 4 + 4);
+        }
+        m.normals = std::move(split.normals);
+        m.normals.insert(m.normals.end(), split.copy_normals.begin(), split.copy_normals.end());
+        m.triangle_normals.clear();
+        m.triangle_normals.shrink_to_fit();
+        m.indices = std::move(ix);
+    }
+}
+
+Parts collect(const Scene& scene, Losses& losses, bool kinds_stored) {
     validate(scene);
     Parts out;
     std::vector<bool> mesh_used(scene.meshes.size(), false);
@@ -245,7 +323,7 @@ Parts collect(const Scene& scene, Losses& losses) {
     if (empty) losses.add("empty-meshes", std::to_string(empty) + " meshes without vertices carry nothing a file could hold, not even their names");
     std::size_t kinds = 0;
     for (const Part& p : out.meshes) kinds += p.mesh->kind != BodyKind::Unknown;
-    if (kinds) losses.add("body-kind", std::to_string(kinds) + " meshes are marked solid or surface, not stored");
+    if (kinds && !kinds_stored) losses.add("body-kind", std::to_string(kinds) + " meshes are marked solid or surface, not stored");
     return out;
 }
 
@@ -459,6 +537,17 @@ Merged merge(const Parts& parts, Losses& losses, unsigned threads) {
     if (boundaries_lost) losses.add("group-boundaries", "adjacent face groups of equal colour are stored as one run of faces");
     out.lines = parts.lines;
     return out;
+}
+
+std::span<const float> finite(const std::vector<float>& v, std::deque<std::vector<float>>& keep, std::size_t& count) {
+    std::size_t bad = 0;
+    for (float x : v) bad += !std::isfinite(x);
+    if (!bad) return v;
+    count += bad;
+    keep.push_back(v);
+    for (float& x : keep.back())
+        if (!std::isfinite(x)) x = 0.0f;
+    return keep.back();
 }
 
 }  // namespace cadcore::enc

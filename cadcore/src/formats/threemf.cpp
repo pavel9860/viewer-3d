@@ -6,7 +6,7 @@
 // (fallback /3D/3dmodel.model). Objects with <mesh> become Meshes; triangle
 // colours come from pid/p1 (or the object's pid/pindex) into basematerials or
 // colorgroup resources. <components> and <build><item> become Nodes with the
-// 3x4 row-vector transform "m00 m01 m02 m10 .. m32". Units map to millimetres.
+// 3x4 row-vector transform "m00 m01 m02 m10 .. m32" (read as doubles). Units map to millimetres.
 // Numbers and indices are parsed strictly: an invalid value is a Malformed error.
 #include <charconv>
 #include <map>
@@ -47,10 +47,11 @@ template <class T> std::vector<T> join(std::vector<Slot<std::vector<T>>>& piece,
     return out;
 }
 
-float to_float(std::string_view s, const char* what) {
+// A decimal number of the model (coordinates are float, matrix entries double: a Matrix4 holds doubles).
+template <class T> T to_real(std::string_view s, const char* what) {
     s = trim(s);
     if (!s.empty() && s[0] == '+') s.remove_prefix(1);
-    float v = 0;
+    T v = 0;
     if (text::parse_real(s.data(), s.data() + s.size(), v) != s.data() + s.size()) fail(ErrorCode::Malformed, std::string("3MF: bad number for ") + what + ": '" + std::string(s) + "'");
     return v;
 }
@@ -96,7 +97,7 @@ Matrix4 parse_transform(std::string_view s) {
         while (p < s.size() && s[p] == ' ') ++p;
         std::size_t e = p;
         while (e < s.size() && s[e] != ' ') ++e;
-        x = to_float(s.substr(p, e - p), "transform");
+        x = to_real<double>(s.substr(p, e - p), "transform");
         p = e;
     }
     // Row-vector convention: p' = p * M  ->  column-major 4x4 for p' = M p.
@@ -194,7 +195,7 @@ private:
                 std::string_view val[3];
                 bool has[3];
                 pick(v, names, val, has);
-                const float x = to_float(val[0], "x"), y = to_float(val[1], "y"), z = to_float(val[2], "z");
+                const float x = to_real<float>(val[0], "x"), y = to_real<float>(val[1], "y"), z = to_real<float>(val[2], "z");
                 piece[k].value.insert(piece[k].value.end(), {x, y, z});
             });
             m.positions = join(piece, n);
@@ -246,7 +247,7 @@ private:
     }
 
     void add_object(const std::string& path, const std::string& id, const Matrix4& t, std::uint32_t parent, int depth) {
-        if (depth > 64) fail(ErrorCode::Malformed, "3MF component nesting deeper than 64 (cycle?)");
+        if (depth > 512) fail(ErrorCode::Malformed, "3MF component nesting deeper than 512 (cycle?)");
         ModelFile& mf = model(path);
         auto it = mf.objects.find(id);
         if (it == mf.objects.end()) fail(ErrorCode::Malformed, "3MF object " + id + " not found in " + path);

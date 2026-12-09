@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -31,6 +33,20 @@ public:
 private:
     std::vector<Loss> list_;
 };
+
+// The losses of the meshes and polylines no node reaches (counts of them): "unreferenced-meshes" and "unreferenced-polylines".
+void report_unreferenced(Losses& losses, std::size_t meshes, std::size_t polylines);
+
+// Length (1..4) of the well-formed UTF-8 sequence at s[i], or 0 when the bytes there are not one (overlong forms, surrogates, values
+// above U+10FFFF and truncated sequences included). `cp` receives the code point.
+std::size_t utf8_sequence(const std::string& s, std::size_t i, unsigned& cp);
+
+// XML 1.0 text (production Char: #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]): `s` with every byte
+// that is not part of a well-formed UTF-8 sequence of such a character replaced by U+FFFD; `bad` is set when one was.
+std::string xml_chars(const std::string& s, bool& bad);
+// Appends an attribute value or element text: xml_chars(s) with & < > " escaped and tab, line feed and carriage return as
+// character references (a parser turns literal ones in attributes into spaces). Returns whether a byte was replaced.
+bool put_xml_attr(std::string& out, const std::string& s);
 
 // --- output ---------------------------------------------------------------------------------------
 //
@@ -160,6 +176,20 @@ inline std::uint8_t* put_bytes(std::uint8_t* p, std::string_view s) { std::memcp
 // Throws EncodeError(InvalidScene) when an array has the wrong size or an index/group leaves its range.
 void validate(const Scene& scene);
 
+// The scene as an encoder that stores normals per vertex sees it: a mesh with per-triangle normals (Mesh::triangle_normals,
+// STL) is split so that every corner keeps its normal (a vertex whose triangles disagree gets a copy per distinct normal,
+// appended after the mesh's vertices; unused vertices get 0 0 0) and holds Mesh::normals instead. The source itself when
+// no mesh has per-triangle normals, so the common case copies nothing. Must not outlive the source.
+class VertexNormalScene {
+public:
+    explicit VertexNormalScene(const Scene& source);
+    const Scene& get() const { return own_ ? *own_ : *source_; }
+
+private:
+    const Scene* source_;
+    std::unique_ptr<Scene> own_;
+};
+
 // One mesh as it is written: positions (and normals) in world space.
 struct Part {
     const Mesh* mesh = nullptr;
@@ -190,9 +220,10 @@ struct Parts {
 
 // Validates the scene, walks the node tree (children in order, parents first) and applies the
 // world transforms to coordinates. Records the losses every flat format shares: tree, transforms,
-// node properties, unreferenced meshes, units, body kinds. A transform with a negative determinant
-// (a mirror) reverses the winding, as glTF specifies and cadcore/compare.hpp does; read corners with Part::index.
-Parts collect(const Scene& scene, Losses& losses);
+// node properties, unreferenced meshes, units, body kinds (unless `kinds_stored`: the format reports what it loses of
+// them itself). A transform with a negative determinant (a mirror) reverses the winding, as glTF specifies and
+// cadcore/compare.hpp does; read corners with Part::index.
+Parts collect(const Scene& scene, Losses& losses, bool kinds_stored = false);
 
 // Triangle ranges tiling [0, triangles) in order, each with one colour: groups as stored (their boundaries
 // are kept, even between equal colours) and gaps between them in Mesh::color. `exact` is false when the
@@ -216,6 +247,10 @@ GroupLoss group_loss(const Mesh& mesh);
 std::vector<Color> triangle_colors(const Mesh& mesh, bool& varying);
 
 bool has_vertex_colors(const Mesh& mesh);
+
+// `v` itself, or a copy kept in `keep` with every non-finite value set to 0 (counted in `count`): the coordinates of
+// formats whose readers refuse NaN and infinities (CATIA CGR and binary 3DXML representations).
+std::span<const float> finite(const std::vector<float>& v, std::deque<std::vector<float>>& keep, std::size_t& count);
 
 // --- one object from many -------------------------------------------------------------------------
 

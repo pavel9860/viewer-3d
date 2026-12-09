@@ -36,7 +36,7 @@ std::string differs(const brep::Model& a, const brep::Model& b) {
     if (a.vertices.size() != b.vertices.size()) return "vertex count";
     if (a.edges.size() != b.edges.size()) return "edges";
     for (std::size_t i = 0; i < a.edges.size(); ++i)
-        if (a.edges[i].v0 != b.edges[i].v0 || a.edges[i].v1 != b.edges[i].v1 || a.edges[i].id != b.edges[i].id) return "edge " + std::to_string(i);
+        if (a.edges[i].v0 != b.edges[i].v0 || a.edges[i].v1 != b.edges[i].v1 || a.edges[i].id != b.edges[i].id || a.edges[i].tol != b.edges[i].tol) return "edge " + std::to_string(i);
     if (a.coedges.size() != b.coedges.size()) return "coedges";
     for (std::size_t i = 0; i < a.coedges.size(); ++i) {
         const auto &x = a.coedges[i], &y = b.coedges[i];
@@ -109,6 +109,40 @@ TEST_CASE("brep binary: every table, odd float bits, empty and shared records ro
     const auto e = brep::encode(empty);
     CHECK(e.size() == 8 + 40);
     CHECK(differs(empty, brep::decode_binary(view(e))).empty());
+}
+
+TEST_CASE("brep binary: the TOLS section lists the edges with a tolerance, increasing, and nothing may follow it") {
+    brep::Model m = testsupport::synthetic_cube_ir();
+    const auto plain = brep::encode(m);
+    m.edges[3].tol = 0.25;
+    m.edges[7].tol = 1e-6;
+    const auto bytes = brep::encode(m);
+    REQUIRE(bytes.size() == plain.size() + 4 + 4 + 2 * 12);
+    CHECK(std::memcmp(bytes.data() + plain.size(), "TOLS", 4) == 0);
+    CHECK(std::equal(plain.begin(), plain.end(), bytes.begin()));
+    const brep::Model back = brep::decode_binary(view(bytes));
+    CHECK(differs(m, back).empty());
+    CHECK(back.edges[3].tol == 0.25);
+    CHECK(back.edges[0].tol == 0);
+    CHECK(brep::encode(back) == bytes);
+    CHECK(testsupport::validate_serialized_ir(bytes, m).empty());
+    auto malformed = [&](std::vector<std::uint8_t> b) {
+        try { brep::decode_binary(view(b)); return false; } catch (const DecodeError& e) { return e.code() == ErrorCode::Malformed; }
+    };
+    auto swapped = bytes;  // edges 7, 3: not increasing
+    for (int k = 0; k < 4; ++k) std::swap(swapped[plain.size() + 8 + k], swapped[plain.size() + 20 + k]);
+    CHECK(malformed(swapped));
+    auto extra = bytes;
+    extra.push_back(0);
+    CHECK(malformed(extra));
+    auto negative = bytes;
+    negative.back() |= 0x80;  // the sign of the last tolerance
+    CHECK(malformed(negative));
+    auto outside = bytes;
+    outside[plain.size() + 8] = 99;
+    CHECK(malformed(outside));
+    m.edges[0].tol = -1;
+    try { brep::encode(m); CHECK(false); } catch (const EncodeError&) {}
 }
 
 TEST_CASE("brep binary: every proper prefix of a file is rejected, none crashes") {

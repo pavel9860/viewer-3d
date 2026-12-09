@@ -1,6 +1,11 @@
 #include "codec/draco/attributes.hpp"
 
+#include "codec/draco/constants.hpp"
 #include "codec/draco/kd_tree.hpp"
+#include "codec/draco/octahedron.hpp"
+#include "codec/draco/prediction.hpp"
+#include "codec/draco/quantization.hpp"
+#include "codec/draco/traversal.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -11,19 +16,6 @@
 namespace cadcore::codec::draco {
 namespace {
 
-// ---- enums ---------------------------------------------------------------------------------------------
-
-constexpr int MESH_VERTEX_ATTRIBUTE = 0;
-constexpr int TRAVERSAL_DEPTH_FIRST = 0, TRAVERSAL_PREDICTION_DEGREE = 1;
-constexpr int SEQ_GENERIC = 0, SEQ_INTEGER = 1, SEQ_QUANTIZATION = 2, SEQ_NORMALS = 3;
-constexpr int PREDICTION_NONE = -2, PREDICTION_DIFFERENCE = 0, PARALLELOGRAM = 1, MULTI_PARALLELOGRAM = 2,
-              TEX_COORDS_DEPRECATED = 3, CONSTRAINED_MULTI_PARALLELOGRAM = 4, TEX_COORDS_PORTABLE = 5,
-              GEOMETRIC_NORMAL = 6, NUM_PREDICTION_SCHEMES = 7;
-constexpr int TRANSFORM_NONE = -1, TRANSFORM_WRAP = 1, TRANSFORM_OCTAHEDRON = 2, TRANSFORM_OCTAHEDRON_CANONICALIZED = 3,
-              NUM_TRANSFORMS = 4;
-constexpr int ATT_POSITION = 0;
-constexpr int kNumNamedAttributeTypes = 9;  // POSITION .. WEIGHTS
-
 int data_type_length(int dt) {
     static constexpr int kLen[12] = {0, 1, 1, 2, 2, 4, 4, 8, 8, 4, 8, 1};
     return dt >= 1 && dt <= 11 ? kLen[dt] : 0;
@@ -32,116 +24,19 @@ int data_type_length(int dt) {
 std::int32_t add_u(std::int32_t a, std::int32_t b) { return std::int32_t(std::uint32_t(a) + std::uint32_t(b)); }
 std::int32_t sub_u(std::int32_t a, std::int32_t b) { return std::int32_t(std::uint32_t(a) - std::uint32_t(b)); }
 
-int most_significant_bit(std::uint32_t n) {
-    int msb = -1;
-    while (n) { ++msb; n >>= 1; }
-    return msb;
-}
-
-// ---- octahedral normals -----------------------------------------------------------------------------------
-
-struct Octahedron {
-    std::int32_t bits = 0, max_quantized = 0, max_value = 0, center = 0;
-    float dequant_scale = 0;
-
-    void set_bits(std::int32_t q) {
-        if (q < 2 || q > 30) bad("normal quantization bits out of range");
-        bits = q;
-        max_quantized = std::int32_t((1u << q) - 1);
-        max_value = max_quantized - 1;
-        dequant_scale = 2.f / float(max_value);
-        center = max_value / 2;
-    }
-    void set_max_quantized(std::int32_t mq) {
-        if (mq % 2 == 0) bad("even maximum quantized normal value");
-        set_bits(most_significant_bit(std::uint32_t(mq)) + 1);
-    }
-    bool in_diamond(std::int32_t s, std::int32_t t) const { return std::uint32_t(std::abs(s)) + std::uint32_t(std::abs(t)) <= std::uint32_t(center); }
-    void invert_diamond(std::int32_t& s, std::int32_t& t) const {
-        std::int32_t ss, st;
-        if (s >= 0 && t >= 0) { ss = 1; st = 1; }
-        else if (s <= 0 && t <= 0) { ss = -1; st = -1; }
-        else { ss = s > 0 ? 1 : -1; st = t > 0 ? 1 : -1; }
-        const std::uint32_t cs = std::uint32_t(ss * center), ct = std::uint32_t(st * center);
-        std::uint32_t us = std::uint32_t(s), ut = std::uint32_t(t);
-        us = us + us - cs;
-        ut = ut + ut - ct;
-        if (ss * st >= 0) { const std::uint32_t tmp = us; us = 0u - ut; ut = 0u - tmp; }
-        else std::swap(us, ut);
-        us += cs;
-        ut += ct;
-        s = std::int32_t(us) / 2;
-        t = std::int32_t(ut) / 2;
-    }
-    std::int32_t mod_max(std::int32_t x) const {
-        if (x > center) return x - max_quantized;
-        if (x < -center) return x + max_quantized;
-        return x;
-    }
-    void canonicalize_coords(std::int32_t& s, std::int32_t& t) const {
-        if ((s == 0 && t == 0) || (s == 0 && t == max_value) || (s == max_value && t == 0)) { s = max_value; t = max_value; }
-        else if (s == 0 && t > center) t = center - (t - center);
-        else if (s == max_value && t < center) t = center + (center - t);
-        else if (t == max_value && s < center) s = center + (center - s);
-        else if (t == 0 && s > center) s = center - (s - center);
-    }
-    void vector_to_coords(const std::int32_t* v, std::int32_t& s, std::int32_t& t) const {
-        if (v[0] >= 0) {
-            s = v[1] + center;
-            t = v[2] + center;
-        } else {
-            s = v[1] < 0 ? std::abs(v[2]) : max_value - std::abs(v[2]);
-            t = v[2] < 0 ? std::abs(v[1]) : max_value - std::abs(v[1]);
-        }
-        canonicalize_coords(s, t);
-    }
-    void canonicalize_vector(std::int32_t* v) const {
-        const std::int64_t abs_sum = std::int64_t(std::abs(std::int64_t(v[0]))) + std::abs(std::int64_t(v[1])) + std::abs(std::int64_t(v[2]));
-        if (abs_sum == 0) {
-            v[0] = center;
-        } else {
-            v[0] = std::int32_t(std::int64_t(v[0]) * center / abs_sum);
-            v[1] = std::int32_t(std::int64_t(v[1]) * center / abs_sum);
-            const std::int32_t r = center - std::abs(v[0]) - std::abs(v[1]);
-            v[2] = v[2] >= 0 ? r : -r;
-        }
-    }
-    void to_unit_vector(std::int32_t qs, std::int32_t qt, float* out) const {
-        float y = float(qs) * dequant_scale - 1.f, z = float(qt) * dequant_scale - 1.f;
-        const float x = 1.f - std::abs(y) - std::abs(z);
-        float x_offset = -x;
-        x_offset = x_offset < 0 ? 0 : x_offset;
-        y += y < 0 ? x_offset : -x_offset;
-        z += z < 0 ? x_offset : -x_offset;
-        const float n2 = x * x + y * y + z * z;
-        if (n2 < 1e-6f) {
-            out[0] = out[1] = out[2] = 0;
-        } else {
-            const float d = 1.0f / std::sqrt(n2);
-            out[0] = x * d;
-            out[1] = y * d;
-            out[2] = z * d;
-        }
-    }
-};
-
 // ---- prediction transforms ----------------------------------------------------------------------------------
 
 struct Transform {
     int type = TRANSFORM_NONE;
-    std::int32_t min_value = 0, max_value = 0, max_dif = 0;  // wrap
+    WrapTransform wrap;
     Octahedron oct;                                          // octahedron transforms
 
     bool corrections_positive() const { return type == TRANSFORM_OCTAHEDRON || type == TRANSFORM_OCTAHEDRON_CANONICALIZED; }
 
     void decode(Stream& s) {
         if (type == TRANSFORM_WRAP) {
-            min_value = s.i32();
-            max_value = s.i32();
-            if (min_value > max_value) bad("wrap transform minimum exceeds maximum");
-            const std::int64_t dif = std::int64_t(max_value) - min_value;
-            if (dif >= INT32_MAX) bad("wrap transform range too large");
-            max_dif = std::int32_t(1 + dif);
+            const std::int32_t lo = s.i32();
+            wrap.set(lo, s.i32());
         } else if (type == TRANSFORM_OCTAHEDRON_CANONICALIZED) {
             const std::int32_t mq = s.i32();
             s.i32();  // center value (derived from mq)
@@ -155,13 +50,7 @@ struct Transform {
 
     void original(const std::int32_t* pred, const std::int32_t* corr, std::int32_t* out, int nc) const {
         if (type == TRANSFORM_WRAP) {
-            for (int i = 0; i < nc; ++i) {
-                const std::int32_t p = std::clamp(pred[i], min_value, max_value);
-                std::int64_t v = std::int64_t(p) + corr[i];
-                if (v > max_value) v -= max_dif;
-                else if (v < min_value) v += max_dif;
-                out[i] = std::int32_t(v);
-            }
+            for (int i = 0; i < nc; ++i) out[i] = wrap.original(pred[i], corr[i]);
         } else if (type == TRANSFORM_OCTAHEDRON_CANONICALIZED) {
             std::int32_t px = sub_u(pred[0], oct.center), py = sub_u(pred[1], oct.center);
             const bool in_diamond = oct.in_diamond(px, py);
@@ -236,9 +125,6 @@ private:
     // sequencing
     void generate_sequence(Dec& d);
     template <class T> void traverse(Dec& d, const T& table);
-    template <class T> void depth_first(Dec& d, const T& t, std::int32_t corner, std::vector<bool>& face_vis, std::vector<bool>& vert_vis);
-    template <class T> void prediction_degree(Dec& d, const T& t, std::int32_t corner, std::vector<bool>& face_vis, std::vector<bool>& vert_vis,
-                                              std::vector<int>& degree);
     // values
     void decode_kd_tree(Dec& d);
     void decode_portable(Dec& d, Attr& a);
@@ -262,133 +148,13 @@ private:
     bool one_triangle_ = false;
 };
 
-// ---- traversal ---------------------------------------------------------------------------------------------------
-
-template <class T>
-void AttributeDecoder::depth_first(Dec& d, const T& t, std::int32_t corner, std::vector<bool>& face_vis, std::vector<bool>& vert_vis) {
-    auto face_visited = [&](std::int32_t c) { return c == kInvalid || face_vis[std::size_t(c / 3)]; };
-    auto visit = [&](std::int32_t v, std::int32_t c) {
-        if (v < 0) bad("traversal reached an unmapped corner");
-        vert_vis[std::size_t(v)] = true;
-        d.point_ids.push_back(c_.faces[std::size_t(c)]);
-        d.data_to_corner.push_back(c);
-        d.vertex_to_data[std::size_t(v)] = std::int32_t(d.data_to_corner.size()) - 1;
-    };
-    if (face_visited(corner)) return;
-    std::vector<std::int32_t> stack{corner};
-    const std::int32_t nv = t.Vertex(t.Next(corner)), pv = t.Vertex(t.Previous(corner));
-    if (nv < 0 || pv < 0) bad("traversal reached an unmapped corner");
-    if (!vert_vis[std::size_t(nv)]) visit(nv, t.Next(corner));
-    if (!vert_vis[std::size_t(pv)]) visit(pv, t.Previous(corner));
-    while (!stack.empty()) {
-        corner = stack.back();
-        if (corner == kInvalid || face_vis[std::size_t(corner / 3)]) { stack.pop_back(); continue; }
-        while (true) {
-            face_vis[std::size_t(corner / 3)] = true;
-            const std::int32_t v = t.Vertex(corner);
-            if (v < 0) bad("traversal reached an unmapped corner");
-            if (!vert_vis[std::size_t(v)]) {
-                const bool on_boundary = t.IsOnBoundary(v);
-                visit(v, corner);
-                if (!on_boundary) {
-                    corner = t.GetRightCorner(corner);
-                    if (corner == kInvalid) bad("interior vertex without a right face");
-                    continue;
-                }
-            }
-            const std::int32_t rc = t.GetRightCorner(corner), lc = t.GetLeftCorner(corner);
-            const bool rv = face_visited(rc), lv = face_visited(lc);
-            if (rv) {
-                if (lv) { stack.pop_back(); break; }
-                corner = lc;
-            } else if (lv) {
-                corner = rc;
-            } else {
-                stack.back() = lc;
-                stack.push_back(rc);
-                break;
-            }
-        }
-    }
-}
-
-template <class T>
-void AttributeDecoder::prediction_degree(Dec& d, const T& t, std::int32_t corner, std::vector<bool>& face_vis, std::vector<bool>& vert_vis,
-                                         std::vector<int>& degree) {
-    constexpr int kMaxPriority = 3;
-    std::vector<std::int32_t> stacks[kMaxPriority];
-    int best = 0;
-    auto face_visited = [&](std::int32_t c) { return c == kInvalid || face_vis[std::size_t(c / 3)]; };
-    auto visit = [&](std::int32_t v, std::int32_t c) {
-        if (v < 0) bad("traversal reached an unmapped corner");
-        vert_vis[std::size_t(v)] = true;
-        d.point_ids.push_back(c_.faces[std::size_t(c)]);
-        d.data_to_corner.push_back(c);
-        d.vertex_to_data[std::size_t(v)] = std::int32_t(d.data_to_corner.size()) - 1;
-    };
-    auto priority = [&](std::int32_t c) {
-        const std::int32_t tip = t.Vertex(c);
-        int p = 0;
-        if (!vert_vis[std::size_t(tip)]) p = ++degree[std::size_t(tip)] > 1 ? 1 : 2;
-        return std::min(p, kMaxPriority - 1);
-    };
-    auto pop = [&]() -> std::int32_t {
-        for (int i = best; i < kMaxPriority; ++i)
-            if (!stacks[i].empty()) {
-                const std::int32_t r = stacks[i].back();
-                stacks[i].pop_back();
-                best = i;
-                return r;
-            }
-        return kInvalid;
-    };
-    auto push = [&](std::int32_t c, int p) {
-        stacks[p].push_back(c);
-        if (p < best) best = p;
-    };
-    stacks[0].push_back(corner);
-    const std::int32_t nv = t.Vertex(t.Next(corner)), pv = t.Vertex(t.Previous(corner)), tip = t.Vertex(corner);
-    if (nv < 0 || pv < 0 || tip < 0) bad("traversal reached an unmapped corner");
-    if (!vert_vis[std::size_t(nv)]) visit(nv, t.Next(corner));
-    if (!vert_vis[std::size_t(pv)]) visit(pv, t.Previous(corner));
-    if (!vert_vis[std::size_t(tip)]) visit(tip, corner);
-    while ((corner = pop()) != kInvalid) {
-        if (face_vis[std::size_t(corner / 3)]) continue;
-        while (true) {
-            face_vis[std::size_t(corner / 3)] = true;
-            const std::int32_t v = t.Vertex(corner);
-            if (v < 0) bad("traversal reached an unmapped corner");
-            if (!vert_vis[std::size_t(v)]) visit(v, corner);
-            const std::int32_t rc = t.GetRightCorner(corner), lc = t.GetLeftCorner(corner);
-            const bool rv = face_visited(rc), lv = face_visited(lc);
-            if (!lv) {
-                const int p = priority(lc);
-                if (rv && p <= best) { corner = lc; continue; }
-                push(lc, p);
-            }
-            if (!rv) {
-                const int p = priority(rc);
-                if (p <= best) { corner = rc; continue; }
-                push(rc, p);
-            }
-            break;
-        }
-    }
-}
-
 template <class T>
 void AttributeDecoder::traverse(Dec& d, const T& t) {
-    const std::size_t nverts = std::size_t(t.num_vertices());
-    std::vector<bool> face_vis(std::size_t(t.num_faces()), false), vert_vis(nverts, false);
-    std::size_t map_size = nverts;
+    std::size_t map_size = std::size_t(t.num_vertices());
     if (d.data_id >= 0) map_size = std::max(map_size, std::size_t(c_.table.num_vertices()));
-    d.vertex_to_data.assign(map_size, -1);
-    if (d.traversal == TRAVERSAL_DEPTH_FIRST) {
-        for (std::int32_t f = 0; f < t.num_faces(); ++f) depth_first(d, t, 3 * f, face_vis, vert_vis);
-    } else {
-        std::vector<int> degree(nverts, 0);
-        for (std::int32_t f = 0; f < t.num_faces(); ++f) prediction_degree(d, t, 3 * f, face_vis, vert_vis, degree);
-    }
+    traverse_vertices(t, d.traversal, map_size, d.data_to_corner, d.vertex_to_data);
+    d.point_ids.resize(d.data_to_corner.size());
+    for (std::size_t i = 0; i < d.data_to_corner.size(); ++i) d.point_ids[i] = c_.faces[std::size_t(d.data_to_corner[i])];
     // Point -> attribute entry for every attribute of this decoder.
     std::vector<std::uint32_t> p2e(c_.num_points, 0xffffffffu);
     for (std::int32_t c = 0; c < t.num_faces() * 3; ++c) {
@@ -444,18 +210,7 @@ void AttributeDecoder::predict(const Dec& d, const T& t, const Attr& a, int meth
         if (v < 0 || std::size_t(v) >= v2d.size()) bad("prediction vertex out of range");
         return v2d[std::size_t(v)];
     };
-    auto parallelogram = [&](std::int32_t entry, std::int32_t ci, std::int32_t* res) {
-        const std::int32_t oci = t.Opposite(ci);
-        if (oci == kInvalid) return false;
-        const std::int32_t vo = vtod(t.Vertex(oci)), vn = vtod(t.Vertex(t.Next(oci))), vp = vtod(t.Vertex(t.Previous(oci)));
-        if (vo < 0 || vn < 0 || vp < 0) bad("parallelogram vertex without an entry");
-        if (!(vo < entry && vn < entry && vp < entry)) return false;
-        for (int c = 0; c < nc; ++c) {
-            const std::int64_t r = std::int64_t(out[std::size_t(vn) * nc + c]) + out[std::size_t(vp) * nc + c] - out[std::size_t(vo) * nc + c];
-            res[c] = std::int32_t(std::uint32_t(std::uint64_t(r)));
-        }
-        return true;
-    };
+    auto parallelogram = [&](std::int32_t entry, std::int32_t ci, std::int32_t* res) { return draco::parallelogram(t, v2d, entry, ci, out, nc, res); };
     auto from_previous = [&](std::size_t p) { tr.original(out + (p - 1) * nc, corr.data() + p * nc, out + p * nc, nc); };
 
     if (method == PARALLELOGRAM || method == MULTI_PARALLELOGRAM || method == CONSTRAINED_MULTI_PARALLELOGRAM) {
@@ -754,8 +509,7 @@ void AttributeDecoder::decode_integer(Dec& d, Attr& a, int method, int transform
     }
     if (num_values > 0 && !(scheme && tr.corrections_positive()))
         for (auto& v : data) {
-            const std::uint32_t u = std::uint32_t(v);
-            v = (u & 1) ? -std::int32_t(u >> 1) - 1 : std::int32_t(u >> 1);
+            v = unzigzag(std::uint32_t(v));
         }
     if (scheme) {
         // DecodePredictionData
@@ -860,12 +614,11 @@ void AttributeDecoder::transform_to_original(Attr& a) {
         }
     } else if (a.seq_type == SEQ_QUANTIZATION) {
         if (a.data_type != 9) bad("quantized attribute must be float32");
-        const std::int32_t max_q = std::int32_t((1u << std::uint32_t(a.quantization_bits)) - 1);
-        const float delta = a.range / float(max_q);
+        const float delta = quantization_delta(a.range, a.quantization_bits);
         a.values.resize(a.portable.size());
         const std::size_t nc = std::size_t(a.num_components);
         for (std::size_t i = 0; i < n; ++i)
-            for (std::size_t c = 0; c < nc; ++c) a.values[i * nc + c] = float(a.portable[i * nc + c]) * delta + a.min_values[c];
+            for (std::size_t c = 0; c < nc; ++c) a.values[i * nc + c] = dequantize(a.portable[i * nc + c], delta, a.min_values[c]);
     } else if (a.seq_type == SEQ_NORMALS) {
         if (a.data_type != 9 || a.num_components != 3) bad("normal attribute must be 3 x float32");
         Octahedron oct;
@@ -951,8 +704,7 @@ void AttributeDecoder::decode_kd_tree(Dec& d) {
     }
     std::vector<std::int32_t> mins(signed_components);
     for (auto& m : mins) {
-        const std::uint32_t u = s_.varint32();
-        m = (u & 1) ? -std::int32_t(u >> 1) - 1 : std::int32_t(u >> 1);
+        m = unzigzag(s_.varint32());
     }
     std::uint32_t offset = 0;
     std::size_t signed_pos = 0;
@@ -965,9 +717,8 @@ void AttributeDecoder::decode_kd_tree(Dec& d) {
         a.point_to_entry = identity;
         float delta = 0;
         if (a.data_type == 9) {
-            const std::int32_t max_q = std::int32_t((1u << std::uint32_t(a.quantization_bits)) - 1);
-            if (max_q <= 0) bad("invalid kd-tree quantization");
-            delta = a.range / float(max_q);
+            if (max_quantized(a.quantization_bits) <= 0) bad("invalid kd-tree quantization");
+            delta = quantization_delta(a.range, a.quantization_bits);
         }
         for (std::uint32_t p = 0; p < n; ++p)
             for (std::size_t c = 0; c < nc; ++c) {
@@ -984,7 +735,7 @@ void AttributeDecoder::decode_kd_tree(Dec& d) {
                         v = a.data_type == 1 ? double(std::int8_t(sv)) : a.data_type == 3 ? double(std::int16_t(sv)) : double(sv);
                         break;
                     }
-                    case 9: v = float(std::int32_t(u)) * delta + a.min_values[c]; break;
+                    case 9: v = dequantize(std::int32_t(u), delta, a.min_values[c]); break;
                     default: break;
                 }
                 a.values[std::size_t(p) * nc + c] = v;

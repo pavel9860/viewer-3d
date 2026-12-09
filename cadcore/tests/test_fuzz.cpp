@@ -34,10 +34,17 @@
 #include "support/fixtures.hpp"
 #include "support/meshopt_cases.hpp"
 #include "testgen/testgen.hpp"
-#include "testgen/zipwriter.hpp"
+#include "codec/deflate.hpp"
+#include "formats/zip_writer.hpp"
 
 using namespace cadcore;
-using Bytes = std::vector<std::uint8_t>;
+using Vec = std::vector<std::uint8_t>;
+
+// A zip archive as the std::vector the fuzz seeds and targets use (the writer's Bytes differ only in allocator).
+Vec zip_vec(const std::vector<formats::ZipFile>& entries) {
+    const cadcore::Bytes z = formats::write_zip(entries);
+    return Vec(z.begin(), z.end());
+}
 
 namespace {
 
@@ -49,7 +56,7 @@ struct Rng {
 };
 
 // --- crash capture ---------------------------------------------------------------------------------
-thread_local const Bytes* g_current = nullptr;
+thread_local const Vec* g_current = nullptr;
 thread_local char g_crash_path[512] = "";
 
 void on_signal(int sig) {
@@ -78,7 +85,7 @@ std::filesystem::path crash_dir() {
 }
 
 // --- mutations -------------------------------------------------------------------------------------
-void flip_bytes(Bytes& b, Rng& r) {
+void flip_bytes(Vec& b, Rng& r) {
     static const std::uint8_t special[] = {0x00, 0xff, 0x7f, 0x80};
     const int n = 1 + int(r.below(8));
     for (int i = 0; i < n && !b.empty(); ++i) {
@@ -88,7 +95,7 @@ void flip_bytes(Bytes& b, Rng& r) {
     }
 }
 
-void length_field(Bytes& b, Rng& r) {
+void length_field(Vec& b, Rng& r) {
     if (b.size() < 4) return;
     const std::uint32_t values[] = {0, 1, 0xffffffffu, 0x7fffffffu, std::uint32_t(b.size()), 0x80000000u, 0x10000u};
     const std::size_t at = r.below(b.size() - 3) & ~std::size_t(3);
@@ -104,7 +111,7 @@ std::vector<std::string> split_lines(const std::string& s) {
     return out;
 }
 
-Bytes text_lines(const Bytes& in, Rng& r) {
+Vec text_lines(const Vec& in, Rng& r) {
     static const char* extremes[] = {"0", "-1", "1e308", "-1e308", "nan", "99999999999", "4294967296", "", "1e-320", "2147483648", "-0", "1.5"};
     auto lines = split_lines(std::string(in.begin(), in.end()));
     if (lines.size() < 2) return in;
@@ -123,30 +130,30 @@ Bytes text_lines(const Bytes& in, Rng& r) {
     }
     std::string out;
     for (std::size_t i = 0; i < lines.size(); ++i) out += lines[i] + (i + 1 < lines.size() ? "\n" : "");
-    return Bytes(out.begin(), out.end());
+    return Vec(out.begin(), out.end());
 }
 
 // --- targets ---------------------------------------------------------------------------------------
 struct Seed {
     std::string name;
-    Bytes bytes;
+    Vec bytes;
     bool text = false;
 };
-using Run = std::function<void(const Bytes&)>;
+using Run = std::function<void(const Vec&)>;
 
 struct Target {
     const char* name;
     std::function<std::vector<Seed>()> seeds;  // may SKIP (corpus seeds)
     Run run;
     // optional: structure-aware mutation of a seed that returns a complete input (e.g. mutate XML, re-zip)
-    std::function<Bytes(const Seed&, Rng&)> structured = nullptr;
+    std::function<Vec(const Seed&, Rng&)> structured = nullptr;
 };
 
-Bytes to_bytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
+Vec to_bytes(const std::string& s) { return Vec(s.begin(), s.end()); }
 
 Seed seed_of(const testgen::Files& f, std::string name, bool text = false) { return {std::move(name), f.front().second, text}; }
 
-void decode_named(const Bytes& b, const char* filename) {
+void decode_named(const Vec& b, const char* filename) {
     try {
         (void)decode(ByteView(b.data(), b.size()), filename);
     } catch (const DecodeError&) {
@@ -159,7 +166,7 @@ void fuzz(const Target& t, const Seed& seed, int index, int scale) {
     Rng rng(std::hash<std::string>{}(std::string(t.name) + seed.name) + std::uint64_t(index));
     int failures = 0;
     std::size_t counter = 0;
-    auto exec = [&](const Bytes& input, const char* mutation, std::size_t iteration) {
+    auto exec = [&](const Vec& input, const char* mutation, std::size_t iteration) {
         if (failures >= 3) return;  // enough evidence per seed
         std::snprintf(g_crash_path, sizeof g_crash_path, "%s/%s-%s-%s-%zu.bin", crash_dir().string().c_str(), t.name, seed.name.c_str(), mutation, iteration);
         g_current = &input;
@@ -200,16 +207,16 @@ void fuzz(const Target& t, const Seed& seed, int index, int scale) {
             for (std::size_t k = 0; k < 96; ++k) cuts.push_back(n * k / 96);
             for (std::size_t c = n - 32; c < n; ++c) cuts.push_back(c);
         }
-        for (std::size_t c : cuts) exec(Bytes(seed.bytes.begin(), seed.bytes.begin() + std::ptrdiff_t(c)), "truncate", c);
+        for (std::size_t c : cuts) exec(Vec(seed.bytes.begin(), seed.bytes.begin() + std::ptrdiff_t(c)), "truncate", c);
     }
     const int iters = (seed.bytes.size() > 200000 ? 6 : 150) * scale;
     for (int i = 0; i < iters; ++i) {
-        Bytes b = seed.bytes;
+        Vec b = seed.bytes;
         flip_bytes(b, rng);
         exec(b, "flip", std::size_t(i));
     }
     for (int i = 0; i < iters / 2; ++i) {
-        Bytes b = seed.bytes;
+        Vec b = seed.bytes;
         length_field(b, rng);
         exec(b, "length", std::size_t(i));
     }
@@ -286,25 +293,28 @@ void walk_xml(const xml::Element& e, int depth) {
 }
 
 // 3MF: the model XML mutated as text, the archive written again, so the zip layer stays valid.
-Bytes mutate_3mf(const Seed& seed, Rng& rng) {
+Vec mutate_3mf(const Seed& seed, Rng& rng) {
     formats::ZipArchive zip(ByteView(seed.bytes.data(), seed.bytes.size()));
-    std::vector<testgen::ZipEntryIn> entries;
+    std::vector<std::string> names, texts;
     for (const std::string& name : zip.names()) {
         auto data = zip.read(name);
         std::string text(data->begin(), data->end());
         if (name.find(".model") != std::string::npos) {
-            Bytes m = text_lines(Bytes(text.begin(), text.end()), rng);  // few lines: also split on '>' below
+            Vec m = text_lines(Vec(text.begin(), text.end()), rng);  // few lines: also split on '>' below
             if (rng.below(2)) {
                 std::string s(text);
                 const std::size_t at = s.find_first_of("<>", rng.below(s.size()));
                 if (at != std::string::npos) s.erase(at, 1 + rng.below(3));
-                m = Bytes(s.begin(), s.end());
+                m = Vec(s.begin(), s.end());
             }
             text.assign(m.begin(), m.end());
         }
-        entries.push_back({name, text, true});
+        names.push_back(name);
+        texts.push_back(std::move(text));
     }
-    return testgen::write_zip(entries);
+    std::vector<formats::ZipFile> entries;
+    for (std::size_t i = 0; i < names.size(); ++i) entries.push_back({names[i], ByteView(texts[i].data(), texts[i].size()), formats::ZipMethod::Deflate});
+    return zip_vec(entries);
 }
 
 std::vector<Target> targets() {
@@ -321,54 +331,57 @@ std::vector<Target> targets() {
                        return std::vector<Seed>{seed_of(variant("dxf-ascii").write(cube), "cube", true), seed_of(variant("dxf-ascii").write(cyl), "cylinder", true),
                                                 {"mixed", to_bytes(mixed_dxf()), true}};
                    },
-                   [](const Bytes& b) { decode_named(b, "t.dxf"); }});
+                   [](const Vec& b) { decode_named(b, "t.dxf"); }});
     out.push_back({"dxf-binary", [=] {
                        return std::vector<Seed>{seed_of(variant("dxf-binary").write(cube), "r13"), seed_of(variant("dxf-binary-r12").write(cube), "r12"),
                                                 seed_of(variant("dxf-binary").write(cyl), "r13-cylinder")};
                    },
-                   [](const Bytes& b) { decode_named(b, "t.dxf"); }});
+                   [](const Vec& b) { decode_named(b, "t.dxf"); }});
     out.push_back({"zip", [=] {
-                       Bytes a(300), b(5000);
+                       Vec a(300), b(5000);
                        for (std::size_t i = 0; i < a.size(); ++i) a[i] = std::uint8_t(i * 7);
                        for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::uint8_t((i / 13) ^ (i % 5));
-                       return std::vector<Seed>{{"mixed", testgen::write_zip({{"dir/a.bin", std::string(a.begin(), a.end()), true}, {"b.txt", std::string(b.begin(), b.end()), false},
-                                                                                {"c.xml", mixed_xml(), true}}), false}};
+                       const std::string xml = mixed_xml();
+                       const auto view = [](const Vec& v) { return ByteView(v.data(), v.size()); };
+                       using formats::ZipMethod;
+                       return std::vector<Seed>{{"mixed", zip_vec({{"dir/a.bin", view(a), ZipMethod::Deflate}, {"b.txt", view(b), ZipMethod::Stored},
+                                                                              {"c.xml", ByteView(xml.data(), xml.size()), ZipMethod::Deflate}}), false}};
                    },
-                   [](const Bytes& b) {
+                   [](const Vec& b) {
                        formats::ZipArchive zip(ByteView(b.data(), b.size()));
                        for (const std::string& n : zip.names()) (void)zip.read(n);
                    }});
     out.push_back({"inflate", [=] {
-                       Bytes plain(4000);
+                       Vec plain(4000);
                        for (std::size_t i = 0; i < plain.size(); ++i) plain[i] = std::uint8_t((i * i) >> 5);
                        std::string rep;
                        for (int i = 0; i < 200; ++i) rep += "vertex 0.125 -3.5e2 endloop\n";
-                       return std::vector<Seed>{{"noise", testgen::deflate_fixed(plain.data(), plain.size()), false},
-                                                {"repetitive", testgen::deflate_fixed(reinterpret_cast<const std::uint8_t*>(rep.data()), rep.size()), false},
-                                                {"stored", Bytes{0x01, 0x05, 0x00, 0xfa, 0xff, 'h', 'e', 'l', 'l', 'o'}, false}};
+                       return std::vector<Seed>{{"noise", codec::deflate(plain.data(), plain.size(), {.blocks = codec::BlockKind::Fixed}), false},
+                                                {"repetitive", codec::deflate(reinterpret_cast<const std::uint8_t*>(rep.data()), rep.size(), {.blocks = codec::BlockKind::Dynamic}), false},
+                                                {"stored", Vec{0x01, 0x05, 0x00, 0xfa, 0xff, 'h', 'e', 'l', 'l', 'o'}, false}};
                    },
-                   [](const Bytes& b) {
+                   [](const Vec& b) {
                        (void)codec::inflate(ByteView(b.data(), b.size()), 0, std::size_t(1) << 24);
                        (void)codec::inflate_parallel(ByteView(b.data(), b.size()), 0, std::size_t(1) << 24, 2);
                    }});
     out.push_back({"json", [] { return std::vector<Seed>{{"gltf-like", to_bytes(mixed_json()), true}}; },
-                   [](const Bytes& b) { (void)json::parse(std::string_view(reinterpret_cast<const char*>(b.data()), b.size())); }});
+                   [](const Vec& b) { (void)json::parse(std::string_view(reinterpret_cast<const char*>(b.data()), b.size())); }});
     out.push_back({"xml", [] { return std::vector<Seed>{{"model", to_bytes(mixed_xml()), true}}; },
-                   [](const Bytes& b) {
+                   [](const Vec& b) {
                        xml::Document doc(ByteView(b.data(), b.size()), {"vertices", "triangles"});
                        walk_xml(doc.root(), 0);
                    }});
     out.push_back({"3mf", [=] { return std::vector<Seed>{seed_of(variant("3mf").write(cube), "cube"), seed_of(variant("3mf").write(cyl), "cylinder")}; },
-                   [](const Bytes& b) { decode_named(b, "t.3mf"); }, mutate_3mf});
+                   [](const Vec& b) { decode_named(b, "t.3mf"); }, mutate_3mf});
     out.push_back({"gltf", [=] { return std::vector<Seed>{seed_of(variant("gltf").write(cube), "cube", true), seed_of(variant("glb").write(cyl), "glb")}; },
-                   [](const Bytes& b) { decode_named(b, b.size() > 3 && b[0] == 'g' ? "t.glb" : "t.gltf"); }});
+                   [](const Vec& b) { decode_named(b, b.size() > 3 && b[0] == 'g' ? "t.glb" : "t.gltf"); }});
     out.push_back({"meshopt", [] {
                        std::vector<Seed> seeds;
                        for (const auto& c : testsupport::meshopt_cases())
                            if (!c.expected.empty()) seeds.push_back({c.name, c.stream, false});
                        return seeds;
                    },
-                   [](const Bytes& b) {
+                   [](const Vec& b) {
                        using namespace codec::meshopt;
                        // the stream's own header picks the mode the decoder is meant for; the others must reject it
                        for (const auto& [mode, count, stride] : {std::tuple{Mode::Attributes, 17, 4}, {Mode::Attributes, 2, 8}, {Mode::Triangles, 6, 2}, {Mode::Indices, 4, 4}}) {
@@ -403,7 +416,7 @@ namespace {
 void fuzz_corpus(const char* name, std::initializer_list<const char*> keys, const Run& run, bool whole_file) {
     std::vector<Seed> seeds;
     for (const char* key : keys) {
-        Bytes file = testsupport::read_file(testsupport::local(key));
+        Vec file = testsupport::read_file(testsupport::local(key));
         if (!whole_file) {  // the CGM stream alone: mutations land in the B-rep records
             if (const auto st = formats::catia::cgm::find_stream(ByteView(file.data(), file.size()))) file = *st;
         }
@@ -417,7 +430,7 @@ void fuzz_corpus(const char* name, std::initializer_list<const char*> keys, cons
 TEST_CASE_L("fuzz grammar: CGM framing and B-rep decode of corpus parts", "corpus,fuzz") {
     namespace cgm = formats::catia::cgm;
     fuzz_corpus("cgm", {"cgm.part.1", "cgm.part.2", "cgm.part.3"},
-                [](const Bytes& b) {
+                [](const Vec& b) {
                     const cgm::Stream s = cgm::frame(ByteView(b.data(), b.size()));
                     (void)cgm::decode(s);
                 },
@@ -425,13 +438,13 @@ TEST_CASE_L("fuzz grammar: CGM framing and B-rep decode of corpus parts", "corpu
 }
 
 TEST_CASE_L("fuzz grammar: CATIA R11 SPEC products (whole files)", "corpus,fuzz") {
-    fuzz_corpus("catproduct", {"spec.1", "spec.2", "spec.3"}, [](const Bytes& b) { decode_named(b, "p.CATProduct"); }, true);
+    fuzz_corpus("catproduct", {"spec.1", "spec.2", "spec.3"}, [](const Vec& b) { decode_named(b, "p.CATProduct"); }, true);
 }
 
 TEST_CASE_L("fuzz grammar: CATParts (whole files, store, OSM and tessellation)", "corpus,fuzz") {
-    fuzz_corpus("catpart", {"cgm.part.1", "cgm.part.2"}, [](const Bytes& b) { decode_named(b, "p.CATPart"); }, true);
+    fuzz_corpus("catpart", {"cgm.part.1", "cgm.part.2"}, [](const Vec& b) { decode_named(b, "p.CATPart"); }, true);
 }
 
 TEST_CASE_L("fuzz grammar: 3DXML archive of the corpus", "corpus,fuzz") {
-    fuzz_corpus("3dxml", {"3dxml.1"}, [](const Bytes& b) { decode_named(b, "p.3dxml"); }, true);
+    fuzz_corpus("3dxml", {"3dxml.1"}, [](const Vec& b) { decode_named(b, "p.3dxml"); }, true);
 }

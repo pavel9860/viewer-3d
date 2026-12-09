@@ -23,6 +23,8 @@
 #include "formats/dxf/document.hpp"
 #include "formats/dxf/draw.hpp"
 #include "formats/dxf/proxy.hpp"
+#include "formats/dxf/transform.hpp"
+#include "formats/dxf/units.hpp"
 #include "formats/dxf/clip.hpp"
 #include "cadcore/traverse.hpp"
 #include "formats/registry.hpp"
@@ -41,13 +43,6 @@ Node named_node(std::string name) {
 int sniff(ByteView d, std::string_view ext) {
     if (is_binary_dxf(d) || looks_like_ascii_dxf(d)) return 2;
     return ext == "dxf" ? 1 : 0;
-}
-
-// Millimetres per drawing unit of $INSUNITS (0 = unitless and unknown codes: 1).
-double unit_to_mm(int insunits) {
-    static const double mm[] = {1, 25.4, 304.8, 1609344.0, 1, 10, 1000, 1e6, 25.4e-6, 0.0254, 914.4, 1e-7, 1e-6, 1e-3, 100, 1e4, 1e5, 1e12,
-                                1.495978707e14, 9.4607304725808e18, 3.0856775814913673e19, 1200.0 / 3937.0 * 1000.0};
-    return insunits >= 0 && insunits < int(std::size(mm)) ? mm[insunits] : 1.0;
 }
 
 // What block entities inherit from the INSERT that places them.
@@ -287,27 +282,15 @@ private:
         return aci_color(l ? l->aci : 7);
     }
 
-    Matrix4 insert_matrix(const Entity& e, const Block& b, double col_off, double row_off) const {
-        const Ocs o(e.point(210, {0, 0, 1}));
-        const Vec3 p = e.point(10);
-        const double sx = e.num(41, 1), sy = e.num(42, 1), sz = e.num(43, 1);
-        const double r = e.num(50) * kDeg, cr = std::cos(r), sr = std::sin(r);
-        // local = Rz * (cell + S * (x - base)); world = OCS * (p + local)
-        auto lin = [&](const Vec3& v) {  // Rz * S * v
-            const double x = v.x * sx, y = v.y * sy;
-            return Vec3{cr * x - sr * y, sr * x + cr * y, v.z * sz};
-        };
-        const Vec3 cell{cr * col_off - sr * row_off, sr * col_off + cr * row_off, 0};
-        const Vec3 t = p + cell - lin(b.base);
-        Matrix4 m{};
-        const Vec3 cols[3] = {lin({1, 0, 0}), lin({0, 1, 0}), lin({0, 0, 1})};
-        for (int c = 0; c < 3; ++c) {
-            const Vec3 w = o.to_wcs(cols[c]);
-            m[std::size_t(c * 4)] = w.x; m[std::size_t(c * 4 + 1)] = w.y; m[std::size_t(c * 4 + 2)] = w.z;
-        }
-        const Vec3 wt = o.to_wcs(t);
-        m[12] = wt.x; m[13] = wt.y; m[14] = wt.z; m[15] = 1;
-        return m;
+    static Matrix4 insert_matrix(const Entity& e, const Block& b, double col_off, double row_off) {
+        InsertPlacement p;
+        p.point = e.point(10);
+        p.sx = e.num(41, 1);
+        p.sy = e.num(42, 1);
+        p.sz = e.num(43, 1);
+        p.rotation = e.num(50);
+        p.extrusion = e.point(210, {0, 0, 1});
+        return autocad::insert_matrix(p, b.base, col_off, row_off);
     }
 
     const Block* find_block(std::string_view name) const {
@@ -450,9 +433,21 @@ private:
         return true;
     }
 
+    static bool all_float_exact(const Sink& s) {
+        auto exact = [](const Vec3& p) { return double(float(p.x)) == p.x && double(float(p.y)) == p.y && double(float(p.z)) == p.z; };
+        for (const auto& p : s.tri_pts)
+            if (!exact(p)) return false;
+        for (const auto& p : s.points)
+            if (!exact(p)) return false;
+        for (const auto& l : s.lines)
+            for (const auto& p : l.pts)
+                if (!exact(p)) return false;
+        return true;
+    }
+
     // Moves the collected primitives into meshes / polylines of `node`. Geometry far from the
     // origin is stored relative to its centre (a child node carries the offset) so that float
-    // positions keep their precision.
+    // positions keep their precision (unless float32 holds the coordinates exactly).
     void emit(Sink& s, std::uint32_t node, const std::string& name) {
         if (s.empty()) return;
         double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
@@ -466,7 +461,9 @@ private:
             for (const auto& p : l.pts) grow(p);
         Vec3 origin{};
         const double far = std::max({std::fabs(lo[0]), std::fabs(hi[0]), std::fabs(lo[1]), std::fabs(hi[1]), std::fabs(lo[2]), std::fabs(hi[2])});
-        if (far > 1e4) origin = {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
+        // Coordinates float32 holds exactly (what a writer of float data, such as cadcore's, produces) stay as they are: a
+        // shifted copy could not hold them all exactly.
+        if (far > 1e4 && !all_float_exact(s)) origin = {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
         std::uint32_t target = node;
         if (!(origin == Vec3{})) {
             Matrix4 m = kIdentity;
@@ -543,7 +540,7 @@ Scene decode(ByteView data, const DecodeOptions& options) {
     const Document doc = parse_document(gs);
     Scene scene;
     scene.format = gs.binary ? "dxf-binary" : "dxf-ascii";
-    scene.unit_to_mm = unit_to_mm(doc.insunits);
+    scene.unit_to_mm = insunits_to_mm(doc.insunits);
     Builder b(doc, scene);
     b.build_model_space();
     b.report();

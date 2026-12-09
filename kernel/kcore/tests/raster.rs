@@ -48,15 +48,18 @@ fn render_with(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], 
     let (nv, nt) = (v.len() / 3, t.len() / 3);
     let c = vec![0.6f32; 3 * nt];
     let m = Mesh { v, t, n, c: &c, nc };
-    let edges = Edges { p: ed.map_or(&[], |e| e.0), e: ed.map_or(&[], |e| e.1) };
-    let ne = edges.e.len() / 4;
+    // the tests give four words per edge; the bounding spheres are added here
+    let mut words: Vec<u32> = ed.map_or(&[][..], |e| e.1).chunks(4).flat_map(|w| [w[0], w[1], w[2], w[3], 0, 0, 0, 0]).collect();
+    edge_bounds(ed.map_or(&[], |e| e.0), &mut words);
+    let edges = Edges { p: ed.map_or(&[], |e| e.0), e: &words };
+    let ne = edges.e.len() / EW;
     let mut cl = vec![Cluster::default(); nt.div_ceil(CL)];
     clusters(&m, &[], &mut cl);
     let (ntx, nty) = ((cam.w as usize).div_ceil(TW), (cam.h as usize).div_ceil(TH));
     let cam = Cam { ntx: ntx as u32, nty: nty as u32, flags: cam.flags | KEEP_DEPTH, ..cam };
     let ncl = nt.div_ceil(CL);
     let ranges: Vec<(usize, usize)> = (0..nch).map(|i| ((CL * (ncl * i / nch)).min(nt), (CL * (ncl * (i + 1) / nch)).min(nt))).collect();
-    let nseg: usize = (0..ne).map(|e| edges.e[4 * e + 1] as usize).sum::<usize>() + 64;
+    let nseg: usize = (0..ne).map(|e| edges.e[EW * e + 1] as usize).sum::<usize>() + 64;
     // per chunk: records, tile starts, list, need, segments, tile starts, list, need
     type Store = (Vec<Rec>, Vec<u32>, Vec<u32>, u32, Vec<Seg>, Vec<u32>, Vec<u32>, u32);
     let nt_ = ntx * nty;
@@ -345,4 +348,92 @@ fn out_of_range_vertex_indices_are_found_before_drawing() {
     assert_eq!(kcore::raster::bad_index(&[0, 1, 2, 2, 1, 0], 3), None);
     assert_eq!(kcore::raster::bad_index(&[0, 1, 2, 2, 3, 0], 3), Some(4));
     assert_eq!(kcore::raster::bad_index(&[], 0), None);
+}
+
+/// coverage of long thin and sliver triangles (whose bounding boxes cross many tiles they do not touch) is the exact
+/// top-left-rule coverage of their snapped screen triangles, evaluated here per pixel centre by brute force
+#[test]
+fn thin_triangles_cover_exactly_their_pixel_centres() {
+    let (w, h) = (200u32, 150u32);
+    let c = cam(0.0, 0.0, 3.0, w, h, 2);
+    let f = c.f;
+    let mut r = testkit::rng(81);
+    for case in 0..30 {
+        let nt = 1 + testkit::below(&mut r, 6);
+        // vertices on the z = 0 plane, spread over (and a little beyond) the view
+        let v: Vec<f64> = (0..nt * 3).flat_map(|_| [r.f() * 1.2, r.f() * 0.9, 0.0]).collect();
+        let t: Vec<u32> = (0..nt as u32 * 3).collect();
+        let n: Vec<f64> = (0..nt).flat_map(|_| [0.0, 0.0, 1.0]).collect();
+        let o = render(&v, &t, &n, c, 1);
+        let snap = |p: &[f64]| -> (i64, i64) { (((w as f64 / 2.0 + f * p[0] / 3.0) * 16.0 + 0.5).floor() as i64, ((h as f64 / 2.0 - f * p[1] / 3.0) * 16.0 + 0.5).floor() as i64) };
+        for y in 0..h as i64 {
+            for x in 0..w as i64 {
+                let (px, py) = (16 * x + 8, 16 * y + 8);
+                let mut want = false;
+                for k in 0..nt {
+                    let (p0, mut p1, mut p2) = (snap(&v[9 * k..]), snap(&v[9 * k + 3..]), snap(&v[9 * k + 6..]));
+                    let area = (p1.0 - p0.0) * (p2.1 - p0.1) - (p2.0 - p0.0) * (p1.1 - p0.1);
+                    if area == 0 { continue; }
+                    if area < 0 { std::mem::swap(&mut p1, &mut p2); }
+                    let inside = |a: (i64, i64), b: (i64, i64)| {
+                        let e = (b.0 - a.0) * (py - a.1) - (b.1 - a.1) * (px - a.0);
+                        // top-left rule on counter-clockwise (y down) triangles, as the rasterizer
+                        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                        e > 0 || (e == 0 && (dy < 0 || (dy == 0 && dx > 0)))
+                    };
+                    if inside(p1, p2) && inside(p2, p0) && inside(p0, p1) { want = true; }
+                }
+                assert_eq!(o.id[(y * w as i64 + x) as usize] >= 0, want, "case {case}: pixel ({x}, {y})");
+            }
+        }
+    }
+}
+
+/// triangles of equal depth at a pixel: the lower triangle index wins, whatever the draw order of the records (the tiles
+/// draw the nearest clusters first and merge the chunks' lists) and the chunking: a mesh whose triangles all appear
+/// twice shows only the first copies
+#[test]
+fn equal_depths_go_to_the_lower_triangle_index() {
+    // 1020 triangles: not a multiple of the cluster size, so the reversed copy's clusters differ from the first copy's
+    let (v, t, n) = sphere(0.8, 30, 18);
+    let nt = t.len() / 3;
+    let (t2, n2): (Vec<u32>, Vec<f64>) = ([&t[..], &t[..]].concat(), [&n[..], &n[..]].concat());
+    // a copy that is also reversed: the first copies still win
+    let rev: Vec<u32> = (0..nt).rev().flat_map(|k| t[3 * k..3 * k + 3].to_vec()).collect();
+    let nrev: Vec<f64> = (0..nt).rev().flat_map(|k| n[3 * k..3 * k + 3].to_vec()).collect();
+    let (t3, n3): (Vec<u32>, Vec<f64>) = ([&t[..], &rev[..]].concat(), [&n[..], &nrev[..]].concat());
+    for (k, &(ax, ay, dist)) in [(0.3, 0.2, 2.5), (1.1, -0.7, 1.6), (0.0, 0.0, 3.0)].iter().enumerate() {
+        let c = cam(ax, ay, dist, 150, 110, 2);
+        for nch in [1, 2, 3, 5] {
+            for (name, tt, nn) in [("doubled", &t2, &n2), ("doubled with a reversed copy", &t3, &n3)] {
+                let o = render(&v, tt, nn, c, nch);
+                let drawn = o.id.iter().filter(|&&i| i >= 0).count();
+                assert!(drawn > 1000);
+                // ids are triangle indices: the sphere's front shows the first copy (the copy's index is nt + ...)
+                let bad = o.id.iter().filter(|&&i| i >= nt as i32).count();
+                assert_eq!(bad, 0, "view {k}, {nch} chunks, {name}: {bad} pixels show a second copy");
+            }
+        }
+    }
+}
+
+/// the bounding sphere holds every point of its edge, and an edge whose sphere is under a pixel across is not drawn
+#[test]
+fn edges_under_a_pixel_are_rejected_by_their_sphere() {
+    let p = vec![-0.3f32, 0.1, 0.2, 0.5, -0.4, 0.0, 0.0, 0.7, -0.6];
+    let mut w = vec![0u32, 3, 0, 0, 0, 0, 0, 0];
+    edge_bounds(&p, &mut w);
+    let (c, r) = ([f32::from_bits(w[4]), f32::from_bits(w[5]), f32::from_bits(w[6])], f32::from_bits(w[7]));
+    for q in p.chunks(3) { assert!((0..3).map(|k| (q[k] - c[k]).powi(2)).sum::<f32>().sqrt() <= r); }
+    let v = vec![-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0];
+    let (t, n) = (vec![0u32, 1, 2, 0, 2, 3], vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+    let mut c = cam(0.0, 0.0, 3.0, 128, 128, 2);
+    c.look.bias = 0.01;
+    let black = |o: &Out| o.color.iter().filter(|&&q| q == 0xff00_0000).count();
+    // one pixel is 3 / f long at distance 3: a segment of 0.4 of that is under a pixel, one of 4 pixels is drawn
+    let px = 3.0 / c.f as f32;
+    let seg = |len: f32| [0.0f32, 0.0, 0.01, len, 0.0, 0.01];
+    let e = [0u32, 2, 0, 0];
+    assert_eq!(black(&render_with(&v, &t, &n, &[], Some((&seg(0.4 * px), &e)), c, 1)), 0);
+    assert!(black(&render_with(&v, &t, &n, &[], Some((&seg(4.0 * px), &e)), c, 1)) >= 3);
 }

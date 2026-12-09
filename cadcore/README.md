@@ -19,11 +19,19 @@ At most 4 workers; heavy runs under `ulimit -v 8388608`. Keep IR files off a mem
 about 300 MB).
 
 ## Open work
-- CATIA reader (all 1,602 local parts, 2026-12-07: 80 kernel failure messages, 62 faces skipped with a reason). Open
-  decoder case (`research/cgm/FINDINGS.md`, Status): V5R12 circle p-curves on NURBS surfaces (12 in the corpus, all on
-  symmetric domains, so the centre's origin is not established). Skipped: bent planes (code 60) and extrusions of
-  hyperbolas, which need IR kinds. Edge tolerance, torus scales and the two kinds are proposed in
-  `research/cgm/KERNEL_SPEC.md` (Proposed) for the kernel to decide.
+- CATIA reader (all 1,683 local parts, 2026-12-09: 71 kernel failure messages, 0 faces skipped). Open decoder cases
+  (`research/cgm/FINDINGS.md`, Status): V5R12 circle p-curves on NURBS surfaces (12 in the corpus, all on symmetric
+  domains, so the centre's origin is not established).
+- Encoders (2026-12-09): 3mf, cgr, drc (edgebreaker, sequential, lossless), dxf (ascii, binary), gltf (gltf, glb),
+  obj, off, ply, stl and 3dxml (xml, uvr) pass the full corpus round trip (`roundtrip_corpus --full`, 0 failures);
+  every loss is declared in `tests/support/loss_model.cpp`. Not started: CATPart and CATProduct writers. Open:
+  - Nothing written by cgr or 3dxml has been opened in CATIA. Fixed, documented values stand in for what a scene does
+    not determine (time stamps, root storage name, node ids, one segment per stream, one group level).
+  - 3dxml/uvr omits the SurfacicReps stream (CATIA analytic B-rep data, not derivable from a mesh); 3dxml/xml loses
+    body kind (the corpus has only `solid="1"`, so its meaning is not established; a CATIA export of a solid and a
+    surface-only part would settle it).
+  - drc: no texture coordinates (the scene decoder does not read them); no kd-tree, predictive or valence encodings.
+  - The `perf` test misses throughput floors when run beside other test binaries; run it alone.
 - Speed: the 10x target over the first cadcore commit is not met (see "Speed baseline").
 
 ## Speed baseline

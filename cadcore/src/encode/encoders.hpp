@@ -11,5 +11,11 @@ const Encoder& stl();
 const Encoder& obj();
 const Encoder& ply();
 const Encoder& off();
+const Encoder& gltf();
+const Encoder& threemf();
+const Encoder& dxf();
+const Encoder& drc();
+const Encoder& cgr();
+const Encoder& threedxml();
 
 }  // namespace cadcore::enc

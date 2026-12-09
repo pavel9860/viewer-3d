@@ -169,13 +169,14 @@ pub fn orientation_fix(m: &Mesh) -> Option<Vec<bool>> {
 /// per vertex, the point most of the given coedges' ends at it lie at (within `tol`, the first such point on a tie);
 /// no entry for a vertex where no two ends agree. A coedge's range starts at its edge's first vertex.
 pub fn vertex_points(m: &Model, coedges: &[usize], tol: f64) -> HashMap<usize, V> {
-    let mut ends: HashMap<usize, Vec<V>> = HashMap::new();
+    // each end carries its edge's stored tolerance: two ends agree within `tol`, or the sum of their edges' tolerances
+    let mut ends: HashMap<usize, Vec<(V, f64)>> = HashMap::new();
     for &c in coedges {
         let ce = &m.coedges[c];
-        for k in 0..2 { let p = m.point(ce, ce.t[k]); if p.iter().all(|x| x.is_finite()) { ends.entry(m.edges[ce.edge][k]).or_default().push(p); } }
+        for k in 0..2 { let p = m.point(ce, ce.t[k]); if p.iter().all(|x| x.is_finite()) { ends.entry(m.edges[ce.edge][k]).or_default().push((p, m.edge_tol(ce.edge))); } }
     }
     ends.into_iter().filter_map(|(v, ps)| {
-        let (n, p) = ps.iter().map(|&p| (ps.iter().filter(|&&q| norm(sub(p, q)) <= tol).count(), p)).fold((0, [0.0; 3]), |b, x| if x.0 > b.0 { x } else { b });
+        let (n, p) = ps.iter().map(|&(p, tp)| (ps.iter().filter(|&&(q, tq)| norm(sub(p, q)) <= tol.max(tp + tq)).count(), p)).fold((0, [0.0; 3]), |b, x| if x.0 > b.0 { x } else { b });
         (n >= 2).then_some((v, p))
     }).collect()
 }
@@ -333,6 +334,8 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
     let faces_out = crate::par::map(faces.len(), workers, |i| mesh_face(&cx, faces[i].0, faces[i].1));
     let (mut t_rings, mut t_tri, mut t_ref) = (0.0, 0.0, 0.0);
     let mut uses: Vec<(usize, u32, Vec<V>)> = vec![];
+    // crossing points of faces' loops: (face, mesh point, the two edge segments through it)
+    let mut crossed: Vec<(u32, u32, [(u32, u32); 2])> = vec![];
     let mut slow: Vec<(f64, u32, usize)> = vec![];
     for fo in faces_out {
         t_rings += fo.t[0];
@@ -345,6 +348,7 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
         if timing { slow.push((fo.t.iter().sum(), fo.id, tri.len())); }
         let base = out.p.len() as u32;
         out.p.extend(new);
+        crossed.extend(fm.tj.iter().map(|&(j, segs)| ((out.faces.len()) as u32, base + j as u32, segs)));
         let n0 = index.len();
         let at = |i: usize| if i < n0 { index[i] } else { base + (i - n0) as u32 };
         out.faces.push(rec);
@@ -360,6 +364,7 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
             out.tri_face.push((out.faces.len() - 1) as u32);
         }
     }
+    if !crossed.is_empty() { split_at_crossings(&mut out, &crossed); }
     // the B-rep edges: each use of an edge has the edge's points and its face's normals there
     let epts: HashMap<usize, Vec<V>> = out.edge_pts.iter().map(|(e, idx)| (*e, idx.iter().map(|&i| out.p[i as usize]).collect())).collect();
     out.edges = classify(uses.into_iter().map(|(e, face, nrm)| EdgeUse { edge: e as u32, face, pts: epts[&e].clone(), nrm }).collect());
@@ -373,6 +378,41 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
 }
 
 
+
+/// Where a face's loops cross (a tip that pokes out through the boundary it nearly touches), the face's boundary runs
+/// through the crossing points, which lie on two edge-sample segments the neighbouring faces use whole. Those faces' triangles
+/// on the segments are split at the points (a fan from the opposite corner), so the meshes meet there; `crossed` lists
+/// per crossing point its face (the face index it was made for), its mesh point and the two segments.
+fn split_at_crossings(out: &mut Mesh, crossed: &[(u32, u32, [(u32, u32); 2])]) {
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    let mut at: HashMap<(u32, u32), Vec<(u32, u32)>> = HashMap::new();
+    for &(face, pt, segs) in crossed { for (a, b) in segs { if a != b { at.entry(key(a, b)).or_default().push((face, pt)); } } }
+    let mut i = 0;
+    while i < out.tris.len() {
+        let t = out.tris[i];
+        let owner = out.tri_face[i];
+        let hit = (0..3).find_map(|k| {
+            let pts: Vec<u32> = at.get(&key(t[k], t[(k + 1) % 3])).into_iter().flatten().filter(|x| x.0 != owner).map(|x| x.1).collect();
+            (!pts.is_empty()).then_some((k, pts))
+        });
+        let Some((k, mut pts)) = hit else { i += 1; continue };
+        let (a, b, apex) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+        let (pa, pb) = (out.p[a as usize], out.p[b as usize]);
+        let ab = sub(pb, pa);
+        let along = |x: u32| dot(sub(out.p[x as usize], pa), ab) / dot(ab, ab).max(1e-300);
+        pts.sort_by(|&x, &y| along(x).total_cmp(&along(y)));
+        pts.dedup();
+        let n = out.nrm[i];
+        let (na, nb, nc) = (n[k], n[(k + 1) % 3], n[(k + 2) % 3]);
+        let mix = |u: f32| { let v = [0, 1, 2].map(|c| na[c] * (1.0 - u) + nb[c] * u); let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-30); [v[0] / l, v[1] / l, v[2] / l] };
+        let chain: Vec<(u32, [f32; 3])> = std::iter::once((a, na)).chain(pts.iter().map(|&x| (x, mix(along(x).clamp(0.0, 1.0) as f32)))).chain(std::iter::once((b, nb))).collect();
+        let mut pieces = chain.windows(2).map(|w| ([w[0].0, w[1].0, apex], [w[0].1, w[1].1, nc]));
+        let first = pieces.next().unwrap();
+        out.tris[i] = first.0;
+        out.nrm[i] = first.1;
+        for (tr, nr) in pieces { out.tris.push(tr); out.nrm.push(nr); out.tri_face.push(owner); }
+    }
+}
 
 /// what `mesh_face` reads: the model, the edge samples and their mesh points
 struct FaceCtx<'a> {
@@ -401,7 +441,7 @@ struct FaceOut {
 /// a meshed face: its record, global indices of the local points that are edge points, the new interior points (local
 /// indices after those), triangles, whether to reverse them, the outward normal of every local point, and per use of
 /// an edge its normals along the edge's samples
-struct FaceMeshOut { rec: (u32, i32, i32, i32, i32), index: Vec<u32>, new: Vec<V>, tri: Vec<[usize; 3]>, flip: bool, nrm: Vec<V>, uses: Vec<(usize, Vec<V>)> }
+struct FaceMeshOut { rec: (u32, i32, i32, i32, i32), index: Vec<u32>, new: Vec<V>, tri: Vec<[usize; 3]>, flip: bool, nrm: Vec<V>, uses: Vec<(usize, Vec<V>)>, tj: Vec<(usize, [(u32, u32); 2])> }
 
 /// A coedge of no length (a collapsed edge) is a point of the loop. One whose neighbours do not both reach that point
 /// is an edge that lost its range (both ends of its p-curve at one parameter): the loop is open in 3D. Its edge.
@@ -451,13 +491,13 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
         if along(a, b) && along(b, a) { return fail(fo, "a loop of two coedges runs along itself: the face encloses no area".into()); }
     }
     let s = m.surfaces[face.surface].as_ref();
-    // UV rings with their mesh point indices
+    // UV rings with their mesh point indices and the edge whose coedge gave each point
     let t0 = std::time::Instant::now();
     let (mut rings, dirs, edge_uv) = match face_rings(m, fi, cx.fr, cx.along) {
         Ok((_, _, winds)) if !winds_balance(&winds) => return fail(fo, format!("the loops wind around the surface (net {:?} periods per loop, in no way that cancels): the face would be unbounded", winds)),
         Ok((r, edge_uv, _)) => {
             let dirs: Vec<i32> = r.iter().map(|x| x.2).collect();
-            (r.into_iter().filter(|x| x.0.len() >= 3).map(|(uv, refs, _)| (uv, refs.iter().map(|&(e, k, _)| cx.edges[&e].idx[k]).collect::<Vec<u32>>())).collect::<Vec<_>>(), dirs, edge_uv)
+            (r.into_iter().filter(|x| x.0.len() >= 3).map(|(uv, refs, _)| (uv, refs.iter().map(|&(e, k, _)| cx.edges[&e].idx[k]).collect::<Vec<u32>>(), refs.iter().map(|r| r.0).collect::<Vec<usize>>())).collect::<Vec<_>>(), dirs, edge_uv)
         }
         Err(why) => return fail(fo, why),
     };
@@ -469,11 +509,19 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     }
     if rings.is_empty() { return fail(fo, "no loop with 3 points".into()); }
     // the face's own p-curves must put its boundary on the shared edge points (within the chord tolerance)
-    let off = rings.iter().flat_map(|r| r.0.iter().zip(&r.1)).map(|(q, &i)| norm(sub(s.ev(q[0], q[1]).p, cx.p[i as usize]))).fold(0.0, f64::max);
+    // (a coedge may lie off the shared points up to its edge's stored tolerance: tolerant CATIA geometry). At a vertex
+    // the shared point is where other edges' coedges end, each within its own edge's tolerance (CGM stores no vertex
+    // tolerance: a vertex is a macro point of points on its edges' curves), so a coedge end lies within its edge's
+    // tolerance plus the largest of the other edges meeting there, the bound `vertex_points` uses for two ends
+    let allowed = |i: u32, e: usize| {
+        let other = cx.on_edge.get(&i).map_or(0.0, |es| es.iter().filter(|&&f| f != e).map(|&f| m.edge_tol(f)).fold(0.0, f64::max));
+        (m.edge_tol(e) + other).max(sag)
+    };
+    let (off, excess) = rings.iter().flat_map(|r| r.0.iter().zip(&r.1).zip(&r.2)).map(|((q, &i), &e)| { let d = norm(sub(s.ev(q[0], q[1]).p, cx.p[i as usize])); (d, d / allowed(i, e)) }).fold((0.0, 0.0), |a: (f64, f64), x| (a.0.max(x.0), a.1.max(x.1)));
     if off > sag && std::env::var("BREP_FACE").ok().and_then(|x| x.parse::<u32>().ok()) == Some(face.id) {
         for (ri, r) in rings.iter().enumerate() { for (k, q) in r.0.iter().enumerate() { let a = s.ev(q[0], q[1]).p; let b = cx.p[r.1[k] as usize]; eprintln!("off ring {ri} {k} idx {} uv {:?} surface {:?} mesh {:?} d {:.3e}", r.1[k], q, a, b, norm(sub(a, b))); } }
     }
-    if off > sag { return fail(fo, format!("boundary {off:.3e} off the shared edge points (p-curves disagree with the neighbouring faces)")); }
+    if excess > 1.0 { return fail(fo, format!("boundary {off:.3e} off the shared edge points (p-curves disagree with the neighbouring faces)")); }
     // The mesh points of the boundary are the shared edge points, which the face's own p-curves reach only within the
     // tolerance. Triangles thinner than that offset would turn over in 3D, so the boundary's UV is moved to where the
     // shared points lie on this surface (Gauss-Newton from the p-curve's UV).
@@ -485,29 +533,51 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let chained = if area(&rings[outer].0) > 0.0 { 1 } else { -1 };
     for (i, r) in rings.iter_mut().enumerate() {
         let a = area(&r.0);
-        if (i == outer) != (a > 0.0) { r.0.reverse(); r.1.reverse(); }
+        if (i == outer) != (a > 0.0) { r.0.reverse(); r.1.reverse(); r.2.reverse(); }
     }
     // outer ring first, then the holes
     rings.swap(0, outer);
     let uv_rings: Vec<Vec<P2>> = rings.iter().map(|r| r.0.clone()).collect();
     fo.t[0] = t0.elapsed().as_secs_f64();
     let t0 = std::time::Instant::now();
-    let (pts, src, tris) = crate::tri::triangulate_src(&uv_rings);
+    let region = crate::tri::triangulate_region(&uv_rings);
     fo.t[1] = t0.elapsed().as_secs_f64();
-    let index: Vec<u32> = src.iter().map(|&(r, k)| rings[r].1[k]).collect();
-    let target = area(&rings[0].0).abs() - rings[1..].iter().map(|h| area(&h.0).abs()).sum::<f64>();
+    // Where the face's own loops cross themselves the region is the part of positive winding and has points that are no
+    // edge points (the crossings): those are put after the edge points, as the points refinement adds
+    let shared: Vec<usize> = (0..region.pts.len()).filter(|&i| region.src[i].0 != usize::MAX).collect();
+    let private: Vec<usize> = (0..region.pts.len()).filter(|&i| region.src[i].0 == usize::MAX).collect();
+    let mut place = vec![0usize; region.pts.len()];
+    for (n, &i) in shared.iter().chain(&private).enumerate() { place[i] = n; }
+    let mut pts = vec![[0.0; 2]; region.pts.len()];
+    for (i, &q) in region.pts.iter().enumerate() { pts[place[i]] = q; }
+    let tris: Vec<[usize; 3]> = region.tris.iter().map(|t| [place[t[0]], place[t[1]], place[t[2]]]).collect();
+    let index: Vec<u32> = shared.iter().map(|&i| { let (r, k) = region.src[i]; rings[r].1[k] }).collect();
+    // where the loops crossed: each crossing point (the first new points) with the two edge-sample segments that cross there
+    let tj: Vec<(usize, [(u32, u32); 2])> = private.iter().enumerate().map(|(j, &i)| {
+        let seg = |(r, k): (usize, usize)| (rings[r].1[k], rings[r].1[(k + 1) % rings[r].1.len()]);
+        let c = region.crossings[region.src[i].1];
+        (j, [seg(c[0]), seg(c[1])])
+    }).collect();
+    let target = region.area.abs();
     let got: f64 = tris.iter().map(|t| area(&[pts[t[0]], pts[t[1]], pts[t[2]]]).abs()).sum();
     let covered = (got - target).abs() <= 1e-6 * target.max(1e-300);
     if !covered { fo.failed.push(format!("triangulation covered {got:.6e} of {target:.6e} (UV area)")); }
-    // every ring segment between distinct points must be a triangle edge
-    let mut tedges: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
-    for t in &tris { for k in 0..3 { let (x, y) = (index[t[k]], index[t[(k + 1) % 3]]); tedges.insert((x.min(y), x.max(y))); } }
-    let lost = rings.iter().flat_map(|r| (0..r.1.len()).map(move |k| (r.1[k], r.1[(k + 1) % r.1.len()]))).filter(|&(x, y)| x != y && cx.p[x as usize] != cx.p[y as usize] && !tedges.contains(&(x.min(y), x.max(y)))).count();
+    // every boundary segment between distinct points must be a triangle edge
+    let mut tedges: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    for t in &tris { for k in 0..3 { let (x, y) = (t[k], t[(k + 1) % 3]); tedges.insert((x.min(y), x.max(y))); } }
+    let lost = region.boundary.iter().filter(|&&(x, y)| {
+        let (x, y) = (place[x], place[y]);
+        // a pole segment (two parameter points, one surface point) is no triangle edge
+        let pole = x < index.len() && y < index.len() && (index[x] == index[y] || cx.p[index[x] as usize] == cx.p[index[y] as usize]);
+        !pole && !tedges.contains(&(x.min(y), x.max(y)))
+    }).count();
     let dump = std::env::var("BREP_FACE").ok().and_then(|x| x.parse::<u32>().ok()) == Some(face.id);
     // BREP_FACE=ID: the face's UV rings and triangles
     if dump {
         for (ri, r) in rings.iter().enumerate() { for (k, q) in r.0.iter().enumerate() { eprintln!("ring {ri} {k} idx {} uv {:?} {:?}", r.1[k], q[0], q[1]); } }
-        for t in &tris { eprintln!("tri {:?} idx {:?}", t, t.map(|i| index[i])); }
+        for (i, q) in region.pts.iter().enumerate() { eprintln!("pt {i} src {:?} uv {:?}", region.src[i], q); }
+        eprintln!("boundary {:?}", region.boundary);
+        for t in &tris { eprintln!("tri {:?}", t); }
     }
     if lost > 0 { fo.failed.push(format!("{lost} boundary segments are not triangle edges")); }
     let mut uvs = pts;
@@ -515,9 +585,9 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     // refined to the chord with the STEP mesher's refinement (metric Delaunay flips, longest-edge bisection). Its
     // input must be a conforming triangulation of the face; one that overlaps or lost boundary segments (already
     // reported above) is emitted as triangulated
-    let mut pos: Vec<V> = index.iter().map(|&i| cx.p[i as usize]).collect();
+    let mut pos: Vec<V> = (0..uvs.len()).map(|i| if i < index.len() { cx.p[index[i] as usize] } else { s.ev(uvs[i][0], uvs[i][1]).p }).collect();
     let same_edge = |a: usize, c: usize| a < index.len() && c < index.len() && cx.on_edge.get(&index[a]).zip(cx.on_edge.get(&index[c])).is_some_and(|(x, y)| x.iter().any(|e| y.contains(e)));
-    let n0 = uvs.len();
+    let n0 = index.len();
     if covered && lost == 0 {
         let t0 = std::time::Instant::now();
         let r = crate::refine::refine(&|q: P2| s.ev(q[0], q[1]), &mut uvs, &mut pos, &mut tri, &same_edge, &cx.ropts);
@@ -537,7 +607,7 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let normal = |q: P2| surface_normal(&ev, q, toward).map_or([0.0; 3], |n| mulv(n, sg));
     let nrm: Vec<V> = uvs.iter().map(|&q| normal(q)).collect();
     let uses: Vec<(usize, Vec<V>)> = edge_uv.iter().map(|(e, uv)| (*e, uv.iter().map(|&q| normal(q)).collect())).collect();
-    fo.mesh = Some(FaceMeshOut { rec: (face.id, face.sense, shell_sense, dirs[outer], chained), index, new: pos.split_off(n0), tri, flip: shell_sense > 0, nrm, uses });
+    fo.mesh = Some(FaceMeshOut { rec: (face.id, face.sense, shell_sense, dirs[outer], chained), index, new: pos.split_off(n0), tri, flip: shell_sense > 0, nrm, uses, tj });
     fo
 }
 
@@ -754,7 +824,8 @@ mod tests {
             pcurve_kinds: vec![1; n], pcurves: pcs.into_iter().map(|p| (0, Arc::new(p))).collect(), vertices: edges.iter().flatten().max().map_or(0, |v| v + 1), edges,
             coedges: coedges.into_iter().map(|(pcurve, edge, sense, t)| Coedge { pcurve, edge, sense, t }).collect(),
             faces: loop_of.map_or(vec![], |l| vec![Face { surface: 0, sense: 1, loops: vec![l], id: 1 }]),
-            shells: vec![Shell { id: 1, solid: true, faces: vec![(0, 1)] }], bodies: vec![], skipped: vec![], bad_surface: vec![None], bad_pcurve: vec![None; n],
+            shells: vec![Shell { id: 1, solid: true, faces: vec![(0, 1)] }], bad_surface: vec![None], bad_pcurve: vec![None; n],
+            ..Default::default()
         }
     }
 
@@ -961,5 +1032,146 @@ mod tests {
         let sph = CgmSphere { o: [0.0; 3], a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], c: [0.0, 0.0, 1.0], k: 1.0 };
         let pole = [0.7, std::f64::consts::FRAC_PI_2];
         assert_eq!(project_uv(&sph, pole, [0.0, 1e-6, 1.0]), pole);
+    }
+
+    /// two faces over the same four edges, the second on a plane 0.04 above the first: its coedges lie 0.04 off the
+    /// shared edge points (those of the first face). Reported as a mismatch without a stored tolerance, meshed with 0.05.
+    fn pillow(tol: f64, h: f64) -> Model {
+        let mut m = model(vec![PCurve::Line { o: [0.0, 0.0], d: [1.0, 0.0] }, PCurve::Line { o: [1.0, 0.0], d: [0.0, 1.0] }, PCurve::Line { o: [1.0, h], d: [-1.0, 0.0] }, PCurve::Line { o: [0.0, h], d: [0.0, -1.0] }],
+            vec![[0, 1], [1, 2], [2, 3], [3, 0]], (0..4).map(|k| (k, k, 1, [0.0, if k % 2 == 0 { 1.0 } else { h }])).collect(), Some(0..4));
+        m.surfaces.push(Arc::new(CgmPlane { o: [0.0, 0.0, 0.04], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0] }));
+        m.surface_kinds.push(1);
+        m.bad_surface.push(None);
+        for k in 0..4 { let pc = m.pcurves[k].1.clone(); m.pcurves.push((1, pc)); m.pcurve_kinds.push(1); m.bad_pcurve.push(None); m.coedges.push(Coedge { pcurve: 4 + k, edge: k, sense: 1, t: [0.0, if k % 2 == 0 { 1.0 } else { h }] }); }
+        m.faces.push(Face { surface: 1, sense: -1, loops: vec![4..8], id: 2 });
+        m.shells[0].faces.push((1, 1));
+        if tol > 0.0 { m.tol = vec![tol; 4]; }
+        m
+    }
+
+    /// a strip 0.03 wide, narrower than the 0.05 tolerance of its edges (CATIA's tolerant geometry), still meshes
+    #[test]
+    fn a_strip_narrower_than_the_edge_tolerance_meshes() {
+        let m = tessellate(&pillow(0.05, 0.03), 1e-3, &[0], 1);
+        assert!(m.failed.is_empty(), "{:?}", m.failed);
+        assert!(m.tris.len() >= 4);
+    }
+
+    #[test]
+    fn a_coedge_off_its_edge_by_less_than_the_edge_tolerance_meshes() {
+        let bad = tessellate(&pillow(0.0, 1.0), 1e-3, &[0], 1);
+        assert!(bad.failed.iter().any(|f| f.1.contains("off the shared edge points")), "{:?}", bad.failed);
+        let ok = tessellate(&pillow(0.05, 1.0), 1e-3, &[0], 1);
+        assert!(ok.failed.is_empty(), "{:?}", ok.failed);
+        // below the deviation the tolerance does not cover it
+        let low = tessellate(&pillow(0.01, 1.0), 1e-3, &[0], 1);
+        assert!(low.failed.iter().any(|f| f.1.contains("off the shared edge points")), "{:?}", low.failed);
+    }
+
+    /// a unit square x in [-1, 0] (edges A up x = 0, E1, E2, E3 into vertex 0) and a sliver between A and an edge B
+    /// from vertex 0 to vertex 1 along x = `gap` (plane z = 0). Vertex 0 lies where A and E3 end, (0, 0); B starts `gap`
+    /// off it. E3 stores `t3`, B stores `tb` (a CATIA vertex: no tolerance of its own, its edges' tolerances).
+    fn sliver(gap: f64, t3: f64, tb: f64) -> Model {
+        let line = |o: [f64; 2], d: [f64; 2]| PCurve::Line { o, d };
+        let mut m = model(vec![line([0.0, 0.0], [0.0, 1.0]), line([0.0, 1.0], [-1.0, 0.0]), line([-1.0, 1.0], [0.0, -1.0]), line([-1.0, 0.0], [1.0, 0.0]), line([gap, 0.0], [0.0, 1.0])],
+            vec![[0, 1], [1, 2], [2, 3], [3, 0], [0, 1]],
+            vec![(0, 0, 1, [0.0, 1.0]), (1, 1, 1, [0.0, 1.0]), (2, 2, 1, [0.0, 1.0]), (3, 3, 1, [0.0, 1.0]), (0, 0, -1, [0.0, 1.0]), (4, 4, 1, [0.0, 1.0])], Some(0..4));
+        m.faces.push(Face { surface: 0, sense: 1, loops: vec![4..6], id: 2 });
+        m.shells[0].faces.push((1, 1));
+        m.tol = vec![0.0, 0.0, 0.0, t3, tb];
+        m
+    }
+
+    /// a coedge end at a vertex lies within its own edge's tolerance plus the largest tolerance of the other edges
+    /// there (the CATPart case: 4.8428084e-3 off = 4.8428083e-3 of a neighbouring edge + 1.4e-10 of its own); the larger
+    /// of the two alone does not cover it, and beyond the sum it is a mismatch
+    #[test]
+    fn a_coedge_end_off_a_vertex_by_its_edge_and_the_vertex_tolerances_meshes() {
+        let ok = tessellate(&sliver(0.035, 0.03, 0.01), 1e-3, &[0], 1);
+        assert!(ok.failed.is_empty(), "{:?}", ok.failed);
+        let sl = ok.faces.iter().position(|f| f.0 == 2).expect("the sliver is meshed") as u32;
+        assert!(ok.tri_face.contains(&sl), "the sliver has no triangles");
+        let bad = tessellate(&sliver(0.045, 0.03, 0.01), 1e-3, &[0], 1);
+        assert!(bad.failed.iter().any(|f| f.1.contains("off the shared edge points")), "{:?}", bad.failed);
+    }
+
+    /// a square with a notch cut in from the right whose tip pokes 0.1 out through the left side (an intersection curve
+    /// that should touch the boundary line and overshoots it): the loop crosses itself twice, the face is the two parts
+    /// above and below the notch (the tip's lobe outside the square has negative winding), covering the square minus the notch
+    #[test]
+    fn a_notch_poking_through_the_boundary_meshes_both_parts() {
+        let pts: [[f64; 2]; 9] = [[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [1.0, 4.5], [-0.1, 5.0], [1.0, 5.5], [10.0, 6.0], [10.0, 10.0], [0.0, 10.0]];
+        let n = pts.len();
+        let mut pcs = vec![];
+        let mut edges = vec![];
+        let mut coedges = vec![];
+        for k in 0..n {
+            let (a, b) = (pts[k], pts[(k + 1) % n]);
+            let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+            pcs.push(PCurve::Line { o: a, d: [(b[0] - a[0]) / l, (b[1] - a[1]) / l] });
+            edges.push([k, (k + 1) % n]);
+            coedges.push((k, k, 1, [0.0, l]));
+        }
+        let m = model(pcs, edges, coedges, Some(0..n));
+        let mesh = tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
+        // the square minus the part of the notch inside it (the tip's end beyond x = 0 is outside the square)
+        let (y0, y1) = (4.5 + 0.5 / 1.1, 5.0 + 0.5 * 0.1 / 1.1);
+        let notch = [[10.0, 4.0], [1.0, 4.5], [0.0, y0], [0.0, y1], [1.0, 5.5], [10.0, 6.0]];
+        let notch_area = 0.5 * (0..notch.len()).map(|k| { let (a, b) = (notch[k], notch[(k + 1) % notch.len()]); a[0] * b[1] - a[1] * b[0] }).sum::<f64>().abs();
+        let want = 100.0 - notch_area;
+        let area: f64 = mesh.tris.iter().map(|t| { let (a, b, c) = (mesh.p[t[0] as usize], mesh.p[t[1] as usize], mesh.p[t[2] as usize]); 0.5 * norm(cross(sub(b, a), sub(c, a))) }).sum();
+        assert!((area - want).abs() < 1e-9, "area {area}, want {want}");
+    }
+
+    /// IR bytes (v2) of one face on the last surface: surfaces (kind, values), p-curves (kind, surface, values), edges
+    /// by vertex, the face's coedges (p-curve, edge, sense, range)
+    fn ir(surfaces: &[(u32, Vec<f64>)], pcs: &[(u32, usize, Vec<f64>)], edges: &[[u32; 2]], coedges: &[(u32, u32, i32, [f64; 2])]) -> Vec<u8> {
+        let mut b = b"CGMIR\0\0\x02".to_vec();
+        let u = |b: &mut Vec<u8>, xs: &[u32]| for x in xs { b.extend(x.to_le_bytes()); };
+        let f = |b: &mut Vec<u8>, xs: &[f64]| for x in xs { b.extend(x.to_le_bytes()); };
+        let nv = edges.iter().flatten().max().unwrap() + 1;
+        u(&mut b, &[surfaces.len() as u32, pcs.len() as u32, nv, edges.len() as u32, coedges.len() as u32, 1, 1, 1, 0, 0]);
+        for (k, p) in surfaces { u(&mut b, &[*k, 0, p.len() as u32]); f(&mut b, p); }
+        for (k, s, p) in pcs { u(&mut b, &[*k, *s as u32, 0, p.len() as u32]); f(&mut b, p); }
+        for e in edges { u(&mut b, &[e[0], e[1], 0]); }
+        for (pc, e, s, t) in coedges { u(&mut b, &[*pc, *e, *s as u32, 0]); f(&mut b, t); }
+        u(&mut b, &[0, coedges.len() as u32, surfaces.len() as u32 - 1, 1, 0, 1, 0, 0, 1, 1, 0, 1]);
+        b
+    }
+
+    /// kind 14 read from an IR: a square of the base plane's (u, v) bent about an axis meshes with the area of the
+    /// unrolled sheet, R times the integral of 1 / rho
+    #[test]
+    fn a_bent_plane_face_read_from_an_ir_meshes() {
+        let id = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let r = 11.0;
+        let bent = [vec![0.0], id.to_vec(), vec![5.0, 0.0, 0.0], id.to_vec(), vec![0.0; 3], vec![r]].concat();
+        let sq = [(1, 0, vec![0.0, 0.0, 1.0, 0.0]), (1, 0, vec![1.0, 0.0, 0.0, 1.0]), (1, 0, vec![1.0, 1.0, -1.0, 0.0]), (1, 0, vec![0.0, 1.0, 0.0, -1.0])];
+        let ce: Vec<_> = (0..4).map(|i| (i, i, 1, [0.0, 1.0])).collect();
+        let bytes = ir(&[(1, vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]), (14, bent)], &sq.iter().map(|p| (p.0, 1, p.2.clone())).collect::<Vec<_>>(), &[[0, 1], [1, 2], [2, 3], [3, 0]], &ce);
+        let m = Model::read(&bytes).unwrap();
+        assert_eq!((m.surface_kinds.clone(), m.bad_surface.clone()), (vec![1, 14], vec![None, None]));
+        let mesh = tessellate(&m, 1e-3, &[0], 1);
+        assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
+        let n = 400;
+        let want: f64 = (0..n * n).map(|k| { let (u, v) = ((k / n) as f64 + 0.5, (k % n) as f64 + 0.5); r / (5.0 + u / n as f64).hypot(v / n as f64) / (n * n) as f64 }).sum();
+        let area = stats(&mesh).area;
+        assert!((area - want).abs() < 2e-3 * want, "{area} vs {want}");
+    }
+
+    /// kind 6 read from an IR: the face between the hyperbola x^2 - y^2 = 1 (t in -1..1) and the line x = sqrt 2
+    #[test]
+    fn a_hyperbola_pcurve_bounds_a_face() {
+        let s2 = 2f64.sqrt();
+        let pcs = [(1, 0, vec![s2, -1.0, 0.0, 1.0]), (6, 0, vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0])];
+        let bytes = ir(&[(1, vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])], &pcs, &[[0, 1], [0, 1]], &[(0, 0, 1, [0.0, 2.0]), (1, 1, -1, [-1.0, 1.0])]);
+        let m = Model::read(&bytes).unwrap();
+        assert_eq!((m.pcurve_kinds.clone(), m.bad_pcurve.clone()), (vec![1, 6], vec![None, None]));
+        let mesh = tessellate(&m, 1e-4, &[0], 1);
+        assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
+        let want = s2 - 1f64.asinh();
+        let area = stats(&mesh).area;
+        assert!((area - want).abs() < 1e-3 * want, "{area} vs {want}");
     }
 }

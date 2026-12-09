@@ -60,7 +60,7 @@ std::string validate_serialized_ir(const std::vector<std::uint8_t>& bytes, const
     for (std::size_t i = 0; i < n[0]; ++i) {
         std::uint32_t kind, id, len;
         if (!r.u32(kind) || !r.u32(id) || !r.u32(len)) return at("surfaces", i, "truncated record head");
-        if (kind < SurfPlane || kind > SurfExtrusionCurve) return at("surfaces", i, "kind " + std::to_string(kind) + " is not a known surface kind");
+        if (kind < SurfPlane || kind > SurfBent) return at("surfaces", i, "kind " + std::to_string(kind) + " is not a known surface kind");
         const Ir::Surface& s = ir.surfaces[i];
         if (std::size_t(len) * 8 > r.left()) return at("surfaces", i, "length " + std::to_string(len) + " exceeds the remaining bytes");
         if (kind != s.kind || id != s.id || len != s.p.size()) return at("surfaces", i, "head differs from the model");
@@ -156,7 +156,21 @@ std::string validate_serialized_ir(const std::vector<std::uint8_t>& bytes, const
         if (!r.u32(id) || !r.u32(type) || !r.u32(len) || !r.skip_text(len, why)) return at("skipped", i, "truncated");
         if (id != ir.skipped[i].id || type != ir.skipped[i].type || why != ir.skipped[i].why) return at("skipped", i, "differs from the model");
     }
-    if (r.left() != 0) return std::to_string(r.left()) + " bytes after the last record";
+    // the optional tolerance section: every edge with tol > 0, increasing, and nothing after it
+    std::size_t toleranced = 0;
+    for (const auto& e : ir.edges) toleranced += e.tol > 0;
+    if (toleranced == 0) return r.left() != 0 ? std::to_string(r.left()) + " bytes after the last record" : std::string();
+    std::uint32_t rows;
+    if (r.left() < 4 || !r.u32(rows) || rows != 0x534c4f54u) return "tolerance section missing";  // "TOLS"
+    if (!r.u32(rows) || rows != toleranced) return "tolerance row count differs from the model";
+    for (std::size_t i = 0; i < ir.edges.size(); ++i) {
+        if (!(ir.edges[i].tol > 0)) continue;
+        std::uint32_t e;
+        double tol;
+        if (!r.u32(e) || !r.f64(tol)) return "truncated tolerance section";
+        if (e != i || tol != ir.edges[i].tol) return at("tolerances", i, "differs from the model");
+    }
+    if (r.left() != 0) return std::to_string(r.left()) + " bytes after the tolerance section";
     return {};
 }
 

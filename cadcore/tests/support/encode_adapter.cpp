@@ -35,7 +35,9 @@ std::vector<Pair> encoder_pairs() {
             p.allowed_losses = cadcore::compare::allowed_losses(cap);
             p.expect = cadcore::compare::options_for(cap);
             p.expected = [id, v](const cadcore::Scene& in, const std::vector<std::string>& features, std::string& problem) { return apply_losses(in, id, v, features, problem); };
-            if (!cap.tree)
+            if (cap.tree)  // a reader numbers nodes in preorder and meshes by first use
+                p.project = [](const cadcore::Scene& s, const std::vector<std::string>&) { return cadcore::compare::renumbered(s); };
+            else
                 p.project = [](const cadcore::Scene& s, const std::vector<std::string>& reported) {
                     return cadcore::compare::flatten(s, std::find(reported.begin(), reported.end(), "topology") != reported.end());
                 };

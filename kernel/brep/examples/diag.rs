@@ -94,7 +94,7 @@ mod edge {
     pub fn run(a: &[String]) {
         let m = Model::read(&std::fs::read(&a[1]).unwrap()).unwrap();
         let e: usize = a[2].parse().unwrap();
-        println!("edge {e}: vertices {:?}", m.edges[e]);
+        println!("edge {e}: vertices {:?} tolerance {:e}", m.edges[e], m.edge_tol(e));
         for f in &m.faces {
             for (li, l) in f.loops.iter().enumerate() {
                 for c in l.clone().filter(|&c| m.coedges[c].edge == e) {
@@ -306,14 +306,14 @@ mod off {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("audit") => audit::run(&args[1..]),
-        Some("edge") => edge::run(&args[1..]),
-        Some("edges") => edges::run(&args[1..]),
-        Some("face") => face::run(&args[1..]),
-        Some("loops") => loops::run(&args[1..]),
-        Some("tri") => tri::run(&args[1..]),
-        Some("trim") => trim::run(&args[1..]),
-        Some("off") => off::run(&args[1..]),
+        Some("audit") => audit::run(&args),
+        Some("edge") => edge::run(&args),
+        Some("edges") => edges::run(&args),
+        Some("face") => face::run(&args),
+        Some("loops") => loops::run(&args),
+        Some("tri") => tri::run(&args),
+        Some("trim") => trim::run(&args),
+        Some("off") => off::run(&args),
     _ => { eprintln!("usage: diag audit|edge|edges|face|loops|tri IR ... | trim|off FILE.stp ... (see the doc comment)"); std::process::exit(2) }
     }
 }

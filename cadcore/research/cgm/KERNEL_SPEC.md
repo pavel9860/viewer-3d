@@ -126,56 +126,62 @@ M row by row, exact derivatives). Copies of ruled surfaces (243) are written as 
 surface (kind 11) and need nothing new. Open point: whether the stored matrix is row or column major (the off-diagonal
 ones of the corpus are symmetric).
 
-# Proposed (2026-12-06; not implemented, the kernel session decides)
+## Surface kind 4: torus (CGM class 204)
 
-Four IR additions the decoder has evidence for. Nothing is written until the kernel agrees; until then the faces are
-written as before (tori), or skipped with the reason (bent planes, extrusions of hyperbolas).
+```
+p = o[3] X[3] Y[3] Z[3] R r [su sv]      p = o + (R + r cos b)(cos a X + sin a Y) + r sin b Z, a = u / su, b = v / sv
+```
 
-## P1. Edge tolerance (needs a layout change)
+- 14 values: su = R, sv = r. 16 values: the stored scales, written only where (su, sv) != (R, r): the carriers of offset
+  surfaces (CGM 204 field 22-23), whose parameters are the base's. Any other count is an error.
+- Before 2026-12-08 these carriers were written as the offset of the base (same surface, checked point for point to 5e-8,
+  with a warning); that path remains only for carriers that are not decoded at all (other surface types).
 
-- Field: `f64 tol` per edge, the largest tolerance of the edge curve's map records (the f64 after `a0 a1` in every
-  191-193 record; 0 for edges without an edge curve).
-- Position: a table after `skipped`: `u32 n, { u32 edge, f64 tol }[n]`, listing edges with tol > 0 only. cadcore's v2 reader rejects trailing bytes, so the magic's version byte goes to 4
-  ("v2 with tolerances"; 3 stays the 3D-geometry proposal below). cadcore writes v2 when n = 0.
-- Kernel use: a face whose p-curve image is off its partner by up to `tol` is consistent (no "boundary off the shared
-  edge points"); tolerant strips narrower than tol are real geometry.
-- Evidence: 2015Fall part, 30 faces (57 messages): interior deviation equals the stored tolerance (0.040-0.057);
-  another part 5 faces, stored 0.0048. Bent planes (code 60, below): on all 20 records the partner coedges' deviation
-  from the decoded surface equals the stored tolerance of their edge curve (7e-6, 2.5e-5, 1.4e-4, 3.1e-4, 3.8e-4; plane
-  lines 1e-14).
-
-## P2. Torus parameter scales (no layout change)
-
-- Surface kind 4 with n = 16: `o X Y Z R r su sv`, a = u / su, b = v / sv (n = 14 stays a = u / R, b = v / r).
-- The kernel's reader accepts n >= 14 today (`need(14)`) and would ignore su sv: it must read them before cadcore writes them.
-- cadcore writes n = 16 only when (su, sv) != (R, r): the 56 carriers of offset surfaces (CGM 204 field 22-23); they are
-  written now as the offset of the base (same surface, checked point for point to 5e-8), with a warning.
-
-## P3. Plane bent about its normal (CGM compact code 60; new surface kind 14)
+## Surface kind 14: plane bent about its normal (CGM compact code 60)
 
 ```
 p = base | A[12] | B[12] | R          A, B: X[3] Y[3] Z[3] o[3], applied as o + x X + y Y + z Z
 q = A(base(u, v)); rho = hypot(q.x, q.y), phi = atan2(q.y, q.x); p = B(rho, R phi, q.z)
 ```
 
+- `base` is the index of an earlier surface (the bent plane's base plane); 26 values, R nonzero, any other count is an
+  error. The kernel evaluates it (`CgmBent`, exact derivatives); the IR writer never writes it.
 - The face's (u, v) are those of the bent shape in the base plane's parameters; the point is the unbent one (a sheet-metal
   bend's flat pattern): A moves the base into the bend frame (axis = its z, through its origin), the polar map unrolls
   radius rho at angle phi to (rho, R phi), B places the result. R is the stored neutral radius (11 in all records).
 - Evidence (no stored tessellation: all 36 faces are in bodies CATIA does not show): grammar consumed exactly on all 20
   records (2 parts, 2015Fall); every partner coedge (plane lines, NURBS lines, Hermite p-curves on offsets) lies on the
-  decoded surface within its edge's stored tolerance (P1). The constants pi, 1, 2, pi, 1 and the four ints 1 are the same
-  in all records; their role is not established, so cadcore would require them as stored.
+  decoded surface within its edge's stored tolerance (the TOLS section). The constants pi, 1, 2, pi, 1 and the four ints 1
+  are the same in all records; their role is not established, so cadcore requires nothing of them.
 
-## P4. Hyperbola p-curve (CGM 154 / compact code 28; new p-curve kind 6)
+## P-curve kind 6: hyperbola (CGM class 154, compact code 28)
 
 ```
 p = c[2] X[2] Y[2] a b        (u, v) = c + a sqrt(1 + (t / b)^2) X + t Y
 ```
 
-- Now written as a rational quadratic (exact; coedge parameters mapped to its parameter). That fails for extrusions of a
-  hyperbola (26 faces, 7 parts): their face p-curves (Hermite, oblique lines) use the hyperbola's own t, so the profile
-  must keep it. With kind 6 both are written directly.
+- t is the hyperbola's own parameter (the coordinate along Y); coedge ranges are in t. 8 values, b nonzero, any other
+  count is an error. Extrusions of a hyperbola (26 faces, 7 parts) keep it: their face p-curves (Hermite, oblique lines)
+  use the same t. The earlier rational quadratic (with the coedge parameters mapped) is gone.
 - Evidence: CATIA's stored tessellation, see FINDINGS.md (Status 2026-12-06).
+
+## Edge tolerances (the optional `TOLS` section, no version change)
+
+After `skipped`: the bytes `"TOLS"`, `u32 n`, `{ u32 edge, f64 tol }[n]`, edges strictly increasing, tol finite >= 0; nothing
+may follow it. An IR without it is plain v2; cadcore omits the section when n = 0 and lists every edge with a stored
+tol > 0 (the kernel's reader and cadcore's own v2 reader accept it).
+
+- Field: the largest tolerance of the edge curve's map records (the f64 after `a0 a1` in every 191-193 record; for
+  CGA-V2R1 the one tolerance of the record). Edges without an edge curve, or with tolerance 0, are not listed.
+- Kernel use: a face whose p-curve image is off its partner by up to `tol` is consistent (no "boundary off the shared
+  edge points"); tolerant strips narrower than tol are real geometry. CGM stores no vertex tolerance (a vertex is a
+  macro point of parameters on its edges' curves): a coedge end is consistent with its vertex within its edge's tol plus
+  the largest tol of the other edges at that vertex.
+- Evidence: 2015Fall part, 30 faces (57 messages): interior deviation equals the stored tolerance (0.040-0.057);
+  another part 5 faces, stored 0.0048. Bent planes: on all 20 records the partner coedges' deviation from the decoded
+  surface equals the stored tolerance of their edge curve (7e-6, 2.5e-5, 1.4e-4, 3.1e-4, 3.8e-4; plane lines 1e-14).
+  The vertex rule: a two-coedge cylinder sliver of that second part, its end 4.842808430e-3 off the vertex =
+  4.842808290e-3 (a neighbouring edge at the vertex) + 1.4e-10 (its own edge), see FINDINGS.md (Status 2026-12-09).
 
 # IR v3 (proposal): 3D vertices, 3D edge curves, optional p-curves
 

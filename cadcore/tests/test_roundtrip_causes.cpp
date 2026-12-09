@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <tuple>
 #ifdef __linux__
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -18,6 +19,7 @@
 #include "cadcore/traverse.hpp"
 #include "harness.hpp"
 #include "support/encode_adapter.hpp"
+#include "support/loss_model.hpp"
 #include "support/roundtrip.hpp"
 
 using namespace cadcore;
@@ -401,4 +403,332 @@ TEST_CASE("cause: PLY edges never end at a point of a point cloud") {
     CHECK((back.polylines[0].points == l.points));
 }
 
+
+TEST_CASE("cause: 3DXML uvr reports and models every loss of binary representations (kinds, names, mesh colour, normals, degenerate and non-finite, an empty representation)") {
+    Scene s;
+    Mesh solid = triangle();
+    solid.kind = BodyKind::Solid;
+    solid.name = "solid";
+    solid.normals = {0.6f, 0.8f, 0.0f, 0, 0, 1, 0.1f, 0.2f, 0.3f, 0, 0, 0};
+    solid.positions.insert(solid.positions.end(), {5, 5, 5});           // a point no triangle uses: kept (its zero normal reads back as +z)
+    solid.indices.insert(solid.indices.end(), {0, 0, 1, 2, 1, 0});     // one degenerate triangle
+    solid.groups = {{0, 1, {9, 8, 7, 255}}};                            // a gap in the mesh colour after it
+    Mesh open = triangle(1);
+    open.positions[4] = std::numeric_limits<float>::quiet_NaN();
+    Mesh flat = triangle(2);
+    flat.indices = {0, 1, 1};                                           // every triangle degenerate: not written
+    s.meshes = {solid, open, flat};
+    s.polylines = {{{0, 0, 0, std::numeric_limits<float>::infinity(), 1, 1}, {1, 2, 3, 128}}};
+    s.nodes.resize(6);
+    s.nodes[0].name = "product";
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "product";
+    s.nodes[1].children = {2, 3, 4, 5};
+    s.nodes[2].name = "a";
+    s.nodes[2].meshes = {0, 1};
+    s.nodes[2].polylines = {0};
+    s.nodes[3].name = "b";
+    s.nodes[3].meshes = {2};                                            // left without geometry: the decoder warns
+    s.nodes[4].name = "c";
+    s.nodes[5].name = "d";
+    s.nodes[5].meshes = {1};
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml/uvr"), s);
+    const std::string what = o.describe();
+    CAPTURE(what);
+    CHECK(o.ok());
+    for (const char* f : {"body-kind", "mesh-names", "mesh-color", "normal-quantization", "degenerate-triangles", "unreferenced-vertices", "non-finite", "groups", "mesh-instancing"}) {
+        CAPTURE(f);
+        bool seen = false;
+        for (const std::string& l : o.losses) seen |= l.compare(0, std::string(f).size() + 1, std::string(f) + ":") == 0;
+        CHECK(seen);
+    }
+    for (const char* f : {"mesh-file-names", "warnings"}) {
+        CAPTURE(f);
+        for (const std::string& l : o.losses) CHECK(l.compare(0, std::string(f).size() + 1, std::string(f) + ":") != 0);
+    }
+    std::string problem;
+    for (const auto& [id, variant, f] : std::vector<std::tuple<std::string, std::string, std::string>>{
+             {"3mf", "", "mesh-color"}, {"3dxml", "xml", "mesh-color"}, {"3dxml", "", "mesh-color"}, {"3dxml", "uvr", "mesh-file-names"}, {"gltf", "", "degenerate-triangles"}}) {
+        problem.clear();
+        testsupport::rt::apply_losses(s, id, variant, {f}, problem);
+        CAPTURE(id);
+        CAPTURE(f);
+        CHECK(!problem.empty());
+    }
+}
+
+TEST_CASE("cause: 3DXML uvr decodes what it encodes for a product in decoder form with only the decoder's mesh names") {
+    Scene s;
+    s.meshes = {triangle(), triangle(3)};
+    s.meshes[0].groups = {{0, 1, {1, 2, 3, 4}}};
+    s.meshes[0].color = {1, 2, 3, 4};
+    s.meshes[0].kind = BodyKind::Solid;
+    s.meshes[1].groups = {{0, 1, {5, 6, 7, 255}}};
+    s.meshes[1].color = {5, 6, 7, 255};
+    s.meshes[1].kind = BodyKind::Surface;
+    s.nodes.resize(3);
+    s.nodes[0].name = s.nodes[1].name = "product";
+    s.nodes[0].children = {1};
+    s.nodes[1].children = {2};
+    s.nodes[2].name = "part rep";
+    s.nodes[2].meshes = {0, 1};
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml/uvr"), s);
+    const std::string what = o.describe();
+    CAPTURE(what);
+    CHECK(o.ok());
+    CHECK(o.losses.empty());
+}
+
 #endif
+
+// --- glTF ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+Scene gltf_awkward() {
+    Mesh a = triangle(), b = triangle(1.0f), c;
+    a.name = "a";
+    b.name = "b";
+    a.color = {1, 2, 3, 255};
+    a.groups = {{0, 1, {9, 9, 9, 255}}};                 // one group: read back as the mesh colour
+    b.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1};
+    b.colors = {1, 1, 1, 255, 2, 2, 2, 200, 3, 3, 3, 255};
+    c.topology = Topology::Points;
+    c.positions = {1, 2, 3};
+    Polyline lone;
+    lone.points = {1, 2, 3};                              // one point: no line strip
+    Scene s;
+    s.meshes = {a, b, c, Mesh{}, triangle(2.0f)};         // 3: empty, 4: unreferenced
+    s.polylines = {lone};
+    s.nodes.resize(5);
+    s.nodes[0].name = "product";
+    s.nodes[0].transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1};
+    s.nodes[0].meshes = {0};                              // the root holds geometry
+    s.nodes[0].children = {1, 2};
+    s.nodes[1].name = "x";
+    s.nodes[1].meshes = {1, 2, 3};                        // two names in one node, an empty mesh
+    s.nodes[1].children = {3};
+    s.nodes[1].properties = {{"a", "b"}};
+    s.nodes[2].meshes = {0};
+    s.nodes[2].polylines = {0};
+    s.nodes[2].children = {3};                            // node 3 has two parents
+    s.nodes[3].name = std::string("bad \xFF utf8");
+    s.nodes[3].transform = {2, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};  // sheared: not a glTF matrix
+    s.nodes[3].meshes = {1};
+    s.nodes[4].meshes = {};                               // unreachable
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("cause: glTF reports and models every structural loss (root, shared nodes, matrices, names, empty and unreferenced meshes)") {
+    const std::vector<Pair> pairs = encoder_pairs();
+    Scene s = gltf_awkward();
+    s.meshes[1].positions[3] = std::numeric_limits<float>::infinity();
+    for (const char* name : {"gltf/gltf", "gltf/glb"}) {
+        const Pair& p = pair_named(pairs, name);
+        const Outcome o = run_pair(p, s, 1);
+        const std::string what = o.describe();
+        CAPTURE(name);
+        CAPTURE(what);
+        CHECK(o.ok());
+        for (const char* f : {"root-node", "shared-nodes", "node-matrix", "mesh-name-sharing", "name-encoding", "empty-meshes", "unreferenced-meshes", "polylines",
+                              "groups", "node-properties", "non-finite"}) {
+            CAPTURE(f);
+            bool seen = false;
+            for (const std::string& l : o.losses) seen |= l.compare(0, std::string(f).size() + 1, std::string(f) + ":") == 0;
+            CHECK(seen);
+        }
+    }
+}
+
+TEST_CASE("cause: glTF decodes what it encodes for a plain tree without any loss") {
+    Scene s;
+    s.meshes = {triangle()};
+    s.nodes.resize(2);
+    s.nodes[0].name = "root";
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "part";
+    s.nodes[1].meshes = {0};
+    for (const char* name : {"gltf/gltf", "gltf/glb"}) {
+        const Outcome o = run_pair(pair_named(encoder_pairs(), name), s);
+        CHECK(o.ok());
+        CHECK(o.losses.empty());
+    }
+}
+
+// --- 3MF ----------------------------------------------------------------------------------------------------------
+
+TEST_CASE("cause: 3MF reports and models every structural loss (root, mesh nodes, empty nodes, unnamed meshes, degenerate triangles, shared nodes, matrices, names)") {
+    Scene s = gltf_awkward();
+    s.meshes[1].positions[3] = std::numeric_limits<float>::infinity();
+    s.meshes[0].indices.insert(s.meshes[0].indices.end(), {1, 1, 2});
+    s.meshes[0].groups = {{0, 1, {9, 9, 9, 255}}, {1, 1, {9, 9, 9, 255}}};
+    s.meshes[1].name.clear();
+    s.nodes[3].transform[3] = 0.25;   // not affine
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3mf"), s);
+    const std::string what = o.describe();
+    CAPTURE(what);
+    CHECK(o.ok());
+    for (const char* f : {"root-node", "shared-nodes", "node-matrix", "mesh-nodes", "name-encoding", "empty-meshes", "unreferenced-meshes", "polylines", "groups",
+                          "node-properties", "non-finite", "point-clouds", "unnamed-meshes", "degenerate-triangles", "normals", "vertex-colors"}) {
+        CAPTURE(f);
+        bool seen = false;
+        for (const std::string& l : o.losses) seen |= l.compare(0, std::string(f).size() + 1, std::string(f) + ":") == 0;
+        CHECK(seen);
+    }
+}
+
+TEST_CASE("cause: 3MF decodes what it encodes for a plain tree without any loss, and loss keys of 3MF are refused for other formats") {
+    Scene s;
+    s.meshes = {triangle()};
+    s.meshes[0].name = "part";
+    s.nodes.resize(2);
+    s.nodes[0].name = "build";
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "part";
+    s.nodes[1].meshes = {0};
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3mf"), s);
+    CHECK(o.ok());
+    CHECK(o.losses.empty());
+    std::string problem;
+    for (const char* f : {"empty-nodes", "mesh-nodes", "unnamed-meshes", "degenerate-triangles"}) {
+        problem.clear();
+        testsupport::rt::apply_losses(s, "ply", "ascii", {f}, problem);
+        CAPTURE(f);
+        CHECK(!problem.empty());
+    }
+}
+
+// --- DXF ----------------------------------------------------------------------------------------------------------
+
+namespace {
+
+Scene dxf_awkward() {
+    Scene s = gltf_awkward();
+    s.meshes[1].positions[3] = std::numeric_limits<float>::infinity();
+    s.meshes[0].groups = {{0, 1, {9, 9, 9, 255}}};
+    s.meshes[2].name = "cloud";
+    s.meshes[2].color = {4, 5, 6, 255};
+    s.meshes.push_back(triangle(3.0f));                         // 5: shares the name of mesh 0 in another block
+    s.meshes.back().name = "a";
+    s.meshes.back().kind = BodyKind::Solid;
+    s.nodes.push_back({});                                      // 5: same name and content as 2 but another transform: an instance
+    s.nodes[5] = s.nodes[2];
+    s.nodes[5].transform[12] = 4;
+    s.nodes[0].children.push_back(5);
+    s.nodes.push_back({});                                      // 6: a case-insensitive name clash with node 1
+    s.nodes[6].name = "X";
+    s.nodes[6].meshes = {5};
+    s.nodes[0].children.push_back(6);
+    s.nodes[3].transform = {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};   // a rotation, storable
+    s.nodes[4].meshes = {};
+    s.polylines.push_back({{0, 0, 0, 1, 1, 1}, {1, 2, 3, 100}});
+    s.nodes[2].polylines = {0, 1};
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("cause: DXF reports and models every structural loss (root, mesh nodes, node blocks, equal blocks, names, collisions, point colours, matrices)") {
+    const std::vector<Pair> pairs = encoder_pairs();
+    Scene s = dxf_awkward();
+    s.nodes[2].transform = {1, 0, 0, 0, 0.5, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};   // sheared: no INSERT
+    for (const char* name : {"dxf/ascii", "dxf/binary"}) {
+        const Outcome o = run_pair(pair_named(pairs, name), s, 1);
+        const std::string what = o.describe();
+        CAPTURE(name);
+        CAPTURE(what);
+        CHECK(o.ok());
+        for (const char* f : {"root-node", "node-matrix", "mesh-nodes", "node-blocks", "name-encoding", "name-collisions", "point-colors", "point-mesh-names", "empty-meshes",
+                              "polylines", "groups", "node-properties", "non-finite", "normals", "vertex-colors", "body-kind", "equal-blocks", "unreferenced-meshes"}) {
+            CAPTURE(f);
+            bool seen = false;
+            for (const std::string& l : o.losses) seen |= l.compare(0, std::string(f).size() + 1, std::string(f) + ":") == 0;
+            CHECK(seen);
+        }
+    }
+}
+
+TEST_CASE("cause: DXF decodes what it encodes for a tree in decoder form without any loss, and its loss keys are refused for other formats") {
+    Scene s;
+    s.meshes = {triangle()};
+    s.meshes[0].name = "part";
+    s.meshes[0].kind = BodyKind::Surface;
+    s.nodes.resize(3);
+    s.nodes[0].name = "Model space";
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "part";
+    s.nodes[1].transform[12] = 2;
+    s.nodes[1].children = {2};
+    s.nodes[2].name = "part";
+    s.nodes[2].meshes = {0};
+    for (const char* name : {"dxf/ascii", "dxf/binary"}) {
+        const Outcome o = run_pair(pair_named(encoder_pairs(), name), s);
+        CHECK(o.ok());
+        CHECK(o.losses.empty());
+    }
+    std::string problem;
+    for (const char* f : {"node-blocks", "equal-blocks", "name-collisions", "point-colors", "point-mesh-names"}) {
+        problem.clear();
+        testsupport::rt::apply_losses(s, "3mf", "", {f}, problem);
+        CAPTURE(f);
+        CHECK(!problem.empty());
+    }
+}
+
+// --- 3D XML -------------------------------------------------------------------------------------------------------
+
+TEST_CASE("cause: 3DXML reports and models every structural loss (root, reference nodes, shared nodes, instancing, file names, matrices, names)") {
+    Scene s = gltf_awkward();
+    s.meshes[1].positions[3] = std::numeric_limits<float>::infinity();   // written as INF: no loss
+    s.meshes[0].indices.insert(s.meshes[0].indices.end(), {1, 1, 2});    // degenerate: kept
+    s.nodes[2].transform[3] = 0.25;                                      // not affine
+    s.nodes[3].transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 0, 0, 1};  // an instance under two parents
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml/xml"), s);
+    const std::string what = o.describe();
+    CAPTURE(what);
+    CHECK(o.ok());
+    for (const char* f : {"root-node", "reference-nodes", "shared-nodes", "mesh-instancing", "mesh-file-names", "node-matrix", "name-encoding", "empty-meshes",
+                          "unreferenced-meshes", "groups", "node-properties", "point-clouds", "vertex-colors"}) {
+        CAPTURE(f);
+        bool seen = false;
+        for (const std::string& l : o.losses) seen |= l.compare(0, std::string(f).size() + 1, std::string(f) + ":") == 0;
+        CHECK(seen);
+    }
+    for (const char* f : {"non-finite", "degenerate-triangles", "normals", "polylines"}) {
+        CAPTURE(f);
+        for (const std::string& l : o.losses) CHECK(l.compare(0, std::string(f).size() + 1, std::string(f) + ":") != 0);
+    }
+}
+
+TEST_CASE("cause: 3DXML decodes what it encodes for a product in decoder form without any loss, and its loss keys are refused for other formats") {
+    Scene s;
+    s.meshes = {triangle()};
+    s.meshes[0].name = "part.3DRep";
+    s.meshes[0].groups = {{0, 1, {1, 2, 3, 4}}};
+    s.nodes.resize(5);
+    s.nodes[0].name = "product";
+    s.nodes[0].children = {1};
+    s.nodes[1].name = "product";
+    s.nodes[1].children = {2};
+    s.nodes[2].name = "part.1";
+    s.nodes[2].transform[12] = 2;
+    s.nodes[2].children = {3};
+    s.nodes[3].name = "part";
+    s.nodes[3].children = {4};
+    s.nodes[4].name = "part rep";
+    s.nodes[4].meshes = {0};
+    const Outcome o = run_pair(pair_named(encoder_pairs(), "3dxml/xml"), s);
+    const std::string what = o.describe();
+    CAPTURE(what);
+    CHECK(o.ok());
+    CHECK(o.losses.empty());
+    std::string problem;
+    for (const char* f : {"reference-nodes", "mesh-file-names"}) {
+        problem.clear();
+        testsupport::rt::apply_losses(s, "3mf", "", {f}, problem);
+        CAPTURE(f);
+        CHECK(!problem.empty());
+    }
+}
