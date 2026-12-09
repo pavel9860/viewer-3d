@@ -28,7 +28,7 @@ std::vector<Pair> encoder_pairs() {
                 opt.threads = threads;
                 cadcore::EncodeResult r = enc->encode(scene, opt);
                 Encoded e;
-                for (auto& f : r.files) e.files.push_back({std::move(f.path), std::move(f.bytes)});
+                for (auto& f : r.files) e.files.push_back({std::move(f.path), std::vector<std::uint8_t>(f.bytes.begin(), f.bytes.end())});
                 for (const auto& l : r.losses) e.losses.push_back(l.feature + ": " + l.detail);
                 return e;
             };

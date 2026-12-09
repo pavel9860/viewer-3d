@@ -134,7 +134,7 @@ public:
     void add(std::string_view s) { TextBuf t(s.size()); t.append(s); list_.push_back(std::move(t)); }
     void add(TextBuf&& t) { list_.push_back(std::move(t)); }
     void add(std::vector<TextBuf>&& ts) { for (TextBuf& t : ts) list_.push_back(std::move(t)); }
-    std::vector<std::uint8_t> finish(unsigned threads) const;
+    Bytes finish(unsigned threads) const;
 
 private:
     std::vector<TextBuf> list_;
@@ -220,21 +220,46 @@ bool has_vertex_colors(const Mesh& mesh);
 // --- one object from many -------------------------------------------------------------------------
 
 // A vector whose resize leaves new elements uninitialised: for arrays that are sized once and then filled in parallel.
-template <class T> struct RawAllocator : std::allocator<T> {
-    template <class U> struct rebind { using other = RawAllocator<U>; };
-    RawAllocator() = default;
-    template <class U> RawAllocator(const RawAllocator<U>&) noexcept {}
-    template <class U> void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }
-    template <class U, class... A> void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
-};
-template <class T> using RawVector = std::vector<T, RawAllocator<T>>;
+template <class T> using RawVector = std::vector<T, UninitAllocator<T>>;
 
-// All meshes as one indexed triangle list (PLY and OFF hold exactly one).
+// An array that is either a view of memory somebody else owns (a part's own array, when merging one part needs no copy)
+// or owned. Reading never copies; edit() makes it owned (copying a view) and returns the vector to change.
+template <class T> class Array {
+public:
+    std::size_t size() const { return view_ ? n_ : own_.size(); }
+    bool empty() const { return size() == 0; }
+    const T* data() const { return view_ ? ptr_ : own_.data(); }
+    const T& operator[](std::size_t i) const { return data()[i]; }
+    const T* begin() const { return data(); }
+    const T* end() const { return data() + size(); }
+    void view(const T* p, std::size_t n) {
+        own_ = RawVector<T>();
+        ptr_ = p;
+        n_ = n;
+        view_ = true;
+    }
+    RawVector<T>& edit() {
+        if (view_) {
+            own_.assign(ptr_, ptr_ + n_);
+            view_ = false;
+        }
+        return own_;
+    }
+
+private:
+    RawVector<T> own_;
+    const T* ptr_ = nullptr;
+    std::size_t n_ = 0;
+    bool view_ = false;
+};
+
+// All meshes as one indexed triangle list (PLY and OFF hold exactly one). A merge of one mesh whose arrays are used as
+// they are refers to them instead of copying: Merged must not outlive the Parts (and scene) it was merged from.
 struct Merged {
-    RawVector<float> xyz;
-    RawVector<float> normals;              // per vertex: empty when no part has normals; else 0 0 0 for vertices without
-    RawVector<std::uint8_t> rgba;          // empty when no part has vertex colours; else the mesh colour for parts without
-    RawVector<std::uint32_t> indices;
+    Array<float> xyz;
+    Array<float> normals;                  // per vertex: empty when no part has normals; else 0 0 0 for vertices without
+    Array<std::uint8_t> rgba;              // empty when no part has vertex colours; else the mesh colour for parts without
+    Array<std::uint32_t> indices;
     std::vector<Color> face_colors;        // one per triangle; empty when every face has the default colour
     std::vector<Line> lines;
     bool points_only = false;              // no triangle in any part, only point-cloud vertices

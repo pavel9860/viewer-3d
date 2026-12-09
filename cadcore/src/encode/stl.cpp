@@ -203,7 +203,7 @@ EncodeResult encode_binary(const Scene& scene, const EncodeOptions& options) {
     header.resize(80, '\0');
 
     // Records are 50 bytes at known offsets: written in place, ranges of triangles in parallel.
-    std::vector<std::uint8_t> out(84 + 50 * c.triangles);
+    Bytes out(84 + 50 * c.triangles);
     std::memcpy(out.data(), header.data(), 80);
     LE::u32(out.data() + 80, std::uint32_t(c.triangles));
     parallel_for(c.triangles, kGrain, options.threads, [&](std::size_t b, std::size_t e) {

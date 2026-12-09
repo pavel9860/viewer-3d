@@ -50,10 +50,10 @@ std::vector<TextBuf> format_ranges(std::size_t n, std::size_t bytes_per_item, un
     return pieces;
 }
 
-std::vector<std::uint8_t> Pieces::finish(unsigned threads) const {
+Bytes Pieces::finish(unsigned threads) const {
     std::vector<std::size_t> at(list_.size() + 1, 0);
     for (std::size_t i = 0; i < list_.size(); ++i) at[i + 1] = at[i] + list_[i].size();
-    std::vector<std::uint8_t> out(at.back());
+    Bytes out(at.back());
     parallel_for(list_.size(), 1, at.back() < (1u << 20) ? 1 : threads, [&](std::size_t b, std::size_t e) {
         for (std::size_t i = b; i < e; ++i) std::memcpy(out.data() + at[i], list_[i].data(), list_[i].size());
     });
@@ -343,7 +343,16 @@ Merged merge(const Parts& parts, Losses& losses, unsigned threads) {
     for (const Part& p : parts.meshes) items += p.mesh->vertex_count();
     constexpr double kNsPerItem = 3.5, kParallelMinNs = 4e6;
     if (double(items) * kNsPerItem < kParallelMinNs) threads = 1;
-    out.indices.resize(corners);
+    // One part whose arrays are used as they are needs no copy: the merged arrays refer to the part's.
+    const bool whole = np == 1 && parts.meshes[0].mesh->triangle_normals.empty();
+    const Part* const p0 = np ? &parts.meshes[0] : nullptr;
+    const bool view_xyz = whole;
+    const bool view_normals = whole && with_normals && !p0->mesh->normals.empty();
+    const bool view_rgba = whole && with_colors && has_vertex_colors(*p0->mesh);
+    const bool view_indices = whole && p0->mesh->topology == Topology::Triangles && !p0->flip;
+    std::uint32_t* index_dst = nullptr;
+    if (view_indices) out.indices.view(p0->mesh->indices.data(), corners);
+    else index_dst = (out.indices.edit().resize(corners), out.indices.edit().data());
     // Vertex splits first (parts are independent; the corners of a split part are written part-local), so that every
     // other array is sized once.
     std::vector<VertexNormals> splits(np);
@@ -352,14 +361,20 @@ Merged merge(const Parts& parts, Losses& losses, unsigned threads) {
         for (std::size_t i = 0; i < np; ++i)
             if (!parts.meshes[i].mesh->triangle_normals.empty()) todo.push_back(i);
         parallel_for(todo.size(), 1, threads, [&](std::size_t b, std::size_t e) {
-            for (std::size_t k = b; k < e; ++k) splits[todo[k]] = vertex_normals(parts.meshes[todo[k]], out.indices.data() + cbase[todo[k]]);
+            for (std::size_t k = b; k < e; ++k) splits[todo[k]] = vertex_normals(parts.meshes[todo[k]], index_dst + cbase[todo[k]]);
         });
     }
     for (std::size_t i = 0; i < np; ++i) vbase[i + 1] = vbase[i] + parts.meshes[i].mesh->vertex_count() + splits[i].copy_of.size();
     const std::size_t vertices = vbase[np];
-    out.xyz.resize(vertices * 3);
-    if (with_normals) out.normals.resize(vertices * 3);
-    if (with_colors) out.rgba.resize(vertices * 4);
+    float* xyz_dst = nullptr;
+    float* normals_dst = nullptr;
+    std::uint8_t* rgba_dst = nullptr;
+    if (view_xyz) out.xyz.view(p0->positions().data(), p0->positions().size());
+    else xyz_dst = (out.xyz.edit().resize(vertices * 3), out.xyz.edit().data());
+    if (view_normals) out.normals.view(p0->normals().data(), p0->normals().size());
+    else if (with_normals) normals_dst = (out.normals.edit().resize(vertices * 3), out.normals.edit().data());
+    if (view_rgba) out.rgba.view(p0->mesh->colors.data(), p0->mesh->colors.size());
+    else if (with_colors) rgba_dst = (out.rgba.edit().resize(vertices * 4), out.rgba.edit().data());
     if (face_colors) out.face_colors.resize(corners / 3);
     std::vector<char> inexact(np, 0), boundaries(np, 0);
 
@@ -377,12 +392,14 @@ Merged merge(const Parts& parts, Losses& losses, unsigned threads) {
         // vertices [b, e) of the part (copies are vertices nv + k): positions, normals, colours
         auto vertex_task = [&, i, nv](std::size_t b, std::size_t e) {
             const float* pos = p.positions().data();
-            float* xyz = out.xyz.data() + vbase[i] * 3;
             const std::size_t be = std::min(e, nv);
-            if (b < be) std::memcpy(xyz + b * 3, pos + b * 3, (be - b) * 12);
-            for (std::size_t k = std::max(b, nv); k < e; ++k) std::memcpy(xyz + k * 3, pos + std::size_t(split.copy_of[k - nv]) * 3, 12);
-            if (with_normals) {
-                float* dst = out.normals.data() + vbase[i] * 3;
+            if (xyz_dst) {
+                float* xyz = xyz_dst + vbase[i] * 3;
+                if (b < be) std::memcpy(xyz + b * 3, pos + b * 3, (be - b) * 12);
+                for (std::size_t k = std::max(b, nv); k < e; ++k) std::memcpy(xyz + k * 3, pos + std::size_t(split.copy_of[k - nv]) * 3, 12);
+            }
+            if (normals_dst) {
+                float* dst = normals_dst + vbase[i] * 3;
                 if (!m.triangle_normals.empty()) {
                     if (b < be) std::memcpy(dst + b * 3, split.normals.data() + b * 3, (be - b) * 12);
                     for (std::size_t k = std::max(b, nv); k < e; ++k) std::memcpy(dst + k * 3, &split.copy_normals[(k - nv) * 3], 12);
@@ -392,8 +409,8 @@ Merged merge(const Parts& parts, Losses& losses, unsigned threads) {
                     std::memcpy(dst + b * 3, p.normals().data() + b * 3, (e - b) * 12);
                 }
             }
-            if (with_colors) {
-                std::uint8_t* dst = out.rgba.data() + vbase[i] * 4;
+            if (rgba_dst) {
+                std::uint8_t* dst = rgba_dst + vbase[i] * 4;
                 if (has_vertex_colors(m)) {
                     if (b < be) std::memcpy(dst + b * 4, m.colors.data() + b * 4, (be - b) * 4);
                     for (std::size_t k = std::max(b, nv); k < e; ++k) std::memcpy(dst + k * 4, &m.colors[std::size_t(split.copy_of[k - nv]) * 4], 4);
@@ -403,7 +420,8 @@ Merged merge(const Parts& parts, Losses& losses, unsigned threads) {
             }
         };
         auto index_task = [&, i, base](std::size_t b, std::size_t e) {
-            std::uint32_t* dst = out.indices.data() + cbase[i];
+            if (!index_dst) return;
+            std::uint32_t* dst = index_dst + cbase[i];
             if (!m.triangle_normals.empty()) {
                 if (base)
                     for (std::size_t k = b * 3; k < e * 3; ++k) dst[k] += base;

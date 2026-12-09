@@ -39,6 +39,10 @@ public:
         const std::size_t nv = m.xyz.size() / 3, nf = m.indices.size() / 3;
         if (nv > 0x7FFFFFFFull || nf > 0x7FFFFFFFull) fail(EncodeErrorCode::Unsupported, "more than 2^31 - 1 vertices or faces");
         const bool normals = !m.normals.empty(), vcolor = !m.rgba.empty(), fcolor = !m.face_colors.empty();
+        const float* const mx = m.xyz.data();
+        const float* const mnorm = m.normals.data();
+        const std::uint8_t* const mrgba = m.rgba.data();
+        const std::uint32_t* const midx = m.indices.data();
         std::string keyword = std::string(vcolor ? "C" : "") + (normals ? "N" : "") + "OFF";
 
         EncodeResult r;
@@ -46,7 +50,7 @@ public:
             // 12 + normals + colours bytes per vertex; per face 4 + 12 + 4 + (4 floats with a colour)
             const std::size_t vrec = 12 + (normals ? 12 : 0) + (vcolor ? 16 : 0), frec = 20 + (fcolor ? 16 : 0);
             const std::string head = keyword + " BINARY\n";
-            std::vector<std::uint8_t> out(head.size() + 12 + nv * vrec + nf * frec);
+            Bytes out(head.size() + 12 + nv * vrec + nf * frec);
             std::uint8_t* q = put_bytes(out.data(), head);
             q = BE::u32(q, std::uint32_t(nv));
             q = BE::u32(q, std::uint32_t(nf));
@@ -56,18 +60,18 @@ public:
             parallel_for(nv, kGrain, options.threads, [&](std::size_t b, std::size_t e) {
                 std::uint8_t* p = vbase + b * vrec;
                 for (std::size_t i = b; i < e; ++i) {
-                    for (int k = 0; k < 3; ++k) p = BE::f32(p, m.xyz[i * 3 + std::size_t(k)]);
+                    for (int k = 0; k < 3; ++k) p = BE::f32(p, mx[i * 3 + std::size_t(k)]);
                     if (normals)
-                        for (int k = 0; k < 3; ++k) p = BE::f32(p, m.normals[i * 3 + std::size_t(k)]);
+                        for (int k = 0; k < 3; ++k) p = BE::f32(p, mnorm[i * 3 + std::size_t(k)]);
                     if (vcolor)
-                        for (int k = 0; k < 4; ++k) p = BE::f32(p, unit_of(m.rgba[i * 4 + std::size_t(k)]));
+                        for (int k = 0; k < 4; ++k) p = BE::f32(p, unit_of(mrgba[i * 4 + std::size_t(k)]));
                 }
             });
             parallel_for(nf, kGrain, options.threads, [&](std::size_t b, std::size_t e) {
                 std::uint8_t* p = fbase + b * frec;
                 for (std::size_t t = b; t < e; ++t) {
                     p = BE::u32(p, 3);
-                    for (int k = 0; k < 3; ++k) p = BE::u32(p, m.indices[t * 3 + std::size_t(k)]);
+                    for (int k = 0; k < 3; ++k) p = BE::u32(p, midx[t * 3 + std::size_t(k)]);
                     if (fcolor) {
                         const Color c = m.face_colors[t];
                         p = BE::u32(p, 4);
@@ -91,19 +95,19 @@ public:
             }
             file.add(format_ranges(nv, 80, options.threads, [&](std::size_t b, std::size_t e, TextBuf& out) {
                 for (std::size_t i = b; i < e; ++i) {
-                    char* d = put_float(out.reserve(320), m.xyz[i * 3]);
-                    for (int k = 1; k < 3; ++k) d = put_float(put_char(d, ' '), m.xyz[i * 3 + std::size_t(k)]);
+                    char* d = put_float(out.reserve(320), mx[i * 3]);
+                    for (int k = 1; k < 3; ++k) d = put_float(put_char(d, ' '), mx[i * 3 + std::size_t(k)]);
                     if (normals)
-                        for (int k = 0; k < 3; ++k) d = put_float(put_char(d, ' '), m.normals[i * 3 + std::size_t(k)]);
+                        for (int k = 0; k < 3; ++k) d = put_float(put_char(d, ' '), mnorm[i * 3 + std::size_t(k)]);
                     if (vcolor)
-                        for (int k = 0; k < 4; ++k) d = put_float(put_char(d, ' '), unit_of(m.rgba[i * 4 + std::size_t(k)]));
+                        for (int k = 0; k < 4; ++k) d = put_float(put_char(d, ' '), unit_of(mrgba[i * 4 + std::size_t(k)]));
                     out.commit(put_char(d, '\n'));
                 }
             }));
             file.add(format_ranges(nf, 40, options.threads, [&](std::size_t b, std::size_t e, TextBuf& out) {
                 for (std::size_t t = b; t < e; ++t) {
                     char* d = put_char(out.reserve(200), '3');
-                    for (int k = 0; k < 3; ++k) d = put_uint(put_char(d, ' '), m.indices[t * 3 + std::size_t(k)]);
+                    for (int k = 0; k < 3; ++k) d = put_uint(put_char(d, ' '), midx[t * 3 + std::size_t(k)]);
                     if (fcolor) {
                         const Color c = m.face_colors[t];
                         for (std::uint8_t v : {c.r, c.g, c.b, c.a}) d = put_float(put_char(d, ' '), unit_of(v));
