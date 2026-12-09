@@ -95,6 +95,7 @@ int main(int argc, char** argv) {
     std::vector<Row> rows;
     for (const fs::path& d : dirs)
         for (auto it = fs::recursive_directory_iterator(d, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
+            if (it->is_directory() && it->path().filename() == "_redundant") { it.disable_recursion_pending(); continue; }  // samples/_redundant: files moved by tools/sample_prune.py
             if (!it->is_regular_file()) continue;
             std::string e = it->path().extension().string();
             if (e.size() < 2) continue;

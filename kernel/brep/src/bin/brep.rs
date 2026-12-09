@@ -412,7 +412,7 @@ fn step_files(dir: &str) -> Vec<String> {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let p = e.path();
-            if p.is_dir() { todo.push(p); continue; }
+            if p.is_dir() { if p.file_name().is_some_and(|n| n == "_redundant") { continue; } todo.push(p); continue; }  // samples/_redundant: moved by tools/sample_prune.py
             let ext = p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).unwrap_or_default();
             if matches!(ext.as_str(), "stp" | "step" | "p21") { out.push(p.to_string_lossy().into_owned()); }
         }

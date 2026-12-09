@@ -207,6 +207,7 @@ TEST_CASE("inflate_parallel equals inflate on large real streams, also when corr
     for (const char* root : {CADCORE_SAMPLES_DIR}) {
         std::error_code ec;
         for (auto it = fs::recursive_directory_iterator(root, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (it->is_directory(ec) && it->path().filename() == "_redundant") { it.disable_recursion_pending(); continue; }  // samples/_redundant: files moved by tools/sample_prune.py
             if (ec || !it->is_regular_file()) continue;
             const std::string ext = it->path().extension().string();
             if (ext != ".3mf" && ext != ".3dxml") continue;

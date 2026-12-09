@@ -160,8 +160,10 @@ int benchsuite(int argc, char** argv) {
             continue;
         }
         roots.push_back(p);
-        for (auto it = fs::recursive_directory_iterator(p, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it)
+        for (auto it = fs::recursive_directory_iterator(p, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
+            if (it->is_directory() && it->path().filename() == "_redundant") { it.disable_recursion_pending(); continue; }  // samples/_redundant: files moved by tools/sample_prune.py
             if (it->is_regular_file() && exts.count(lower_ext(it->path()))) files.push_back(it->path().lexically_normal());
+        }
     }
     std::sort(files.begin(), files.end());
     if (!list.empty()) {

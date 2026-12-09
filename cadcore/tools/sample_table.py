@@ -952,7 +952,7 @@ def walk(roots, include_generated):
         for dp, dn, fn in os.walk(base, followlinks=False):
             dn[:] = sorted(d for d in dn if d != ".git" and not os.path.islink(os.path.join(dp, d)))
             rel = os.path.relpath(dp, base)
-            if tag == "samples" and (rel == "baselines" or rel.startswith("baselines" + os.sep)):
+            if tag == "samples" and (rel in ("baselines", "_redundant") or rel.startswith(("baselines" + os.sep, "_redundant" + os.sep))):
                 dn[:] = []
                 continue
             if tag == "samples" and not include_generated and (rel == "generated" or rel.startswith("generated" + os.sep)):

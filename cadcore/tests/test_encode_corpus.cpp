@@ -45,6 +45,7 @@ TEST_CASE("encode corpus: decode(encode(decode(F))) == decode(F) for STL, OBJ, P
     std::map<std::string, Tally> tally;
     std::vector<fs::path> files;
     for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+        if (it->is_directory(ec) && it->path().filename() == "_redundant") { it.disable_recursion_pending(); continue; }  // samples/_redundant: files moved by tools/sample_prune.py
         if (ec || !it->is_regular_file(ec) || it->file_size(ec) > kMaxBytes) continue;
         std::string ext = it->path().extension().string();
         if (!ext.empty()) ext.erase(0, 1);
@@ -163,6 +164,7 @@ TEST_CASE("encode corpus: 3DXML samples re-encode (both variants) to the same pr
     if (!fs::is_directory(root, ec)) return;  // no corpus on this machine
     std::vector<fs::path> files;
     for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+        if (it->is_directory(ec) && it->path().filename() == "_redundant") { it.disable_recursion_pending(); continue; }  // samples/_redundant: files moved by tools/sample_prune.py
         if (ec || !it->is_regular_file(ec)) continue;
         std::string ext = it->path().extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });

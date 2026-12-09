@@ -162,6 +162,7 @@ static int cmd_corpus(int argc, char** argv) {
     for (int i = 2; i < argc; ++i) {
         for (auto& [k, v] : load_expectations(argv[i])) expect[k] = v;
         for (auto it = fs::recursive_directory_iterator(argv[i], fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
+            if (it->is_directory() && it->path().filename() == "_redundant") { it.disable_recursion_pending(); continue; }  // samples/_redundant: files moved by tools/sample_prune.py
             if (!it->is_regular_file()) continue;
             std::string e = it->path().extension().string();
             if (e.empty()) continue;
