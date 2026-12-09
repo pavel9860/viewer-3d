@@ -167,12 +167,28 @@ std::vector<std::uint32_t> record(Reader& r, const Fields& f, std::uint32_t coun
     for (auto& v : fans) sum += v = f.length(r);
     if (sum != n) bad("strip and fan lengths do not add up to the reference count", at);
     std::vector<std::uint32_t> refs(n);
-    for (auto& v : refs)
-        if ((v = f.ref(r)) >= count) bad("reference beyond the point list", at);
-    std::vector<std::uint32_t> out;
-    out.reserve(std::size_t(n) * 3);
+    if (f.g == Generation::Cfv2) {  // fixed-width big-endian references: bounds checked once for the list
+        r.need(std::size_t(n) * f.width);
+        const std::uint8_t* b = r.here();
+        std::uint32_t* o = refs.data();
+        std::uint32_t over = 0;  // a reference at or beyond the point list, found without a branch per reference
+        switch (f.width) {
+            case 1: for (std::uint32_t i = 0; i < n; ++i) over |= (o[i] = b[i]) >= count; break;
+            case 2: for (std::uint32_t i = 0; i < n; ++i) over |= (o[i] = load_be<std::uint16_t>(b + 2 * std::size_t(i))) >= count; break;
+            case 3: for (std::uint32_t i = 0; i < n; ++i) over |= (o[i] = (std::uint32_t(b[3 * std::size_t(i)]) << 16) | (std::uint32_t(b[3 * std::size_t(i) + 1]) << 8) | b[3 * std::size_t(i) + 2]) >= count; break;
+            default: for (std::uint32_t i = 0; i < n; ++i) over |= (o[i] = load_be<std::uint32_t>(b + 4 * std::size_t(i))) >= count; break;
+        }
+        r.skip(std::size_t(n) * f.width);
+        if (over) bad("reference beyond the point list", at);
+    } else {
+        for (auto& v : refs)
+            if ((v = f.ref(r)) >= count) bad("reference beyond the point list", at);
+    }
+    std::vector<std::uint32_t> out(std::size_t(n) * 3);  // never more than 3 indices per reference; cut to the written length below
+    std::uint32_t* w = out.data();
     auto emit = [&](std::uint32_t a, std::uint32_t b, std::uint32_t d) {
-        if (a != b && b != d && a != d) out.insert(out.end(), {a, b, d});
+        w[0] = a; w[1] = b; w[2] = d;
+        w += (a != b && b != d && a != d) * 3;
     };
     std::size_t k = 0;
     for (std::uint32_t t = 0; t < c[0]; ++t, k += 3) emit(refs[k], refs[k + 1], refs[k + 2]);
@@ -185,6 +201,7 @@ std::vector<std::uint32_t> record(Reader& r, const Fields& f, std::uint32_t coun
         for (std::uint32_t t = 1; t + 1 < len; ++t) emit(refs[k], refs[k + t], refs[k + t + 1]);
         k += len;
     }
+    out.resize(std::size_t(w - out.data()));
     return out;
 }
 

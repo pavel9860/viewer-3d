@@ -37,7 +37,11 @@ constexpr std::uint32_t kMaxRefs = 50'000'000;
 int sniff(ByteView d, std::string_view ext) {
     if (d.size < 8 || std::memcmp(d.data, kMagic, 8) != 0) return 0;
     if (ext == "catpart" || ext.empty()) return 2;
-    return formats::catia::is_part_document(d) ? 3 : 1;  // a part saved under another extension
+    // A part saved under another extension (a part as .CATProduct) is found by its content, which
+    // reads the store. A .cgr is display data by definition, never a part document: the content
+    // check would parse the store a second time before the CGR decoder does.
+    if (ext == "cgr") return 1;
+    return formats::catia::is_part_document(d) ? 3 : 1;
 }
 
 // --- low level --------------------------------------------------------------------------------
