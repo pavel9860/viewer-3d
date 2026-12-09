@@ -1800,14 +1800,14 @@ TEST_CASE("encode 3dxml uvr: binary representations in the corpus store layout; 
     co.mesh_names = false;
     check_exact(compare::renumbered(s), compare::renumbered(back), co);
     formats::ZipArchive zip(ByteView(bytes.data(), bytes.size()));
-    CHECK((zip.names() == std::vector<std::string>{"Part.3DRep", "Frame.3DRep", "Manifest.xml", "ProductStructure.3dxml"}));
+    CHECK((zip.names() == std::vector<std::string>{"Part_ReferenceRep.3DRep", "Frame & _rep_.3DRep", "Manifest.xml", "ProductStructure.3dxml"}));
     const auto root = zip.read("ProductStructure.3dxml");
     REQUIRE(root);
     xml::Document d(ByteView(root->data(), root->size()));
     for (const xml::Element* x : d.root().child("ProductStructure")->children)
         if (x->local() == "ReferenceRep") CHECK((x->attr("format") == "UVR" && x->attr("version") == "1.0"));
     // The store (formats/catia/uvr_document.hpp): catalog split at 0x40 + 0x1c0, the corpus entries less SurfacicReps.
-    const auto rep = zip.read("Part.3DRep");
+    const auto rep = zip.read("Part_ReferenceRep.3DRep");
     REQUIRE(rep);
     const std::vector<std::uint8_t> f(rep->begin(), rep->end());
     CHECK(std::memcmp(f.data(), "V5_CFV3\0", 8) == 0);

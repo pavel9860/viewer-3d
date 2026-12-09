@@ -45,7 +45,8 @@
 //   Meshes: a mesh written in several representations (or twice in one) comes back as one mesh per occurrence
 //   (mesh-instancing); the decoder names a mesh after its representation file: a representation whose written meshes all have
 //   one name N that is a file name of the form <name>.3DRep (printable ASCII without / \ : * ? " < > | # %) is the file N
-//   (first claim by ascending node index), every other one rep<node index>[_...].3DRep (mesh-file-names when a name changes).
+//   (first claim in writing order; xml only: uvr stores no mesh name, so a claim would not survive a decode), every other one rep_base(<its node's name>)[_...].3DRep (mesh-file-names when a name
+//   changes); representations are written depth first from the root reference, the order the decoder reads them in.
 // Not storable, returned as losses (tests/support/loss_model.cpp models each):
 //   root-node, reference-nodes, shared-nodes, mesh-instancing, mesh-file-names (xml)   the structure above
 //   node-matrix        a transform that is not a finite 3x4 affine matrix is the identity (decided before the positions)
@@ -95,6 +96,17 @@ bool affine(const Matrix4& m) {
     for (double v : m)
         if (!std::isfinite(v)) return false;
     return m[3] == 0 && m[7] == 0 && m[11] == 0 && m[15] == 1;
+}
+
+// The file name base of a representation named `name`: its bytes, those a file name may not hold ('/', '\\', ':', '*',
+// '?', '"', '<', '>', '|', '#', '%', controls and non-ASCII) as '_', after "rep" when empty or led by a space or a dot.
+// It depends on the name only, so a decoded archive (whose representation nodes carry these names) is written again with
+// the same files.
+std::string rep_base(const std::string& name) {
+    std::string b = name.empty() || name.front() == ' ' || name.front() == '.' ? "rep" + name : name;
+    for (char& c : b)
+        if (c < 0x20 || c > 0x7e || std::string_view("/\\:*?\"<>|#%").find(c) != std::string_view::npos) c = '_';
+    return b;
 }
 
 // A representation file name a mesh name may claim.
@@ -492,14 +504,14 @@ public:
         if (p.reference_nodes) losses.add("reference-nodes", "nodes that are neither a reference, an instance of one reference nor a representation are written as a reference of their name over their geometry and children");
         if (p.shared()) losses.add("shared-nodes", "a node reached by several instances, or as both reference, instance or representation, comes back as one node per instance and position");
 
-        // Representation files: names claimed by meshes first (ascending node), then rep<node>[_...].3DRep.
+        // Representation files, in writing order (the order the decoder meets them): names claimed by meshes first, then
+        // the representation's name as a file name (rep_base), made unique by appending '_'.
         std::vector<std::uint32_t> order(p.reps.size());
         for (std::uint32_t i = 0; i < order.size(); ++i) order[i] = i;
-        std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return p.reps[a].node < p.reps[b].node; });
         std::set<std::string> taken;
         for (std::uint32_t i : order) {
             Rep& r = p.reps[i];
-            if (r.meshes.empty()) continue;
+            if (r.meshes.empty() || uvr) continue;  // uvr stores no mesh name: the file follows the representation's name only
             const std::string& n = s.meshes[r.meshes[0]].name;
             bool one = rep_file_name(n);
             for (std::uint32_t m : r.meshes) one &= s.meshes[m].name == n;
@@ -508,7 +520,7 @@ public:
         for (std::uint32_t i : order) {
             Rep& r = p.reps[i];
             if (!r.file.empty()) continue;
-            std::string base = "rep" + std::to_string(r.node);
+            std::string base = rep_base(names[r.node]);
             while (taken.count(base + std::string(kRepExtension))) base += '_';
             r.file = base + std::string(kRepExtension);
             taken.insert(r.file);
@@ -569,7 +581,7 @@ public:
                         ps += "\" name=\"";
                         put_name(ps, r.node);
                         ps += uvr ? "\" format=\"UVR\" version=\"1.0\" associatedFile=\"urn:3DXML:" : "\" format=\"TESSELLATED\" version=\"1.2\" associatedFile=\"urn:3DXML:";
-                        ps += r.file;
+                        put_xml_attr(ps, r.file);
                         ps += "\">\n\t\t\t<PLM_ExternalID>";
                         put_name(ps, r.node);
                         ps += "</PLM_ExternalID>\n\t\t\t<V_discipline>Design</V_discipline>\n\t\t\t<V_usage>3DShape</V_usage>\n\t\t\t<V_nature>1</V_nature>\n\t\t</ReferenceRep>\n";

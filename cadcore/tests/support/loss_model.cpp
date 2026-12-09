@@ -991,20 +991,25 @@ void threedxml_decoder_form(Ctx& c, std::string& problem) {
     f.out.nodes[0].children = {root};
     bool shared = false;
     for (std::size_t x = 0; x < s.nodes.size(); ++x) shared |= f.occurrences[x] > 1 || ((f.roles[x] & 1) + ((f.roles[x] >> 1) & 1) + ((f.roles[x] >> 2) & 1)) > 1;
-    // Representation files: mesh names claimed by ascending source node, then rep<node>[_...].3DRep.
+    // Representation files in writing order (depth first): mesh names claimed first, then the node's name as a file name
+    // (encode/threedxml.cpp rep_base) made unique by appending '_'.
     std::set<std::string> taken;
     std::map<std::uint32_t, std::string> file;
-    for (const auto& [x, ms] : f.rep_meshes) {
-        if (ms.empty()) continue;
+    for (std::uint32_t x : f.rep_order) {
+        const std::vector<std::uint32_t>& ms = f.rep_meshes[x];
+        if (ms.empty() || c.uvr()) continue;  // uvr: no claims (mesh names are not stored)
         const std::string& n = f.out.meshes[ms[0]].name;
         bool one = threedxml_file_name(n);
         for (std::uint32_t m : ms) one &= f.out.meshes[m].name == n;
         if (one && taken.insert(n).second) file[x] = n;
     }
     bool renamed = false;
-    for (const auto& [x, ms] : f.rep_meshes) {
+    for (std::uint32_t x : f.rep_order) {
+        const std::vector<std::uint32_t>& ms = f.rep_meshes[x];
         if (!file.count(x)) {
-            std::string base = "rep" + std::to_string(x);
+            std::string base = s.nodes[x].name.empty() || s.nodes[x].name[0] == ' ' || s.nodes[x].name[0] == '.' ? "rep" + s.nodes[x].name : s.nodes[x].name;
+            for (char& ch : base)
+                if (ch < 0x20 || ch > 0x7e || std::string("/\\:*?\"<>|#%").find(ch) != std::string::npos) ch = '_';
             while (taken.count(base + ".3DRep")) base += '_';
             file[x] = base + ".3DRep";
             taken.insert(file[x]);
