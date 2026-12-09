@@ -27,6 +27,14 @@ std::uint32_t Stream::varint32() {
 
 std::uint32_t Stream::bits(int n) {
     if (!in_bits_) bad("bit read outside a bit run");
+    if (n <= 32) {
+        const std::uint64_t byte = bit_ >> 3;
+        if (byte + 8 <= n_ - p_) {  // one unaligned load covers up to 32 bits at any bit offset
+            const std::uint64_t w = load_le<std::uint64_t>(d_ + p_ + byte) >> (bit_ & 7);
+            bit_ += std::uint64_t(n);
+            return std::uint32_t(w & ((std::uint64_t(1) << n) - 1));
+        }
+    }
     std::uint32_t v = 0;
     for (int i = 0; i < n; ++i) {
         const std::uint64_t byte = bit_ >> 3;
@@ -47,6 +55,11 @@ void Stream::end_bits() {
 // ---- BitSpan ------------------------------------------------------------------------------------------
 
 std::uint32_t BitSpan::bits(int k) {
+    if (k <= 32 && (pos_ >> 3) + 8 <= n_) {
+        const std::uint64_t w = load_le<std::uint64_t>(d_ + (pos_ >> 3)) >> (pos_ & 7);
+        pos_ += std::uint64_t(k);
+        return std::uint32_t(w & ((std::uint64_t(1) << k) - 1));
+    }
     std::uint32_t v = 0;
     for (int i = 0; i < k; ++i) {
         if (pos_ >= std::uint64_t(n_) * 8) bad("EdgeBreaker symbol buffer exhausted");
@@ -84,8 +97,10 @@ void read_init(const std::uint8_t* buf, std::size_t size, std::uint32_t l_base, 
 }
 
 struct SymbolCoder {
-    std::uint32_t precision = 0, l_base = 0;
-    std::vector<std::uint32_t> prob, cum, lut;
+    std::uint32_t precision = 0, l_base = 0, shift = 0;
+    struct Freq { std::uint32_t prob, cum; };  // together: one cache line per decoded symbol
+    std::vector<Freq> f;
+    std::uint32_t* lut = nullptr;  // `precision` entries of the thread's scratch table
     const std::uint8_t* buf = nullptr;
     std::int64_t off = 0;
     std::uint32_t state = 0;
@@ -93,6 +108,7 @@ struct SymbolCoder {
     explicit SymbolCoder(int unique_symbols_bit_length) {
         const int unclamped = (3 * unique_symbols_bit_length) / 2;
         const int bits = std::clamp(unclamped, 12, 20);
+        shift = std::uint32_t(bits);
         precision = 1u << bits;
         l_base = precision * 4;
     }
@@ -100,27 +116,30 @@ struct SymbolCoder {
     void create(Stream& s) {
         const std::uint32_t num_symbols = s.ver < version(2, 0) ? s.u32() : s.varint32();
         if (num_symbols / 64 > s.remaining()) bad("rANS symbol count exceeds the data");
-        prob.assign(num_symbols, 0);
+        f.assign(num_symbols, Freq{0, 0});
         for (std::uint32_t i = 0; i < num_symbols; ++i) {
             const std::uint8_t prob_data = s.u8();
             const int token = prob_data & 3;
             if (token == 3) {
                 const std::uint32_t offset = prob_data >> 2;
                 if (i + offset >= num_symbols) bad("rANS zero run past the symbol count");
-                i += offset;  // prob[] already zero
+                i += offset;  // the probabilities are already zero
             } else {
                 std::uint32_t p = prob_data >> 2;
                 for (int b = 0; b < token; ++b) p |= std::uint32_t(s.u8()) << (8 * (b + 1) - 2);
-                prob[i] = p;
+                f[i].prob = p;
             }
         }
         if (num_symbols == 0) return;
-        cum.resize(num_symbols);
-        lut.assign(precision, 0);
+        // Every entry is written below when the probabilities sum to the precision (else the stream is rejected), so the
+        // table is neither cleared nor freshly mapped for each symbol run (up to 4 MB): one buffer per thread, grown on demand.
+        static thread_local std::vector<std::uint32_t> scratch;
+        if (scratch.size() < precision) scratch.resize(precision);
+        lut = scratch.data();
         std::uint64_t c = 0;
         for (std::uint32_t i = 0; i < num_symbols; ++i) {
-            cum[i] = std::uint32_t(c);
-            const std::uint64_t next = c + prob[i];
+            f[i].cum = std::uint32_t(c);
+            const std::uint64_t next = c + f[i].prob;
             if (next > precision) bad("rANS probabilities exceed the precision");
             for (std::uint64_t j = c; j < next; ++j) lut[std::size_t(j)] = i;
             c = next;
@@ -137,9 +156,9 @@ struct SymbolCoder {
 
     std::uint32_t read() {
         while (state < l_base && off > 0) state = state * kIoBase + buf[--off];
-        const std::uint32_t quo = state / precision, rem = state % precision;
+        const std::uint32_t quo = state >> shift, rem = state & (precision - 1);
         const std::uint32_t sym = lut[rem];
-        state = quo * prob[sym] + rem - cum[sym];
+        state = quo * f[sym].prob + rem - f[sym].cum;
         return sym;
     }
 };
@@ -175,7 +194,7 @@ void decode_symbols(Stream& s, std::uint32_t num_values, int num_components, std
         if (num_components <= 0) bad("tagged symbols need a component count");
         SymbolCoder tags(5);
         tags.create(s);
-        if (tags.prob.empty()) bad("tagged symbols without a symbol table");
+        if (tags.f.empty()) bad("tagged symbols without a symbol table");
         tags.start(s);
         s.start_bits();
         std::uint32_t k = 0;
@@ -190,7 +209,7 @@ void decode_symbols(Stream& s, std::uint32_t num_values, int num_components, std
         if (max_bit_length < 1 || max_bit_length > 18) bad("raw symbols: invalid maximum bit length");
         SymbolCoder coder(max_bit_length);
         coder.create(s);
-        if (coder.prob.empty()) bad("raw symbols without a symbol table");
+        if (coder.f.empty()) bad("raw symbols without a symbol table");
         coder.start(s);
         for (std::uint32_t i = 0; i < num_values; ++i) out[i] = coder.read();
     } else {
