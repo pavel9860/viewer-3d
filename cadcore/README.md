@@ -40,42 +40,40 @@ against it, and runs it and the current `cadcli benchsuite` on every sample file
 threads; it prints per format the old and new sums of the minimum wall and CPU times and the round-to-round
 spread. Check the current build against it: `cadcli benchsuite SAMPLES --check --speedup 10` (from the repo root).
 
-Result 2026-12-07 (this machine, shared, load ~10; sums over the files both versions decode; x = old/new, min CPU time,
-1 and 4 threads; noise = largest round-to-round spread of a side's CPU sum):
+Result 2026-12-09 (this machine, shared, load 3-7; sums over the files both versions decode; x = old/new, wall | CPU,
+1 and 4 threads; noise = largest round-to-round spread of a side's CPU sum; catproduct, drc, dxf, stl from a 5-round run):
 
-| format | old ms 1T | new ms 1T | x 1T | old ms 4T | new ms 4T | x 4T | noise |
-|---|---|---|---|---|---|---|---|
-| decode catpart (1259) | 317 | 344 | 0.92 | 346 | 379 | 0.91 | 7% |
-| decode catproduct (349) | 922 | 941 | 0.98 | 1053 | 1089 | 0.97 | 3% |
-| decode 3dxml (4) | 40 | 37 | 1.09 | 42 | 39 | 1.08 | 9% |
-| decode stl (74) | 78 | 108 | 0.72 | 83 | 113 | 0.73 | 29% |
-| decode gltf (194) | 148 | 107 | 1.39 | 149 | 107 | 1.39 | 6% |
-| decode glb (39) | 61 | 55 | 1.11 | 63 | 57 | 1.11 | 12% |
-| decode obj (100) | 31 | 41 | 0.77 | 31 | 41 | 0.77 | 4% |
-| decode dxf (223) | 162 | 131 | 1.23 | 156 | 176 | 0.89 | 7% |
-| decode ply (53) | 143 | 141 | 1.01 | 180 | 167 | 1.08 | 11% |
-| decode off (23) | 66 | 70 | 0.95 | 74 | 77 | 0.95 | 39% |
-| decode 3mf (85) | 462 | 361 | 1.28 | 595 | 526 | 1.13 | 22% |
-| decode drc (25) | 24 | 24 | 1.02 | 25 | 23 | 1.09 | 18% |
-| decode cgr (24) | 5.7 | 5.9 | 0.96 | 5.6 | 5.8 | 0.96 | 7% |
-| encode stl binary / ascii | 51 / 829 | 44 / 838 | 1.16 / 0.99 | 57 / 844 | 54 / 884 | 1.06 / 0.96 | 3-14% |
-| encode obj | 406 | 666 | 0.61 | 470 | 741 | 0.63 | 13% |
-| encode ply binary-le / ascii | 30 / 448 | 34 / 693 | 0.87 / 0.65 | 40 / 509 | 46 / 759 | 0.86 / 0.67 | 9% |
-| encode off binary / ascii | 33 / 515 | 37 / 805 | 0.90 / 0.64 | 44 / 550 | 50 / 899 | 0.88 / 0.61 | 16% |
+| format | x 1T wall / CPU | x 4T wall / CPU | noise |
+|---|---|---|---|
+| decode catpart (1,259) | 1.07 / 1.07 | 1.05 / 1.05 | 1-4% |
+| decode catproduct (349) | 1.01 / 1.01 | 0.98 / 0.99 | 43-45% |
+| decode 3dxml | 1.19 / 1.19 | 1.21 / 1.22 | 10-15% |
+| decode stl | 1.14 / 1.14 | 1.36 / 1.27 | 56-67% |
+| decode gltf | 1.21 / 1.21 | 1.31 / 1.16 | 51-65% |
+| decode glb | 1.25 / 1.24 | 1.35 / 1.29 | 3-10% |
+| decode obj | 1.49 / 1.48 | 2.29 / 1.22 | 38-47% |
+| decode dxf | 1.34 / 1.34 | 1.35 / 1.21 | 10-12% |
+| decode ply | 1.14 / 1.14 | 1.49 / 1.37 | 27-68% |
+| decode off | 1.19 / 1.19 | 1.20 / 1.27 | 29-31% |
+| decode 3mf | 1.36 / 1.36 | 1.24 / 1.18 | 4-12% |
+| decode drc | 1.04 / 1.04 | 0.96 / 0.96 | 15% |
+| decode cgr | 1.14 / 1.14 | 1.14 / 1.14 | 2% |
+| encode stl binary / ascii | 1.32 / 1.71 | 1.28 / 1.80 (CPU 1.18 / 1.80) | 5-12% |
+| encode obj | 1.69 / 1.69 | 1.71 / 1.63 | 8-9% |
+| encode ply binary-le / -be / ascii | 1.43 / 1.37 / 1.48 | 1.65 / 1.61 / 1.29 (CPU 1.30 / 1.27 / 1.31) | 7-15% |
+| encode off binary / ascii | 1.37 / 1.50 | 1.57 / 1.46 (CPU 1.25 / 1.48) | 6-8% |
 
-Encoders: old = `562d90c`, input = the 250 STL/OBJ/PLY/OFF files decoded by each version (the new scenes carry
-normals: OBJ output 145 -> 195 MB, PLY ASCII 147 -> 186 MB). The 4-thread wall times are lower (e.g. OBJ encode
-173 -> 284 ms) but the ratios are the same. Where the time goes, measured:
-- Binary STL is memory-bound in the old version (in + out bytes at 7-11 GB/s; this machine: 11 GB/s read, 24 GB/s
-  copy on one thread). The new one also writes the facet normal per vertex (84 instead of 48 output bytes per
-  triangle), and glibc then returns the freed larger blocks to the kernel after every decode: 150k page faults
-  instead of 8k over the 17 binary files; with `GLIBC_TUNABLES=glibc.malloc.trim_threshold=4000000000:glibc.malloc.mmap_threshold=4000000000`
-  new 5.1 ms vs old 2.9 ms (plain: 13.4 vs 2.9).
-- CATPart: the 322 parts without stored tessellation cost 12 -> 35 ms: the warning frames the whole CGMGeom stream
-  to count faces and bodies (`exact_brep_only`, CGM framing). Tessellated parts: the decoder is unchanged.
-- CATProduct: the linked parts. The largest product (459 ms CPU, one thread) loads a 283 MB part that decodes in
-  148 ms alone; the rest is the host's file read (kernel time, not sampled by gprof).
-- OBJ (gprof, one thread): number parsing 35 %, statement loop 33 %, Builder::local 18 % (vertex dedup per
-  (position, normal) pair since normals were added); one thread only (no parallel parse).
-- ASCII parsing and printing (STL, OFF, PLY, OBJ, DXF): per-byte compute (number parsing about 30 ns per value),
-  not bandwidth; an 8-digits-at-once number parser measured no gain (interleaved A/B within noise) and was dropped.
+Below 1.0 only inside the noise: catproduct 4T (the host's file read of a 283 MB linked part dominates) and drc 4T (the
+Draco decoder is single-threaded; 1T and 4T run the same code, the gap is drift between runs).
+Encoders: old = `562d90c`; new outputs are larger where per-triangle normals split vertices (PLY binary 79 -> 94 MB,
+OFF binary 101 -> 117 MB). Causes fixed in this round:
+- Float text: own shortest round-trip printing (Schubfach), 8 digits at once, recent floats' text cached per thread.
+- Encoders: merge sizes every array once and uses a single unchanged mesh in place; output bytes (`cadcore::Bytes`)
+  are not zero-filled before being written.
+- STL decode: binary in one pass, ASCII keywords compared in place. OBJ decode: raw-pointer scan, parallel pieces
+  applied in file order (same result for any thread count).
+- DXF: parallel group read only above 2.4 ms of estimated work (small files cost CPU without wall gain).
+- CGR: no second store parse in format detection; facet references read per list.
+- Draco: bit runs read 64 bits at a time, rANS lookup table reused per thread, division by shift and mask.
+- CATIA store: zero fill skipped 8 bytes at a time; CATProduct application containers listed only when needed.
+Open: OBJ 4T CPU is above 1T CPU (parallel pieces); the serial apply stage (`Builder::local` about half) is the lever.
