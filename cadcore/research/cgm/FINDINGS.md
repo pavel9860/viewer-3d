@@ -523,3 +523,46 @@ area. One part (57 failed faces -> 0) has 11 more open mesh edges (207 -> 218), 
 - One failure was a wrong reading of the old check: the 3D area of such a face was 3,289 before and 1,014 after the fix on a
   face whose UV area is 844 (the unresolved sweep made overlapping triangles); the stored-area indicator moves 0.13% -> 0.37%
   on the two parts that share it, an indicator only.
+
+
+## Status 2026-12-10 (CGM leftovers: conforming lobes, writer, two open decoder points)
+Kernel branch `kernel/cgm-leftovers`, all 1,561 complete local parts (17 corrupt inputs excluded), same IRs before and after:
+open mesh edges 236 -> 0 (218 -> 0 in the 292k-face part, 9 -> 0 and 9 -> 0 in two small parts), failed faces 0 -> 0, skipped 0,
+non-manifold mesh edges 6,829 -> 6,834 (the 292k-face part 1 -> 6), parts within 1% of the stored area 1,123 -> 1,123. Three parts
+change (every other part has the same triangle count and area to 1e-6); their areas move by +0.02, +0.07 and +0.02 (of 9.6e5,
+4.1e5, 9.6e5) and triangles by +5, +146, +5.
+- The open edges were not only "dropped lobes". Three configurations, one rule. (a) A curve overshoots a boundary line it
+  should touch (notch tip 0.023 past a straight edge): the face's outline crosses itself, the positive-winding region stays
+  and the lobe (clockwise cycle, negative winding) was dropped; the neighbour that owns the tip's edges and the one across the
+  line then had edges with no partner (the crossing-to-tip edges, the stretch of the line between the crossings). (b) A straight
+  edge retraced over the same line with other sample points (collinear overlap cancelled): the two neighbours' edges along the
+  cancelled stretch have different samples. (c) Two faces cross the same edge-sample segment at different points.
+- Rule: a face is a 2-chain, its mesh the sum of its triangles with the winding number as multiplicity. `tri::Region` now also
+  returns the lobes of negative winding as triangulated folds (clockwise triangles over the same points), and the ring points
+  that lie on another ring segment (`touches`). `cgm_mesh` emits the folds as triangles of the face (opposite to the surface
+  orientation, shading normals still the surface's: the corners count as `flipped_normals`, +393 in the 292k-face part) and
+  splits every neighbour triangle edge at every crossing point and touch point on its edge-sample segment, in order along the
+  segment (`split_at_crossings`, per segment a chain from all faces; before, a segment was split only once, by points of other
+  faces). A crossing point is one mesh point of both edges' chains and of the fold. Points met twice in a face (cycles that touch)
+  are one mesh point. No tolerance is involved; STEP meshing does not use `Region::folds` (its entry points do not resolve rings).
+- The fold's signed volume cancels the neighbour's tip: volume of the two small parts moves by -1.7 of 4.6e6 (4e-7).
+- `cgm --out` on the 292k-face part: 18 min -> 30 s (meshing 1.8 s, simplification 17-26 s, normals 1,105 s -> 1.1 s, file 0.1 s; the
+  mesh file is byte-identical, also on 27 other parts). Cause: the nearest-vertex search of `transfer_normals` scanned rings of grid
+  cells with a loop over all (2r+1)^3 offsets per ring r, and r grows to (distance to the nearest full-mesh vertex) / (cell size)
+  where a coarse level's vertex is far from a small face's vertices (levels reach 128x the chord). Now a k-d tree with the grid's
+  tie order as key.
+- Circle p-curve frame on a NURBS surface (knot start or box middle): no instance separates them. All 1,561 local parts with a B-rep
+  (instrumented decoder, output lines of the parallel scan partly interleaved, so counts are within 1%): about 7,800 NURBS surface
+  records, 2,916 with a readable parameter box, 6 with circle
+  p-curves (12 circles, 3 parts, each on 2 surfaces, all the same: box 0 .. 10.2000000000102 in u and v, knots -5.1000000000051 ..
+  5.100000000005098, radius 5, centre (5.1, 5.1)), 0 with ellipse p-curves, 0 circles on a NURBS surface without a readable box
+  (the 2015+ closing block or the fixed-width dialect). The box width equals the knot width to 1e-14, so "knot start - box start" and
+  "knot middle - box middle" give the same shift (-5.1). Across the corpus the box starts at 0 in every one of the 2,916 and its width
+  has no relation to the knot range (e.g. box 0 .. 102.76 on knots -61.65 .. 164.41), so it is not a rescaling of the knots either.
+  What would settle it: one circle (or ellipse) p-curve on a NURBS surface whose box width differs from its knot width (then the
+  two rules differ by half the difference, and the loop closes in UV and meets the neighbour's 3D curve under only one), or a
+  CATIA export of such a face. Until then the decoder keeps "knot start - box start" (identical on every instance).
+- Surface kind 13 (affine copy) matrix order: 168 kind-13 surfaces, all in one part, matrices scalings (determinants 0.99 .. 1.1; the
+  24 whose off-diagonals are not exactly 0 have them at most 1e-16), so row and column order give the same surface. No asymmetric matrix in the corpus; the other fields (the 3 offsets, the base index) carry
+  no order information. What would settle it: a kind-13 surface whose 3x3 has a non-zero antisymmetric part (a rotated or sheared
+  copy), checked by its faces' shared edges against the neighbours' 3D curves (only one order meets them). Kept row by row.

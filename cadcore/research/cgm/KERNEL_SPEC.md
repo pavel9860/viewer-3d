@@ -123,8 +123,8 @@ p = base M[9] d[3]        point = M base(u, v) + d   (M row by row)
 
 `base` is a surface index; the parameters are the base's. The kernel evaluates it (`CgmAffine` in `kernel/brep/src/cgm.rs`,
 M row by row, exact derivatives). Copies of ruled surfaces (243) are written as the moved
-surface (kind 11) and need nothing new. Open point: whether the stored matrix is row or column major (the off-diagonal
-ones of the corpus are symmetric).
+surface (kind 11) and need nothing new. Open point: whether the stored matrix is row or column major (the 168 matrices of the corpus, all in one part, are scalings: no
+asymmetric one; FINDINGS.md, Status 2026-12-10).
 
 ## Surface kind 4: torus (CGM class 204)
 
