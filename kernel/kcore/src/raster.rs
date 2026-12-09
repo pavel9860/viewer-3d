@@ -1259,6 +1259,25 @@ pub fn finish_edges(cam: &Cam, b: &mut Bins, nr: usize) {
     bucket(nr, boxf, ntx, nty, b.sstart, b.slist, b.sneed);
 }
 
+/// How much the surface depth (1/z) changes across one pixel at (lx, ly) of the tile: per axis the smaller of the two
+/// neighbours' differences (a step to another surface shows on one side only, a slope on both), the larger axis. An edge
+/// lies on the surface somewhere within the pixel, and where the surface is seen at a grazing angle (a silhouette, a
+/// fillet's tangent edge) its depth moves by this much between the pixel's centre and the edge, far more than `look.bias`.
+/// Neighbours outside the tile, outside the frame or without a surface are not used.
+#[inline(always)]
+fn depth_slope(t: &Tile, lx: usize, ly: usize, d: f32, nx: i64, ny: i64) -> f32 {
+    if d <= 0.0 || d >= f32::MAX { return 0.0; }
+    let at = |dx: i64, dy: i64| -> f32 {
+        let (x, y) = (lx as i64 + dx, ly as i64 + dy);
+        if x < 0 || y < 0 || x >= nx || y >= ny { return f32::MAX; }
+        let n = t.depth[y as usize * TS + x as usize];
+        if n <= 0.0 || n >= f32::MAX { f32::MAX } else { (n - d).abs() }
+    };
+    let axis = |a: f32, b: f32| { let m = if a < b { a } else { b }; if m == f32::MAX { 0.0 } else { m } };
+    let (sx, sy) = (axis(at(-1, 0), at(1, 0)), axis(at(0, -1), at(0, 1)));
+    if sx > sy { sx } else { sy }
+}
+
 /// draw a segment one pixel wide into the tile: stepping along the major axis, depth-tested against the surface with
 /// `look.bias` of slack (an edge lies on its faces: the tessellated surface may pass in front of it by up to the chord)
 fn draw_seg(s: &Seg, cam: &Cam, t: &mut Tile, fr: &mut Frame) {
@@ -1268,8 +1287,9 @@ fn draw_seg(s: &Seg, cam: &Cam, t: &mut Tile, fr: &mut Frame) {
     let (x0t, x1t, y0t, y1t) = (t.x0 as i64, t.x1 as i64, t.y0 as i64, t.y1 as i64);
     let mut put = |x: i64, y: i64, z: f32| {
         if x < x0t || x >= x1t || y < y0t || y >= y1t { return; }
-        let d = t.depth[(y - y0t) as usize * TS + (x - x0t) as usize];
-        if z * (1.0 + bias * d) >= d { fr.color[y as usize * w + x as usize] = s.rgb; }
+        let (lx, ly) = ((x - x0t) as usize, (y - y0t) as usize);
+        let d = t.depth[ly * TS + lx];
+        if z * (1.0 + bias * d) + depth_slope(t, lx, ly, d, x1t - x0t, y1t - y0t) >= d { fr.color[y as usize * w + x as usize] = s.rgb; }
     };
     if dx.abs() >= dy.abs() {
         let (lo, hi) = if s.x[0] <= s.x[1] { (0, 1) } else { (1, 0) };

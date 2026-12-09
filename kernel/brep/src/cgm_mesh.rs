@@ -367,6 +367,16 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
     if !crossed.is_empty() { split_at_crossings(&mut out, &crossed); }
     // the B-rep edges: each use of an edge has the edge's points and its face's normals there
     let epts: HashMap<usize, Vec<V>> = out.edge_pts.iter().map(|(e, idx)| (*e, idx.iter().map(|&i| out.p[i as usize]).collect())).collect();
+    if crate::debug("edges") {
+        // the fate of every B-rep edge of the shells: used by a meshed coedge or not, written or dropped (and why)
+        let used: std::collections::HashSet<usize> = uses.iter().map(|u| u.0).collect();
+        let mut per: HashMap<usize, Vec<u32>> = HashMap::new();
+        for u in &uses { per.entry(u.0).or_default().push(u.1); }
+        let degenerate = per.keys().filter(|e| epts[e].windows(2).all(|w| norm(sub(w[1], w[0])) == 0.0)).count();
+        let seams = per.iter().filter(|(e, f)| !epts[e].windows(2).all(|w| norm(sub(w[1], w[0])) == 0.0) && f.len() >= 2 && f.iter().all(|&x| x == f[0])).count();
+        let unused = out.edge_uses.keys().filter(|e| !used.contains(e)).count();
+        eprintln!("edges: {} B-rep edges of the shells' coedges, {} with a meshed use, {} without (unused), {} degenerate, {} seams, {} written", out.edge_uses.len(), used.len(), unused, degenerate, seams, per.len() - degenerate - seams);
+    }
     out.edges = classify(uses.into_iter().map(|(e, face, nrm)| EdgeUse { edge: e as u32, face, pts: epts[&e].clone(), nrm }).collect());
     if timing {
         slow.sort_by(|x, y| y.0.total_cmp(&x.0));

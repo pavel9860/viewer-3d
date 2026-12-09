@@ -134,7 +134,7 @@ impl Kins {
         edge_bounds(&ep, &mut ee);
         let n = normals(&v, &t);
         let (nv, nt) = (v.len() / 3, t.len() / 3);
-        Flat { nv, nt, v, t, n, c: vec![0.7f32; 3 * nt], nc, ep, ee, level: self.level, levels: self.levels }
+        Flat { nv, nt, v, t, n, c: vec![0.7f32; 3 * nt], nc, ep, ee, ef: vec![], tf: vec![], level: self.level, levels: self.levels }
     }
 
     /// the borrowed scene the renderer bins

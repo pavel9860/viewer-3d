@@ -437,3 +437,24 @@ fn edges_under_a_pixel_are_rejected_by_their_sphere() {
     assert_eq!(black(&render_with(&v, &t, &n, &[], Some((&seg(0.4 * px), &e)), c, 1)), 0);
     assert!(black(&render_with(&v, &t, &n, &[], Some((&seg(4.0 * px), &e)), c, 1)) >= 3);
 }
+
+/// an edge on a surface seen at a grazing angle: the surface's depth changes by far more than `look.bias` between a
+/// pixel's centre and the edge, and the edge must still be drawn along its whole length
+#[test]
+fn edge_on_a_grazing_surface_is_drawn() {
+    // a large square at z = 0 facing +z, the camera turned about y almost edge-on (1.5 rad)
+    let v = vec![-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0];
+    let t = vec![0u32, 1, 2, 0, 2, 3];
+    let n = vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    // the edge runs along x on the surface at y = 0.3: across the screen it is a line of constant depth
+    let p = vec![-0.9f32, 0.3, 0.0, 0.9, 0.3, 0.0];
+    let e = [0u32, 2, 0, 0];
+    let mut c = cam(1.5, 0.0, 3.0, 256, 256, 2);
+    c.look.bias = 0.0;
+    let o = render_with(&v, &t, &n, &[], Some((&p, &e)), c, 1);
+    // every column the edge spans has a black pixel
+    let cols: Vec<usize> = (0..256).filter(|&x| (0..256).any(|y| o.color[y * 256 + x] == 0xff00_0000)).collect();
+    let span = cols.last().unwrap() - cols.first().unwrap() + 1;
+    assert!(span > 40, "the edge spans only {span} columns");
+    assert_eq!(cols.len(), span, "the edge has gaps: {} of {span} columns drawn", cols.len());
+}

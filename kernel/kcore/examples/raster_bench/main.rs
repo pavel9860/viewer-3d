@@ -229,6 +229,21 @@ fn main() {
                 Err(_) => std::fs::write(p, col.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap(),
             }
         }
+        // EDGEAUDIT=1: per view, what becomes of every B-rep edge of the file (see `audit`)
+        if std::env::var("EDGEAUDIT").is_ok() {
+            if let Some(fl) = &flat {
+                for (vi, &(ax, ay)) in views.iter().enumerate() {
+                    let cam = mkcam(ax, ay, 90 + vi as u32, KEEP_DEPTH);
+                    ch.bin(work, 1, 0, &cam);
+                    let chs = [ch.bins()];
+                    let (mut c2, mut d2, mut i2) = (vec![0u32; npx], vec![0f32; npx], vec![0i32; npx]);
+                    let mut fr = Frame { color: &mut c2, depth: &mut d2, id: &mut i2 };
+                    for tile in 0..ntl { draw_tile(&cam, &chs, &mut fr, tile); }
+                    // after shading the ids are the triangles' (`draw_tile`)
+                    audit(fl, &cam, &d2, &i2, vi);
+                }
+            }
+        }
         println!("one thread CPU time, ms per frame (best of 9, mean of 6 views): bin tris {:.2}, bin edges {:.2}, tris {:.2}, shade {:.2}, edges {:.2}; {pairs} triangle-tile pairs (last view){}", tt[0] * 1e3, tt[1] * 1e3, tt[2] * 1e3, tt[3] * 1e3, tt[4] * 1e3, if kins.is_some() { " (instanced scene: edges are binned with the triangles)" } else { "" });
     }
     if mode != "st" { mt(work, &mkcam, kins_flags(&kins), &views, nthreads, ntl, npx); }
@@ -238,7 +253,7 @@ fn main() {
 fn kins_flags(k: &Option<kins::Kins>) -> u32 { if k.is_some() { KEYED_EDGES } else { 0 } }
 
 /// a baked mesh ready for the renderer (the page's preparation: draw order, renumbered vertices, normals)
-pub struct Flat { pub nv: usize, pub nt: usize, pub v: Vec<f64>, pub t: Vec<u32>, pub n: Vec<f64>, pub c: Vec<f32>, pub nc: Vec<i16>, pub ep: Vec<f32>, pub ee: Vec<u32>, pub level: usize, pub levels: usize }
+pub struct Flat { pub nv: usize, pub nt: usize, pub v: Vec<f64>, pub t: Vec<u32>, pub n: Vec<f64>, pub c: Vec<f32>, pub nc: Vec<i16>, pub ep: Vec<f32>, pub ee: Vec<u32>, pub ef: Vec<[u32; 3]>, pub tf: Vec<u32>, pub level: usize, pub levels: usize }
 
 /// the baked file's detail level (the coarsest whose error projected at the nearest point of the model stays within a pixel:
 /// model scaled to diagonal 2 at distance 2.5, so the nearest point is about 1.5 away) as a `Flat`
@@ -254,6 +269,7 @@ fn load_baked(b: &[u8], f_px: f64, level_env: Option<usize>) -> Flat {
     };
     // sections
     let (mut nrm_at, mut ep, mut ee): (Option<usize>, Vec<f32>, Vec<u32>) = (None, vec![], vec![]);
+    let mut ef: Vec<[u32; 3]> = vec![];
     while off + 8 <= b.len() {
         let (tag, len) = (&b[off..off + 4], u(off + 4) as usize);
         if tag == b"NRML" { nrm_at = Some(off + 8); }
@@ -262,7 +278,7 @@ fn load_baked(b: &[u8], f_px: f64, level_env: Option<usize>) -> Flat {
             ep = (0..3 * np).map(|i| f32::from_le_bytes(b[off + 16 + 4 * i..off + 20 + 4 * i].try_into().unwrap())).collect();
             for k in 0..3 * np { ep[k] = ((ep[k] as f64 - (lo[k % 3] + hi[k % 3]) / 2.0) * s) as f32; }
             let q = off + 16 + 12 * np;
-            for e in 0..ne { ee.extend([u(q + 24 * e), u(q + 24 * e + 4), u(q + 24 * e + 8), 0x00d2_d2ff, 0, 0, 0, 0]); }
+            for e in 0..ne { ef.push([u(q + 24 * e + 12), u(q + 24 * e + 16), u(q + 24 * e + 20)]); ee.extend([u(q + 24 * e), u(q + 24 * e + 4), u(q + 24 * e + 8), 0x00d2_d2ff, 0, 0, 0, 0]); }
         }
         off += 8 + len;
     }
@@ -286,7 +302,8 @@ fn load_baked(b: &[u8], f_px: f64, level_env: Option<usize>) -> Flat {
         let raw: Vec<i16> = (0..9 * nt).map(|i| i16::from_le_bytes(b[q + 2 * i..q + 2 * i + 2].try_into().unwrap())).collect();
         (0..9 * nt).map(|i| raw[9 * perm[i / 9] as usize + i % 9]).collect()
     } else { vec![] };
-    Flat { nv, nt, v, t, n, c: vec![0.7f32; 3 * nt], nc, ep, ee, level, levels: blocks.len() - 1 }
+    let tf: Vec<u32> = (0..nt).map(|k| bl.face[perm[k] as usize]).collect();
+    Flat { nv, nt, v, t, n, c: vec![0.7f32; 3 * nt], nc, ep, ee, ef, tf, level, levels: blocks.len() - 1 }
 }
 
 /// the unit normal of every triangle
@@ -401,4 +418,171 @@ fn mt(work: &dyn Work, mkcam: &(dyn Fn(f64, f64, u32, u32) -> Cam + Sync), extra
         bar.wait();
     });
     println!("{nthreads} threads, ms per frame (best of 15, mean of 6 views): bin {:.2}, draw {:.2}, copy {:.2}, total {:.2}; image hash {hash:016x}", sum[0] * 1e3, sum[1] * 1e3, sum[2] * 1e3, sum[3] * 1e3);
+}
+
+/// EDGEAUDIT: replays the renderer's edge path edge by edge against the frame's depth: how many edges are in the file, how
+/// many are rejected by their sphere (behind the eye / off screen / under a pixel), emit no segment, are hidden at every
+/// pixel by the depth test, or are drawn (at least one pixel), with the pixels tested, drawn and hidden
+fn audit(fl: &Flat, cam: &Cam, depth: &[f32], ids: &[i32], view: usize) {
+    let mut own = (0u64, 0u64, 0usize, 0usize); // hidden pixels under the edge's own face / another face; edges hidden only under own faces / under others
+    let ne = fl.ee.len() / EW;
+    let w = cam.w as usize;
+    let (mut c, mut kinds) = ([0usize; 8], [0usize; 3]);
+    let (mut px_tested, mut px_drawn) = (0u64, 0u64);
+    let mut gap = [0u64; 5];
+    // ground truth by geometry: an edge point is visible when no triangle of the level crosses the ray from the eye to it
+    // closer than `1 - tol` of the distance (both sides of every triangle: no culling, no depth buffer)
+    let (r, t) = (&cam.r, &cam.t);
+    let eye = [-(r[0] * t[0] + r[3] * t[1] + r[6] * t[2]), -(r[1] * t[0] + r[4] * t[1] + r[7] * t[2]), -(r[2] * t[0] + r[5] * t[1] + r[8] * t[2])];
+    let blocked_at = |q: [f64; 3], tol: f64| -> bool {
+        let d = [q[0] - eye[0], q[1] - eye[1], q[2] - eye[2]];
+        for k in 0..fl.nt {
+            let (a, b, c) = (3 * fl.t[3 * k] as usize, 3 * fl.t[3 * k + 1] as usize, 3 * fl.t[3 * k + 2] as usize);
+            let v0 = [fl.v[a], fl.v[a + 1], fl.v[a + 2]];
+            let e1 = [fl.v[b] - v0[0], fl.v[b + 1] - v0[1], fl.v[b + 2] - v0[2]];
+            let e2 = [fl.v[c] - v0[0], fl.v[c + 1] - v0[1], fl.v[c + 2] - v0[2]];
+            let pv = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+            let det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+            if det.abs() < 1e-300 { continue; }
+            let tv = [eye[0] - v0[0], eye[1] - v0[1], eye[2] - v0[2]];
+            let u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) / det;
+            if !(0.0..=1.0).contains(&u) { continue; }
+            let qv = [tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]];
+            let v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) / det;
+            if v < 0.0 || u + v > 1.0 { continue; }
+            if (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) / det < 1.0 - tol { return true; }
+        }
+        false
+    };
+    // the world point of a pixel centre at view depth z
+    let unproject = |px: f64, py: f64, z: f64| -> [f64; 3] {
+        let (vx, vy) = ((px + 0.5 - cam.w as f64 / 2.0) * z / cam.f, -(py + 0.5 - cam.h as f64 / 2.0) * z / cam.f);
+        // view = R p + t, with view z = -(row 3): p = R^T (view - t) where view = (vx, vy, -z)
+        let v = [vx - t[0], vy - t[1], -z - t[2]];
+        [r[0] * v[0] + r[3] * v[1] + r[6] * v[2], r[1] * v[0] + r[4] * v[1] + r[7] * v[2], r[2] * v[0] + r[5] * v[1] + r[8] * v[2]]
+    };
+    let mut false_hidden = (0u64, 0u64); // hidden pixels the ray cast calls visible (no triangle closer than 0.4% of the distance) / not
+    let mut false_edges = 0usize; // edges with such pixels (and hidden everywhere)
+    let truth = |e: usize, tol: f64| -> (usize, usize) {
+        let wd = &fl.ee[EW * e..EW * e + EW];
+        let (first, n) = (wd[0] as usize, wd[1] as usize);
+        let (mut vis, mut all) = (0, 0);
+        for i in 0..n {
+            let q = [fl.ep[3 * (first + i)] as f64, fl.ep[3 * (first + i) + 1] as f64, fl.ep[3 * (first + i) + 2] as f64];
+            // on screen
+            let vz = -(r[6] * q[0] + r[7] * q[1] + r[8] * q[2] + t[2]);
+            if vz <= NEAR { continue; }
+            let (vx, vy) = (r[0] * q[0] + r[1] * q[1] + r[2] * q[2] + t[0], r[3] * q[0] + r[4] * q[1] + r[5] * q[2] + t[1]);
+            let (sx, sy) = (cam.w as f64 / 2.0 + cam.f * vx / vz, cam.h as f64 / 2.0 - cam.f * vy / vz);
+            if sx < 0.0 || sy < 0.0 || sx >= cam.w as f64 || sy >= cam.h as f64 { continue; }
+            all += 1;
+            let d = [q[0] - eye[0], q[1] - eye[1], q[2] - eye[2]];
+            let mut blocked = false;
+            for k in 0..fl.nt {
+                let (a, b, c) = (3 * fl.t[3 * k] as usize, 3 * fl.t[3 * k + 1] as usize, 3 * fl.t[3 * k + 2] as usize);
+                let v0 = [fl.v[a], fl.v[a + 1], fl.v[a + 2]];
+                let e1 = [fl.v[b] - v0[0], fl.v[b + 1] - v0[1], fl.v[b + 2] - v0[2]];
+                let e2 = [fl.v[c] - v0[0], fl.v[c + 1] - v0[1], fl.v[c + 2] - v0[2]];
+                let pv = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+                let det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+                if det.abs() < 1e-300 { continue; }
+                let tv = [eye[0] - v0[0], eye[1] - v0[1], eye[2] - v0[2]];
+                let u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) / det;
+                if !(0.0..=1.0).contains(&u) { continue; }
+                let qv = [tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]];
+                let v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) / det;
+                if v < 0.0 || u + v > 1.0 { continue; }
+                let tt = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) / det;
+                if tt < 1.0 - tol { blocked = true; break; }
+            }
+            if !blocked { vis += 1; }
+        }
+        (vis, all)
+    };
+    let tols = [0.004, 0.02];
+    let mut matrix = [[0usize; 4]; 2]; // per tol: [truly visible & drawn, truly visible & not drawn, hidden & drawn, hidden & not drawn] (edges)
+    let mut lost_pts = [0usize; 2];
+    let (mut tested_k, mut drawn_k) = ([0u64; 3], [0u64; 3]);
+    let mut buf = vec![Seg::default(); 4 + fl.ee.chunks(EW).map(|e| e[1] as usize).max().unwrap_or(0)];
+    for e in 0..ne {
+        let wd = &fl.ee[EW * e..EW * e + EW];
+        let (n, kind) = (wd[1] as usize, wd[2] as usize);
+        kinds[kind.min(2)] += 1;
+        c[0] += 1;
+        if n < 2 { c[1] += 1; continue; }
+        let mut nr = 0usize;
+        edges_into(&Edges { p: &fl.ep, e: &fl.ee }, &[], Paint::NONE, cam, 1.0, 0, &mut buf, e, e + 1, &mut nr);
+        if nr == 0 {
+            // which rule: the sphere (as `edges_into`), else the segments (clipped or off screen)
+            let (cx, cy, cz) = (f32::from_bits(wd[4]), f32::from_bits(wd[5]), f32::from_bits(wd[6]));
+            let (r, t) = (&cam.r, &cam.t);
+            let (x, y, z) = (cx as f64, cy as f64, cz as f64);
+            let (vx, vy, vz) = (r[0] * x + r[1] * y + r[2] * z + t[0], r[3] * x + r[4] * y + r[5] * z + t[1], -(r[6] * x + r[7] * y + r[8] * z + t[2]));
+            let rad = f32::from_bits(wd[7]) as f64;
+            if vz + rad <= NEAR { c[2] += 1; }
+            else if vz - rad > NEAR {
+                let rp = cam.f * rad * (1.0 + (vx * vx + vy * vy) / (vz * vz)).sqrt() / (vz - rad);
+                let (sx, sy) = (cam.w as f64 / 2.0 + cam.f * vx / vz, cam.h as f64 / 2.0 - cam.f * vy / vz);
+                if 2.0 * rp < 1.0 { c[3] += 1; } else if sx + rp < 0.0 || sx - rp > cam.w as f64 || sy + rp < 0.0 || sy - rp > cam.h as f64 { c[4] += 1; } else { c[5] += 1; }
+            } else { c[5] += 1; }
+            continue;
+        }
+        let (mut tested, mut drawn) = (0u64, 0u64);
+        let mut ownpx = 0u64;
+        let mut fh_edge = 0u64;
+        for sg in &buf[..nr.min(buf.len())] {
+            let (dx, dy) = (sg.x[1] - sg.x[0], sg.y[1] - sg.y[0]);
+            let major_x = dx.abs() >= dy.abs();
+            let (lo, hi) = if (major_x && sg.x[0] <= sg.x[1]) || (!major_x && sg.y[0] <= sg.y[1]) { (0, 1) } else { (1, 0) };
+            let (l, h) = if major_x { (sg.x[lo], sg.x[hi]) } else { (sg.y[lo], sg.y[hi]) };
+            let (a, b) = (((l - 0.5).ceil()) as i64, ((h - 0.5).floor()) as i64);
+            let inv = 1.0 / (h - l);
+            for i in a..=b {
+                let k = (i as f32 + 0.5 - l) * inv;
+                let (px, py) = if major_x { (i, (sg.y[lo] + k * (sg.y[hi] - sg.y[lo])).floor() as i64) } else { ((sg.x[lo] + k * (sg.x[hi] - sg.x[lo])).floor() as i64, i) };
+                if px < 0 || py < 0 || px >= cam.w as i64 || py >= cam.h as i64 { continue; }
+                let z = sg.z[lo] + k * (sg.z[hi] - sg.z[lo]);
+                let d = depth[py as usize * w + px as usize];
+                tested += 1;
+                // the renderer's rule: `look.bias` plus the surface's depth change across the pixel inside the tile (`depth_slope`)
+                let slope = if std::env::var("NOSLOPE").is_ok() { 0.0 } else {
+                    let (tx0, ty0) = ((px as usize / TW) * TW, (py as usize / TH) * TH);
+                    let (tx1, ty1) = ((tx0 + TW).min(w), (ty0 + TH).min(cam.h as usize));
+                    let at = |ddx: i64, ddy: i64| -> f32 {
+                        let (x, y) = (px + ddx, py + ddy);
+                        if x < tx0 as i64 || y < ty0 as i64 || x >= tx1 as i64 || y >= ty1 as i64 { return f32::MAX; }
+                        let n = depth[y as usize * w + x as usize];
+                        if n <= 0.0 { f32::MAX } else { (n - d).abs() }
+                    };
+                    let axis = |a: f32, b: f32| { let m = a.min(b); if m == f32::MAX { 0.0 } else { m } };
+                    if d <= 0.0 { 0.0 } else { axis(at(-1, 0), at(1, 0)).max(axis(at(0, -1), at(0, 1))) }
+                };
+                if z * (1.0 + cam.look.bias * d) + slope >= d { drawn += 1; } else {
+                    // how far behind the surface (1/z relative): near misses are the depth test's tolerance, not occlusion
+                    let rel = ((d - z) / d) as f64;
+                    let k = if rel < 0.01 { 0 } else if rel < 0.02 { 1 } else if rel < 0.05 { 2 } else if rel < 0.1 { 3 } else { 4 };
+                    gap[k] += 1;
+                    if blocked_at(unproject(px as f64, py as f64, 1.0 / z as f64), 0.004) { false_hidden.1 += 1; } else { false_hidden.0 += 1; fh_edge += 1; }
+                    let id = ids[py as usize * w + px as usize];
+                    if std::env::var("PIXDBG").ok().and_then(|x| x.parse::<usize>().ok()) == Some(e) && (i - a) % 12 == 0 { println!("    edge {e} pixel ({px},{py}) edge 1/z {z:.5} surface 1/z {d:.5} (view z {:.5} vs {:.5}) front triangle {} face {}", 1.0 / z, 1.0 / d, ids[py as usize * w + px as usize], if ids[py as usize * w + px as usize] >= 0 { fl.tf[ids[py as usize * w + px as usize] as usize] as i64 } else { -1 }); }
+                    let fa = fl.ef[e];
+                    if id >= 0 && (fl.tf[id as usize] == fa[0] || fl.tf[id as usize] == fa[1]) { own.0 += 1; ownpx += 1; } else { own.1 += 1; }
+                }
+            }
+        }
+        px_tested += tested; px_drawn += drawn;
+        for (ti, &tol) in tols.iter().enumerate() {
+            let (vis, _) = truth(e, tol);
+            let k = match (vis > 0, drawn > 0) { (true, true) => 0, (true, false) => 1, (false, true) => 2, _ => 3 };
+            matrix[ti][k] += 1;
+            if k == 1 { lost_pts[ti] += vis; if std::env::var("LISTLOST").is_ok() && ti == 0 { println!("  lost edge {e} (B-rep edge #{}, faces {} {}) {vis} visible points of {n}; {nr} segments, {tested} pixels tested, {} hidden under own face", fl.ef[e][2], fl.ef[e][0], fl.ef[e][1], ownpx); } }
+        }
+        tested_k[kind.min(2)] += tested; drawn_k[kind.min(2)] += drawn;
+        if tested == 0 { c[6] += 1; } else if drawn == 0 { c[7] += 1; if ownpx > 0 { own.2 += 1; } if fh_edge > 0 { false_edges += 1; if std::env::var("LISTFH").is_ok() { println!("  falsely hidden edge {e} (B-rep edge #{}, kind {kind}, faces {} {}): {fh_edge} of {tested} pixels", fl.ef[e][2], fl.ef[e][0], fl.ef[e][1]); } } }
+    }
+    for (ti, &tol) in tols.iter().enumerate() { println!("  ray-cast truth (occluder closer than {:.1}% of the distance): edges truly visible and drawn {}, visible but NOT drawn {} ({} points), hidden but drawn {}, hidden and not drawn {}", tol * 100.0, matrix[ti][0], matrix[ti][1], lost_pts[ti], matrix[ti][2], matrix[ti][3]); }
+    println!("  hidden pixels: {} are occluded by a triangle closer than 0.4% of the distance, {} are not (the depth test hides an edge that nothing covers); fully hidden edges with such pixels: {}", false_hidden.1, false_hidden.0, false_edges);
+    let drawn_edges = c[0] - c[1] - c[2] - c[3] - c[4] - c[5] - c[6] - c[7];
+    println!("edge audit view {view}: {} edges (sharp {}, smooth {}, boundary {}): degenerate {}, behind eye {}, under a pixel {}, off screen {}, no segment {}, segments but no pixel on screen {}, hidden at every pixel {}, drawn (>= 1 pixel) {}; pixels tested {} drawn {} hidden {} ({:.2}%); per kind drawn/tested sharp {}/{} smooth {}/{} boundary {}/{}; hidden pixels by 1/z gap behind the surface <1% {} <2% {} <5% {} <10% {} more {}; hidden pixels under the edge's own face {} under another face {}; fully hidden edges with some pixel under their own face {}",
+        c[0], kinds[0], kinds[1], kinds[2], c[1], c[2], c[3], c[4], c[5], c[6], c[7], drawn_edges, px_tested, px_drawn, px_tested - px_drawn, 100.0 * (px_tested - px_drawn) as f64 / px_tested.max(1) as f64, drawn_k[0], tested_k[0], drawn_k[1], tested_k[1], drawn_k[2], tested_k[2], gap[0], gap[1], gap[2], gap[3], gap[4], own.0, own.1, own.2);
 }
