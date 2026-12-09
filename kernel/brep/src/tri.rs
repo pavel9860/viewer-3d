@@ -213,9 +213,8 @@ fn on_seg_exact(q: P2, a: P2, b: P2) -> bool {
 /// Returns the points (ring points, consecutive repeats removed) and counter-clockwise triangles.
 pub fn triangulate(rings: &[Vec<P2>]) -> (Vec<P2>, Vec<[usize; 3]>) { let (p, _, t) = triangulate_src(rings); (p, t) }
 
-/// as `triangulate`, also returning for each point its source (ring, index in ring); (usize::MAX, 0) for a point that
-/// is no ring point (a place where the rings crossed)
-pub fn triangulate_src(rings: &[Vec<P2>]) -> (Vec<P2>, Vec<(usize, usize)>, Vec<[usize; 3]>) { let r = triangulate_region(rings); (r.pts, r.src, r.tris) }
+/// as `triangulate`, also returning for each point its source (ring, index in ring)
+pub fn triangulate_src(rings: &[Vec<P2>]) -> (Vec<P2>, Vec<(usize, usize)>, Vec<[usize; 3]>) { let r = region_of(rings, false); (r.pts, r.src, r.tris) }
 
 /// A triangulated region: the points, their sources, the triangles, the region's area (the signed area of its boundary
 /// rings: the outer rings minus the holes) and the boundary segments as pairs of point indices.
@@ -225,7 +224,11 @@ pub struct Region { pub pts: Vec<P2>, pub src: Vec<(usize, usize)>, pub tris: Ve
 /// The region the rings bound (counter-clockwise outer boundaries, clockwise holes). Rings that cross themselves or
 /// run along one another are first resolved to the region of positive winding (see `planarize`); other input is
 /// triangulated as given.
-pub fn triangulate_region(rings: &[Vec<P2>]) -> Region {
+pub fn triangulate_region(rings: &[Vec<P2>]) -> Region { region_of(rings, true) }
+
+/// `triangulate_region` with the resolution of self-overlapping rings optional: `triangulate` and `triangulate_src` (the
+/// STEP mesher) keep the rings as given, so every point has a ring source and their results do not depend on `planarize`
+fn region_of(rings: &[Vec<P2>], resolve: bool) -> Region {
     // vertices with ring neighbours
     let (mut p, mut prev, mut next): (Vec<P2>, Vec<usize>, Vec<usize>) = (vec![], vec![], vec![]);
     let mut src = vec![];
@@ -234,7 +237,7 @@ pub fn triangulate_region(rings: &[Vec<P2>]) -> Region {
     // rings that touch another ring at a point are spliced into it there (one weakly simple ring)
     let mut merged: Vec<Vec<(P2, (usize, usize))>> = vec![];
     let mut crossings = vec![];
-    let resolved = match planarize(rings) {
+    let resolved = match if resolve { planarize(rings) } else { None } {
         Some((r2, origin, cr)) => {
             crossings = cr;
             cancel_slits(&r2, true).into_iter().map(|c| c.into_iter().map(|(x, (ri, k))| (x, origin[ri][k])).collect()).collect()

@@ -156,3 +156,13 @@ fn edge_retraced_past_the_corner() {
     assert!((got - 100.0).abs() < 1e-9, "{got}");
     assert!((region.area - 100.0).abs() < 1e-9);
 }
+
+/// `triangulate_src` (the STEP mesher's entry) keeps the rings as given: the notch of the test above gives no
+/// computed crossing point, so every point has a ring source and the mesher can index its rings with it
+#[test]
+fn triangulate_src_has_ring_sources_only() {
+    let ring = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [1.0, 4.5], [-0.1, 5.0], [1.0, 5.5], [10.0, 6.0], [10.0, 10.0], [0.0, 10.0]];
+    let (pts, src, _) = brep::tri::triangulate_src(&[ring]);
+    assert_eq!(pts.len(), src.len());
+    assert!(src.iter().all(|s| s.0 != usize::MAX));
+}
