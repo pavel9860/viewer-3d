@@ -463,4 +463,32 @@ surfaces, no warning), surface kind 14 (bent planes), p-curve kind 6 (hyperbolas
 - Open: the last "boundary off the shared edge points" face is a cylinder sliver of two coedges whose edges lie 4.84e-3 apart
   in 3D between the same two vertices. Its own edge curves store tolerance 0 and 1.4e-10; the 4.84e-3 is stored on three
   neighbouring edges (the other four faces of the part), so the tolerance of this face is not in its edges' map records.
+  Closed on 2026-12-09 (next section): CGM stores no vertex tolerance; the stored edge tolerances cover the face.
+
+## Status 2026-12-09 (the sliver face: where its tolerance is)
+The face (2015Fall part, 190 faces): a cylinder strip between two line p-curves 4.8428e-3 apart (u 0.89100 and 0.89584),
+edge A (tolerance 0) on the cylinder side and edge B (1.4002e-10) on the plane side, both from vertex V to vertex W.
+- No stored vertex tolerance, corpus-wide (all 1,657 parts with a B-rep). A vertex (510) is a reference to a macro point
+  (13) and one u8: 1,037,620 vertices store 00, 4,948 store 04, 2,726 store 80; in 13 varint parts (V5R9-V5R11) 31
+  vertices with 04 carry a further block of ints and references (no f64); the fixed-width dialect (CGA-V2, CGM-CXR4/5)
+  writes its 1,991 vertices as 11 or 7 bytes of ints (one with a further block, no f64). The macro point is references
+  only (1,042,930 records; 2,318 in 26 varint parts add one count byte; the fixed-width dialect's 1,991 are inline
+  ints), its points (14) are (f64 parameter, i32 segment) per edge curve, consumed exactly. Both vertices of the sliver
+  store 00, like every vertex of the part; all 489 edges of the part store the u8 21. The edge curves' other fields hold
+  nothing more: the 24 bytes after the maps repeat the range and the largest tolerance, the last 4 are 0.
+- The stored edge tolerances cover it. At V the edges are A, B and C (tolerance 4.842808290e-3; its two coedges end at
+  the cylinder side and the plane side of V). A's and C's cylinder ends agree (the vertex point); B's ends lie
+  4.842808430e-3 from it = tol(C) + tol(B) = 4.842808430e-3 (difference 5e-15): B's end is within its own tolerance of
+  C's plane end, which is within C's tolerance of the vertex point. At W the third edge stores 4.842808694e-3, which
+  covers the same 4.842808430e-3 alone. So a vertex of CGM is tolerant through its edges: a coedge end lies within its
+  edge's tolerance plus the largest tolerance of the other edges at the vertex (the sum the kernel's vertex placement
+  already used for two ends). The kernel's face check took the largest tolerance at the vertex only (4.842808290e-3 <
+  4.842808430e-3) and now takes that sum (`cgm_mesh.rs`, unit test with a sliver).
+- CATIA's stored tessellation (the part has one) meshes the sliver: two triangles inside the strip, both vertices at the
+  plane-side point (x 1.3015517, z 1.24), A's middle sample at the cylinder side (x 1.3063942, z 1.2400414): 4.84e-3 wide
+  in the middle, closing to the vertex at both ends. CATIA puts the vertex at one point and lets A's end meet it there.
+- All 1,683 local parts, kernel of main against the branch (same IRs): failed faces 72 -> 71 (no "boundary off the
+  shared edge points" left), open mesh edges 659 -> 651, open B-rep edges 162 -> 160, closed parts 1,650 -> 1,651 of
+  1,657, complete parts 1,650 -> 1,651 (within 1% of the stored area 1,166 -> 1,167); one part changed, none worse.
+  cadcore unchanged (its TOLS already carries every tolerance the bytes store).
 

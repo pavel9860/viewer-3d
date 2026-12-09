@@ -174,12 +174,14 @@ tol > 0 (the kernel's reader and cadcore's own v2 reader accept it).
 - Field: the largest tolerance of the edge curve's map records (the f64 after `a0 a1` in every 191-193 record; for
   CGA-V2R1 the one tolerance of the record). Edges without an edge curve, or with tolerance 0, are not listed.
 - Kernel use: a face whose p-curve image is off its partner by up to `tol` is consistent (no "boundary off the shared
-  edge points"); tolerant strips narrower than tol are real geometry.
+  edge points"); tolerant strips narrower than tol are real geometry. CGM stores no vertex tolerance (a vertex is a
+  macro point of parameters on its edges' curves): a coedge end is consistent with its vertex within its edge's tol plus
+  the largest tol of the other edges at that vertex.
 - Evidence: 2015Fall part, 30 faces (57 messages): interior deviation equals the stored tolerance (0.040-0.057);
   another part 5 faces, stored 0.0048. Bent planes: on all 20 records the partner coedges' deviation from the decoded
   surface equals the stored tolerance of their edge curve (7e-6, 2.5e-5, 1.4e-4, 3.1e-4, 3.8e-4; plane lines 1e-14).
-- Open: one face of that second part (a two-coedge cylinder sliver, its edges 4.84e-3 apart in 3D) still fails: its own
-  two edges store 0 and 1.4e-10, the 0.0048 is stored on neighbouring edges only.
+  The vertex rule: a two-coedge cylinder sliver of that second part, its end 4.842808430e-3 off the vertex =
+  4.842808290e-3 (a neighbouring edge at the vertex) + 1.4e-10 (its own edge), see FINDINGS.md (Status 2026-12-09).
 
 # IR v3 (proposal): 3D vertices, 3D edge curves, optional p-curves
 
