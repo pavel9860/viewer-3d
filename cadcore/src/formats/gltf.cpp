@@ -273,6 +273,7 @@ std::string percent_decode(std::string_view s) {
 // file, data URI, zero-filled meshopt fallback).
 struct Buffer {
     std::vector<std::uint8_t> owned;
+    std::optional<Resource> external;  // an external .bin as the host loaded it (not copied)
     ByteView bytes;
 };
 
@@ -746,7 +747,7 @@ std::vector<Buffer> load_buffers(const Value& root, ByteView bin, bool have_bin,
                 if (!o.load_resource) fail(ErrorCode::MissingResource, "external buffer '" + std::string(u) + "' (no resource loader)");
                 auto bytes = o.load_resource(percent_decode(u));
                 if (!bytes) fail(ErrorCode::MissingResource, "external buffer '" + std::string(u) + "' not found");
-                data = std::move(*bytes);
+                b.external = std::move(bytes);
             }
         } else if (i == 0 && have_bin) {
             view_bin = true;
@@ -758,10 +759,10 @@ std::vector<Buffer> load_buffers(const Value& root, ByteView bin, bool have_bin,
             if (!(fb && fb->is(Type::Bool) && fb->boolean)) bad(w + " has no uri and is not the GLB binary chunk");
             data.assign(len, 0);
         }
-        const std::size_t have = view_bin ? bin.size : data.size();
+        const std::size_t have = view_bin ? bin.size : b.external ? b.external->size() : data.size();
         if (have < len) bad(w + " holds " + std::to_string(have) + " bytes but byteLength is " + std::to_string(len));
-        data.resize(view_bin ? 0 : len);
-        b.bytes = ByteView(view_bin ? bin.data : data.data(), len);
+        data.resize(view_bin || b.external ? 0 : len);
+        b.bytes = ByteView(view_bin ? bin.data : b.external ? b.external->data() : data.data(), len);
         buffers.push_back(std::move(b));
     }
     return buffers;

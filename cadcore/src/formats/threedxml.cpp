@@ -33,9 +33,9 @@ namespace cadcore::formats {
 namespace {
 
 // A resource the host loaded, as a Buffer like zip entries.
-std::optional<Buffer> loaded(std::optional<std::vector<std::uint8_t>> v) {
+std::optional<Buffer> loaded(const std::optional<Resource>& v) {
     if (!v) return std::nullopt;
-    return Buffer(v->begin(), v->end());
+    return Buffer(v->data(), v->data() + v->size());
 }
 
 [[noreturn]] void bad(const std::string& w) { fail(ErrorCode::Malformed, "3DXML: " + w); }

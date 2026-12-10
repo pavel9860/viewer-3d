@@ -5,9 +5,19 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <memory>
+#include <optional>
 #include <mutex>
 
 #include "cadcore/catia.hpp"
+
+#if defined(CADCORE_HAS_RESOURCE) && defined(__unix__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define CADTOOLS_MAP_FILES 1
+#endif
 
 namespace fs = std::filesystem;
 
@@ -23,6 +33,31 @@ std::vector<std::uint8_t> read_file(const fs::path& p) {
 }
 
 namespace {
+
+#if CADTOOLS_MAP_FILES
+using Loaded = cadcore::Resource;
+
+// The file as a read-only private mapping, populated up front: a linked document of hundreds of MB
+// is then read from the page cache in place instead of being zero-filled and copied into a vector.
+std::optional<cadcore::Resource> load(const fs::path& p) {
+    const int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return std::nullopt;
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
+        ::close(fd);
+        return read_file(p);
+    }
+    const std::size_t n = std::size_t(st.st_size);
+    void* m = ::mmap(nullptr, n, PROT_READ, MAP_PRIVATE | MAP_POPULATE, fd, 0);
+    ::close(fd);
+    if (m == MAP_FAILED) return read_file(p);
+    std::shared_ptr<const void> holder(m, [n](const void* q) { ::munmap(const_cast<void*>(q), n); });
+    return cadcore::Resource(cadcore::ByteView(m, n), std::move(holder));
+}
+#else
+using Loaded = std::vector<std::uint8_t>;
+std::optional<Loaded> load(const fs::path& p) { return read_file(p); }
+#endif
 
 std::vector<fs::path> g_roots;  // set_document_roots; empty: the decoded file's folder
 std::mutex g_index_mutex;       // locate_document may be called from several decode threads
@@ -68,7 +103,7 @@ cadcore::DecodeOptions options_for(const fs::path& file, unsigned threads) {
     cadcore::DecodeOptions o;
     o.threads = threads;
     const fs::path dir = file.parent_path();
-    o.load_resource = [dir](std::string_view rel) -> std::optional<std::vector<std::uint8_t>> {
+    o.load_resource = [dir](std::string_view rel) -> std::optional<Loaded> {
         std::string r(rel), dec;
         std::replace(r.begin(), r.end(), '\\', '/');
         for (std::size_t i = 0; i < r.size(); ++i) {  // percent-decoding for URIs such as "my%20file.bin"
@@ -78,7 +113,7 @@ cadcore::DecodeOptions options_for(const fs::path& file, unsigned threads) {
         const fs::path p = fs::path(dec).is_absolute() ? fs::path(dec) : dir / dec;
         std::error_code ec;
         if (!fs::is_regular_file(p, ec)) return std::nullopt;
-        return read_file(p);
+        return load(p);
     };
     std::vector<fs::path> roots = g_roots;
     if (roots.empty()) roots = {dir.empty() ? fs::path(".") : dir};

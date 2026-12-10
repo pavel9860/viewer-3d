@@ -2,6 +2,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,9 +13,29 @@
 
 namespace cadcore {
 
+// Bytes of a loaded resource: an owned vector, or memory kept alive by `holder` (e.g. a read-only
+// file mapping, so a host need not copy a large linked document). Copies share the bytes.
+class Resource {
+public:
+    Resource(std::vector<std::uint8_t> v)  // implicit: loaders may return a vector
+        : holder_(std::make_shared<std::vector<std::uint8_t>>(std::move(v))) {
+        const auto& o = *static_cast<const std::vector<std::uint8_t>*>(holder_.get());
+        view_ = ByteView(o.data(), o.size());
+    }
+    Resource(ByteView view, std::shared_ptr<const void> holder) : view_(view), holder_(std::move(holder)) {}
+    const std::uint8_t* data() const { return view_.data; }
+    std::size_t size() const { return view_.size; }
+    ByteView view() const { return view_; }
+
+private:
+    ByteView view_;
+    std::shared_ptr<const void> holder_;
+};
+#define CADCORE_HAS_RESOURCE 1  // hosts built against older versions return std::vector
+
 // Loads a file referenced by the input (OBJ -> MTL, glTF -> .bin/.png,
 // CATProduct -> CATPart). The path is as written in the referencing file.
-using ResourceLoader = std::function<std::optional<std::vector<std::uint8_t>>(std::string_view path)>;
+using ResourceLoader = std::function<std::optional<Resource>(std::string_view path)>;
 
 // Lists the files a decoder may look through to find a referenced document by content
 // (CATIA links name documents by UUID, not by path). Paths are as load_resource accepts them.

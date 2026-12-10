@@ -19,6 +19,9 @@
 #include <optional>
 #include <string>
 #include <vector>
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 #include "core/parallel.hpp"
 #include "formats/catia/cgm.hpp"
@@ -73,18 +76,58 @@ std::size_t find(Span s, const std::uint8_t* needle, std::size_t nlen, std::size
 
 struct Store { std::size_t origin, lo, hi; };
 
-std::vector<Store> nested_stores(Span s) {
-    std::vector<Store> out;
-    std::size_t pos = 8;
-    static const std::uint8_t magic[8] = {'V', '5', '_', 'C', 'F', 'V', '2', 0};
-    while ((pos = find(s, magic, 8, pos, s.n)) != std::string::npos) {
-        if (pos + 32 <= s.n && std::all_of(s.p + pos + 16, s.p + pos + 24, [](std::uint8_t b) { return b == 0xff; })) {
-            std::size_t off = load_be<std::uint32_t>(s.p + pos + 8), len = load_be<std::uint32_t>(s.p + pos + 12);
-            if (off > 32 && pos + off + len <= s.n) out.push_back({pos, pos + 32, pos + off});
-        }
-        pos += 8;
+constexpr std::uint8_t kStoreMagic[8] = {'V', '5', '_', 'C', 'F', 'V', '2', 0};
+
+// The nested store whose magic is at `pos`, when its header is valid.
+void add_store(Span s, std::size_t pos, std::vector<Store>& out) {
+    if (pos + 32 <= s.n && std::all_of(s.p + pos + 16, s.p + pos + 24, [](std::uint8_t b) { return b == 0xff; })) {
+        std::size_t off = load_be<std::uint32_t>(s.p + pos + 8), len = load_be<std::uint32_t>(s.p + pos + 12);
+        if (off > 32 && pos + off + len <= s.n) out.push_back({pos, pos + 32, pos + off});
     }
-    return out;
+}
+
+// Nested store magics (from byte 8: the outer store at 0 is not one) and point-list node candidates
+// (kNode) starting in [lo, hi). Neither pattern can overlap itself, so chunks are scanned
+// independently and every match is found once; both lists come out in file order.
+void scan_scalar(Span s, std::size_t lo, std::size_t hi, std::vector<Store>& stores, std::vector<std::size_t>& nodes) {
+    for (std::size_t pos = std::max<std::size_t>(lo, 8); (pos = find(s, kStoreMagic, 8, pos, std::min(s.n, hi + 7))) != std::string::npos && pos < hi; pos += 8)
+        add_store(s, pos, stores);
+    for (std::size_t pos = lo; (pos = find(s, kNode, 4, pos, std::min(s.n, hi + 3))) != std::string::npos && pos < hi; pos += 4) nodes.push_back(pos);
+}
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+// Both patterns in one pass, 32 positions at a time: two anchor bytes of each are compared and the
+// candidates checked in full. Two separate memchr scans read the file twice; this reads it once.
+// Returns the first position not scanned (the rest is left to scan_scalar).
+__attribute__((target("avx2"))) std::size_t scan_avx2(Span s, std::size_t lo, std::size_t hi, std::vector<Store>& stores, std::vector<std::size_t>& nodes) {
+    const __m256i v = _mm256_set1_epi8('V'), two = _mm256_set1_epi8('2'), n4 = _mm256_set1_epi8(0x04), fd = _mm256_set1_epi8(char(0xfd));
+    std::size_t i = lo;
+    for (; i + 32 <= hi && i + 32 + 8 <= s.n; i += 32) {  // every load and full compare stays inside the file
+        const __m256i x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.p + i));
+        const __m256i x2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.p + i + 2));
+        const __m256i x6 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.p + i + 6));
+        const __m256i ms = _mm256_and_si256(_mm256_cmpeq_epi8(x0, v), _mm256_cmpeq_epi8(x6, two));
+        const __m256i mn = _mm256_and_si256(_mm256_cmpeq_epi8(x0, n4), _mm256_cmpeq_epi8(x2, fd));
+        if (_mm256_testz_si256(_mm256_or_si256(ms, mn), _mm256_or_si256(ms, mn))) continue;
+        for (std::uint32_t b = std::uint32_t(_mm256_movemask_epi8(ms)); b; b &= b - 1) {
+            const std::size_t pos = i + std::size_t(__builtin_ctz(b));
+            if (pos >= 8 && std::memcmp(s.p + pos, kStoreMagic, 8) == 0) add_store(s, pos, stores);
+        }
+        for (std::uint32_t b = std::uint32_t(_mm256_movemask_epi8(mn)); b; b &= b - 1) {
+            const std::size_t pos = i + std::size_t(__builtin_ctz(b));
+            if (std::memcmp(s.p + pos, kNode, 4) == 0) nodes.push_back(pos);
+        }
+    }
+    return i;
+}
+#endif
+
+void scan(Span s, std::size_t lo, std::size_t hi, std::vector<Store>& stores, std::vector<std::size_t>& nodes) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    static const bool avx2 = __builtin_cpu_supports("avx2");
+    if (avx2) lo = scan_avx2(s, lo, hi, stores, nodes);
+#endif
+    scan_scalar(s, lo, hi, stores, nodes);
 }
 
 // --- point lists ------------------------------------------------------------------------------
@@ -151,11 +194,12 @@ std::optional<PointList> decode_points(Span s, std::size_t node, std::size_t lim
 
 // --- facet records ----------------------------------------------------------------------------
 
+// A facet record is read in place: its loop counts and references stay in the file bytes and are
+// read again when the list is triangulated, so parsing a list allocates nothing per record.
 struct Header {
-    std::size_t offset, refs_at;
+    std::size_t offset, loops_at, refs_at;
     std::uint8_t marker;
-    std::uint32_t triangles, n;
-    std::vector<std::uint32_t> strips, fans;
+    std::uint32_t triangles, n, strips, fans;  // strips, fans: numbers of loop counts at loops_at (strips first)
 };
 
 // Loop counts inside a record: single P1g bytes (V5R25+ files) or u16be (older releases, e.g. V5R17).
@@ -172,7 +216,7 @@ bool read_loop_count(Span s, std::size_t& p, std::size_t limit, CountEnc enc, st
 
 std::optional<Header> parse_header(Span s, std::size_t pos, std::size_t limit, CountEnc enc) {
     if (pos + 7 > limit || s.at(pos) != 0x01 || (s.at(pos + 1) & 0xf0) != 0x40) return std::nullopt;
-    Header h{pos, 0, s.at(pos + 1), 0, 0, {}, {}};
+    Header h{pos, 0, 0, s.at(pos + 1), 0, 0, 0, 0};
     std::size_t p = pos + 2;
     std::uint32_t c[3] = {0, 0, 0};
     for (int k = 0; k < 3; ++k)
@@ -187,14 +231,14 @@ std::optional<Header> parse_header(Span s, std::size_t pos, std::size_t limit, C
         p += 12;
     }
     h.triangles = c[0];
+    h.strips = c[1];
+    h.fans = c[2];
+    h.loops_at = p;
     std::uint64_t sum = std::uint64_t(3) * c[0];
-    for (int k = 1; k <= 2; ++k) {
-        auto& v = k == 1 ? h.strips : h.fans;
-        v.resize(c[k]);
-        for (auto& x : v) {
-            if (!read_loop_count(s, p, limit, enc, x)) return std::nullopt;
-            sum += x;
-        }
+    for (std::uint32_t k = 0, loops = c[1] + c[2]; k < loops; ++k) {
+        std::uint32_t x;
+        if (!read_loop_count(s, p, limit, enc, x)) return std::nullopt;
+        sum += x;
     }
     if (sum != h.n) return std::nullopt;
     h.refs_at = p;
@@ -203,53 +247,102 @@ std::optional<Header> parse_header(Span s, std::size_t pos, std::size_t limit, C
 
 struct Record {
     Header h;
-    std::vector<std::uint32_t> refs;
+    CountEnc enc;
+    int width;  // bytes per reference
     std::size_t end;
 };
 
-std::optional<Record> read_record(Span s, const Header& h, int width, std::size_t limit, std::uint32_t ec) {
+// Big-endian reference i of W bytes: u8, u16be, u24be (element spaces above 65535), u32be.
+template <int W>
+std::uint32_t ref_at(const std::uint8_t* p, std::size_t i) {
+    p += std::size_t(W) * i;
+    if constexpr (W == 1) return p[0];
+    else if constexpr (W == 2) return std::uint32_t(p[0]) << 8 | p[1];
+    else if constexpr (W == 3) return std::uint32_t(p[0]) << 16 | std::uint32_t(p[1]) << 8 | p[2];
+    else return std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3];
+}
+
+template <int W>
+bool refs_below(const std::uint8_t* p, std::uint32_t n, std::uint32_t ec) {
+    std::uint32_t m = 0;
+    for (std::uint32_t i = 0; i < n; ++i) m = std::max(m, ref_at<W>(p, i));
+    return n == 0 || m < ec;
+}
+
+std::uint32_t ref(const Record& r, const std::uint8_t* p, std::size_t i) {
+    switch (r.width) {
+        case 1: return ref_at<1>(p, i);
+        case 2: return ref_at<2>(p, i);
+        case 3: return ref_at<3>(p, i);
+        default: return ref_at<4>(p, i);
+    }
+}
+
+// The record of header `h` with references `width` bytes wide, when they all lie inside the element space.
+std::optional<Record> read_record(Span s, const Header& h, CountEnc enc, int width, std::size_t limit, std::uint32_t ec) {
     const std::size_t end = h.refs_at + std::size_t(width) * h.n;
     if (end > limit) return std::nullopt;
-    Record r{h, std::vector<std::uint32_t>(h.n), end};
-    // Big-endian references of 1..4 bytes: u8, u16be, u24be (element spaces above 65535), u32be;
-    // all inside [refs_at, end), checked above.
-    const std::uint8_t* p = s.p + h.refs_at;
-    std::uint32_t* out = r.refs.data();
-    switch (width) {
-        case 1: for (std::uint32_t i = 0; i < h.n; ++i) out[i] = p[i]; break;
-        case 2: for (std::uint32_t i = 0; i < h.n; ++i) out[i] = std::uint32_t(p[2 * i]) << 8 | p[2 * i + 1]; break;
-        default:
-            for (std::uint32_t i = 0; i < h.n; ++i) {
-                std::uint32_t v = 0;
-                for (int k = 0; k < width; ++k) v = (v << 8) | p[std::size_t(width) * i + std::size_t(k)];
-                out[i] = v;
-            }
-    }
-    for (std::uint32_t i = 0; i < h.n; ++i)
-        if (out[i] >= ec) return std::nullopt;
-    return r;
+    const std::uint8_t* p = s.p + h.refs_at;  // all of [refs_at, end) is inside, checked above
+    const bool ok = width == 1   ? refs_below<1>(p, h.n, ec)
+                    : width == 2 ? refs_below<2>(p, h.n, ec)
+                    : width == 3 ? refs_below<3>(p, h.n, ec)
+                                 : refs_below<4>(p, h.n, ec);
+    if (!ok) return std::nullopt;
+    return Record{h, enc, width, end};
 }
 
 bool is_attr(Span s, std::size_t pos, std::size_t limit) {
     return pos + 8 <= limit && s.at(pos + 1) == 0x04 && s.at(pos + 2) == 0x04 && s.at(pos + 3) == 0xff;
 }
 
-void triangulate(const Record& r, std::vector<std::uint32_t>& out, std::uint32_t base) {
-    const auto& f = r.refs;
+// The loop counts of a parsed record (strips, then fans), read again from the bytes.
+template <class F>
+void each_loop(Span s, const Record& r, F&& f) {
+    std::size_t p = r.h.loops_at;
+    for (std::uint32_t k = 0, loops = r.h.strips + r.h.fans; k < loops; ++k) {
+        std::uint32_t x = 0;
+        read_loop_count(s, p, r.h.refs_at, r.enc, x);  // parsed before: cannot fail
+        f(k < r.h.strips, x);
+    }
+}
+
+template <int W>
+void triangulate_w(Span s, const Record& r, std::vector<std::uint32_t>& out) {
+    const std::uint8_t* f = s.p + r.h.refs_at;
     std::size_t k = 0;
     auto emit = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
-        if (a != b && b != c && a != c) out.insert(out.end(), {a + base, b + base, c + base});
+        if (a != b && b != c && a != c) {
+            out.push_back(a);
+            out.push_back(b);
+            out.push_back(c);
+        }
     };
-    for (std::uint32_t t = 0; t < r.h.triangles; ++t, k += 3) emit(f[k], f[k + 1], f[k + 2]);
-    for (auto c : r.h.strips) {
-        for (std::uint32_t t = 0; t + 2 < c; ++t)
-            t % 2 == 0 ? emit(f[k + t], f[k + t + 1], f[k + t + 2]) : emit(f[k + t + 1], f[k + t], f[k + t + 2]);
+    for (std::uint32_t t = 0; t < r.h.triangles; ++t, k += 3) emit(ref_at<W>(f, k), ref_at<W>(f, k + 1), ref_at<W>(f, k + 2));
+    each_loop(s, r, [&](bool strip, std::uint32_t c) {
+        if (strip)
+            for (std::uint32_t t = 0; t + 2 < c; ++t)
+                t % 2 == 0 ? emit(ref_at<W>(f, k + t), ref_at<W>(f, k + t + 1), ref_at<W>(f, k + t + 2))
+                           : emit(ref_at<W>(f, k + t + 1), ref_at<W>(f, k + t), ref_at<W>(f, k + t + 2));
+        else
+            for (std::uint32_t t = 1; t + 1 < c; ++t) emit(ref_at<W>(f, k), ref_at<W>(f, k + t), ref_at<W>(f, k + t + 1));
         k += c;
+    });
+}
+
+void triangulate(Span s, const Record& r, std::vector<std::uint32_t>& out) {
+    switch (r.width) {
+        case 1: triangulate_w<1>(s, r, out); break;
+        case 2: triangulate_w<2>(s, r, out); break;
+        case 3: triangulate_w<3>(s, r, out); break;
+        default: triangulate_w<4>(s, r, out);
     }
-    for (auto c : r.h.fans) {
-        for (std::uint32_t t = 1; t + 1 < c; ++t) emit(f[k], f[k + t], f[k + t + 1]);
-        k += c;
-    }
+}
+
+// Upper bound of the triangles of a record (triangulate drops degenerate ones).
+std::size_t max_triangles(Span s, const Record& r) {
+    std::size_t n = r.h.triangles;
+    each_loop(s, r, [&](bool, std::uint32_t c) { n += c > 2 ? c - 2 : 0; });
+    return n;
 }
 
 // --- face lists -------------------------------------------------------------------------------
@@ -280,27 +373,36 @@ std::optional<std::vector<Record>> parse_records(Span s, std::size_t pos, std::s
             if (rec_end > limit) continue;
             std::optional<Header> next;
             if (last ? !is_attr(s, rec_end, limit) : !(next = parse_header(s, rec_end, limit, enc))) continue;
-            auto r = read_record(s, *h, w, limit, ec);
+            const auto r = read_record(s, *h, enc, w, limit, ec);
             if (!r) continue;
-            chosen = std::move(r);
-            chosen_next = std::move(next);
+            chosen = r;
+            chosen_next = next;
             ++options;
         }
         if (options != 1) return std::nullopt;
         pos = chosen->end;
-        out.push_back(std::move(*chosen));
-        h = std::move(chosen_next);
+        out.push_back(*chosen);
+        h = chosen_next;
     }
     end = pos;
     return out;
 }
 
-bool same_records(const std::vector<Record>& a, const std::vector<Record>& b) {
+// Same records: ends, triangle counts, loop counts and reference values.
+bool same_records(Span s, const std::vector<Record>& a, const std::vector<Record>& b) {
     if (a.size() != b.size()) return false;
+    auto loops = [&](const Record& r) {
+        std::vector<std::pair<bool, std::uint32_t>> v;
+        each_loop(s, r, [&](bool strip, std::uint32_t c) { v.emplace_back(strip, c); });
+        return v;
+    };
+    auto refs = [&](const Record& r) {
+        std::vector<std::uint32_t> v(r.h.n);
+        for (std::uint32_t i = 0; i < r.h.n; ++i) v[i] = ref(r, s.p + r.h.refs_at, i);
+        return v;
+    };
     for (std::size_t i = 0; i < a.size(); ++i)
-        if (a[i].end != b[i].end || a[i].refs != b[i].refs || a[i].h.strips != b[i].h.strips || a[i].h.fans != b[i].h.fans ||
-            a[i].h.triangles != b[i].h.triangles)
-            return false;
+        if (a[i].end != b[i].end || a[i].h.triangles != b[i].h.triangles || loops(a[i]) != loops(b[i]) || refs(a[i]) != refs(b[i])) return false;
     return true;
 }
 
@@ -325,11 +427,11 @@ std::optional<FaceList> find_face_list(Span s, std::size_t start, std::size_t li
                 std::size_t a1 = 0, a2 = 0;
                 auto by_p1g = parse_records(s, rp, limit, ec, count, CountEnc::P1g, a1);
                 // without strips and fans no loop count is read, so the u16 reading is the same list
-                const bool loops = by_p1g && std::any_of(by_p1g->begin(), by_p1g->end(), [](const Record& r) { return !r.h.strips.empty() || !r.h.fans.empty(); });
+                const bool loops = by_p1g && std::any_of(by_p1g->begin(), by_p1g->end(), [](const Record& r) { return r.h.strips || r.h.fans; });
                 auto by_u16 = by_p1g && !loops ? std::optional<std::vector<Record>>{} : parse_records(s, rp, limit, ec, count, CountEnc::U16BE, a2);
                 if (by_p1g && by_u16) {
                     // Lists without strips or fans read identically under both encodings; anything else is a real conflict.
-                    if (a1 != a2 || !same_records(*by_p1g, *by_u16)) fail(ErrorCode::Malformed, "face list parses differently under both loop-count encodings", rp);
+                    if (a1 != a2 || !same_records(s, *by_p1g, *by_u16)) fail(ErrorCode::Malformed, "face list parses differently under both loop-count encodings", rp);
                 } else if ((by_p1g && loops) || (!by_p1g && by_u16)) {  // only lists with loops show the encoding
                     file_enc = by_p1g ? CountEnc::P1g : CountEnc::U16BE;
                 }
@@ -341,7 +443,7 @@ std::optional<FaceList> find_face_list(Span s, std::size_t start, std::size_t li
                 bool complete = true;
                 for (auto& r : *recs) {
                     if (!is_attr(s, attr, limit)) { complete = false; break; }
-                    fl.faces.push_back({std::move(r), s.at(attr), Color{s.at(attr + 7), s.at(attr + 6), s.at(attr + 5), s.at(attr + 4)}});
+                    fl.faces.push_back({r, s.at(attr), Color{s.at(attr + 7), s.at(attr + 6), s.at(attr + 5), s.at(attr + 4)}});
                     attr += 8;
                 }
                 if (complete) return fl;
@@ -363,29 +465,33 @@ std::string exact_brep_only(ByteView file) {
 Scene decode(ByteView d, const DecodeOptions& options) {
     if (d.size < 8 || std::memcmp(d.data, kMagic, 8) != 0) fail(ErrorCode::Malformed, "missing V5_CFV2 magic");
     const Span s{d.data, d.size};
-    const auto stores = nested_stores(s);
+    const unsigned threads = options.threads;
+    constexpr std::size_t kChunk = 4 << 20;  // bytes per scan task
+
+    // 1. One pass over the file in chunks: nested store headers and point-list node candidates
+    //    (kNode, which cannot overlap itself; a match may start in a chunk and end in the next).
+    const std::size_t nchunks = (s.n + kChunk - 1) / kChunk;
+    std::vector<std::vector<Store>> found(nchunks);
+    std::vector<std::vector<std::size_t>> hits(nchunks);
+    parallel_for(nchunks, 1, threads, [&](std::size_t b0, std::size_t e0) {
+        for (std::size_t c = b0; c < e0; ++c) {
+            const std::size_t lo = c * kChunk, hi = std::min(s.n, lo + kChunk);
+            scan(s, lo, hi, found[c], hits[c]);
+        }
+    });
+    std::vector<Store> stores;
+    for (auto& f : found) stores.insert(stores.end(), f.begin(), f.end());
     auto innermost = [&](std::size_t off) -> const Store* {
         const Store* best = nullptr;
         for (const auto& st : stores)
             if (st.lo <= off && off < st.hi && (!best || st.hi - st.lo < best->hi - best->lo)) best = &st;
         return best;
     };
-    const unsigned threads = options.threads;
-    constexpr std::size_t kChunk = 4 << 20;  // bytes per scan task
-
-    // 1. Point-list nodes: every kNode inside a store, scanned in chunks (a match may start in a
-    //    chunk and end in the next), then decoded independently.
-    const std::size_t nchunks = (s.n + kChunk - 1) / kChunk;
-    std::vector<std::vector<std::size_t>> hits(nchunks);
-    parallel_for(nchunks, 1, threads, [&](std::size_t b0, std::size_t e0) {
-        for (std::size_t c = b0; c < e0; ++c) {
-            const std::size_t lo = c * kChunk, hi = std::min(s.n, lo + kChunk + 3);
-            for (std::size_t pos = lo; (pos = find(s, kNode, 4, pos, hi)) != std::string::npos && pos < lo + kChunk; pos += 4)
-                if (const Store* st = innermost(pos); st && pos + 4 <= st->hi) hits[c].push_back(pos);
-        }
-    });
+    // Point-list nodes: the candidates inside a store, decoded independently.
     std::vector<std::size_t> nodes;
-    for (auto& h : hits) nodes.insert(nodes.end(), h.begin(), h.end());
+    for (auto& h : hits)
+        for (const std::size_t pos : h)
+            if (const Store* st = innermost(pos); st && pos + 4 <= st->hi) nodes.push_back(pos);
     std::vector<std::optional<PointList>> decoded(nodes.size());
     parallel_for(nodes.size(), 64, threads, [&](std::size_t b0, std::size_t e0) {
         for (std::size_t i = b0; i < e0; ++i) decoded[i] = decode_points(s, nodes[i], innermost(nodes[i])->hi);
@@ -408,9 +514,13 @@ Scene decode(ByteView d, const DecodeOptions& options) {
             m.name = "body @" + std::to_string(pl.node);
             m.positions = std::move(pl.xyz);  // each list belongs to one range: not read again
             bool any_solid = false, any_surface = false;
+            std::size_t tris = 0;
+            for (const auto& f : fl->faces) tris += max_triangles(s, f.rec);
+            m.indices.reserve(3 * tris);
+            m.groups.reserve(fl->faces.size());
             for (const auto& f : fl->faces) {
                 const auto first = std::uint32_t(m.triangle_count());
-                triangulate(f.rec, m.indices, 0);
+                triangulate(s, f.rec, m.indices);
                 m.groups.push_back({first, std::uint32_t(m.triangle_count()) - first, f.color});
                 if (f.rec.h.n) ((f.flags & 0x10) ? any_solid : any_surface) = true;
             }
