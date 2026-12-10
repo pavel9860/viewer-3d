@@ -1167,7 +1167,13 @@ mod tests {
         let notch_area = 0.5 * (0..notch.len()).map(|k| { let (a, b) = (notch[k], notch[(k + 1) % notch.len()]); a[0] * b[1] - a[1] * b[0] }).sum::<f64>().abs();
         let want = 100.0 - notch_area;
         let area: f64 = mesh.tris.iter().map(|t| { let (a, b, c) = (mesh.p[t[0] as usize], mesh.p[t[1] as usize], mesh.p[t[2] as usize]); 0.5 * norm(cross(sub(b, a), sub(c, a))) }).sum();
-        assert!((area - want).abs() < 1e-9, "area {area}, want {want}");
+        // the tip's lobe is kept as a fold triangle (opposite orientation, the triangle of the two crossings and the tip): the
+        // signed area is the region's minus the fold's, the absolute area the region's plus it
+        let (c0, c1) = ([0.0, y0], [0.0, y1]);
+        let tri = 0.5 * ((c1[0] - c0[0]) * (5.0 - c0[1]) - (-0.1 - c0[0]) * (c1[1] - c0[1])).abs();
+        let signed: f64 = mesh.tris.iter().map(|t| { let (a, b, c) = (mesh.p[t[0] as usize], mesh.p[t[1] as usize], mesh.p[t[2] as usize]); 0.5 * cross(sub(b, a), sub(c, a))[2] }).sum();
+        assert!((signed.abs() - (want - tri)).abs() < 1e-9, "signed area {signed}, want {}", want - tri);
+        assert!((area - (want + tri)).abs() < 1e-9, "area {area}, want {}", want + tri);
     }
 
     /// IR bytes (v2) of one face on the last surface: surfaces (kind, values), p-curves (kind, surface, values), edges
