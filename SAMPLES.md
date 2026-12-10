@@ -26,15 +26,15 @@ Format and version are read from the bytes of each file (signature and header), 
 | CATIA | CATIA V5 CATPart | V5R21 | 160 / 161 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R23 | 13 / 14 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R24 | 15 / 15 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R25 | 43 / 43 | 1 / 1 | Partial |
-| CATIA | CATIA V5 CATPart | V5R26 | 110 / 110 | 196 / 196 | Partial |
+| CATIA | CATIA V5 CATPart | V5R25 | 43 / 43 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R26 | 110 / 110 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R27 | 1 / 1 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R28 | 5 / 5 | 76 / 76 | Partial |
+| CATIA | CATIA V5 CATPart | V5R28 | 5 / 5 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R29 | 14 / 15 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R30 | 1 / 1 | 129 / 129 | Partial |
+| CATIA | CATIA V5 CATPart | V5R30 | 1 / 1 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R31 | 5 / 5 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R32 | 3 / 3 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R33 | 5 / 5 | 5 / 5 | Partial |
+| CATIA | CATIA V5 CATPart | V5R33 | 5 / 5 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5-6R2014 | 0 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5-6R2018 | 0 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5-6R2021 | 0 | 0 | Partial |
@@ -57,13 +57,11 @@ Format and version are read from the bytes of each file (signature and header), 
 | CATIA | CATIA V5 CATProduct | V5R23 | 3 / 3 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5R24 | 19 / 19 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5R25 | 14 / 14 | 0 | Done |
-| CATIA | CATIA V5 CATProduct | V5R26 | 37 / 37 | 28 / 28 | Done |
-| CATIA | CATIA V5 CATProduct | V5R28 | 0 | 10 / 10 | Done |
+| CATIA | CATIA V5 CATProduct | V5R26 | 37 / 37 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5R29 | 1 / 1 | 0 | Done |
-| CATIA | CATIA V5 CATProduct | V5R30 | 1 / 1 | 2 / 2 | Done |
+| CATIA | CATIA V5 CATProduct | V5R30 | 1 / 1 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5R31 | 1 / 1 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5R32 | 1 / 1 | 0 | Done |
-| CATIA | CATIA V5 CATProduct | V5R33 | 0 | 10 / 10 | Done |
 | CATIA | CATIA V5 CATProduct | V5-6R2014 | 0 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5-6R2021 | 0 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | release not readable (store V5_CFV2) | 15 / 16 | 0 | Done |
@@ -76,7 +74,7 @@ Format and version are read from the bytes of each file (signature and header), 
 | CATIA | CATIA V5 CATDrawing | V5R20 | 1 / 1 | 0 | Not started |
 | CATIA | CATIA V5 CATDrawing | V5R21 | 3 / 3 | 0 | Not started |
 | CATIA | CATIA V5 CATDrawing | V5R25 | 1 / 1 | 0 | Not started |
-| CATIA | CATIA V5 CATDrawing | V5R26 | 4 / 4 | 9 / 9 | Not started |
+| CATIA | CATIA V5 CATDrawing | V5R26 | 4 / 4 | 0 | Not started |
 | CATIA | CATIA V5 CATDrawing | V5R28 | 1 / 1 | 0 | Not started |
 | CATIA | CATIA V5 CATDrawing | V5R32 | 1 / 1 | 0 | Not started |
 | CATIA | CATIA V5 CATDrawing | V5-6R2014 | 0 | 0 | Not started |
@@ -99,19 +97,17 @@ Format and version are read from the bytes of each file (signature and header), 
 | CATIA | CATIA V5 CATMaterial/CATfct/catalog/other | V5R17 | 1 / 1 | 0 | Not started |
 | CATIA | CATIA V5 CATMaterial/CATfct/catalog/other | V5R24 | 6 / 6 | 0 | Not started |
 | CATIA | CATIA V5 CATMaterial/CATfct/catalog/other | V5R25 | 8 / 8 | 0 | Not started |
-| CATIA | CATIA V5 CATMaterial/CATfct/catalog/other | V5R26 | 2 / 2 | 1 / 1 | Not started |
+| CATIA | CATIA V5 CATMaterial/CATfct/catalog/other | V5R26 | 2 / 2 | 0 | Not started |
 | CATIA | CATIA V5 CATMaterial/CATfct/catalog/other | release not readable (store V5_CFV2) | 2 / 2 | 0 | Not started |
 | CATIA | CATIA V5 CGR | V5R21 | 0 | 0 | Done |
 | CATIA | CATIA V5 CGR | V5-6R2014 | 0 | 0 | Done |
 | CATIA | CATIA V5 CGR | release not stored (store V5_CFV2) | 24 / 24 | 0 | Done |
 | CATIA | CATIA 3DXML | V6/3DEXPERIENCE native (.3dxml, PLM) | 7 / 7 | 0 | Done |
 | CATIA | CATIA 3DXML | plain XML schema 4.2 | 1 / 1 | 0 | Done |
-| CATIA | CATIA 3DXML | plain XML schema 4.3 | 4 / 4 | 0 | Done |
-| CATIA | CATIA 3DXML | schema 3.0 (other generator) | 1 / 1 | 0 | Done |
+| CATIA | CATIA 3DXML | plain XML schema 4.3 | 3 / 3 | 0 | Done |
 | CATIA | CATIA 3DXML | schema 4.0 (V5 exporter) | 0 | 0 | Done |
-| CATIA | CATIA 3DXML | schema 4.0 (other generator) | 2 / 2 | 0 | Done |
-| CATIA | CATIA 3DXML | schema 4.2 (SOLIDWORKS exporter) | 5 / 5 | 0 | Done |
-| CATIA | CATIA 3DXML | schema 4.3 (V5 exporter) | 3 / 3 | 0 | Done |
+| CATIA | CATIA 3DXML | schema 4.2 (SOLIDWORKS exporter) | 4 / 4 | 0 | Done |
+| CATIA | CATIA 3DXML | schema 4.3 (V5 exporter) | 2 / 2 | 0 | Done |
 | CATIA | CATIA 3DXML | schema 4.3 (other generator) | 1 / 1 | 0 | Done |
 | CATIA | CATIA V4 model/exp | V4 4.1.1 | 0 | 0 | Not started |
 | CATIA | CATIA V4 model/exp | V4 4.1.2 | 0 | 0 | Not started |
@@ -131,18 +127,18 @@ Format and version are read from the bytes of each file (signature and header), 
 | CATIA | CATIA V4 model/exp | V4 .dlv | 0 | 0 | Not started |
 | CATIA | CATIA V4 model/exp | V4 .session | 0 | 0 | Not started |
 | CATIA | CATIA V4 model/exp | V4, release banner absent | 1 / 1 | 0 | Not started |
-| Neutral B-rep | STEP (ISO 10303-21) | AP203 ed1 | 23 / 23 | 3 / 3 | Done (kernel/) |
+| Neutral B-rep | STEP (ISO 10303-21) | AP203 ed1 | 23 / 23 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP203 ed2 | 9 / 9 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP203/214/242 gzip (.stpz) | 0 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP209 ed1 | 0 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP209 ed2 | 0 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP209 ed? | 2 / 2 | 0 | Done (kernel/) |
-| Neutral B-rep | STEP (ISO 10303-21) | AP214 ed1 | 36 / 36 | 4 / 4 | Done (kernel/) |
+| Neutral B-rep | STEP (ISO 10303-21) | AP214 ed1 | 36 / 36 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP214 ed1 CC2 | 11 / 11 | 0 | Done (kernel/) |
-| Neutral B-rep | STEP (ISO 10303-21) | AP214 ed3 | 18 / 18 | 3 / 3 | Done (kernel/) |
+| Neutral B-rep | STEP (ISO 10303-21) | AP214 ed3 | 18 / 18 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP214 oid-ed0 | 2 / 2 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP238 ed1 | 0 | 0 | Done (kernel/) |
-| Neutral B-rep | STEP (ISO 10303-21) | AP242 ed1 | 7 / 7 | 4 / 4 | Done (kernel/) |
+| Neutral B-rep | STEP (ISO 10303-21) | AP242 ed1 | 7 / 7 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP242 ed2 | 4 / 4 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP242 ed? | 1 / 1 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | other schema: EXAMPLE_SCHEMA | 1 / 1 | 0 | Done (kernel/) |
@@ -154,7 +150,7 @@ Format and version are read from the bytes of each file (signature and header), 
 | Neutral B-rep | IGES | IGES 4.0 (flag 6) | 4 / 4 | 0 | Not started |
 | Neutral B-rep | IGES | IGES 5.0 (flag 8) | 3 / 3 | 0 | Not started |
 | Neutral B-rep | IGES | IGES 5.1 (flag 9) | 10 / 10 | 0 | Not started |
-| Neutral B-rep | IGES | IGES 5.2 (flag 10) | 19 / 19 | 1 / 1 | Not started |
+| Neutral B-rep | IGES | IGES 5.2 (flag 10) | 19 / 19 | 0 | Not started |
 | Neutral B-rep | IGES | IGES 5.3 (flag 11) | 111 / 111 | 0 | Not started |
 | Neutral B-rep | IGES | no global section in head | 1 / 1 | 0 | Not started |
 | Neutral B-rep | IGES | version flag unreadable | 3 / 3 | 0 | Not started |
@@ -415,7 +411,7 @@ Format and version are read from the bytes of each file (signature and header), 
 | 2D CAD | AutoCAD DWG | AC1009 (R11/R12) | 2 / 2 | 0 | Not started |
 | 2D CAD | AutoCAD DWG | AC1012 (R13) | 2 / 2 | 0 | Not started |
 | 2D CAD | AutoCAD DWG | AC1014 (R14) | 3 / 3 | 0 | Not started |
-| 2D CAD | AutoCAD DWG | AC1015 (2000) | 2 / 2 | 1 / 1 | Not started |
+| 2D CAD | AutoCAD DWG | AC1015 (2000) | 2 / 2 | 0 | Not started |
 | 2D CAD | AutoCAD DWG | AC1018 (2004) | 4 / 4 | 0 | Not started |
 | 2D CAD | AutoCAD DWG | AC1021 (2007) | 4 / 4 | 0 | Not started |
 | 2D CAD | AutoCAD DWG | AC1024 (2010) | 4 / 4 | 0 | Not started |
@@ -431,7 +427,7 @@ Format and version are read from the bytes of each file (signature and header), 
 | 2D CAD | AutoCAD DXF | AC1012 (R13) binary | 1 / 1 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1014 (R14) ASCII | 4 / 4 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1014 (R14) binary | 1 / 1 | 0 | Partial |
-| 2D CAD | AutoCAD DXF | AC1015 (2000) ASCII | 21 / 21 | 16 / 16 | Partial |
+| 2D CAD | AutoCAD DXF | AC1015 (2000) ASCII | 21 / 21 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1015 (2000) binary | 3 / 3 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1018 (2004) ASCII | 8 / 8 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1018 (2004) binary | 1 / 1 | 0 | Partial |
@@ -457,8 +453,8 @@ Format and version are read from the bytes of each file (signature and header), 
 | 2D CAD | CGM | clear text | 1 / 1 | 0 | Not started |
 | 2D CAD | HPGL/PLT | HP-GL | 2 / 2 | 0 | Not started |
 | 2D CAD | HPGL/PLT | HP-GL/2 | 2 / 2 | 0 | Not started |
-| Mesh / scene | STL | ASCII | 11 / 11 | 20 / 20 | Done |
-| Mesh / scene | STL | binary | 8 / 8 | 1 / 1 | Done |
+| Mesh / scene | STL | ASCII | 11 / 11 | 0 | Done |
+| Mesh / scene | STL | binary | 8 / 8 | 0 | Done |
 | Mesh / scene | OBJ | OBJ | 59 / 61 | 0 | Done |
 | Mesh / scene | PLY | ASCII | 17 / 17 | 0 | Done |
 | Mesh / scene | PLY | binary big-endian | 2 / 2 | 0 | Done |
@@ -743,13 +739,13 @@ Format and version are read from the bytes of each file (signature and header), 
 
 | Class | samples/ | user DOCS |
 |---|---|---|
-| All files walked | 4377 / 4670 | 693 / 693 |
-| Damaged (start with `CGMIR`, or a CATIA store with a broken header) | 0 / 0 | 15 / 15 |
+| All files walked | 4371 / 4664 | 0 / 0 |
+| Damaged (start with `CGMIR`, or a CATIA store with a broken header) | 0 / 0 | 0 / 0 |
 | Empty (0 bytes) | 1 / 22 | 0 / 0 |
 | Unrecognised: a CAD/mesh extension, but no known format matches | 18 / 23 | 0 / 0 |
-| Ignored: other content (images, documents, text, archives, source, git data) | 360 / 416 | 2 / 2 |
-| Non-CAD files recognised by signature (PDF, Office, plain zip, XML, JSON, MTL...) | 553 / 722 | 156 / 156 |
-|   of which RAR/7z archives (contents are not expanded or counted) | 3 / 3 | 59 / 59 |
+| Ignored: other content (images, documents, text, archives, source, git data) | 360 / 416 | 0 / 0 |
+| Non-CAD files recognised by signature (PDF, Office, plain zip, XML, JSON, MTL...) | 553 / 722 | 0 / 0 |
+|   of which RAR/7z archives (contents are not expanded or counted) | 3 / 3 | 0 / 0 |
 | Containers identified but not one of the table's formats | 0 / 0 | 0 / 0 |
 
 ### Unrecognised by extension (signature-checked, matched no known format)
@@ -847,7 +843,7 @@ Format and version are read from the bytes of each file (signature and header), 
 - Dedup: `unique / total` counts content hashes (BLAKE2b-128) within each source; a file present in both sources is counted in both columns.
 - A mismatch table lists files whose content format differs from their extension (e.g. `.catpart` files that are graphical representations, an OBJ without extension, Draco streams named `.bin`).
 
-Skipped on purpose: 102 files under `samples/generated` (our own generator output; `--include-generated` counts them), 4938 files under `samples/_redundant` (moved there by `sample_prune.py`, `--undo` restores them), 3 symbolic links (never followed); `samples/baselines/` and every `.git` directory are not walked.
+Skipped on purpose: 102 files under `samples/generated` (our own generator output; `--include-generated` counts them), 0 files under `samples/_redundant` (moved there by `sample_prune.py`, `--undo` restores them), 3 symbolic links (never followed); `samples/baselines/` and every `.git` directory are not walked.
 
 ## Licence
 
