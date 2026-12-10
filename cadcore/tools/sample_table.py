@@ -70,7 +70,7 @@ FORMATS = collections.OrderedDict([
     ("FreeCAD FCStd", F("Native CAD", "fcstd", "Not started")),
     ("SolidWorks", F("Native CAD", "sldprt sldasm slddrw", "Not started")),
     ("Siemens NX PRT", F("Native CAD", "prt", "Not started")),
-    ("PTC Creo/Pro-E", F("Native CAD", "prt asm drw", "Not started")),
+    ("PTC Creo/Pro-E", F("Native CAD", "prt asm drw frm sec sym gph rbn gp lay mfg", "Not started")),
     ("Autodesk Inventor", F("Native CAD", "ipt iam idw ipn", "Not started")),
     ("Solid Edge", F("Native CAD", "par asm psm pwd", "Not started")),
     ("Fusion 360", F("Native CAD", "f3d f3z", "Not started")),
@@ -102,8 +102,10 @@ EXPECTED = [
     ("CATIA V5 CATDrawing", ["V5R21", "V5-6R2014"]),
     ("CATIA V5 CATProcess", ["V5R21"]),
     ("CATIA V5 CGR", ["V5R21", "V5-6R2014"]),
-    ("CATIA 3DXML", ["schema 4.0 (V5 exporter)", "schema 4.3 (V5 exporter)", "schema 4.3 (3DEXPERIENCE exporter)", "V6/3DEXPERIENCE native (.3dxml, PLM)"]),
-    ("CATIA V4 model/exp", ["V4 .model", "V4 .exp"]),
+    ("CATIA 3DXML", ["schema 4.0 (V5 exporter)", "schema 4.3 (V5 exporter)", "V6/3DEXPERIENCE native (.3dxml, PLM)",
+                     "schema 4.2 (SOLIDWORKS exporter)"]),
+    ("CATIA V4 model/exp", ["V4 4.1.%d" % i for i in range(1, 10)] + ["V4 4.2.%d" % i for i in range(0, 6)]
+     + ["V4 .session", "V4 .dlv"]),
     ("STEP (ISO 10303-21)", ["AP203 ed1", "AP203 ed2", "AP214 ed1", "AP214 ed3", "AP242 ed1", "AP242 ed2", "AP203/214/242 gzip (.stpz)"]),
     ("IGES", ["IGES 4.0 (flag 6)", "IGES 5.0 (flag 8)", "IGES 5.1 (flag 9)", "IGES 5.2 (flag 10)", "IGES 5.3 (flag 11)"]),
     ("Parasolid", ["x_b binary (any version)"]),
@@ -113,7 +115,11 @@ EXPECTED = [
     ("3DM (Rhino)", ["archive 50 (Rhino 5)", "archive 60 (Rhino 6)", "archive 70 (Rhino 7)", "archive 80 (Rhino 8)"]),
     ("FreeCAD FCStd", ["FreeCAD 0.19", "FreeCAD 0.21", "FreeCAD 1.0"]),
     ("SolidWorks", []),
-    ("Siemens NX PRT", ["NX (SPLMSSTR container v6)", "NX/UG (OLE, UG_PART)"]),
+    ("Siemens NX PRT", ["UG V%d (OLE)" % v for v in (16, 17, 18)]
+     + ["NX %s (OLE)" % v for v in ("1.0", "2.0", "3.0", "4.0", "5.0", "6.0", "7.0", "7.5", "8.0", "8.5", "9.0", "10.0", "11.0")]
+     + ["NX %s (SPLMSSTR)" % v for v in ("11.0", "12.0", "1847", "1872", "1899", "1926", "1953", "1980", "2007", "2027",
+                                         "2206", "2212", "2306", "2312", "2406", "2412", "2506", "2512")]),
+    ("PTC Creo/Pro-E", ["code %d = %s, part" % (c, n) for c, n in sorted(fm.CREO_CODES.items()) if c >= 1500]),
     ("Autodesk Inventor", []),
     ("Solid Edge", []),
     ("Fusion 360", ["F3D (zip)", "F3Z (zip of f3d)"]),
@@ -122,11 +128,13 @@ EXPECTED = [
                      "AC1021 (2007)", "AC1024 (2010)", "AC1027 (2013)", "AC1032 (2018)"]),
     ("AutoCAD DXF", ["AC1009 (R11/R12) ASCII", "AC1012 (R13) ASCII", "AC1014 (R14) ASCII", "AC1015 (2000) ASCII",
                      "AC1018 (2004) ASCII", "AC1021 (2007) ASCII", "AC1024 (2010) ASCII", "AC1027 (2013) ASCII",
-                     "AC1032 (2018) ASCII", "binary"]),
+                     "AC1032 (2018) ASCII", "AC1009 (R11/R12) binary", "AC1012 (R13) binary", "AC1014 (R14) binary",
+                     "AC1015 (2000) binary", "AC1018 (2004) binary", "AC1021 (2007) binary", "AC1024 (2010) binary",
+                     "AC1027 (2013) binary", "AC1032 (2018) binary", "no $ACADVER binary", "no $ACADVER ASCII"]),
     ("STL", ["binary", "ASCII"]),
     ("OBJ", ["OBJ"]),
     ("PLY", ["ASCII", "binary little-endian", "binary big-endian"]),
-    ("OFF", ["OFF", "OFF BINARY"]),
+    ("OFF", ["OFF", "OFF BINARY (little-endian)", "OFF BINARY (big-endian)"]),
     ("glTF", ["1.0 .gltf", "1.0 .glb", "2.0 .gltf", "2.0 .glb", "2.0 .glb Draco", "2.0 .gltf Draco"]),
     ("Draco", ["bitstream 2.2 mesh", "bitstream 2.2 point cloud"]),
     ("3MF", ["core 2015/02", "core 2015/02 +production", "core 2015/02 +beamlattice", "core 2015/02 +slice"]),
@@ -182,7 +190,7 @@ def ole_result(path):
     if r:
         return r
     if "UG_PART" in names:
-        return Result("Siemens NX PRT", "NX/UG (OLE, UG_PART)")
+        return fm.nx_result(path, "OLE", "UG_PART")
     if "RSeStorage" in names or "RSeDb" in names:
         stamp = fm.inventor_stamp(o)
         return Result("Autodesk Inventor", "RSe stamp 0x%04x" % stamp if stamp else "Inventor OLE (RSeStorage)", app or "")
@@ -280,28 +288,9 @@ def zip_result(path, size):
         except Exception:
             return b""
 
-    if "manifest.xml" in lowset and any(n.endswith(".3dxml") for n in low):
-        man = member("Manifest.xml")
-        m = re.search(rb"<Root>([^<]{1,200})</Root>", man)
-        schema, gen = None, None
-        if m:
-            root = m.group(1).decode("latin-1")
-            d = member(root, 1 << 16)
-            s = re.search(rb"<SchemaVersion>([^<]{1,16})</SchemaVersion>", d)
-            g = re.search(rb"<Generator>([^<]{1,64})</Generator>", d)
-            schema = s.group(1).decode("latin-1") if s else None
-            gen = g.group(1).decode("latin-1") if g else None
-            if b"PLM_ExternalID" not in d and b"Reference3D" not in d and not schema:
-                schema = None
-        if schema is None:
-            return Result("CATIA 3DXML", "root document unreadable")
-        if gen and re.search(r"3DEXPERIENCE|V6|ENOVIA", gen, re.I):
-            return Result("CATIA 3DXML", "schema %s (3DEXPERIENCE exporter)" % schema)
-        if gen and "CATIA V5" in gen:
-            return Result("CATIA 3DXML", "schema %s (V5 exporter)" % schema)
-        if gen and "SOLIDWORKS" in gen.upper():
-            return Result("CATIA 3DXML", "schema %s (SOLIDWORKS exporter)" % schema, gen)
-        return Result("CATIA 3DXML", "schema %s (other generator)" % schema, gen or "")
+    r = fm.threedxml_zip_result(names, low, member)
+    if r:
+        return r
     if "[content_types].xml" in lowset and "3d/3dmodel.model" in lowset or \
             ("[content_types].xml" in lowset and any(n.endswith(".model") for n in low)):
         model = next(n for n in names if n.lower().endswith(".model"))
@@ -507,6 +496,11 @@ def off_result(t):
     if not m:
         return None
     if m.group(2):
+        c = t[m.end():m.end() + 12].lstrip("\r\n")[:8].encode("latin-1")  # vertex count, face count: 32-bit, byte order not fixed
+        if len(c) == 8:
+            le, be = struct.unpack("<2I", c), struct.unpack(">2I", c)
+            if max(le) < 1 << 28 or max(be) < 1 << 28:
+                return Result("OFF", "OFF BINARY (%s-endian)" % ("little" if max(le) <= max(be) else "big"))
         return Result("OFF", "OFF BINARY")
     rest = t[m.end():m.end() + 200]
     if not re.match(r"\s*(?:#[^\n]*\n\s*)*\d+\s+\d+(\s+\d+)?", rest):
@@ -633,10 +627,10 @@ def pdf_result(path, size):
 
 
 def dxf_result(head):
-    if head.startswith(b"AutoCAD Binary DXF\r\n\x1a\x00"):
+    if re.match(rb"AutoCAD Binary DXF(?:\r\n|\n)\x1a\x00", head):
         m = re.search(rb"\$ACADVER\x00.{1,2}?(AC[0-9.]{4,6})\x00", head[:8192], re.S)
         v = m.group(1).decode() if m else None
-        return Result("AutoCAD DXF", "%s binary" % dxf_name(v) if v else "binary")
+        return Result("AutoCAD DXF", "%s binary" % dxf_name(v) if v else "no $ACADVER binary")
     t = text_of(head[:65536])
     if not re.match(r"(?:\s*999\r?\n[^\n]*\r?\n)*\s*0\r?\n\s*SECTION\r?\n\s*2\r?\n\s*(?:HEADER|ENTITIES|TABLES|BLOCKS|CLASSES)\r?\n", t):
         return None
@@ -665,7 +659,7 @@ def identify(path, size, head, tail):
     if r:
         return r
     if h.startswith(b"SPLMSSTR"):
-        return Result("Siemens NX PRT", "NX (SPLMSSTR container v%d)" % h[8])
+        return fm.nx_result(path, "SPLMSSTR", "container v%d" % h[8])
     if h.startswith(b"\xff\xfe\xff\x0eS\x00k\x00e\x00t\x00c\x00h"):
         r = sketchup_result(path, h)
         if r:
@@ -721,10 +715,8 @@ def identify_stream(path, size, h, tail):
         return Result("AutoCAD DWG", "%s (%s)" % (v, {"AC1.40": "R1.4", "AC1.50": "R2.0", "AC2.10": "R2.10", "AC2.21": "R2.21", "AC2.22": "R2.22"}.get(v, "R2.x")))
     if h[:2] == b"AC" and re.match(rb"AC10\d\d\0", h):
         return Result("AutoCAD DWG", "%s (unknown)" % h[:6].decode())
-    if h.startswith(b"#UGC:"):
-        m = re.match(rb"#UGC:(\d+) (\w+) (?:\d+ ){6}(\d+) ", h)
-        return Result("PTC Creo/Pro-E", "#UGC:%s %s, format code %s" % (m.group(1).decode(), m.group(2).decode(), m.group(3).decode()) if m
-                      else "Creo/Pro-E (#UGC header)")
+    if h.startswith(b"#UGC"):
+        return Result("PTC Creo/Pro-E", "#UGC header, type not read")
     # --- binary STL before the text sniffers (a binary header may start with "solid")
     r = stl_result(path, size, h)
     if r:
@@ -815,6 +807,8 @@ def classify(args):
         res = identify(path, size, head, tail)
         if res is not None and res.fmt == "PDF":
             res = pdf_result(path, size)
+        if res is not None:
+            res = fm.ext_refine(res, ext)
         if res is None:  # SolidWorks 2015+ (marker + first entry header + release entry), then extension-assisted rules
             res = fm.ext_assisted(ext, head, text_of(head[:65536]))
     except Exception as e:  # a parser bug must not stop the walk; report as unrecognised
@@ -942,10 +936,15 @@ NOTES = [
     "strings may be reported as older, and one that carries compatibility strings of a newer release as newer (not verified "
     "against the writer). Files written before R7 carry only the CGM tag `CXR<n>`, shown as `V5R<n> (CXRn tag)` (mapping assumed). "
     "Files with neither string show `release not readable`.",
-    "- CATIA V4 (.model/.exp) and V6/3DEXPERIENCE native 3DXML: no sample exists and the V4 detector is not implemented; the rows "
-    "show the gap. Rows with 0 files for any other format are detectors written from the format's published layout or from memory "
-    "and never run on real data (marked in the gap list): Navisworks NWC/NWF, Maya binary, X3D binary, PMD, Ogre skeleton, MD5 anim, "
-    "BCF 2.1/3.0, CityGML 1.0, cmpt, I3S 1.x, LWS 5, legacy HDF5 Alembic, binary CGM v3.",
+    "- CATIA V4 (.model/.exp/.session/.dlv): bytes 80..87 are ASCII `CATIA   ` after an 80-byte EBCDIC (cp037) name padded with 0x40; "
+    "the release is the ASCII banner `CATIA SOLUTIONS V4 ... RELEASE a.b FR 4.a.b` (shown as `V4 4.a.b`; a file without the banner is "
+    "`release banner absent`). The four extensions share one header: .session and .dlv rows exist only by extension (no sample yet), "
+    ".model and .exp are not separated. CATIA 3DXML: a zip with `Manifest.xml`; `V6/3DEXPERIENCE native` = a `<Generator>` of "
+    "`Dassault Systemes V6` / 3DEXPERIENCE in a .3dxml member, or `PLMBriefcase`/`BriefcaseList.xml` members (PLM export); `CATIA V5` "
+    "generator = V5 exporter; SOLIDWORKS and others by generator name. Rows with 0 files for any other format are detectors written "
+    "from the format's published layout or from memory and never run on real data (marked in the gap list): X3D binary, PMD, Ogre "
+    "skeleton, MD5 anim, BCF 2.1/3.0, CityGML 1.0, cmpt, I3S 1.x, LWS 5, legacy HDF5 Alembic, binary CGM v3, Navisworks lichunk-007 "
+    "kinds other than NWD, big-endian binary OFF, DXF binary R13/R14.",
     "- STEP: edition from the FILE_SCHEMA name and object identifier (`{1 0 10303 <part> <edition> ...}`); AP242 edition 2 is "
     "identified by identifier edition 3 (my reading of the standard, not verified on a sample). `AP214 ed1` includes files with "
     "no identifier; `CC2` marks the `AUTOMOTIVE_DESIGN_CC2` schema.",
@@ -960,14 +959,34 @@ NOTES = [
     "(same rule; one file with 10000 is an OLE container of release 2017 by the rule, so the label `pre-2015` is only used below 8000).",
     "- Inventor: no release string is stored in readable form. The row key is the database stamp in `RSeDb` (0x4016 ... 0x401e, "
     "rising with the writing release; the 4 bytes around the last-save FILETIME). Mapping stamp -> release is NOT known; "
-    "it is an ordering only. NX: `SPLMSSTR` header or OLE `UG_PART`; Creo: `#UGC:` header, the number is a format code. "
+    "it is an ordering only. "
     "Solid Edge: version number = low 16 bits of the first `BuildVersions` word (104 = ST4 from memory, one sample).",
+    "- NX: container `SPLMSSTR` (header) or OLE with a `UG_PART` stream; the version is the numerically highest `NX a.b[.c.d]` string "
+    "in the first 16 MB (older strings from earlier saves are ignored; `NX 2312.4001` is shown as `NX 2312`, `NX 11.0.0.33` as `NX 11.0`), "
+    "or `Unigraphics V<n>` when no NX string exists (UG V16..18). A stray `NX x.y` string of a newer release than the writer would raise "
+    "the label (not seen); one OLE part carries no readable version. Release-to-row names of the continuous releases (1847 ... 2512) are "
+    "the string's own number; which of them are real products is not checked.",
+    "- Creo/Pro-E: `#UGC:2 <TYPE> ... 15 <code> ...`, field 9 is the format code (1200 ... 4400); the release name is the "
+    "`#Pro/ENGINEER` / `#Creo` product line that files of that code carry (observed: 1200-2000 = Release 12-20 by code/100, 2100 = 2000i, "
+    "2200 = 2000i2, 2300 = 2001, 2600 = Wildfire 3.0, 2900 = Wildfire 4.0, 3100 = Wildfire 5.0, 3300 = Creo 2.0 ... 4400 = Creo 13.0). "
+    "Codes 2400, 2500, 2700, 2800, 3000, 3200 have no sample and are not named. The mapping is INFERRED from sample headers, not from a PTC "
+    "document; the product line sometimes shows a later copyright year than the writer. `#UGC:1` and bare `#UGC` (pre-Release 13) have "
+    "no code; type is the `<TYPE>` word (subtypes after `/` in the note).",
+    "- Navisworks: `lichunk-NNN` is the chunk-format counter; nwd, nwc and nwf share the header. Kind from bytes only where the evidence "
+    "is consistent in the samples: `LcOpNwcPlugin` in the first zlib stream (offset 52) = NWF, an `nwexport*` plugin = NWC, no zlib "
+    "stream at offset 52 = NWD. Files with only loader plugins (`LcNwcLoaderPlugin`) occur as .nwc and .nwf, so for them the kind is the "
+    "EXTENSION (extension-assisted, noted in the row's source). Navisworks `navisworks:NNN` ids are kept in the note, meaning unknown.",
+    "- Cinema 4D: magics `QC4DC4D6`, `6C4DC4D6`, `XC4DC4D6`; the build id is the u32 after the `0f` tag in chunk `0x1adc8` (first chunk "
+    "after the magic). Release = id / 1000 as `R<n>` (S for 22, 24, 26 as Maxon's S releases), ids from 2,000,000 are the year; INFERRED "
+    "from the 41 sample ids (e.g. 20057 = R20, 2026100 = 2026), not from Maxon documentation. Maya binary: IFF `FOR4` (32-bit sizes, "
+    "up to Maya 2013) / `FOR8` (64-bit, 2014 on) and the `VERS` chunk (`2017ff05` keeps its suffix in the note). Binary DXF: signature "
+    "`AutoCAD Binary DXF` + CRLF or LF + `1A 00`, `$ACADVER` read from the header; ENTITIES-only files are `no $ACADVER binary`. "
+    "OFF BINARY: byte order of the two 32-bit counts guessed (smaller reading wins).",
     "- Revit: release from the UTF-16 text of the `BasicFileInfo` stream (`Format: <year>`, older files `Autodesk Revit <year>`), "
     "project vs family/template from `ProjectInformation` / `PartAtom`; rvt/rfa/rft/rte templates are not distinguishable by bytes. "
     "The OLE reader now handles version 4 files (4096-byte sectors, 4096-byte header), which Revit and 3ds Max use.",
     "- ArchiCAD (`ROF FDB`): no release in the header; Vectorworks: year = 1995 + major of the second `VW<a.b.c>` field (inferred); "
-    "Navisworks: `lichunk-NNN` is the chunk-format counter (the `navisworks:NNN` number is kept in the note, meaning unknown); "
-    "nwd and nwf share the header, nwc is not detected; 3ds Max: container only, release not read; eDrawings: eprt/easm/edrw share one "
+    "3ds Max: container only, release not read; eDrawings: eprt/easm/edrw share one "
     "layout (HSF version only).",
     "- DGN V7: first element `?8 09 FE 02`; 2D/3D from bit 0x40 of byte 1214 (from memory of the format, consistent with file names); "
     "V8 is an OLE file with `Dgn~H`. DWF: `(DWF Vnn.nn)` ASCII, DWF 6 zip (with or without the 12-byte prefix), DWFx = XPS package. "

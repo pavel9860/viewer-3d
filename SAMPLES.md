@@ -6,28 +6,28 @@ Format and version are read from the bytes of each file (signature and header), 
 
 | Family | Format | Version / variant | Files (samples/) | Files (user DOCS) | Decoder status |
 |---|---|---|---|---|---|
-| CATIA | CATIA V5 CATPart | V5R4 (CXR4 tag) | 2 / 3 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R5 (CXR5 tag) | 18 / 19 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R4 (CXR4 tag) | 2 / 2 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R5 (CXR5 tag) | 18 / 18 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R6 (CXR6 tag) | 9 / 11 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R7 (CXR7 tag) | 9 / 9 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R8 | 5 / 5 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R9 | 13 / 13 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R10 | 28 / 28 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R11 | 17 / 18 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R11 | 17 / 17 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R12 | 8 / 10 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R13 | 43 / 46 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R14 | 12 / 15 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R15 | 36 / 43 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R16 | 16 / 17 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R17 | 26 / 26 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R18 | 25 / 25 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R13 | 43 / 43 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R14 | 11 / 11 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R15 | 32 / 33 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R16 | 16 / 16 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R17 | 25 / 25 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R18 | 21 / 21 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R19 | 31 / 31 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R20 | 45 / 47 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R21 | 225 / 232 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R23 | 14 / 22 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R24 | 17 / 21 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | V5R25 | 49 / 49 | 1 / 1 | Partial |
-| CATIA | CATIA V5 CATPart | V5R26 | 112 / 114 | 196 / 196 | Partial |
+| CATIA | CATIA V5 CATPart | V5R20 | 37 / 39 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R21 | 160 / 161 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R23 | 13 / 14 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R24 | 15 / 15 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | V5R25 | 43 / 43 | 1 / 1 | Partial |
+| CATIA | CATIA V5 CATPart | V5R26 | 110 / 110 | 196 / 196 | Partial |
 | CATIA | CATIA V5 CATPart | V5R27 | 1 / 1 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5R28 | 5 / 5 | 76 / 76 | Partial |
 | CATIA | CATIA V5 CATPart | V5R29 | 14 / 15 | 0 | Partial |
@@ -40,7 +40,7 @@ Format and version are read from the bytes of each file (signature and header), 
 | CATIA | CATIA V5 CATPart | V5-6R2021 | 0 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5-6R2022 | 1 / 1 | 0 | Partial |
 | CATIA | CATIA V5 CATPart | V5-6R2024 | 0 | 0 | Partial |
-| CATIA | CATIA V5 CATPart | release not readable (store V5_CFV2) | 8 / 9 | 0 | Partial |
+| CATIA | CATIA V5 CATPart | release not readable (store V5_CFV2) | 8 / 8 | 0 | Partial |
 | CATIA | CATIA V5 CATProduct | V5R9 | 12 / 18 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5R10 | 8 / 8 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5R11 | 4 / 7 | 0 | Done |
@@ -53,11 +53,11 @@ Format and version are read from the bytes of each file (signature and header), 
 | CATIA | CATIA V5 CATProduct | V5R18 | 21 / 28 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5R19 | 21 / 21 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5R20 | 12 / 13 | 0 | Done |
-| CATIA | CATIA V5 CATProduct | V5R21 | 83 / 87 | 0 | Done |
-| CATIA | CATIA V5 CATProduct | V5R23 | 3 / 6 | 0 | Done |
-| CATIA | CATIA V5 CATProduct | V5R24 | 19 / 20 | 0 | Done |
+| CATIA | CATIA V5 CATProduct | V5R21 | 78 / 81 | 0 | Done |
+| CATIA | CATIA V5 CATProduct | V5R23 | 3 / 3 | 0 | Done |
+| CATIA | CATIA V5 CATProduct | V5R24 | 19 / 19 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5R25 | 14 / 14 | 0 | Done |
-| CATIA | CATIA V5 CATProduct | V5R26 | 39 / 40 | 28 / 28 | Done |
+| CATIA | CATIA V5 CATProduct | V5R26 | 37 / 37 | 28 / 28 | Done |
 | CATIA | CATIA V5 CATProduct | V5R28 | 0 | 10 / 10 | Done |
 | CATIA | CATIA V5 CATProduct | V5R29 | 1 / 1 | 0 | Done |
 | CATIA | CATIA V5 CATProduct | V5R30 | 1 / 1 | 2 / 2 | Done |
@@ -104,16 +104,33 @@ Format and version are read from the bytes of each file (signature and header), 
 | CATIA | CATIA V5 CGR | V5R21 | 0 | 0 | Done |
 | CATIA | CATIA V5 CGR | V5-6R2014 | 0 | 0 | Done |
 | CATIA | CATIA V5 CGR | release not stored (store V5_CFV2) | 24 / 24 | 0 | Done |
-| CATIA | CATIA 3DXML | V6/3DEXPERIENCE native (.3dxml, PLM) | 0 | 0 | Done |
+| CATIA | CATIA 3DXML | V6/3DEXPERIENCE native (.3dxml, PLM) | 7 / 7 | 0 | Done |
 | CATIA | CATIA 3DXML | plain XML schema 4.2 | 1 / 1 | 0 | Done |
-| CATIA | CATIA 3DXML | plain XML schema 4.3 | 3 / 3 | 0 | Done |
+| CATIA | CATIA 3DXML | plain XML schema 4.3 | 4 / 4 | 0 | Done |
+| CATIA | CATIA 3DXML | schema 3.0 (other generator) | 1 / 1 | 0 | Done |
 | CATIA | CATIA 3DXML | schema 4.0 (V5 exporter) | 0 | 0 | Done |
-| CATIA | CATIA 3DXML | schema 4.2 (SOLIDWORKS exporter) | 4 / 4 | 0 | Done |
-| CATIA | CATIA 3DXML | schema 4.3 (3DEXPERIENCE exporter) | 0 | 0 | Done |
-| CATIA | CATIA 3DXML | schema 4.3 (V5 exporter) | 2 / 3 | 0 | Done |
+| CATIA | CATIA 3DXML | schema 4.0 (other generator) | 2 / 2 | 0 | Done |
+| CATIA | CATIA 3DXML | schema 4.2 (SOLIDWORKS exporter) | 5 / 5 | 0 | Done |
+| CATIA | CATIA 3DXML | schema 4.3 (V5 exporter) | 3 / 3 | 0 | Done |
 | CATIA | CATIA 3DXML | schema 4.3 (other generator) | 1 / 1 | 0 | Done |
-| CATIA | CATIA V4 model/exp | V4 .exp | 0 | 0 | Not started |
-| CATIA | CATIA V4 model/exp | V4 .model | 0 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.1.1 | 0 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.1.2 | 0 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.1.3 | 0 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.1.4 | 1 / 1 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.1.5 | 0 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.1.6 | 1 / 1 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.1.7 | 1 / 1 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.1.8 | 0 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.1.9 | 1 / 1 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.2.0 | 1 / 1 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.2.1 | 1 / 1 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.2.2 | 1 / 1 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.2.3 | 1 / 1 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.2.4 | 2 / 2 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 4.2.5 | 1 / 1 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 .dlv | 0 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4 .session | 0 | 0 | Not started |
+| CATIA | CATIA V4 model/exp | V4, release banner absent | 1 / 1 | 0 | Not started |
 | Neutral B-rep | STEP (ISO 10303-21) | AP203 ed1 | 23 / 23 | 3 / 3 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP203 ed2 | 9 / 9 | 0 | Done (kernel/) |
 | Neutral B-rep | STEP (ISO 10303-21) | AP203/214/242 gzip (.stpz) | 0 | 0 | Done (kernel/) |
@@ -210,26 +227,144 @@ Format and version are read from the bytes of each file (signature and header), 
 | Native CAD | SolidWorks | 2015+ container, SW2015 | 2 / 2 | 0 | Not started |
 | Native CAD | SolidWorks | 2015+ container, SW2016 | 2 / 2 | 0 | Not started |
 | Native CAD | SolidWorks | 2015+ container, SW2017 | 4 / 4 | 0 | Not started |
-| Native CAD | SolidWorks | 2015+ container, SW2018 | 5 / 5 | 0 | Not started |
+| Native CAD | SolidWorks | 2015+ container, SW2018 | 4 / 4 | 0 | Not started |
 | Native CAD | SolidWorks | 2015+ container, SW2019 | 4 / 4 | 0 | Not started |
 | Native CAD | SolidWorks | 2015+ container, SW2020 | 4 / 4 | 0 | Not started |
 | Native CAD | SolidWorks | 2015+ container, SW2021 | 4 / 4 | 0 | Not started |
-| Native CAD | SolidWorks | 2015+ container, SW2022 | 5 / 5 | 0 | Not started |
+| Native CAD | SolidWorks | 2015+ container, SW2022 | 4 / 4 | 0 | Not started |
 | Native CAD | SolidWorks | 2015+ container, SW2023 | 5 / 5 | 0 | Not started |
 | Native CAD | SolidWorks | 2015+ container, SW2024 | 5 / 5 | 0 | Not started |
 | Native CAD | SolidWorks | 2015+ container, SW2025 | 3 / 3 | 0 | Not started |
-| Native CAD | SolidWorks | 2015+ container, SW2026 | 6 / 6 | 0 | Not started |
+| Native CAD | SolidWorks | 2015+ container, SW2026 | 4 / 4 | 0 | Not started |
 | Native CAD | SolidWorks | OLE container, SW2017 | 1 / 1 | 0 | Not started |
 | Native CAD | SolidWorks | pre-2015 (OLE), SW2010 | 1 / 1 | 0 | Not started |
 | Native CAD | SolidWorks | pre-2015 (OLE), SW2012 | 2 / 2 | 0 | Not started |
 | Native CAD | SolidWorks | pre-2015 (OLE), SW2013 | 2 / 2 | 0 | Not started |
 | Native CAD | SolidWorks | pre-2015 (OLE), SW2014 | 13 / 13 | 0 | Not started |
-| Native CAD | Siemens NX PRT | NX (SPLMSSTR container v6) | 2 / 2 | 0 | Not started |
-| Native CAD | Siemens NX PRT | NX/UG (OLE, UG_PART) | 4 / 4 | 0 | Not started |
-| Native CAD | PTC Creo/Pro-E | #UGC:2 PART, format code 3300 | 2 / 2 | 0 | Not started |
-| Native CAD | PTC Creo/Pro-E | #UGC:2 PART, format code 3400 | 1 / 1 | 0 | Not started |
-| Native CAD | PTC Creo/Pro-E | #UGC:2 PART, format code 3500 | 2 / 2 | 0 | Not started |
-| Native CAD | PTC Creo/Pro-E | #UGC:2 PART, format code 4100 | 2 / 2 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1.0 (OLE) | 0 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2.0 (OLE) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 3.0 (OLE) | 2 / 2 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 4.0 (OLE) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 5.0 (OLE) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 6.0 (OLE) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 7.0 (OLE) | 0 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 7.5 (OLE) | 2 / 2 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 8.0 (OLE) | 0 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 8.5 (OLE) | 5 / 5 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 9.0 (OLE) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 9.0 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 10.0 (OLE) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 10.0 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 11.0 (OLE) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 11.0 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 12.0 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1847 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1872 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1899 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1926 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1934 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1946 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1953 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1957 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1961 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1969 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1980 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 1984 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2000 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2007 (SPLMSSTR) | 0 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2011 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2015 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2027 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2206 (SPLMSSTR) | 0 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2212 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2306 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2312 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2406 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2412 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2506 (SPLMSSTR) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | NX 2512 (SPLMSSTR) | 0 | 0 | Not started |
+| Native CAD | Siemens NX PRT | UG V16 (OLE) | 1 / 1 | 0 | Not started |
+| Native CAD | Siemens NX PRT | UG V17 (OLE) | 0 | 0 | Not started |
+| Native CAD | Siemens NX PRT | UG V18 (OLE) | 0 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | #UGC (no generation), drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | #UGC (no generation), user_symbol | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | #UGC:1, drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | #UGC:1, part | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | #UGC:1, user_symbol | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1200 = Pro/E 12, part | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1300 = Pro/E 13, assembly | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1300 = Pro/E 13, drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1300 = Pro/E 13, part | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1300 = Pro/E 13, user_symbol | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1400 = Pro/E 14, assembly | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1400 = Pro/E 14, drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1400 = Pro/E 14, part | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1500 = Pro/E 15, assembly | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1500 = Pro/E 15, drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1500 = Pro/E 15, part | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1500 = Pro/E 15, user_symbol | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1600 = Pro/E 16, assembly | 3 / 3 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1600 = Pro/E 16, drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1600 = Pro/E 16, part | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1700 = Pro/E 17, assembly | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1700 = Pro/E 17, drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1700 = Pro/E 17, part | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1800 = Pro/E 18, assembly | 12 / 12 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1800 = Pro/E 18, drawing | 6 / 6 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1800 = Pro/E 18, part | 8 / 8 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1900 = Pro/E 19, assembly | 5 / 5 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1900 = Pro/E 19, drawing | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 1900 = Pro/E 19, part | 5 / 5 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2000 = Pro/E 20, assembly | 4 / 4 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2000 = Pro/E 20, part | 6 / 6 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2100 = Pro/E 2000i, group | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2100 = Pro/E 2000i, part | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2100 = Pro/E 2000i, section | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2100 = Pro/E 2000i, user_symbol | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2200 = Pro/E 2000i2, group | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2200 = Pro/E 2000i2, part | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2300 = Pro/E 2001, group | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2300 = Pro/E 2001, part | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2600 = Wildfire 3.0, drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2600 = Wildfire 3.0, part | 0 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2900 = Wildfire 4.0, assembly | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2900 = Wildfire 4.0, drawing | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2900 = Wildfire 4.0, neutral | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2900 = Wildfire 4.0, part | 3 / 3 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 2900 = Wildfire 4.0, section | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3100 = Wildfire 5.0, part | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3300 = Creo 2.0, assembly | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3300 = Creo 2.0, neutral | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3300 = Creo 2.0, part | 4 / 4 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3400 = Creo 3.0, assembly | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3400 = Creo 3.0, drawing | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3400 = Creo 3.0, part | 3 / 3 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3400 = Creo 3.0, section | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3500 = Creo 4.0, assembly | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3500 = Creo 4.0, drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3500 = Creo 4.0, part | 3 / 3 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3600 = Creo 5.0, drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3600 = Creo 5.0, part | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3700 = Creo 6.0, assembly | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3700 = Creo 6.0, drawing | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3700 = Creo 6.0, part | 4 / 4 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3800 = Creo 7.0, assembly | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3800 = Creo 7.0, part | 4 / 4 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3900 = Creo 8.0, assembly | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3900 = Creo 8.0, drawing | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 3900 = Creo 8.0, part | 3 / 3 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4000 = Creo 9.0, assembly | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4000 = Creo 9.0, part | 3 / 3 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4100 = Creo 10.0, assembly | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4100 = Creo 10.0, part | 5 / 5 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4200 = Creo 11.0, assembly | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4200 = Creo 11.0, drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4200 = Creo 11.0, part | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4300 = Creo 12.0, assembly | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4300 = Creo 12.0, part | 2 / 2 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4400 = Creo 13.0, assembly | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4400 = Creo 13.0, drawing | 1 / 1 | 0 | Not started |
+| Native CAD | PTC Creo/Pro-E | code 4400 = Creo 13.0, part | 2 / 2 | 0 | Not started |
 | Native CAD | Autodesk Inventor | RSe stamp 0x401a | 80 / 80 | 0 | Not started |
 | Native CAD | Autodesk Inventor | RSe stamp 0x401b | 87 / 87 | 0 | Not started |
 | Native CAD | Autodesk Inventor | RSe stamp 0x401c | 22 / 22 | 0 | Not started |
@@ -289,23 +424,27 @@ Format and version are read from the bytes of each file (signature and header), 
 | 2D CAD | AutoCAD DXF | AC2.10 ASCII | 2 / 2 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1003 (R2.6) ASCII | 3 / 3 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1004 ASCII | 1 / 1 | 0 | Partial |
-| 2D CAD | AutoCAD DXF | AC1006 (R10) ASCII | 4 / 4 | 0 | Partial |
-| 2D CAD | AutoCAD DXF | AC1009 (R11/R12) ASCII | 12 / 13 | 0 | Partial |
-| 2D CAD | AutoCAD DXF | AC1009 (R11/R12) binary | 1 / 1 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1006 (R10) ASCII | 3 / 3 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1009 (R11/R12) ASCII | 11 / 11 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1009 (R11/R12) binary | 2 / 2 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1012 (R13) ASCII | 4 / 4 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1012 (R13) binary | 1 / 1 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1014 (R14) ASCII | 4 / 4 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1014 (R14) binary | 1 / 1 | 0 | Partial |
-| 2D CAD | AutoCAD DXF | AC1015 (2000) ASCII | 23 / 23 | 16 / 16 | Partial |
-| 2D CAD | AutoCAD DXF | AC1015 (2000) binary | 2 / 2 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1015 (2000) ASCII | 21 / 21 | 16 / 16 | Partial |
+| 2D CAD | AutoCAD DXF | AC1015 (2000) binary | 3 / 3 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1018 (2004) ASCII | 8 / 8 | 0 | Partial |
-| 2D CAD | AutoCAD DXF | AC1021 (2007) ASCII | 25 / 26 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1018 (2004) binary | 1 / 1 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1021 (2007) ASCII | 22 / 22 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1021 (2007) binary | 1 / 1 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | AC1024 (2010) ASCII | 6 / 6 | 0 | Partial |
-| 2D CAD | AutoCAD DXF | AC1027 (2013) ASCII | 40 / 40 | 0 | Partial |
-| 2D CAD | AutoCAD DXF | AC1032 (2018) ASCII | 62 / 67 | 0 | Partial |
-| 2D CAD | AutoCAD DXF | AC1032 (2018) binary | 1 / 1 | 0 | Partial |
-| 2D CAD | AutoCAD DXF | binary | 0 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1024 (2010) binary | 3 / 3 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1027 (2013) ASCII | 29 / 29 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1027 (2013) binary | 1 / 1 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1032 (2018) ASCII | 26 / 26 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | AC1032 (2018) binary | 5 / 5 | 0 | Partial |
 | 2D CAD | AutoCAD DXF | no $ACADVER ASCII | 7 / 7 | 0 | Partial |
+| 2D CAD | AutoCAD DXF | no $ACADVER binary | 2 / 2 | 0 | Partial |
 | 2D CAD | MicroStation DGN | V7 2D | 2 / 2 | 0 | Not started |
 | 2D CAD | MicroStation DGN | V7 3D | 1 / 1 | 0 | Not started |
 | 2D CAD | MicroStation DGN | V8 (OLE2) | 1 / 1 | 0 | Not started |
@@ -318,20 +457,21 @@ Format and version are read from the bytes of each file (signature and header), 
 | 2D CAD | CGM | clear text | 1 / 1 | 0 | Not started |
 | 2D CAD | HPGL/PLT | HP-GL | 2 / 2 | 0 | Not started |
 | 2D CAD | HPGL/PLT | HP-GL/2 | 2 / 2 | 0 | Not started |
-| Mesh / scene | STL | ASCII | 22 / 22 | 20 / 20 | Done |
-| Mesh / scene | STL | binary | 12 / 12 | 1 / 1 | Done |
-| Mesh / scene | OBJ | OBJ | 94 / 97 | 0 | Done |
-| Mesh / scene | PLY | ASCII | 23 / 23 | 0 | Done |
+| Mesh / scene | STL | ASCII | 11 / 11 | 20 / 20 | Done |
+| Mesh / scene | STL | binary | 8 / 8 | 1 / 1 | Done |
+| Mesh / scene | OBJ | OBJ | 59 / 61 | 0 | Done |
+| Mesh / scene | PLY | ASCII | 17 / 17 | 0 | Done |
 | Mesh / scene | PLY | binary big-endian | 2 / 2 | 0 | Done |
-| Mesh / scene | PLY | binary little-endian | 15 / 16 | 0 | Done |
-| Mesh / scene | OFF | OFF | 13 / 13 | 0 | Done |
-| Mesh / scene | OFF | OFF BINARY | 0 | 0 | Done |
+| Mesh / scene | PLY | binary little-endian | 12 / 12 | 0 | Done |
+| Mesh / scene | OFF | OFF | 6 / 6 | 0 | Done |
+| Mesh / scene | OFF | OFF BINARY (big-endian) | 0 | 0 | Done |
+| Mesh / scene | OFF | OFF BINARY (little-endian) | 3 / 3 | 0 | Done |
 | Mesh / scene | glTF | 1.0 .glb | 3 / 3 | 0 | Done (2.0) |
 | Mesh / scene | glTF | 1.0 .gltf | 1 / 1 | 0 | Done (2.0) |
-| Mesh / scene | glTF | 2.0 .glb | 31 / 36 | 0 | Done (2.0) |
+| Mesh / scene | glTF | 2.0 .glb | 27 / 27 | 0 | Done (2.0) |
 | Mesh / scene | glTF | 2.0 .glb Draco | 3 / 3 | 0 | Done (2.0) |
-| Mesh / scene | glTF | 2.0 .gltf | 200 / 218 | 0 | Done (2.0) |
-| Mesh / scene | glTF | 2.0 .gltf Draco | 8 / 9 | 0 | Done (2.0) |
+| Mesh / scene | glTF | 2.0 .gltf | 163 / 165 | 0 | Done (2.0) |
+| Mesh / scene | glTF | 2.0 .gltf Draco | 8 / 8 | 0 | Done (2.0) |
 | Mesh / scene | glTF | 2.0 .gltf meshopt | 4 / 4 | 0 | Done (2.0) |
 | Mesh / scene | Draco | bitstream 1.1 mesh | 3 / 3 | 0 | Done |
 | Mesh / scene | Draco | bitstream 1.1 point cloud | 1 / 1 | 0 | Done |
@@ -341,12 +481,12 @@ Format and version are read from the bytes of each file (signature and header), 
 | Mesh / scene | Draco | bitstream 2.2 mesh | 14 / 14 | 0 | Done |
 | Mesh / scene | Draco | bitstream 2.2 point cloud | 1 / 1 | 0 | Done |
 | Mesh / scene | Draco | bitstream 2.3 point cloud | 5 / 5 | 0 | Done |
-| Mesh / scene | 3MF | core 2015/02 | 72 / 72 | 0 | Done (geometry) |
+| Mesh / scene | 3MF | core 2015/02 | 33 / 33 | 0 | Done (geometry) |
 | Mesh / scene | 3MF | core 2015/02 +beamlattice | 0 | 0 | Done (geometry) |
-| Mesh / scene | 3MF | core 2015/02 +production | 6 / 7 | 0 | Done (geometry) |
+| Mesh / scene | 3MF | core 2015/02 +production | 6 / 6 | 0 | Done (geometry) |
 | Mesh / scene | 3MF | core 2015/02 +production +beamlattice +slice | 3 / 3 | 0 | Done (geometry) |
 | Mesh / scene | 3MF | core 2015/02 +production +beamlattice +slice +securecontent +volumetric | 1 / 1 | 0 | Done (geometry) |
-| Mesh / scene | 3MF | core 2015/02 +slice | 4 / 4 | 0 | Done (geometry) |
+| Mesh / scene | 3MF | core 2015/02 +slice | 3 / 3 | 0 | Done (geometry) |
 | Mesh / scene | 3MF | core ? | 1 / 1 | 0 | Done (geometry) |
 | Mesh / scene | AMF | AMF XML | 2 / 2 | 0 | Not started |
 | Mesh / scene | AMF | AMF XML (zip) | 1 / 1 | 0 | Not started |
@@ -383,6 +523,28 @@ Format and version are read from the bytes of each file (signature and header), 
 | Mesh / scene | X3D | X3D binary (Fast Infoset/EXI) | 0 | 0 | Not started |
 | Mesh / scene | X3D | X3D classic V3.3 | 1 / 1 | 0 | Not started |
 | Mesh / scene | 3DS | 3DS v3 | 3 / 3 | 0 | Not started |
+| Mesh / scene | Cinema 4D | 2023 | 0 | 0 | Not started |
+| Mesh / scene | Cinema 4D | 2024 | 0 | 0 | Not started |
+| Mesh / scene | Cinema 4D | 2025 | 1 / 1 | 0 | Not started |
+| Mesh / scene | Cinema 4D | 2026 | 4 / 4 | 0 | Not started |
+| Mesh / scene | Cinema 4D | 2027 | 1 / 1 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R8 | 1 / 1 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R10 | 1 / 1 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R12 | 3 / 3 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R13 | 4 / 4 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R14 | 1 / 1 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R15 | 2 / 2 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R16 | 1 / 1 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R17 | 1 / 1 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R18 | 4 / 4 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R19 | 2 / 2 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R20 | 5 / 5 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R21 | 1 / 1 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R23 | 2 / 2 | 0 | Not started |
+| Mesh / scene | Cinema 4D | R25 | 1 / 1 | 0 | Not started |
+| Mesh / scene | Cinema 4D | S22 | 0 | 0 | Not started |
+| Mesh / scene | Cinema 4D | S24 | 1 / 1 | 0 | Not started |
+| Mesh / scene | Cinema 4D | S26 | 0 | 0 | Not started |
 | Mesh / scene | Alembic | HDF5 (legacy) | 0 | 0 | Not started |
 | Mesh / scene | Alembic | Ogawa v1 | 4 / 4 | 0 | Not started |
 | Mesh / scene | Blender | 2.41 | 1 / 1 | 0 | Not started |
@@ -402,7 +564,25 @@ Format and version are read from the bytes of each file (signature and header), 
 | Mesh / scene | Blender | 3.6 | 0 | 0 | Not started |
 | Mesh / scene | Blender | 4.2 | 0 | 0 | Not started |
 | Mesh / scene | Maya | ASCII 2015 | 1 / 1 | 0 | Not started |
-| Mesh / scene | Maya | binary (FOR4) | 0 | 0 | Not started |
+| Mesh / scene | Maya | binary 2008 (FOR4) | 0 | 0 | Not started |
+| Mesh / scene | Maya | binary 2009 (FOR4) | 0 | 0 | Not started |
+| Mesh / scene | Maya | binary 2010 (FOR4) | 0 | 0 | Not started |
+| Mesh / scene | Maya | binary 2011 (FOR4) | 1 / 1 | 0 | Not started |
+| Mesh / scene | Maya | binary 2012 (FOR4) | 2 / 2 | 0 | Not started |
+| Mesh / scene | Maya | binary 2013 (FOR4) | 1 / 1 | 0 | Not started |
+| Mesh / scene | Maya | binary 2014 (FOR8) | 2 / 2 | 0 | Not started |
+| Mesh / scene | Maya | binary 2015 (FOR8) | 2 / 2 | 0 | Not started |
+| Mesh / scene | Maya | binary 2016 (FOR8) | 1 / 1 | 0 | Not started |
+| Mesh / scene | Maya | binary 2017 (FOR8) | 2 / 2 | 0 | Not started |
+| Mesh / scene | Maya | binary 2018 (FOR8) | 4 / 4 | 0 | Not started |
+| Mesh / scene | Maya | binary 2019 (FOR8) | 2 / 2 | 0 | Not started |
+| Mesh / scene | Maya | binary 2020 (FOR8) | 2 / 2 | 0 | Not started |
+| Mesh / scene | Maya | binary 2021 (FOR8) | 0 | 0 | Not started |
+| Mesh / scene | Maya | binary 2022 (FOR8) | 2 / 2 | 0 | Not started |
+| Mesh / scene | Maya | binary 2023 (FOR8) | 2 / 2 | 0 | Not started |
+| Mesh / scene | Maya | binary 2024 (FOR8) | 2 / 2 | 0 | Not started |
+| Mesh / scene | Maya | binary 2025 (FOR8) | 2 / 2 | 0 | Not started |
+| Mesh / scene | Maya | binary 2026 (FOR8) | 0 | 0 | Not started |
 | Mesh / scene | 3ds Max | OLE (ClassDirectory3) | 2 / 2 | 0 | Not started |
 | Mesh / scene | LightWave | LWO2 | 1 / 1 | 0 | Not started |
 | Mesh / scene | LightWave | LWOB | 2 / 2 | 0 | Not started |
@@ -448,9 +628,9 @@ Format and version are read from the bytes of each file (signature and header), 
 | Mesh / scene | glTF extension | FB_ngon_encoding | 1 / 1 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_animation_pointer | 2 / 2 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_binary_glTF (1.0) | 2 / 2 | 0 | Not started |
-| Mesh / scene | glTF extension | KHR_draco_mesh_compression | 11 / 12 | 0 | Not started |
+| Mesh / scene | glTF extension | KHR_draco_mesh_compression | 11 / 11 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_interactivity | 1 / 1 | 0 | Not started |
-| Mesh / scene | glTF extension | KHR_lights_punctual | 5 / 5 | 0 | Not started |
+| Mesh / scene | glTF extension | KHR_lights_punctual | 4 / 4 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_materials_anisotropy | 2 / 2 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_materials_clearcoat | 5 / 5 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_materials_common (1.0) | 0 | 0 | Not started |
@@ -466,7 +646,7 @@ Format and version are read from the bytes of each file (signature and header), 
 | Mesh / scene | glTF extension | KHR_materials_sheen | 5 / 5 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_materials_specular | 3 / 3 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_materials_transmission | 12 / 12 | 0 | Not started |
-| Mesh / scene | glTF extension | KHR_materials_unlit | 7 / 7 | 0 | Not started |
+| Mesh / scene | glTF extension | KHR_materials_unlit | 6 / 6 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_materials_variants | 5 / 5 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_materials_volume | 10 / 10 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_mesh_quantization | 6 / 6 | 0 | Not started |
@@ -474,7 +654,7 @@ Format and version are read from the bytes of each file (signature and header), 
 | Mesh / scene | glTF extension | KHR_node_visibility | 1 / 1 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_technique_webgl | 1 / 1 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_texture_basisu | 1 / 1 | 0 | Not started |
-| Mesh / scene | glTF extension | KHR_texture_transform | 15 / 15 | 0 | Not started |
+| Mesh / scene | glTF extension | KHR_texture_transform | 13 / 13 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_xmp | 1 / 1 | 0 | Not started |
 | Mesh / scene | glTF extension | KHR_xmp_json_ld | 2 / 2 | 0 | Not started |
 | BIM | IFC | IFC2X2_FINAL | 2 / 2 | 0 | Not started |
@@ -507,10 +687,10 @@ Format and version are read from the bytes of each file (signature and header), 
 | BIM | Autodesk Revit | 2025 project | 1 / 1 | 0 | Not started |
 | BIM | Autodesk Revit | 2026 project | 1 / 1 | 0 | Not started |
 | BIM | Autodesk Revit | 2027 project | 1 / 1 | 0 | Not started |
-| BIM | Navisworks | LcUStream V1.1, lichunk-007 | 1 / 1 | 0 | Not started |
-| BIM | Navisworks | LcUStream V1.1, lichunk-008 | 2 / 2 | 0 | Not started |
-| BIM | Navisworks | NWC cache (not detected) | 0 | 0 | Not started |
-| BIM | Navisworks | NWF federated (not detected) | 0 | 0 | Not started |
+| BIM | Navisworks | NWC lichunk-008 | 4 / 4 | 0 | Not started |
+| BIM | Navisworks | NWD lichunk-007 | 1 / 1 | 0 | Not started |
+| BIM | Navisworks | NWD lichunk-008 | 4 / 4 | 0 | Not started |
+| BIM | Navisworks | NWF lichunk-008 | 4 / 4 | 0 | Not started |
 | BIM | ArchiCAD | ROF FDB container (release not in header) | 5 / 5 | 0 | Not started |
 | BIM | Vectorworks | Vectorworks 2016 (VW21.0.1) | 1 / 1 | 0 | Not started |
 | BIM | Vectorworks | Vectorworks 2020 (VW25.0.0) | 0 | 0 | Not started |
@@ -563,11 +743,11 @@ Format and version are read from the bytes of each file (signature and header), 
 
 | Class | samples/ | user DOCS |
 |---|---|---|
-| All files walked | 4321 / 4689 | 693 / 693 |
+| All files walked | 4377 / 4670 | 693 / 693 |
 | Damaged (start with `CGMIR`, or a CATIA store with a broken header) | 0 / 0 | 15 / 15 |
 | Empty (0 bytes) | 1 / 22 | 0 / 0 |
 | Unrecognised: a CAD/mesh extension, but no known format matches | 18 / 23 | 0 / 0 |
-| Ignored: other content (images, documents, text, archives, source, git data) | 308 / 364 | 2 / 2 |
+| Ignored: other content (images, documents, text, archives, source, git data) | 360 / 416 | 2 / 2 |
 | Non-CAD files recognised by signature (PDF, Office, plain zip, XML, JSON, MTL...) | 553 / 722 | 156 / 156 |
 |   of which RAR/7z archives (contents are not expanded or counted) | 3 / 3 | 59 / 59 |
 | Containers identified but not one of the table's formats | 0 / 0 | 0 / 0 |
@@ -607,23 +787,25 @@ Format and version are read from the bytes of each file (signature and header), 
 - CATIA V5 CATDrawing: V5-6R2014
 - CATIA V5 CATProcess: V5R21
 - CATIA V5 CGR: V5R21; V5-6R2014
-- CATIA 3DXML: V6/3DEXPERIENCE native (.3dxml, PLM); schema 4.0 (V5 exporter); schema 4.3 (3DEXPERIENCE exporter)
-- CATIA V4 model/exp: V4 .exp; V4 .model
+- CATIA 3DXML: schema 4.0 (V5 exporter)
+- CATIA V4 model/exp: V4 4.1.1; V4 4.1.2; V4 4.1.3; V4 4.1.5; V4 4.1.8; V4 .dlv; V4 .session
 - STEP (ISO 10303-21): AP203/214/242 gzip (.stpz); AP209 ed1; AP209 ed2; AP238 ed1
 - Parasolid: x_b binary (any version)
 - OCCT BREP: Topology V2
 - JT: JT 9.5; JT 9.x
+- Siemens NX PRT: NX 1.0 (OLE); NX 7.0 (OLE); NX 8.0 (OLE); NX 2007 (SPLMSSTR); NX 2206 (SPLMSSTR); NX 2512 (SPLMSSTR); UG V17 (OLE); UG V18 (OLE)
+- PTC Creo/Pro-E: code 2600 = Wildfire 3.0, part
 - Solid Edge: Solid Edge V104 (ST4); Solid Edge V220 (2020)
 - SketchUp SKP: SketchUp 2012 (v12)
-- AutoCAD DXF: binary
 - CGM: binary, version 3
-- OFF: OFF BINARY
+- OFF: OFF BINARY (big-endian)
 - 3MF: core 2015/02 +beamlattice
 - USD: usdc binary 0.10.0
 - X3D: X3D XML 4.0; X3D binary (Fast Infoset/EXI)
+- Cinema 4D: 2023; 2024; S22; S26
 - Alembic: HDF5 (legacy)
 - Blender: 2.83; 3.6; 4.2
-- Maya: binary (FOR4)
+- Maya: binary 2008 (FOR4); binary 2009 (FOR4); binary 2010 (FOR4); binary 2021 (FOR8); binary 2026 (FOR8)
 - LightWave: LWS v5
 - PMX/PMD: PMD 1.0; PMX 2.1
 - SMD: SMD v1 animation
@@ -634,7 +816,6 @@ Format and version are read from the bytes of each file (signature and header), 
 - glTF extension: KHR_materials_common (1.0)
 - IFC: ifcZIP IFC2x3
 - Autodesk Revit: 2024 family/template
-- Navisworks: NWC cache (not detected); NWF federated (not detected)
 - Vectorworks: Vectorworks 2020 (VW25.0.0); Vectorworks 2024 (VW29.0.0)
 - BCF: BCF 2.1 zip; BCF 3.0 zip
 - gbXML: gbXML 6.01; gbXML 7.03
@@ -646,14 +827,18 @@ Format and version are read from the bytes of each file (signature and header), 
 ## How versions are read, and what is not certain
 
 - CATIA V5: the document type comes from the container names inside the store (`CATPrtCont` part, `CATProdCont` product only, `CATAppliDrwCont` drawing, `CATSPPCont` process, `SceneGraph` stream in the catalog for CGR); documents that carry only `CATFeatCont`/`CATMaterialCont` (CATMaterial, CATfct, catalog, shape) are grouped as "other". The release is the highest `V5R<n>` / `V5-6R<year>` string found in the first 24 MB; a file edited by a newer release and carrying older strings may be reported as older, and one that carries compatibility strings of a newer release as newer (not verified against the writer). Files written before R7 carry only the CGM tag `CXR<n>`, shown as `V5R<n> (CXRn tag)` (mapping assumed). Files with neither string show `release not readable`.
-- CATIA V4 (.model/.exp) and V6/3DEXPERIENCE native 3DXML: no sample exists and the V4 detector is not implemented; the rows show the gap. Rows with 0 files for any other format are detectors written from the format's published layout or from memory and never run on real data (marked in the gap list): Navisworks NWC/NWF, Maya binary, X3D binary, PMD, Ogre skeleton, MD5 anim, BCF 2.1/3.0, CityGML 1.0, cmpt, I3S 1.x, LWS 5, legacy HDF5 Alembic, binary CGM v3.
+- CATIA V4 (.model/.exp/.session/.dlv): bytes 80..87 are ASCII `CATIA   ` after an 80-byte EBCDIC (cp037) name padded with 0x40; the release is the ASCII banner `CATIA SOLUTIONS V4 ... RELEASE a.b FR 4.a.b` (shown as `V4 4.a.b`; a file without the banner is `release banner absent`). The four extensions share one header: .session and .dlv rows exist only by extension (no sample yet), .model and .exp are not separated. CATIA 3DXML: a zip with `Manifest.xml`; `V6/3DEXPERIENCE native` = a `<Generator>` of `Dassault Systemes V6` / 3DEXPERIENCE in a .3dxml member, or `PLMBriefcase`/`BriefcaseList.xml` members (PLM export); `CATIA V5` generator = V5 exporter; SOLIDWORKS and others by generator name. Rows with 0 files for any other format are detectors written from the format's published layout or from memory and never run on real data (marked in the gap list): X3D binary, PMD, Ogre skeleton, MD5 anim, BCF 2.1/3.0, CityGML 1.0, cmpt, I3S 1.x, LWS 5, legacy HDF5 Alembic, binary CGM v3, Navisworks lichunk-007 kinds other than NWD, big-endian binary OFF, DXF binary R13/R14.
 - STEP: edition from the FILE_SCHEMA name and object identifier (`{1 0 10303 <part> <edition> ...}`); AP242 edition 2 is identified by identifier edition 3 (my reading of the standard, not verified on a sample). `AP214 ed1` includes files with no identifier; `CC2` marks the `AUTOMOTIVE_DESIGN_CC2` schema.
 - IGES: global parameter 23 (version flag); the flag-to-release table is from the IGES 5.3 specification as remembered (1 = 1.0 ... 11 = 5.3); flag values are shown beside the release.
 - Parasolid: the schema number `SCH_<n>_...` gives the major version (n without its last five digits); the older `T51 : TRANSMIT FILE` form is handled the same way.
 - SolidWorks 2015+: marker `00 00 00 04` at offset 4, then the first zip-like entry header `14 00 06 00 08 00` within the first 128 bytes with a printable nibble-swapped name (content only, no extension rule). Entry names are nibble-swapped; the entry `_MO_VERSION_NNNNN/...` gives the release as 2007 + N/1000 (8000 = 2015 ... 19000 = 2026). The release is INFERRED from that pattern, not read from a documented field. OLE-based SolidWorks files carry the same number as a `_MO_VERSION_NNNN` storage name (same rule; one file with 10000 is an OLE container of release 2017 by the rule, so the label `pre-2015` is only used below 8000).
-- Inventor: no release string is stored in readable form. The row key is the database stamp in `RSeDb` (0x4016 ... 0x401e, rising with the writing release; the 4 bytes around the last-save FILETIME). Mapping stamp -> release is NOT known; it is an ordering only. NX: `SPLMSSTR` header or OLE `UG_PART`; Creo: `#UGC:` header, the number is a format code. Solid Edge: version number = low 16 bits of the first `BuildVersions` word (104 = ST4 from memory, one sample).
+- Inventor: no release string is stored in readable form. The row key is the database stamp in `RSeDb` (0x4016 ... 0x401e, rising with the writing release; the 4 bytes around the last-save FILETIME). Mapping stamp -> release is NOT known; it is an ordering only. Solid Edge: version number = low 16 bits of the first `BuildVersions` word (104 = ST4 from memory, one sample).
+- NX: container `SPLMSSTR` (header) or OLE with a `UG_PART` stream; the version is the numerically highest `NX a.b[.c.d]` string in the first 16 MB (older strings from earlier saves are ignored; `NX 2312.4001` is shown as `NX 2312`, `NX 11.0.0.33` as `NX 11.0`), or `Unigraphics V<n>` when no NX string exists (UG V16..18). A stray `NX x.y` string of a newer release than the writer would raise the label (not seen); one OLE part carries no readable version. Release-to-row names of the continuous releases (1847 ... 2512) are the string's own number; which of them are real products is not checked.
+- Creo/Pro-E: `#UGC:2 <TYPE> ... 15 <code> ...`, field 9 is the format code (1200 ... 4400); the release name is the `#Pro/ENGINEER` / `#Creo` product line that files of that code carry (observed: 1200-2000 = Release 12-20 by code/100, 2100 = 2000i, 2200 = 2000i2, 2300 = 2001, 2600 = Wildfire 3.0, 2900 = Wildfire 4.0, 3100 = Wildfire 5.0, 3300 = Creo 2.0 ... 4400 = Creo 13.0). Codes 2400, 2500, 2700, 2800, 3000, 3200 have no sample and are not named. The mapping is INFERRED from sample headers, not from a PTC document; the product line sometimes shows a later copyright year than the writer. `#UGC:1` and bare `#UGC` (pre-Release 13) have no code; type is the `<TYPE>` word (subtypes after `/` in the note).
+- Navisworks: `lichunk-NNN` is the chunk-format counter; nwd, nwc and nwf share the header. Kind from bytes only where the evidence is consistent in the samples: `LcOpNwcPlugin` in the first zlib stream (offset 52) = NWF, an `nwexport*` plugin = NWC, no zlib stream at offset 52 = NWD. Files with only loader plugins (`LcNwcLoaderPlugin`) occur as .nwc and .nwf, so for them the kind is the EXTENSION (extension-assisted, noted in the row's source). Navisworks `navisworks:NNN` ids are kept in the note, meaning unknown.
+- Cinema 4D: magics `QC4DC4D6`, `6C4DC4D6`, `XC4DC4D6`; the build id is the u32 after the `0f` tag in chunk `0x1adc8` (first chunk after the magic). Release = id / 1000 as `R<n>` (S for 22, 24, 26 as Maxon's S releases), ids from 2,000,000 are the year; INFERRED from the 41 sample ids (e.g. 20057 = R20, 2026100 = 2026), not from Maxon documentation. Maya binary: IFF `FOR4` (32-bit sizes, up to Maya 2013) / `FOR8` (64-bit, 2014 on) and the `VERS` chunk (`2017ff05` keeps its suffix in the note). Binary DXF: signature `AutoCAD Binary DXF` + CRLF or LF + `1A 00`, `$ACADVER` read from the header; ENTITIES-only files are `no $ACADVER binary`. OFF BINARY: byte order of the two 32-bit counts guessed (smaller reading wins).
 - Revit: release from the UTF-16 text of the `BasicFileInfo` stream (`Format: <year>`, older files `Autodesk Revit <year>`), project vs family/template from `ProjectInformation` / `PartAtom`; rvt/rfa/rft/rte templates are not distinguishable by bytes. The OLE reader now handles version 4 files (4096-byte sectors, 4096-byte header), which Revit and 3ds Max use.
-- ArchiCAD (`ROF FDB`): no release in the header; Vectorworks: year = 1995 + major of the second `VW<a.b.c>` field (inferred); Navisworks: `lichunk-NNN` is the chunk-format counter (the `navisworks:NNN` number is kept in the note, meaning unknown); nwd and nwf share the header, nwc is not detected; 3ds Max: container only, release not read; eDrawings: eprt/easm/edrw share one layout (HSF version only).
+- ArchiCAD (`ROF FDB`): no release in the header; Vectorworks: year = 1995 + major of the second `VW<a.b.c>` field (inferred); 3ds Max: container only, release not read; eDrawings: eprt/easm/edrw share one layout (HSF version only).
 - DGN V7: first element `?8 09 FE 02`; 2D/3D from bit 0x40 of byte 1214 (from memory of the format, consistent with file names); V8 is an OLE file with `Dgn~H`. DWF: `(DWF Vnn.nn)` ASCII, DWF 6 zip (with or without the 12-byte prefix), DWFx = XPS package. Binary CGM: BEGMF then METAFILE VERSION; HP-GL/2 vs HP-GL from HP-GL/2-only commands or the `%-1B`/`%0B` escape.
 - ifcXML / CityGML / gbXML / 3DXML plain / STEP-XML: from the document root and namespaces; the ifcXML schema comes from the namespace (a file whose comment says IFC2X3 but whose namespace says IFC2x2 is shown as IFC2x2). ifcZIP: the schema of the inner file. U3D: the two header version numbers are printed raw (one sample shows 256.0, meaning not verified).
 - Mesh/point formats: LAS/LAZ version from header bytes 24/25, LAZ = point-format bit 7 or a laszip VLR, COPC = first VLR; PTX by its 10-line header, PTS and XYZ only with their extension (plain numbers have no signature; the second extension-assisted rule, with legacy HDF5 Alembic `.abc` and X3D binary `.x3db`); OpenSCAD and Abaqus INP by content statistics (INP is a generic solver keyword format also used by CalculiX); Blender version from the header digits; FBX binary with an invalid version word is shown as such.
@@ -662,7 +847,7 @@ Format and version are read from the bytes of each file (signature and header), 
 - Dedup: `unique / total` counts content hashes (BLAKE2b-128) within each source; a file present in both sources is counted in both columns.
 - A mismatch table lists files whose content format differs from their extension (e.g. `.catpart` files that are graphical representations, an OBJ without extension, Draco streams named `.bin`).
 
-Skipped on purpose: 102 files under `samples/generated` (our own generator output; `--include-generated` counts them), 4557 files under `samples/_redundant` (moved there by `sample_prune.py`, `--undo` restores them), 3 symbolic links (never followed); `samples/baselines/` and every `.git` directory are not walked.
+Skipped on purpose: 102 files under `samples/generated` (our own generator output; `--include-generated` counts them), 4938 files under `samples/_redundant` (moved there by `sample_prune.py`, `--undo` restores them), 3 symbolic links (never followed); `samples/baselines/` and every `.git` directory are not walked.
 
 ## Licence
 

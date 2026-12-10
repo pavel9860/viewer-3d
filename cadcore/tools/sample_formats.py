@@ -26,6 +26,7 @@ F = collections.namedtuple("F", "family exts status")
 NEW_FORMATS = collections.OrderedDict([
     ("Autodesk Revit", F("BIM", "rvt rfa rft rte", "Not started")),
     ("Navisworks", F("BIM", "nwd nwc nwf", "Not started")),
+    ("Cinema 4D", F("Mesh / scene", "c4d", "Not started")),
     ("ArchiCAD", F("BIM", "pln pla tpl", "Not started")),
     ("Vectorworks", F("BIM", "vwx", "Not started")),
     ("BCF", F("BIM", "bcf bcfzip", "Not started")),
@@ -73,8 +74,8 @@ NEW_FORMATS = collections.OrderedDict([
 NEW_EXPECTED = [
     ("Autodesk Revit", ["2019 project", "2022 project", "2024 project", "2026 project",
                         "2020 family/template", "2024 family/template"]),
-    ("Navisworks", ["LcUStream V1.1, lichunk-007", "LcUStream V1.1, lichunk-008", "NWC cache (not detected)",
-                    "NWF federated (not detected)"]),
+    ("Navisworks", ["NWD lichunk-007", "NWD lichunk-008", "NWC lichunk-008", "NWF lichunk-008"]),
+    ("Cinema 4D", ["R%d" % r for r in range(12, 22)] + ["S22", "R23", "S24", "R25", "S26"] + [str(y) for y in range(2023, 2028)]),
     ("ArchiCAD", ["ROF FDB container (release not in header)"]),
     ("Vectorworks", ["Vectorworks 2016 (VW21.0.1)", "Vectorworks 2020 (VW25.0.0)", "Vectorworks 2024 (VW29.0.0)"]),
     ("BCF", ["BCF 2.0 zip", "BCF 2.1 zip", "BCF 3.0 zip"]),
@@ -100,7 +101,7 @@ NEW_EXPECTED = [
     ("PTS/PTX/XYZ text", ["PTS", "PTX", "XYZ"]),
     ("Alembic", ["Ogawa v1", "HDF5 (legacy)"]),
     ("Blender", ["2.49", "2.79", "2.83", "3.6", "4.2"]),
-    ("Maya", ["ASCII 2015", "binary (FOR4)"]),
+    ("Maya", ["ASCII 2015"] + ["binary %d (FOR4)" % y for y in range(2008, 2014)] + ["binary %d (FOR8)" % y for y in range(2014, 2027)]),
     ("3ds Max", ["OLE (ClassDirectory3)"]),
     ("LightWave", ["LWO2", "LWOB", "LWS v5"]),
     ("DirectX .x", ["xof 0303 txt float32", "xof 0303 bin float32", "xof 0302 bin float32"]),
@@ -160,13 +161,119 @@ def utf16(s):
 # Binary magic (head bytes only)
 # --------------------------------------------------------------------------------------------
 def navisworks_result(h):
-    """Navisworks NWD/NWF: `#LcUStream-V1.1 binary ... lichunk-NNN`; the file kind (nwd/nwf) is not in the header."""
+    """Navisworks: `#LcUStream-V1.1 binary double release C lichunk-NNN\\n`, then (offset 52) a zlib stream.
+
+    The three kinds share this header.  Byte evidence used: a first zlib stream holding `LcOpNwcPlugin` (federation
+    operation) = NWF; one holding an exporter plugin `nwexport*` = NWC; no zlib stream at offset 52 (a fixed 44-byte block, or a
+    second `lizlib` header) = NWD.  Everything else is left as `NWC|NWF` and settled from the extension by `ext_refine`
+    (the loader plugin strings `LcNwcLoaderPlugin` occur in both).
+    """
     m = re.match(rb"#LcUStream-V(\d+\.\d+) binary \w+ release \w+ lichunk-(\d+)\n", h)
     if not m:
         return None
-    nw = re.search(rb"#LcUStream-V\S+ binary \w+ release utf8 navisworks:(\d+)", h[:512])
-    return Result("Navisworks", "LcUStream V%s, lichunk-%s" % (m.group(1).decode(), m.group(2).decode()),
-                  "navisworks:%s" % nw.group(1).decode() if nw else "")
+    body = h[m.end():]
+    z = b""
+    if len(body) > 2 and body[0] == 0x78 and (body[0] * 256 + body[1]) % 31 == 0:
+        try:
+            z = zlib.decompressobj().decompress(body, 1 << 20)
+        except zlib.error:
+            z = b""
+    nw = re.search(rb"navisworks:(\d+)", h[m.end():m.end() + 256]) or re.search(rb"navisworks:(\d+)", z[:4096])
+    plugins = sorted(set(p.decode() for p in re.findall(rb"LcOpNwcPlugin|LcNwcLoaderPlugin|nwexport[a-z0-9]+", z[:1 << 16])))
+    if b"LcOpNwcPlugin" in z:
+        kind, how = "NWF", "LcOpNwcPlugin in first stream"
+    elif re.search(rb"nwexport[a-z]+", z):
+        kind, how = "NWC", "exporter plugin in first stream"
+    elif not z:
+        kind, how = "NWD", "no zlib stream at offset 52"
+    else:
+        kind, how = "NWC|NWF", "kind not in bytes"
+    note = "kind: %s" % how
+    if nw:
+        note += "; navisworks:%s" % nw.group(1).decode()
+    if plugins:
+        note += "; plugins: %s" % ", ".join(plugins)
+    return Result("Navisworks", "%s lichunk-%s" % (kind, m.group(2).decode()), note)
+
+
+def catia_v4_result(h):
+    """CATIA V4 .model/.exp/.session/.dlv: 80-byte EBCDIC (cp037) name padded with 0x40, then ASCII `CATIA   ` at 80..87.
+
+    The release is the ASCII `CATIA SOLUTIONS V4 ... RELEASE a.b FR 4.a.b` banner (first 64 KB); some files carry no banner.
+    The four extensions share one header: `ext_refine` separates .session/.dlv by extension.
+    """
+    if len(h) < 96 or h[80:88] != b"CATIA   ":
+        return None
+    m = re.search(rb"CATIA SOLUTIONS V4\s+RELEASE (\d+)\.(\d+) FR (4\.\d+\.\d+)", h[:1 << 16])
+    if not m:
+        return Result("CATIA V4 model/exp", "V4, release banner absent")
+    return Result("CATIA V4 model/exp", "V4 %s" % m.group(3).decode(), "RELEASE %s.%s" % (m.group(1).decode(), m.group(2).decode()))
+
+
+C4D_MAGICS = {b"QC4DC4D6": "QC4D", b"6C4DC4D6": "6C4D", b"XC4DC4D6": "XC4D"}
+
+
+def c4d_release(build):
+    """Cinema 4D release name from the build id (inferred: id / 1000 = R number, id >= 2,000,000 = year; S = 22, 24, 26)."""
+    if build >= 2000000:
+        return "%d" % (build // 1000)
+    n = build // 1000
+    return ("S%d" if n in (22, 24, 26) else "R%d") % n
+
+
+def c4d_result(h):
+    """Cinema 4D: 8-byte magic, then tagged chunks; chunk `01 0001adc8 <u32 len>` starts with `0f <u32 big-endian build id>`."""
+    kind = C4D_MAGICS.get(h[:8])
+    if not kind:
+        return None
+    i = h.find(b"\x01\x00\x01\xad\xc8", 8, 64)
+    j = i + 9 if i > 0 else -1
+    if j < 0 or len(h) < j + 5 or h[j] != 0x0F:
+        return Result("Cinema 4D", "release not read", "magic %s" % kind)
+    build = struct.unpack_from(">I", h, j + 1)[0]
+    return Result("Cinema 4D", c4d_release(build), "build %d, magic %s" % (build, kind))
+
+
+# PTC `#UGC` header field 9 (format code) -> release.  Names are taken from the product line `#Pro/ENGINEER ...` / `#Creo ...`
+# that sample files of that code carry; codes without a sample are not named.  Pre-2000 codes are code / 100 (Release 12 ... 20).
+CREO_CODES = {1200: "Pro/E 12", 1300: "Pro/E 13", 1400: "Pro/E 14", 1500: "Pro/E 15", 1600: "Pro/E 16", 1700: "Pro/E 17",
+              1800: "Pro/E 18", 1900: "Pro/E 19", 2000: "Pro/E 20", 2100: "Pro/E 2000i", 2200: "Pro/E 2000i2",
+              2300: "Pro/E 2001", 2600: "Wildfire 3.0", 2900: "Wildfire 4.0", 3100: "Wildfire 5.0",
+              3300: "Creo 2.0", 3400: "Creo 3.0", 3500: "Creo 4.0", 3600: "Creo 5.0", 3700: "Creo 6.0", 3800: "Creo 7.0",
+              3900: "Creo 8.0", 4000: "Creo 9.0", 4100: "Creo 10.0", 4200: "Creo 11.0", 4300: "Creo 12.0", 4400: "Creo 13.0"}
+
+
+def creo_result(h):
+    """PTC Pro/ENGINEER - Creo: `#UGC:2 <TYPE> <n> <n> <n> <n> <n> 15 <code> ...`, `#UGC:1 <TYPE> ...`, bare `#UGC <TYPE> ...`."""
+    m = re.match(rb"#UGC(?::(\d))? ([A-Z_]+)(?:/([A-Z_]+))?((?: \S+){0,12})", h)
+    if not m:
+        return None
+    gen = int(m.group(1)) if m.group(1) else 0
+    typ = m.group(2).decode().lower()
+    sub = m.group(3).decode() if m.group(3) else ""
+    toks = m.group(4).split()
+    line = re.search(rb"#(?:Pro/ENGINEER|Creo)[ -~]{0,60}", h[:4096])
+    prod = re.sub(r"\s+", " ", line.group(0).decode()).strip() if line else ""
+    notes = ["subtype %s" % sub] if sub else []
+    if gen == 2 and len(toks) >= 7 and toks[6].isdigit():
+        code = int(toks[6])
+        name = CREO_CODES.get(code, "release not mapped")
+        if prod:
+            notes.append(prod[:50])
+        return Result("PTC Creo/Pro-E", "code %d = %s, %s" % (code, name, typ), "; ".join(notes))
+    label = "#UGC:%d" % gen if gen else "#UGC (no generation)"
+    if prod:
+        notes.append(prod[:50])
+    return Result("PTC Creo/Pro-E", "%s, %s" % (label, typ), "; ".join(notes))
+
+
+def ext_refine(res, ext):
+    """Settle what the bytes leave open, from the extension (documented in SAMPLES.md): Navisworks nwc/nwf, CATIA V4 session/dlv."""
+    if res.fmt == "Navisworks" and res.variant.startswith("NWC|NWF") and ext in ("nwc", "nwf", "nwd"):
+        return Result(res.fmt, res.variant.replace("NWC|NWF", ext.upper(), 1), res.note.replace("kind not in bytes", "kind from extension"))
+    if res.fmt == "CATIA V4 model/exp" and ext in ("session", "dlv"):
+        return Result(res.fmt, "V4 .%s" % ext, "%s; release %s" % (res.note, res.variant[3:]) if res.note else "release %s" % res.variant[3:])
+    return res
 
 
 def archicad_result(h):
@@ -275,10 +382,25 @@ def blender_result(h):
 
 
 def maya_binary_result(h):
-    if h[:4] in (b"FOR4", b"FOR8") and h[8:12] == b"Maya":
-        m = re.search(rb"VERS.{4,8}?(\d{4})", h[:600], re.S)
-        return Result("Maya", "binary (%s)" % h[:4].decode(), "release %s" % m.group(1).decode() if m else "")
-    return None
+    """Maya .mb: IFF `FOR4` (32-bit chunk sizes, up to 2013) or `FOR8` (64-bit, 2014+) holding `Maya`, then a `VERS` chunk."""
+    if h[:4] == b"FOR4" and h[8:12] == b"Maya":
+        size_len, hdr = 4, 12
+    elif h[:4] == b"FOR8" and h[16:20] == b"Maya":
+        size_len, hdr = 8, 20
+    else:
+        return None
+    kind = h[:4].decode()
+    i = h.find(b"VERS", hdr, hdr + 256)
+    ver = None
+    if i > 0:  # FOR4: tag, u32 size, data; FOR8: tag, 4 padding bytes, u64 size, data (big-endian sizes)
+        off = i + 4 + (0 if size_len == 4 else 4)
+        n = int.from_bytes(h[off:off + size_len], "big")
+        d = h[off + size_len:off + size_len + n] if 0 < n <= 32 else b""
+        if re.match(rb"\d{4}", d):
+            ver = d.decode("latin-1")
+    if not ver:
+        return Result("Maya", "binary (%s), release not read" % kind)
+    return Result("Maya", "binary %s (%s)" % (ver[:4], kind), "VERS %s" % ver if len(ver) > 4 else "")
 
 
 def lightwave_object_result(h):
@@ -382,7 +504,7 @@ def hdf5_alembic_result(h, ext):
     return None
 
 
-BINARY_SNIFFERS = (navisworks_result, archicad_result, vectorworks_result, cgm_binary_result, las_result, e57_result,
+BINARY_SNIFFERS = (catia_v4_result, c4d_result, creo_result, navisworks_result, archicad_result, vectorworks_result, cgm_binary_result, las_result, e57_result,
                    tiles_result, alembic_ogawa_result, blender_result, maya_binary_result, lightwave_object_result,
                    iqm_result, pmx_result, quake_model_result, vox_result, jt_result, u3d_result, acis_binary_result,
                    brlcad_result, directx_result, fbx_binary_result)
@@ -395,6 +517,88 @@ def sniff_binary(h):
         if r:
             return r
     return None
+
+
+# --------------------------------------------------------------------------------------------
+# Siemens NX / Unigraphics .prt (OLE `UG_PART` and `SPLMSSTR` containers)
+# --------------------------------------------------------------------------------------------
+NX_SCAN = 16 << 20
+
+
+def nx_version(path):
+    """Highest `NX a.b[.c.d]` string of the file (else the highest `Unigraphics V<n>`), as (label, note).
+
+    Classic releases are `NX 2.0` ... `NX 12.0` (a.b), continuous releases `NX 1847` ... (a >= 1000, label = a); strings of
+    older releases that a part was derived from are ignored by taking the numerically highest.
+    """
+    try:
+        with open(path, "rb") as f:
+            b = f.read(NX_SCAN)
+    except OSError:
+        return None, ""
+    nx = [(int(a), int(c)) for a, c in re.findall(rb"(?<![A-Za-z])NX (\d{1,4})\.(\d+)", b)]
+    ug = [int(a) for a in re.findall(rb"Unigraphics V(\d{1,2})\.\d", b)]
+    full = re.findall(rb"(?<![A-Za-z])NX (\d{1,4}\.\d+(?:\.\d+)*)", b)
+    notes = []
+    if nx:
+        hi = max(nx)
+        label = "NX %d" % hi[0] if hi[0] >= 1000 else "NX %d.%d" % hi
+        top = max(full, key=lambda x: tuple(int(p) for p in x.split(b".")))
+        notes.append("string NX %s" % top.decode())
+    elif ug:
+        label = "UG V%d" % max(ug)
+    else:
+        return None, ""
+    if ug and nx:
+        notes.append("also Unigraphics V%d" % max(ug))
+    return label, "; ".join(notes)
+
+
+def nx_result(path, container, note=""):
+    label, vnote = nx_version(path)
+    n = "; ".join(x for x in (note, vnote) if x)
+    return Result("Siemens NX PRT", "%s (%s)" % (label or "version not readable", container), n)
+
+
+# --------------------------------------------------------------------------------------------
+# CATIA 3DXML (V5 export, V6/3DEXPERIENCE native, other writers)
+# --------------------------------------------------------------------------------------------
+def threedxml_zip_result(names, low, member):
+    """3DXML zip: root document named by Manifest.xml; V6/3DEXPERIENCE = generator `Dassault Systemes V6` / 3DEXPERIENCE in
+    any .3dxml member, or `PLMBriefcase` members (PLM database export); V5 = `CATIA V5`; SolidWorks / TraceParts / others by name."""
+    lowset = set(low)
+    if "manifest.xml" not in lowset:
+        return None
+    briefcase = any("plmbriefcase" in n or n == "briefcaselist.xml" for n in low)
+    members = [n for n in names if n.lower().endswith(".3dxml")]
+    if not members and not briefcase:
+        return None
+    man = member("Manifest.xml")
+    m = re.search(rb"<Root>([^<]{1,200})</Root>", man)
+    docs = ([m.group(1).decode("latin-1")] if m else []) + [n for n in members if not m or n != m.group(1).decode("latin-1")]
+    schema = gen = None
+    for d in docs[:4]:
+        data = member(d, 1 << 16)
+        s = re.search(rb"<SchemaVersion>([^<]{1,16})</SchemaVersion>", data)
+        g = re.search(rb"<Generator>([^<]{1,64})</Generator>", data)
+        if s and not schema:
+            schema = s.group(1).decode("latin-1")
+        if g and not gen:
+            gen = g.group(1).decode("latin-1")
+        if schema and gen:
+            break
+    v6 = bool(gen and re.search(r"3DEXPERIENCE|Dassault Systemes V6|ENOVIA", gen, re.I))
+    if v6 or briefcase:
+        note = "; ".join(x for x in ("PLMBriefcase" if briefcase else "", "generator %s" % gen if gen else "",
+                                     "schema %s" % schema if schema else "") if x)
+        return Result("CATIA 3DXML", "V6/3DEXPERIENCE native (.3dxml, PLM)", note)
+    if schema is None:
+        return Result("CATIA 3DXML", "root document unreadable")
+    if gen and "CATIA V5" in gen:
+        return Result("CATIA 3DXML", "schema %s (V5 exporter)" % schema)
+    if gen and "SOLIDWORKS" in gen.upper():
+        return Result("CATIA 3DXML", "schema %s (SOLIDWORKS exporter)" % schema, gen)
+    return Result("CATIA 3DXML", "schema %s (other generator)" % schema, gen or "")
 
 
 # --------------------------------------------------------------------------------------------
