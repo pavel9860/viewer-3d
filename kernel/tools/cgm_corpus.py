@@ -88,9 +88,28 @@ def parts(args):
     return out
 
 
+def bad_input(p):
+    """Why the file cannot be a CATIA V5 part (None if its header is fine). Such files are input errors, not kernel
+    failures: they are reported as "corrupt input" and left out of every kernel statistic."""
+    try:
+        with open(p, "rb") as f:
+            head = f.read(6)
+    except OSError as e:
+        return "missing: " + e.strerror
+    if not head:
+        return "empty file"
+    if head != b"V5_CFV":
+        return "not a V5 store, starts with %r" % head.decode("latin-1")
+    return None
+
+
 def one(p, a, ir_dir):
     ir = os.path.join(ir_dir, hashlib.sha1(os.path.realpath(p).encode()).hexdigest()[:16] + ".cgmir")
     row = {"part": p, "ir": ir}
+    why = bad_input(p)
+    if why:
+        row["corrupt"] = why
+        return row
     if not (a.reuse_ir and os.path.exists(ir)):
         rc, out, err = sh([a.cadcli, "cgm", p, ir])
         row["decode"] = last_json(out) or {"error": (err or "no output")[-200:]}
@@ -141,13 +160,18 @@ def complete(r):
 
 
 def summary(d):
-    rows = load(d)
+    all_rows = load(d)
+    corrupt = [r for r in all_rows if r.get("corrupt")]
+    rows = [r for r in all_rows if not r.get("corrupt")]
     meshed = [r for r in rows if "faces" in (r.get("mesh") or {})]
     tot = lambda k: sum(r["mesh"][k] for r in meshed)
     fail = collections.Counter()
     for r in rows:
         fail.update(r.get("fail") or {})
     comp = [r for r in meshed if complete(r)]
+    if corrupt:
+        kinds = collections.Counter(r["corrupt"].split(",")[0] for r in corrupt)
+        print(f"corrupt input (not counted below): {len(corrupt)} " + "; ".join(f"{n} {k}" for k, n in kinds.items()))
     print(f"parts {len(rows)}; IR written {sum(os.path.exists(r['ir']) for r in rows)}; meshed {len(meshed)}; "
           f"mesh errors {sum('error' in (r.get('mesh') or {}) for r in rows)}")
     print(f"faces {tot('faces')}; skipped by the decoder {tot('skipped')}; failed in the kernel {tot('failed')}")
@@ -173,8 +197,8 @@ def summary(d):
 
 
 def diff(a, b):
-    old = {r["part"]: r for r in load(a)}
-    new = {r["part"]: r for r in load(b)}
+    old = {r["part"]: r for r in load(a) if not r.get("corrupt")}
+    new = {r["part"]: r for r in load(b) if not r.get("corrupt")}
     keys = ["failed", "open_edges", "nonmanifold_edges"]
     t = collections.Counter()
     worse = []
