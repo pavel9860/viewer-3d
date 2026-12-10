@@ -176,6 +176,17 @@ void AttributeDecoder::generate_sequence(Dec& d) {
         for (const int a : d.attrs) attrs_[std::size_t(a)].point_to_entry = id;
         return;
     }
+    // Decoders over the same table with the same traversal get the same sequence: reuse the first one's.
+    for (const Dec& e : decs_) {
+        if (&e == &d) break;
+        if (e.att_table == d.att_table && e.traversal == d.traversal && (e.data_id >= 0) == (d.data_id >= 0) && !e.attrs.empty()) {
+            d.data_to_corner = e.data_to_corner;
+            d.vertex_to_data = e.vertex_to_data;
+            d.point_ids = e.point_ids;
+            for (const int id : d.attrs) attrs_[std::size_t(id)].point_to_entry = attrs_[std::size_t(e.attrs.front())].point_to_entry;
+            return;
+        }
+    }
     if (d.att_table) traverse(d, *d.att_table);
     else traverse(d, c_.table);
 }
@@ -203,23 +214,25 @@ void AttributeDecoder::predict(const Dec& d, const T& t, const Attr& a, int meth
     const IVec& v2d = d.vertex_to_data;
     const std::size_t n = d2c.size();
     if (n * std::size_t(nc) > data.size()) bad("prediction map larger than the value count");
-    std::vector<std::int32_t> corr = data;  // corrections in, originals out (out may alias pred source)
+    // Corrections in, originals out, in place: entry p reads only its own correction and the originals of entries
+    // below p, and Transform::original reads all of its correction before it writes the output.
     std::int32_t* out = data.data();
+    const std::int32_t* const corr = data.data();
     std::vector<std::int32_t> pred(std::size_t(nc), 0);
     auto vtod = [&](std::int32_t v) -> std::int32_t {
         if (v < 0 || std::size_t(v) >= v2d.size()) bad("prediction vertex out of range");
         return v2d[std::size_t(v)];
     };
     auto parallelogram = [&](std::int32_t entry, std::int32_t ci, std::int32_t* res) { return draco::parallelogram(t, v2d, entry, ci, out, nc, res); };
-    auto from_previous = [&](std::size_t p) { tr.original(out + (p - 1) * nc, corr.data() + p * nc, out + p * nc, nc); };
+    auto from_previous = [&](std::size_t p) { tr.original(out + (p - 1) * nc, corr + p * nc, out + p * nc, nc); };
 
     if (method == PARALLELOGRAM || method == MULTI_PARALLELOGRAM || method == CONSTRAINED_MULTI_PARALLELOGRAM) {
         std::fill(pred.begin(), pred.end(), 0);
-        if (n) tr.original(pred.data(), corr.data(), out, nc);
+        if (n) tr.original(pred.data(), corr, out, nc);
         if (method == PARALLELOGRAM) {
             for (std::size_t p = 1; p < n; ++p) {
                 if (!parallelogram(std::int32_t(p), d2c[p], pred.data())) from_previous(p);
-                else tr.original(pred.data(), corr.data() + p * nc, out + p * nc, nc);
+                else tr.original(pred.data(), corr + p * nc, out + p * nc, nc);
             }
         } else if (method == MULTI_PARALLELOGRAM) {
             std::vector<std::int32_t> one(static_cast<std::size_t>(nc), 0);
@@ -241,7 +254,7 @@ void AttributeDecoder::predict(const Dec& d, const T& t, const Attr& a, int meth
                 if (count == 0) from_previous(p);
                 else {
                     for (auto& v : pred) v /= count;
-                    tr.original(pred.data(), corr.data() + p * nc, out + p * nc, nc);
+                    tr.original(pred.data(), corr + p * nc, out + p * nc, nc);
                 }
             }
         } else {
@@ -280,7 +293,7 @@ void AttributeDecoder::predict(const Dec& d, const T& t, const Attr& a, int meth
                 if (used == 0) from_previous(p);
                 else {
                     for (auto& v : pred) v /= used;
-                    tr.original(pred.data(), corr.data() + p * nc, out + p * nc, nc);
+                    tr.original(pred.data(), corr + p * nc, out + p * nc, nc);
                 }
             }
         }
@@ -407,7 +420,7 @@ void AttributeDecoder::predict(const Dec& d, const T& t, const Attr& a, int meth
                     pred[1] = out[off + 1];
                 }
             }
-            tr.original(pred.data(), corr.data() + p * 2, out + p * 2, 2);
+            tr.original(pred.data(), corr + p * 2, out + p * 2, 2);
         }
         return;
     }
@@ -417,14 +430,32 @@ void AttributeDecoder::predict(const Dec& d, const T& t, const Attr& a, int meth
         if (!tr.corrections_positive()) bad("geometric normal prediction without an octahedron transform");
         const Attr& pos = parent_position(a);
         const Octahedron& oct = tr.oct;
+        // Integer position of every table vertex, resolved once (vertex -> entry -> point -> position entry) instead of
+        // twice per fan corner; vertices without an entry are resolved, and rejected, only when a fan reaches them.
+        const bool legacy = s_.ver < version(2, 0);
+        const std::size_t nverts = std::size_t(t.num_vertices());
+        std::vector<std::int64_t> vpos(nverts * 3);
+        std::vector<std::uint8_t> vok(nverts, 0);
+        for (std::size_t v = 0; v < nverts && v < v2d.size(); ++v) {
+            const std::int32_t entry = v2d[v];
+            if (entry < 0 || std::size_t(entry) >= d.point_ids.size()) continue;
+            const std::uint32_t point = d.point_ids[std::size_t(entry)];
+            if (point >= pos.point_to_entry.size()) continue;
+            const std::size_t e = std::size_t(pos.point_to_entry[point]) * 3;
+            if (e + 3 > (legacy ? pos.values.size() : pos.portable.size())) continue;
+            for (std::size_t k = 0; k < 3; ++k) vpos[v * 3 + k] = legacy ? std::int64_t(pos.values[e + k]) : std::int64_t(pos.portable[e + k]);
+            vok[v] = 1;
+        }
         auto pos_corner = [&](std::int32_t c, std::int64_t* o) {
-            const std::int32_t entry = vtod(t.Vertex(c));
-            if (entry < 0) bad("normal prediction vertex has no entry");
-            const std::uint32_t point = d.point_ids.at(std::size_t(entry));
-            const std::uint32_t e = pos.point_to_entry.at(point);
-            for (int k = 0; k < 3; ++k)
-                o[k] = s_.ver < version(2, 0) ? std::int64_t(pos.values.at(std::size_t(e) * 3 + std::size_t(k)))
-                                              : std::int64_t(pos.portable.at(std::size_t(e) * 3 + std::size_t(k)));
+            const std::int32_t v = t.Vertex(c);
+            if (v < 0 || std::size_t(v) >= nverts || !vok[std::size_t(v)]) {
+                vtod(v);
+                bad("normal prediction vertex has no position");
+            }
+            const std::int64_t* q = &vpos[std::size_t(v) * 3];
+            o[0] = q[0];
+            o[1] = q[1];
+            o[2] = q[2];
         };
         for (std::size_t p = 0; p < n; ++p) {
             const std::int32_t ci = d2c[p];
@@ -456,7 +487,7 @@ void AttributeDecoder::predict(const Dec& d, const T& t, const Attr& a, int meth
             if (flips_.next()) for (auto& x : v) x = -x;
             std::int32_t po[2];
             oct.vector_to_coords(v, po[0], po[1]);
-            tr.original(po, corr.data() + p * 2, out + p * 2, 2);
+            tr.original(po, corr + p * 2, out + p * 2, 2);
         }
         return;
     }
@@ -567,10 +598,10 @@ void AttributeDecoder::decode_integer(Dec& d, Attr& a, int method, int transform
         }
         if (num_values > 0) {
             if (kind == PREDICTION_DIFFERENCE) {
-                std::vector<std::int32_t> corr = data, zero(std::size_t(nc), 0);
-                tr.original(zero.data(), corr.data(), data.data(), nc);
-                for (std::size_t i = std::size_t(nc); i < num_values; i += std::size_t(nc))
-                    tr.original(data.data() + i - std::size_t(nc), corr.data() + i, data.data() + i, nc);
+                const std::vector<std::int32_t> zero(std::size_t(nc), 0);
+                std::int32_t* v = data.data();  // in place: see predict()
+                tr.original(zero.data(), v, v, nc);
+                for (std::size_t i = std::size_t(nc); i < num_values; i += std::size_t(nc)) tr.original(v + i - std::size_t(nc), v + i, v + i, nc);
             } else if (d.att_table) {
                 predict(d, *d.att_table, a, kind, tr, data, nc);
             } else {

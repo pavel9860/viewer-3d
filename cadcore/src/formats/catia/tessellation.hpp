@@ -66,8 +66,9 @@ struct TessBody {
 };
 
 // Every geometry and polyline node of the stream, in stream order. Throws on any byte of a
-// node that does not fit the grammar, or a node that does not end at its framed length.
-std::vector<TessBody> decode_tessellation(ByteView stream, Generation generation);
+// node that does not fit the grammar, or a node that does not end at its framed length (the first such node in stream
+// order). CFV2 nodes are decoded on up to `threads` threads; the result does not depend on it.
+std::vector<TessBody> decode_tessellation(ByteView stream, Generation generation, unsigned threads = 1);
 
 // Adds one mesh per body with facets (face groups carry the face colours; the body kind comes
 // from the solid flag) and one polyline per edge or wire, all attached to `node`.

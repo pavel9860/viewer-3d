@@ -4,9 +4,12 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <exception>
+#include <functional>
 #include <string>
 
 #include "cadcore/error.hpp"
+#include "core/parallel.hpp"
 #include "formats/catia/tessellation_format.hpp"
 
 namespace cadcore::formats::catia {
@@ -186,12 +189,15 @@ std::vector<std::uint32_t> record(Reader& r, const Fields& f, std::uint32_t coun
     const std::uint32_t n = r.u32();
     if (n > kMaxCount || c[0] > n || c[1] > n || c[2] > n) bad("facet record counts out of range", at);
     if (mk & kPlaneNormal) r.skip(12);  // planar face normal
-    std::vector<std::uint32_t> strips(c[1]), fans(c[2]);
+    // Lengths and references are scratch, reused by the thread's next record; only the triangles are kept.
+    static thread_local std::vector<std::uint32_t> strips, fans, refs;
+    strips.resize(c[1]);
+    fans.resize(c[2]);
     std::uint64_t sum = std::uint64_t(3) * c[0];
     for (auto& v : strips) sum += v = f.length(r);
     for (auto& v : fans) sum += v = f.length(r);
     if (sum != n) bad("strip and fan lengths do not add up to the reference count", at);
-    std::vector<std::uint32_t> refs(n);
+    refs.resize(n);
     if (f.g == Generation::Cfv2) {  // fixed-width big-endian references: bounds checked once for the list
         r.need(std::size_t(n) * f.width);
         const std::uint8_t* b = r.here();
@@ -308,42 +314,90 @@ void face_list(Reader& r, TessBody& body, std::uint32_t count) {
 
 }  // namespace
 
-std::vector<TessBody> decode_tessellation(ByteView s, Generation generation) {
-    Reader r(s, generation);
-    std::vector<TessBody> bodies;
-    const std::string_view node(reinterpret_cast<const char*>(kNodeTag), 4);
-    std::size_t pos = 0, n;
-    while ((n = s.find(node, pos)) != ByteView::npos) {
-        if (n + kTokenAt + 6 > s.size) bad("node header ends with the stream", n);
-        const std::uint8_t* t = s.data + n + kTokenAt;
-        // Only the list token ff ff {00|02} 00 {00|01} marks geometry; root, group and symbol
-        // nodes carry other values there, and their children follow their header.
-        const bool token = t[0] == kListToken[0] && t[1] == kListToken[1] && (t[2] == 0 || t[2] == 2) && t[3] == 0 && t[4] <= kGeometryLists;
-        const bool geometry = token && t[4] == kGeometryLists, polyline = token && t[4] == 0 && t[5] != kLongCount;
-        if (!geometry && !polyline) {
-            pos = n + 4;
-            continue;
-        }
-        // Geometry and polyline nodes are framed: ff u32le length, 7 bytes before the tag.
-        if (n < kFrameBytes || s[n - kFrameBytes] != kFrame) bad("geometry node without framing", n);
-        const std::uint32_t framed = load_le<std::uint32_t>(s.data + n - 6);
-        const std::uint64_t end = n - kFrameBytes + std::uint64_t(framed);
-        if (end > s.size) bad("framed node beyond the stream", n);
-        r.seek(n + kTokenAt + 5);
-        TessBody b;
-        b.offset = n;
-        if (geometry) {
-            std::uint32_t count, normal_count;
-            b.positions = points(r, count, normal_count);
-            b.normals = normals(r, count, normal_count);
-            face_list(r, b, count);
-        } else {
-            face_list(r, b, 0);
-        }
-        if (r.pos() != end) bad("node does not end at its framed length", r.pos());
-        bodies.push_back(std::move(b));
-        pos = std::size_t(end);
+namespace {
+
+// A geometry or polyline node located by the scan: the tag offset and the framed end.
+struct NodeSpan {
+    std::size_t at;
+    std::size_t end;
+    bool geometry;
+};
+
+// Decodes the node at `n` with `r` (positioned anywhere); checks that it ends at its framed length.
+TessBody decode_node(Reader& r, const NodeSpan& n) {
+    r.seek(n.at + kTokenAt + 5);
+    TessBody b;
+    b.offset = n.at;
+    if (n.geometry) {
+        std::uint32_t count, normal_count;
+        b.positions = points(r, count, normal_count);
+        b.normals = normals(r, count, normal_count);
+        face_list(r, b, count);
+    } else {
+        face_list(r, b, 0);
     }
+    if (r.pos() != n.end) bad("node does not end at its framed length", r.pos());
+    return b;
+}
+
+}  // namespace
+
+std::vector<TessBody> decode_tessellation(ByteView s, Generation generation, unsigned threads) {
+    // Scan: node tags and frames only. Each node is framed, so the next search starts at the framed end without
+    // decoding the node. A scan error ends the scan; it is raised after the nodes before it have been decoded, so the
+    // first error in stream order is the one reported, as in a front-to-back decode.
+    std::vector<NodeSpan> nodes;
+    std::exception_ptr scan_error;
+    const std::string_view node(reinterpret_cast<const char*>(kNodeTag), 4);
+    try {
+        std::size_t pos = 0, n;
+        while ((n = s.find(node, pos)) != ByteView::npos) {
+            if (n + kTokenAt + 6 > s.size) bad("node header ends with the stream", n);
+            const std::uint8_t* t = s.data + n + kTokenAt;
+            // Only the list token ff ff {00|02} 00 {00|01} marks geometry; root, group and symbol
+            // nodes carry other values there, and their children follow their header.
+            const bool token = t[0] == kListToken[0] && t[1] == kListToken[1] && (t[2] == 0 || t[2] == 2) && t[3] == 0 && t[4] <= kGeometryLists;
+            const bool geometry = token && t[4] == kGeometryLists, polyline = token && t[4] == 0 && t[5] != kLongCount;
+            if (!geometry && !polyline) {
+                pos = n + 4;
+                continue;
+            }
+            // Geometry and polyline nodes are framed: ff u32le length, 7 bytes before the tag.
+            if (n < kFrameBytes || s[n - kFrameBytes] != kFrame) bad("geometry node without framing", n);
+            const std::uint32_t framed = load_le<std::uint32_t>(s.data + n - 6);
+            const std::uint64_t end = n - kFrameBytes + std::uint64_t(framed);
+            if (end > s.size) bad("framed node beyond the stream", n);
+            nodes.push_back({n, std::size_t(end), geometry});
+            pos = std::size_t(end);
+        }
+    } catch (...) {
+        scan_error = std::current_exception();
+    }
+
+    std::vector<TessBody> bodies(nodes.size());
+    // CFV3 carries one bit reader across the whole stream: its nodes are decoded in order by one reader. CFV2 nodes
+    // are byte-aligned and independent: contiguous runs of nodes of similar byte size are decoded in parallel.
+    const std::size_t pieces = generation == Generation::Cfv3 || nodes.size() < 2 ? 1 : std::min(nodes.size(), pieces_for(s.size, 1.5, threads));
+    if (pieces <= 1) {
+        Reader r(s, generation);
+        for (std::size_t i = 0; i < nodes.size(); ++i) bodies[i] = decode_node(r, nodes[i]);
+    } else {
+        std::vector<std::function<void()>> tasks;
+        std::size_t first = 0;
+        for (std::size_t k = 0; k < pieces && first < nodes.size(); ++k) {
+            // Piece k ends at the first node whose end passes (k + 1) / pieces of the stream.
+            const std::size_t bound = s.size / pieces * (k + 1);
+            std::size_t last = first + 1;
+            while (last < nodes.size() && (k + 1 == pieces || nodes[last - 1].end < bound)) ++last;
+            tasks.push_back([&, first, last] {
+                Reader r(s, generation);
+                for (std::size_t i = first; i < last; ++i) bodies[i] = decode_node(r, nodes[i]);
+            });
+            first = last;
+        }
+        run_all(tasks, threads);
+    }
+    if (scan_error) std::rethrow_exception(scan_error);
     return bodies;
 }
 

@@ -56,12 +56,7 @@ void Stream::end_bits() {
 
 // ---- BitSpan ------------------------------------------------------------------------------------------
 
-std::uint32_t BitSpan::bits(int k) {
-    if (k <= 32 && (pos_ >> 3) + 8 <= n_) {
-        const std::uint64_t w = load_le<std::uint64_t>(d_ + (pos_ >> 3)) >> (pos_ & 7);
-        pos_ += std::uint64_t(k);
-        return std::uint32_t(w & ((std::uint64_t(1) << k) - 1));
-    }
+std::uint32_t BitSpan::bits_tail(int k) {
     std::uint32_t v = 0;
     for (int i = 0; i < k; ++i) {
         if (pos_ >= std::uint64_t(n_) * 8) bad("EdgeBreaker symbol buffer exhausted");
@@ -98,7 +93,9 @@ struct SymbolCoder {
     std::uint32_t precision = 0, l_base = 0, shift = 0;
     struct Freq { std::uint32_t prob, cum; };  // together: one cache line per decoded symbol
     std::vector<Freq> f;
-    std::uint32_t* lut = nullptr;  // `precision` entries of the thread's scratch table
+    static constexpr std::uint32_t kLutBits = 12;
+    std::uint32_t lut_shift = 0;
+    std::vector<std::uint32_t> lut;  // bucket -> first symbol whose range reaches into the bucket
     const std::uint8_t* buf = nullptr;
     std::int64_t off = 0;
     std::uint32_t state = 0;
@@ -127,17 +124,18 @@ struct SymbolCoder {
             }
         }
         if (num_symbols == 0) return;
-        // Every entry is written below when the probabilities sum to the precision (else the stream is rejected), so the
-        // table is neither cleared nor freshly mapped for each symbol run (up to 4 MB): one buffer per thread, grown on demand.
-        static thread_local std::vector<std::uint32_t> scratch;
-        if (scratch.size() < precision) scratch.resize(precision);
-        lut = scratch.data();
+        // Coarse lookup: bucket b holds the symbol whose range contains b << lut_shift; read() steps forward from it
+        // over at most the symbols starting inside the bucket. A table of at most 2^kLutBits entries (16 KB) is built
+        // per symbol run instead of `precision` entries (up to 4 MB, mostly cache misses on build and on lookup).
+        lut_shift = shift > kLutBits ? shift - kLutBits : 0;
+        lut.resize(std::size_t(precision >> lut_shift));
         std::uint64_t c = 0;
+        std::size_t b = 0;
         for (std::uint32_t i = 0; i < num_symbols; ++i) {
             f[i].cum = std::uint32_t(c);
             const std::uint64_t next = c + f[i].prob;
             if (next > precision) bad("rANS probabilities exceed the precision");
-            for (std::uint64_t j = c; j < next; ++j) lut[std::size_t(j)] = i;
+            for (; b < lut.size() && (std::uint64_t(b) << lut_shift) < next; ++b) lut[b] = i;
             c = next;
         }
         if (c != precision) bad("rANS probabilities do not sum to the precision");
@@ -153,7 +151,8 @@ struct SymbolCoder {
     std::uint32_t read() {
         while (state < l_base && off > 0) state = state * kIoBase + buf[--off];
         const std::uint32_t quo = state >> shift, rem = state & (precision - 1);
-        const std::uint32_t sym = lut[rem];
+        std::uint32_t sym = lut[rem >> lut_shift];
+        while (f[sym].cum + f[sym].prob <= rem) ++sym;  // ends: the ranges cover [0, precision) and rem < precision
         state = quo * f[sym].prob + rem - f[sym].cum;
         return sym;
     }
@@ -171,15 +170,7 @@ void BitDecoder::start(Stream& s) {
     read_init(buf_, n, kAnsLBase, 3, off_, state_);
 }
 
-bool BitDecoder::next() {
-    if (!buf_) bad("rABS decoder used before it was started");
-    const std::uint32_t p = kP8Precision - prob_zero_;
-    if (state_ < kAnsLBase && off_ > 0) state_ = state_ * kIoBase + buf_[--off_];
-    const std::uint32_t x = state_, quot = x / kP8Precision, rem = x % kP8Precision, xn = quot * p;
-    const bool val = rem < p;
-    state_ = val ? xn + rem : x - xn - p;
-    return val;
-}
+void BitDecoder::not_started() { bad("rABS decoder used before it was started"); }
 
 // ---- DecodeSymbols ---------------------------------------------------------------------------------------
 

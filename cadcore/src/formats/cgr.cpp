@@ -22,7 +22,7 @@ int sniff(ByteView d, std::string_view ext) {
     return ext == "cgr" ? 1 : 0;
 }
 
-Scene decode(ByteView d, const DecodeOptions&) {
+Scene decode(ByteView d, const DecodeOptions& opt) {
     const catia::Store store = catia::read_store(d, 0);
     if (store.version != 2) fail(ErrorCode::Unsupported, "CGR: store version V5_CFV" + std::to_string(store.version));
     const catia::StreamInfo* graph = nullptr;
@@ -33,7 +33,7 @@ Scene decode(ByteView d, const DecodeOptions&) {
         }
     if (!graph) fail(ErrorCode::Malformed, "CGR: no SceneGraph data stream in the catalog");
     const auto stream = catia::read_stream(d, store, *graph);
-    auto bodies = catia::decode_tessellation(ByteView(stream.data(), stream.size()), catia::Generation::Cfv2);
+    auto bodies = catia::decode_tessellation(ByteView(stream.data(), stream.size()), catia::Generation::Cfv2, opt.threads);
     Scene scene;
     scene.format = "cgr";
     scene.nodes.push_back(Node{});
