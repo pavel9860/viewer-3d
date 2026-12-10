@@ -33,6 +33,10 @@ import sys
 import zipfile
 import zlib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I drops the script folder
+from sample_io import Ole, Result, text_of  # noqa: E402
+import sample_formats as fm  # noqa: E402  (detectors of the later-added formats)
+
 HEAD = 1 << 16          # bytes read from the start of every file
 TAIL = 1 << 14
 V5_SCAN = 24 << 20      # CATIA V5 release strings are searched in at most this many bytes
@@ -103,15 +107,15 @@ EXPECTED = [
     ("STEP (ISO 10303-21)", ["AP203 ed1", "AP203 ed2", "AP214 ed1", "AP214 ed3", "AP242 ed1", "AP242 ed2", "AP203/214/242 gzip (.stpz)"]),
     ("IGES", ["IGES 4.0 (flag 6)", "IGES 5.0 (flag 8)", "IGES 5.1 (flag 9)", "IGES 5.2 (flag 10)", "IGES 5.3 (flag 11)"]),
     ("Parasolid", ["x_b binary (any version)"]),
-    ("ACIS", ["SAB binary (any version)"]),
+    ("ACIS", []),
     ("OCCT BREP", ["Topology V1", "Topology V2", "Topology V3"]),
     ("JT", ["JT 8.x", "JT 9.x", "JT 10.x"]),
     ("3DM (Rhino)", ["archive 50 (Rhino 5)", "archive 60 (Rhino 6)", "archive 70 (Rhino 7)", "archive 80 (Rhino 8)"]),
     ("FreeCAD FCStd", ["FreeCAD 0.19", "FreeCAD 0.21", "FreeCAD 1.0"]),
-    ("SolidWorks", ["pre-2015 (OLE)", "2015+ container"]),
+    ("SolidWorks", []),
     ("Siemens NX PRT", ["NX (SPLMSSTR container v6)", "NX/UG (OLE, UG_PART)"]),
-        ("Autodesk Inventor", ["Inventor OLE (RSeStorage)"]),
-    ("Solid Edge", ["Solid Edge OLE"]),
+    ("Autodesk Inventor", []),
+    ("Solid Edge", []),
     ("Fusion 360", ["F3D (zip)", "F3Z (zip of f3d)"]),
     ("SketchUp SKP", ["SketchUp 2012 (v12)", "SketchUp 2014 (v14)"]),
     ("AutoCAD DWG", ["AC1009 (R11/R12)", "AC1012 (R13)", "AC1014 (R14)", "AC1015 (2000)", "AC1018 (2004)",
@@ -127,20 +131,32 @@ EXPECTED = [
     ("Draco", ["bitstream 2.2 mesh", "bitstream 2.2 point cloud"]),
     ("3MF", ["core 2015/02", "core 2015/02 +production", "core 2015/02 +beamlattice", "core 2015/02 +slice"]),
     ("AMF", ["AMF XML"]),
-    ("USD", ["usda text", "usdc binary", "usdz"]),
-    ("FBX", ["binary 7.x", "ASCII 7.x", "binary 6.x"]),
+    ("USD", ["usdz"]),
+    ("FBX", ["binary 6.1"]),
     ("Collada DAE", ["1.4.1", "1.5.0"]),
     ("VRML", ["VRML 1.0", "VRML 2.0 (VRML97)"]),
-    ("X3D", ["X3D XML 3.x", "X3D classic (.x3dv)"]),
+    ("X3D", []),
     ("3DS", ["3DS v3"]),
-    ("IFC", ["IFC2X3", "IFC4", "IFC4X3", "ifcXML", "ifcZIP"]),
+    ("IFC", ["IFC2X3", "IFC4", "IFC4X3"]),
     ("PDF 3D", ["PDF with U3D", "PDF with PRC"]),
 ]
+
+FORMATS.update(fm.NEW_FORMATS)
+_ORDER = []
+for _f in FORMATS.values():
+    if _f.family not in _ORDER:
+        _ORDER.append(_f.family)
+FORMATS = collections.OrderedDict(sorted(FORMATS.items(), key=lambda kv: _ORDER.index(kv[1].family)))  # families stay together
+_EXP = collections.OrderedDict(EXPECTED)
+for _name, _vars in fm.EXTRA_EXPECTED + fm.NEW_EXPECTED:
+    _EXP[_name] = list(_EXP.get(_name, [])) + [v for v in _vars if v not in _EXP.get(_name, [])]
+EXPECTED = list(_EXP.items())
 
 # Extensions that make a file a "candidate" for the unrecognised count (CAD / mesh / scene).
 CAD_EXTS = set()
 for _f in FORMATS.values():
     CAD_EXTS.update(_f.exts.split())
+CAD_EXTS.difference_update("xml json dat g ol".split())  # too generic to call a file "unrecognised"
 CAD_EXTS.update("x _x xmt_txt xmt_bin lwo ase md5mesh md5anim 3ds ac3d mdl b3d ms3d lxo cob nff smd vtk "
                 "dwf dwfx gcode skm ifcxml wrz stpz igs iges catpart catproduct".split())
 
@@ -154,135 +170,6 @@ IGES_FLAGS = {1: "1.0", 2: "ANSI Y14.26M-1981", 3: "2.0", 4: "3.0", 5: "ANSI Y14
 NON_CAD_ZIP = ("docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "jar", "apk")
 
 
-class Result(object):
-    __slots__ = ("fmt", "variant", "note")
-
-    def __init__(self, fmt, variant, note=""):
-        self.fmt, self.variant, self.note = fmt, variant, note
-
-
-def text_of(b):
-    """Head bytes as text: BOM aware, latin-1 otherwise (never raises)."""
-    if b[:2] == b"\xff\xfe":
-        return b[2:].decode("utf-16-le", "replace")
-    if b[:2] == b"\xfe\xff":
-        return b[2:].decode("utf-16-be", "replace")
-    if b[:3] == b"\xef\xbb\xbf":
-        b = b[3:]
-    return b.decode("latin-1")
-
-
-# --------------------------------------------------------------------------------------------
-# OLE (compound file) reader, bounds checked: directory names, CLSIDs, small streams.
-# --------------------------------------------------------------------------------------------
-class Ole(object):
-    def __init__(self, path):
-        self.f = open(path, "rb")
-        self.f.seek(0, 2)
-        self.size = self.f.tell()
-        h = self.read(0, 512)
-        if len(h) < 512 or h[:8] != b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
-            raise ValueError("not OLE")
-        sh, mh = struct.unpack_from("<HH", h, 30)
-        if not (7 <= sh <= 16 and 3 <= mh <= 12):
-            raise ValueError("bad sector shift")
-        self.ssz, self.msz = 1 << sh, 1 << mh
-        nfat, dirstart, _, cutoff, mfstart, nmf, difstart, ndif = struct.unpack_from("<IIIIIIII", h, 44)
-        self.cutoff = cutoff
-        self.nsec = max(0, (self.size - 512) // self.ssz)
-        fatsecs = [s for s in struct.unpack_from("<109I", h, 76) if s < 0xFFFFFFFA]
-        s, n = difstart, 0
-        while s < 0xFFFFFFFA and n < min(ndif, 4096):
-            sec = self.sector(s)
-            if len(sec) < self.ssz:
-                break
-            vals = struct.unpack("<%dI" % (self.ssz // 4), sec)
-            fatsecs += [v for v in vals[:-1] if v < 0xFFFFFFFA]
-            s, n = vals[-1], n + 1
-        self.fat = []
-        for s in fatsecs[:max(nfat, 0) or None][:65536]:
-            sec = self.sector(s)
-            if len(sec) == self.ssz:
-                self.fat += struct.unpack("<%dI" % (self.ssz // 4), sec)
-        self.entries = []
-        d = self.chain_bytes(dirstart, 1 << 24)
-        for i in range(0, len(d) - 127, 128):
-            e = d[i:i + 128]
-            ln = struct.unpack_from("<H", e, 64)[0]
-            typ = e[66]
-            if typ == 0 or ln < 2 or ln > 64:
-                continue
-            name = e[:ln - 2].decode("utf-16-le", "replace")
-            start, size = struct.unpack_from("<IQ", e, 116)
-            self.entries.append((name, typ, e[80:96].hex(), start, size & 0xFFFFFFFF))
-        self.mini = None
-        self.mfstart = mfstart
-
-    def read(self, off, n):
-        self.f.seek(off)
-        return self.f.read(n)
-
-    def sector(self, s):
-        if s >= self.nsec:
-            return b""
-        return self.read(512 + s * self.ssz, self.ssz)
-
-    def chain_bytes(self, start, cap):
-        out, s, n = [], start, 0
-        while s < 0xFFFFFFFA and n <= self.nsec and sum(map(len, out)) < cap:
-            out.append(self.sector(s))
-            s = self.fat[s] if s < len(self.fat) else 0xFFFFFFFE
-            n += 1
-        return b"".join(out)
-
-    def stream(self, name, cap=1 << 20):
-        for nm, typ, _, start, size in self.entries:
-            if nm == name and typ == 2:
-                size = min(size, cap)
-                if size >= self.cutoff:
-                    return self.chain_bytes(start, size)[:size]
-                if self.mini is None:
-                    root = self.entries[0]
-                    self.mini = self.chain_bytes(root[3], 1 << 24)
-                    mf = self.chain_bytes(self.mfstart, 1 << 22)
-                    self.minifat = struct.unpack("<%dI" % (len(mf) // 4), mf[:len(mf) // 4 * 4])
-                out, s, n = [], start, 0
-                while s < 0xFFFFFFFA and n < 100000 and sum(map(len, out)) < size:
-                    out.append(self.mini[s * self.msz:(s + 1) * self.msz])
-                    s = self.minifat[s] if s < len(self.minifat) else 0xFFFFFFFE
-                    n += 1
-                return b"".join(out)[:size]
-        return None
-
-    def names(self):
-        return [e[0] for e in self.entries]
-
-    def root_clsid(self):
-        return self.entries[0][2] if self.entries else ""
-
-    def appname(self):
-        """PIDSI_APPNAME of the SummaryInformation property set, if present."""
-        for nm in ("\x05SummaryInformation",):
-            d = self.stream(nm)
-            if not d or len(d) < 48:
-                continue
-            try:
-                nsets = struct.unpack_from("<I", d, 24)[0]
-                off = struct.unpack_from("<I", d, 44)[0]
-                if nsets < 1 or off + 8 > len(d):
-                    continue
-                nprops = struct.unpack_from("<I", d, off + 4)[0]
-                for i in range(min(nprops, 64)):
-                    pid, poff = struct.unpack_from("<II", d, off + 8 + 8 * i)
-                    if pid == 18 and off + poff + 8 <= len(d):
-                        typ, ln = struct.unpack_from("<II", d, off + poff)
-                        if typ == 0x1E and 0 < ln < 256:
-                            return d[off + poff + 8:off + poff + 8 + ln].split(b"\0")[0].decode("latin-1")
-            except struct.error:
-                continue
-        return None
-
-
 def ole_result(path):
     try:
         o = Ole(path)
@@ -291,12 +178,16 @@ def ole_result(path):
     names = set(o.names())
     app = o.appname()
     app_s = (" [%s]" % app) if app else ""
+    r = fm.sniff_ole(o, names)
+    if r:
+        return r
     if "UG_PART" in names:
         return Result("Siemens NX PRT", "NX/UG (OLE, UG_PART)")
     if "RSeStorage" in names or "RSeDb" in names:
-        return Result("Autodesk Inventor", "Inventor OLE (RSeStorage)", app or "")
+        stamp = fm.inventor_stamp(o)
+        return Result("Autodesk Inventor", "RSe stamp 0x%04x" % stamp if stamp else "Inventor OLE (RSeStorage)", app or "")
     if names & {"swXmlContents", "swXmlContents2"} or ("Contents" in names and "Config-0" in names):
-        return Result("SolidWorks", "pre-2015 (OLE)", app or "")
+        return Result("SolidWorks", "pre-2015 (OLE), release not read", app or "")
     if any("Solid Edge" in n or n in ("SolidEdgeDocument", "PartDocument") for n in names):
         return Result("Solid Edge", "Solid Edge OLE", app or "")
     if names & {"WordDocument", "Workbook", "Book", "PowerPoint Document", "VisioDocument"}:
@@ -408,6 +299,8 @@ def zip_result(path, size):
             return Result("CATIA 3DXML", "schema %s (3DEXPERIENCE exporter)" % schema)
         if gen and "CATIA V5" in gen:
             return Result("CATIA 3DXML", "schema %s (V5 exporter)" % schema)
+        if gen and "SOLIDWORKS" in gen.upper():
+            return Result("CATIA 3DXML", "schema %s (SOLIDWORKS exporter)" % schema, gen)
         return Result("CATIA 3DXML", "schema %s (other generator)" % schema, gen or "")
     if "[content_types].xml" in lowset and "3d/3dmodel.model" in lowset or \
             ("[content_types].xml" in lowset and any(n.endswith(".model") for n in low)):
@@ -422,6 +315,14 @@ def zip_result(path, size):
             if re.search(r"3dmanufacturing/%s/" % key, t):
                 ext.append("+" + tag)
         return Result("3MF", ("core %s %s" % (core.group(1) if core else "?", " ".join(ext))).strip())
+    try:
+        with open(path, "rb") as pf:
+            prefix = pf.read(16)
+    except OSError:
+        prefix = b""
+    r = fm.sniff_zip(names, low, member, prefix) or fm.ifczip_result(names, low, member)
+    if r:
+        return r
     if "document.xml" in lowset and any(n.endswith(".brp") for n in low):
         d = member("Document.xml", 1 << 14).decode("utf-8", "replace")
         m = re.search(r'ProgramVersion="(\d+)\.(\d+)', d)
@@ -439,8 +340,6 @@ def zip_result(path, size):
         return Result("Fusion 360", "F3Z (zip of f3d)")
     if any(n.endswith((".usd", ".usda", ".usdc")) for n in low):
         return Result("USD", "usdz")
-    if any(n.endswith(".ifc") for n in low):
-        return Result("IFC", "ifcZIP")
     if any(n.endswith(".amf") for n in low):
         return Result("AMF", "AMF XML (zip)")
     if "skp" and ("meta/meta.dat" in lowset or any(n.startswith("materials/") for n in low) and "document.xml" not in lowset):
@@ -495,6 +394,9 @@ def step_result(text):
     if "AP242" in name or "MANAGED_MODEL_BASED_3D_ENGINEERING" in name:
         e = {1: "ed1", 3: "ed2"}.get(ed, ("oid-ed%d" % ed) if ed else "ed?")
         return Result("STEP (ISO 10303-21)", "AP242 " + e)
+    for ap in ("AP209", "AP238", "AP210"):
+        if name.startswith(ap) or ("%s_" % ap) in name:
+            return Result("STEP (ISO 10303-21)", "%s ed%d" % (ap, ed) if ed else "%s ed?" % ap)
     short = {"INTEGRATED_CNC_SCHEMA": "AP238", "AP209_MULTIDISCIPLINARY_ANALYSIS_AND_DESIGN": "AP209",
              "STRUCTURAL_FRAME_SCHEMA": "CIS/2"}
     return Result("STEP (ISO 10303-21)", "other schema: %s" % short.get(name, name[:40]))
@@ -640,7 +542,7 @@ def mtl_like(t):
 
 
 def ply_result(head):
-    m = re.match(rb"ply(?:\r\n|\n|\r)(?:(?:comment|obj_info)[^\n\r]*(?:\r\n|\n|\r))*format (ascii|binary_little_endian|binary_big_endian) (\d\.\d)", head)
+    m = re.match(rb"ply[ \t]*(?:\r\n|\n|\r)(?:(?:comment|obj_info)[^\n\r]*(?:\r\n|\n|\r))*format (ascii|binary_little_endian|binary_big_endian) (\d\.\d)", head)
     if not m:
         return None
     v = {b"ascii": "ASCII", b"binary_little_endian": "binary little-endian",
@@ -670,27 +572,29 @@ def gltf_variant(ver, ext, kind):
 
 
 def glb_result(path, size, head):
-    ver, ln, typ = struct.unpack_from("<III", head, 4) if len(head) >= 12 else (0, 0, 0)
-    if ver == 1:  # glTF 1.0 binary: u32 length, u32 content length, u32 content format (0 = JSON)
-        return Result("glTF", "1.0 .glb")
+    ver = struct.unpack_from("<I", head, 4)[0] if len(head) >= 8 else 0
+    v1 = ver == 1  # glTF 1.0 binary: u32 length, u32 content length, u32 content format (0 = JSON), then the JSON
     if len(head) < 20:
-        return Result("glTF", "damaged .glb")
+        return Result("glTF", "1.0 .glb" if v1 else "damaged .glb")
     clen, ctype = struct.unpack_from("<II", head, 12)
-    if ctype != 0x4E4F534A or clen > JSON_MAX:
-        return Result("glTF", "damaged .glb")
-    try:
-        with open(path, "rb") as f:
-            f.seek(20)
-            doc = json.loads(f.read(clen).decode("utf-8", "replace"))
-    except Exception:
-        return Result("glTF", "damaged .glb")
-    gi = gltf_info(doc)
+    doc = None
+    if ctype == (0 if v1 else 0x4E4F534A) and clen <= JSON_MAX:
+        try:
+            with open(path, "rb") as f:
+                f.seek(20)
+                doc = json.loads(f.read(clen).decode("utf-8", "replace"))
+        except Exception:
+            doc = None
+    gi = gltf_info(doc) if doc is not None else None
+    if v1:
+        return Result("glTF", "1.0 .glb", fm.gltf_ext_note(doc) if isinstance(doc, dict) else "")
     if not gi:
         return Result("glTF", "damaged .glb")
-    return Result("glTF", gltf_variant(gi[0] or "?", gi[1], ".glb"))
+    return Result("glTF", gltf_variant(gi[0] or "?", gi[1], ".glb"), fm.gltf_ext_note(doc))
 
 
-def gltf_text_result(path, size, t0):
+def json_text_result(path, size):
+    """A JSON document: CityJSON, or glTF (.gltf)."""
     if size > JSON_MAX:
         return None
     try:
@@ -698,10 +602,13 @@ def gltf_text_result(path, size, t0):
             doc = json.loads(text_of(f.read()))
     except Exception:
         return None
+    r = fm.cityjson_result(doc)
+    if r:
+        return r
     gi = gltf_info(doc)
     if not gi or gi[0] is None:
         return None
-    return Result("glTF", gltf_variant(gi[0], gi[1], ".gltf"))
+    return Result("glTF", gltf_variant(gi[0], gi[1], ".gltf"), fm.gltf_ext_note(doc))
 
 
 def drc_result(head):
@@ -754,6 +661,9 @@ def identify(path, size, head, tail):
         return v5_result(path, size, h)
     if h.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
         return ole_result(path)
+    r = fm.solidworks_result(path, size, h)  # before the text sniffers: its random prefix may look like anything
+    if r:
+        return r
     if h.startswith(b"SPLMSSTR"):
         return Result("Siemens NX PRT", "NX (SPLMSSTR container v%d)" % h[8])
     if h.startswith(b"\xff\xfe\xff\x0eS\x00k\x00e\x00t\x00c\x00h"):
@@ -786,21 +696,17 @@ def identify_stream(path, size, h, tail):
         return glb_result(path, size, h)
     if h.startswith(b"DRACO"):
         return drc_result(h)
-    if h.startswith(b"Kaydara FBX Binary"):
-        v = struct.unpack_from("<I", h, 23)[0] if len(h) >= 27 else 0
-        return Result("FBX", "binary %d.%d" % (v // 1000, (v % 1000) // 100) if v else "binary")
+    r = fm.sniff_binary(h) or fm.dgn_v7_result(path, h)
+    if r:
+        return r
     if h.startswith(b"3D Geometry File Format "):
         m = re.match(rb"3D Geometry File Format\s+(\d+)", h)
         v = int(m.group(1)) if m else 0
         return Result("3DM (Rhino)", "archive %d (Rhino %d)" % (v, v // 10) if v >= 50 else "archive %d (Rhino <5)" % v)
     if h.startswith(b"%PDF-"):
         return pdf_result_cached(h)
-    if h.startswith(b"ACIS BinaryFile"):
-        return Result("ACIS", "SAB binary")
     if h.startswith(b"PS\x00\x00\x00") and b"TRANSMIT FILE" in h[:300]:
         return parasolid_result(h, True)
-    if h[:4] == b"U3D\x00":
-        return Result("PDF 3D", "U3D file")
     if h[:3] == b"PRC" and len(h) > 8:
         return Result("PDF 3D", "PRC file")
     if h[:2] == b"MM" and h[6:8] == b"\x02\x00" and len(h) >= 16:
@@ -819,11 +725,6 @@ def identify_stream(path, size, h, tail):
         m = re.match(rb"#UGC:(\d+) (\w+) (?:\d+ ){6}(\d+) ", h)
         return Result("PTC Creo/Pro-E", "#UGC:%s %s, format code %s" % (m.group(1).decode(), m.group(2).decode(), m.group(3).decode()) if m
                       else "Creo/Pro-E (#UGC header)")
-    if h.startswith(b"Version ") and b" JT" in h[:20]:
-        m = re.match(rb"Version (\d+)\.(\d+) JT", h)
-        return Result("JT", "JT %s.x" % m.group(1).decode() if m else "JT")
-    if h[:4] == b"\x04\x00\x00\x00" and False:
-        return None
     # --- binary STL before the text sniffers (a binary header may start with "solid")
     r = stl_result(path, size, h)
     if r:
@@ -846,16 +747,12 @@ def identify_stream(path, size, h, tail):
         r = occt_result(ts)
         if r:
             return r
-    if ts.startswith("#usda"):
-        return Result("USD", "usda text")
     if ts.startswith("#VRML"):
         m = re.match(r"#VRML V(\d\.\d)", ts)
         return Result("VRML", {"1.0": "VRML 1.0", "2.0": "VRML 2.0 (VRML97)"}.get(m.group(1) if m else "", "VRML (other)"))
-    if ts.startswith("#X3D"):
-        return Result("X3D", "X3D classic (.x3dv)")
-    if ts.startswith("; FBX"):
-        m = re.match(r"; FBX (\d+)\.(\d+)", ts)
-        return Result("FBX", "ASCII %s.x" % m.group(1) if m else "ASCII")
+    r = fm.sniff_text(t, ts)
+    if r:
+        return r
     if h.startswith(b"\x89PNG") or h.startswith(b"\xff\xd8\xff") or h.startswith(b"GIF8") or h.startswith(b"RIFF") \
             or h.startswith(b"MZ") or h.startswith(b"\x7fELF") or h.startswith(b"Rar!") or h.startswith(b"7z\xbc\xaf") \
             or h[:2] == b"BM" or h.startswith(b"II*\x00") or h.startswith(b"MM\x00*"):
@@ -863,17 +760,7 @@ def identify_stream(path, size, h, tail):
             return Result("(non-CAD)", "archive (rar/7z), contents not expanded")
         return Result("(non-CAD)", "image/binary/archive")
     if ts.startswith("<"):
-        low = ts[:8192]
-        if re.search(r"<COLLADA\b", low):
-            m = re.search(r'<COLLADA[^>]*\sversion="([\d.]+)"', low)
-            return Result("Collada DAE", m.group(1) if m else "version missing")
-        if re.search(r"<X3D\b", low):
-            return Result("X3D", "X3D XML 3.x")
-        if re.search(r"<amf\b", low):
-            return Result("AMF", "AMF XML")
-        if re.search(r"<(?:ifc:)?ifcXML\b|<ifcXML", low):
-            return Result("IFC", "ifcXML")
-        return Result("(non-CAD)", "XML/HTML")
+        return fm.sniff_xml(ts[:16384]) or Result("(non-CAD)", "XML/HTML")
     r = dxf_result(h)
     if r:
         return r
@@ -881,16 +768,16 @@ def identify_stream(path, size, h, tail):
     if r:
         return r
     if ts[:1] == "{" or ts[:1] == "[":
-        r = gltf_text_result(path, size, ts)
+        r = json_text_result(path, size)
         if r:
             return r
-        return Result("(non-CAD)", "JSON (other)")
+        return fm.cityjson_head_result(ts) or Result("(non-CAD)", "JSON (other)")
     r = obj_result(t)
     if r:
         return r
     if mtl_like(t):
         return Result("(non-CAD)", "MTL material library")
-    return None
+    return fm.sniff_text_late(t)
 
 
 _pdf_path = [None, 0]
@@ -928,10 +815,8 @@ def classify(args):
         res = identify(path, size, head, tail)
         if res is not None and res.fmt == "PDF":
             res = pdf_result(path, size)
-        # SolidWorks 2015+ container: marker 00 00 00 04 at +4, three SolidWorks extensions
-        if res is None and len(head) >= 8 and head[4:8] == b"\x00\x00\x00\x04" and ext in ("sldprt", "sldasm", "slddrw") \
-                and size > 4096:
-            res = Result("SolidWorks", "2015+ container")
+        if res is None:  # SolidWorks 2015+ (marker + first entry header + release entry), then extension-assisted rules
+            res = fm.ext_assisted(ext, head, text_of(head[:65536]))
     except Exception as e:  # a parser bug must not stop the walk; report as unrecognised
         res = Result("(parser error)", type(e).__name__)
     if res is None:
@@ -1005,6 +890,16 @@ def build_rows(records):
     return tot, uniq, exts
 
 
+def add_feature_rows(records, tot, uniq):
+    """Rows that are not one-per-file: a glTF file counts once in each extension row it uses (`ext:` in its note)."""
+    for tag, fmt, var, note, digest, size, ext in records:
+        if fmt == "glTF" and note.startswith("ext:"):
+            for e in note[4:].split(","):
+                key = ("glTF extension", e + (" (1.0)" if var.startswith("1.0") and e in ("KHR_binary_glTF", "KHR_materials_common") else ""))
+                tot[key][tag] += 1
+                uniq[key][tag].add(digest)
+
+
 def fmt_count(tot, uniq, key, tag):
     t = tot[key][tag] if key in tot else 0
     if not t:
@@ -1015,6 +910,7 @@ def fmt_count(tot, uniq, key, tag):
 def render(records, tags, generated_note, args_cmd, date):
     live = [r for r in records if not r[1].startswith("(")]
     tot, uniq, exts = build_rows(live)
+    add_feature_rows(live, tot, uniq)
     out = []
     out.append("# Test samples by format and version\n")
     out.append("Date: %s. Regenerate with `%s`.\n" % (date, args_cmd))
@@ -1046,8 +942,10 @@ NOTES = [
     "strings may be reported as older, and one that carries compatibility strings of a newer release as newer (not verified "
     "against the writer). Files written before R7 carry only the CGM tag `CXR<n>`, shown as `V5R<n> (CXRn tag)` (mapping assumed). "
     "Files with neither string show `release not readable`.",
-    "- CATIA V4 (.model/.exp), V6/3DEXPERIENCE native 3DXML, JT 8/9, USD, FBX, AMF, X3D, VRML, glTF 1.0: no sample exists, so no "
-    "detector for them could be checked on real data; the rows exist to show the gap. The V4 detector is not implemented.",
+    "- CATIA V4 (.model/.exp) and V6/3DEXPERIENCE native 3DXML: no sample exists and the V4 detector is not implemented; the rows "
+    "show the gap. Rows with 0 files for any other format are detectors written from the format's published layout or from memory "
+    "and never run on real data (marked in the gap list): Navisworks NWC/NWF, Maya binary, X3D binary, PMD, Ogre skeleton, MD5 anim, "
+    "BCF 2.1/3.0, CityGML 1.0, cmpt, I3S 1.x, LWS 5, legacy HDF5 Alembic, binary CGM v3.",
     "- STEP: edition from the FILE_SCHEMA name and object identifier (`{1 0 10303 <part> <edition> ...}`); AP242 edition 2 is "
     "identified by identifier edition 3 (my reading of the standard, not verified on a sample). `AP214 ed1` includes files with "
     "no identifier; `CC2` marks the `AUTOMOTIVE_DESIGN_CC2` schema.",
@@ -1055,11 +953,34 @@ NOTES = [
     "(1 = 1.0 ... 11 = 5.3); flag values are shown beside the release.",
     "- Parasolid: the schema number `SCH_<n>_...` gives the major version (n without its last five digits); the older "
     "`T51 : TRANSMIT FILE` form is handled the same way.",
-    "- SolidWorks 2015+, Inventor, NX and Creo: the container is identified (SolidWorks 2015+: marker `00 00 00 04` at offset 4 "
-    "together with a SolidWorks extension, the only extension-assisted rule; Inventor and pre-2015 SolidWorks: OLE streams; "
-    "NX: `SPLMSSTR` header or the OLE `UG_PART` stream; Creo: `#UGC:` header). The product release is not read: no reliable "
-    "field was found (Inventor files carry other releases' compatibility strings, NX files carry several `NX n.n` strings). "
-    "For Creo the number shown is the header's format code, not a release.",
+    "- SolidWorks 2015+: marker `00 00 00 04` at offset 4, then the first zip-like entry header `14 00 06 00 08 00` within the first "
+    "128 bytes with a printable nibble-swapped name (content only, no extension rule). Entry names are nibble-swapped; the entry "
+    "`_MO_VERSION_NNNNN/...` gives the release as 2007 + N/1000 (8000 = 2015 ... 19000 = 2026). The release is INFERRED from that "
+    "pattern, not read from a documented field. OLE-based SolidWorks files carry the same number as a `_MO_VERSION_NNNN` storage name "
+    "(same rule; one file with 10000 is an OLE container of release 2017 by the rule, so the label `pre-2015` is only used below 8000).",
+    "- Inventor: no release string is stored in readable form. The row key is the database stamp in `RSeDb` (0x4016 ... 0x401e, "
+    "rising with the writing release; the 4 bytes around the last-save FILETIME). Mapping stamp -> release is NOT known; "
+    "it is an ordering only. NX: `SPLMSSTR` header or OLE `UG_PART`; Creo: `#UGC:` header, the number is a format code. "
+    "Solid Edge: version number = low 16 bits of the first `BuildVersions` word (104 = ST4 from memory, one sample).",
+    "- Revit: release from the UTF-16 text of the `BasicFileInfo` stream (`Format: <year>`, older files `Autodesk Revit <year>`), "
+    "project vs family/template from `ProjectInformation` / `PartAtom`; rvt/rfa/rft/rte templates are not distinguishable by bytes. "
+    "The OLE reader now handles version 4 files (4096-byte sectors, 4096-byte header), which Revit and 3ds Max use.",
+    "- ArchiCAD (`ROF FDB`): no release in the header; Vectorworks: year = 1995 + major of the second `VW<a.b.c>` field (inferred); "
+    "Navisworks: `lichunk-NNN` is the chunk-format counter (the `navisworks:NNN` number is kept in the note, meaning unknown); "
+    "nwd and nwf share the header, nwc is not detected; 3ds Max: container only, release not read; eDrawings: eprt/easm/edrw share one "
+    "layout (HSF version only).",
+    "- DGN V7: first element `?8 09 FE 02`; 2D/3D from bit 0x40 of byte 1214 (from memory of the format, consistent with file names); "
+    "V8 is an OLE file with `Dgn~H`. DWF: `(DWF Vnn.nn)` ASCII, DWF 6 zip (with or without the 12-byte prefix), DWFx = XPS package. "
+    "Binary CGM: BEGMF then METAFILE VERSION; HP-GL/2 vs HP-GL from HP-GL/2-only commands or the `%-1B`/`%0B` escape.",
+    "- ifcXML / CityGML / gbXML / 3DXML plain / STEP-XML: from the document root and namespaces; the ifcXML schema comes from the "
+    "namespace (a file whose comment says IFC2X3 but whose namespace says IFC2x2 is shown as IFC2x2). ifcZIP: the schema of the "
+    "inner file. U3D: the two header version numbers are printed raw (one sample shows 256.0, meaning not verified).",
+    "- Mesh/point formats: LAS/LAZ version from header bytes 24/25, LAZ = point-format bit 7 or a laszip VLR, COPC = first VLR; "
+    "PTX by its 10-line header, PTS and XYZ only with their extension (plain numbers have no signature; the second extension-assisted rule, "
+    "with legacy HDF5 Alembic `.abc` and X3D binary `.x3db`); OpenSCAD and Abaqus INP by content statistics (INP is a generic solver "
+    "keyword format also used by CalculiX); Blender version from the header digits; FBX binary with an invalid version word is shown as such.",
+    "- glTF extensions: rows `glTF extension` count a file once per extension it lists in `extensionsUsed`/`extensionsRequired` "
+    "(files appear in several rows; the rows do not add up to the glTF file count).",
     "- SketchUp: the `{major.minor.build}` string of the header; year = 2000 + major for 13 and later (the 2021+ format is a zip "
     "behind the same header).",
     "- Dedup: `unique / total` counts content hashes (BLAKE2b-128) within each source; a file present in both sources is counted "
@@ -1069,8 +990,17 @@ NOTES = [
 ]
 
 
+LICENCE_NOTE = (
+    "The `samples/dl-*` folders (`dl-dassault`, `dl-mcad`, `dl-aec`, `dl-mesh`) hold files downloaded from public repositories "
+    "and archives; many of those repositories declare no licence, and the assimp `models-nonbsd` models are not under the "
+    "BSD licence of the rest of assimp. Those files are local test input only: they are not redistributed, not committed, and "
+    "only counts appear in this file. Each `dl-*` folder records url, licence as found, sha256 and why the file was kept in "
+    "its `SOURCES.tsv` files (git-ignored with `samples/`).")
+
+
 def skipped_counts(roots, include_generated):
-    gen = links = 0
+    """(files under generated/, symbolic links, files under _redundant/) that the walk does not count."""
+    gen = links = red = 0
     for root, tag in roots:
         if tag != "samples":
             continue
@@ -1084,12 +1014,15 @@ def skipped_counts(roots, include_generated):
                 if os.path.islink(os.path.join(dp, d)):
                     links += 1
             rel = os.path.relpath(dp, base)
-            if rel == "baselines" or rel.startswith("baselines" + os.sep):
+            if rel == "_redundant":
+                red += sum(len(f) for _, _, f in os.walk(dp))
+                dn[:] = []
+            elif rel == "baselines" or rel.startswith("baselines" + os.sep):
                 dn[:] = []
             elif rel == "generated" or rel.startswith("generated" + os.sep):
                 if not include_generated:
                     gen += len(fn)
-    return gen, links
+    return gen, links, red
 
 
 def natural(s):
@@ -1204,8 +1137,12 @@ def main():
     out.append("")
     skipped = skipped_counts(roots, args.include_generated)
     out.append("Skipped on purpose: %d files under `samples/generated` (our own generator output; `--include-generated` "
-               "counts them), %d symbolic links (never followed); `samples/baselines/` and every `.git` directory are not walked.\n"
-               % (skipped[0], skipped[1]))
+               "counts them), %d files under `samples/_redundant` (moved there by `sample_prune.py`, `--undo` restores them), "
+               "%d symbolic links (never followed); `samples/baselines/` and every `.git` directory are not walked.\n"
+               % (skipped[0], skipped[2], skipped[1]))
+    out.append("## Licence\n")
+    out.append(LICENCE_NOTE)
+    out.append("")
     text = "\n".join(out) + "\n"
     if args.markdown:
         with open(args.markdown, "w") as f:
