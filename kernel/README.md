@@ -87,7 +87,20 @@ Builds: edition 2024, workspace lints in the root Cargo.toml, release profile `o
   canvas was not measured: headless Chrome gives WebGL on the Intel GPU with `--use-angle=gl-egl`, but the machine was busy
   again before the run (not verified that the 2D canvas is accelerated); a copy-free present is
   impossible without WebGL (ImageData cannot wrap shared wasm memory).
+- Instancing leftovers: record buffers are sized for the worst case (no overflow growth); WebGL and the preview expand
+  instances (no instanced WebGL); `render_test`/`preview_test` not run on KINS files; timings taken on a loaded machine.
+- CATIA CGM to mesh: 0 failed faces, 0 open mesh edges on 1,561 parts (17 corrupt inputs excluded). Unproved, no corpus
+  instance separates the readings (`cadcore/research/cgm/FINDINGS.md`, Status 2026-12-10, names the settling instance):
+  the circle p-curve frame on a NURBS surface (knot start or box middle) and the kind 13 matrix order. `cgm --out` is
+  dominated by the single-threaded simplification (17-26 s on the 292k-face part).
+- Other exact formats (IGES, SAT, Parasolid, OCCT BREP, 3DM) need IR v3 (3D vertices and edge curves, faces without
+  p-curves): waiting for the user's go (proposal in `cadcore/research/cgm/KERNEL_SPEC.md`).
+- Booleans and fillets are verified on 15 STEP files with one cylinder tool; no corpus-wide run.
+- Writers: kinds 13/14 are written as spline fits, not exact entities.
+- STEP import: 18,313 validator violations judged to be file data, not proved per file.
 - Tessellation: edges are sampled 10x finer than faces by default (`tess::Opts::edge_ratio` 0.1): 2-3x the triangles.
 - Waiting for the user: faces that fail after triangulation still emit triangles; presenting the CPU frame through a
-  WebGL texture is not approved; the user judges colours, edges, the preview UI and the detail levels.
+  WebGL texture is not approved; the user judges colours, edges (smooth edges drawn at half intensity), the preview UI, the detail levels and the
+  meshes changed by the CGM rounds (`renders/cgm-faces`, `renders/cgm-edges`, `renders/cgm-leftovers`, git-ignored). Edge
+  detail levels were rejected (2026-12-09).
 - What decoding and encoding still need from the kernel: `DECODING_NEEDS.md`.
