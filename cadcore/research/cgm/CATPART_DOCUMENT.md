@@ -50,3 +50,28 @@ Little-endian. `0f 00`, u32 1, u8 0, u32 N, N node records, u32 M, M leaf record
 
 Prototype readers (Python, research only): doc/v5.py (catalog with control-character names, Data sections), doc/osm.py
 (OSMX objects and name table), doc/conts.py (container streams by class), doc/rel.py (saving release from Project).
+
+## CATBRepModeContainer
+u32le: 4, 2, 2, 0; an array of 17 (`18 3 2 3 18 3 -1 19 -1 3 -1 -1 -1 3 -1 -1 -1`, the same in all 19 parts); 10 and
+10 key slots holding the tags of MechanicalPart, HybridBody, GSMTool, the three planes and the Solid (-1 empty); 17
+values (CATPrtCont object ids 9, 11, 13, 19, 3 and 7); 7 zero words. The slot of a key depends on the tag's value (the
+hash is not decoded: tag modulo 2..39 does not explain it). A writer that uses the tags of one corpus part can write
+the table CATIA wrote for exactly those tags.
+
+## CATPrtCont (datum-solid part)
+From `7c 04` to `7c 0b` the stream is the same in 18 of the 19 parts once its numbers are tokenised; the 19th differs
+only where a number is small enough for the 2-byte compact form. The numbers:
+- T, the save time (Unix seconds, u32), in every object header (twice) and in the document GUID;
+- the document GUID (`f6` + 16 bytes): u32 machine, u32 process (the same in all 19: one machine), u32 T, u32 counter;
+- stamps: one counter (high half per session, low half increasing), two per object (header, trailer);
+- tags: a second counter, one per object (0x6a29..0x6a43 in one part); objects name others by tag (MechanicalPart
+  -> MechanicalPartProperties, HybridBody -> Solid, each plane -> its GSMInternal), as does the relation block;
+- the constants 0x1624, 0x1601 (each plane) and -1.
+Around it: the OSMX header (release string "V5R28SP6HF0", then `LS=0R`, once `LS=0O`), the `7c 0c` table of 12
+startup-catalog links (identical in all 19), the `7c 0b` block (identical but for its last 3 bytes, which look like
+uninitialised memory: c0 c0 c0, f3 f3 f3), and the name table (the same names but the part's and the solid's).
+
+## CATProdCont
+The same pattern, with document links `e5 33` (51 bytes: document GUID, T, counter) and a name table that shares
+equal strings (part number = nomenclature leaves one entry out and shifts later indices). Byte templates therefore do
+not generalise: the writer needs an OSMX encoder (name pool, chunks, relations) proven by re-encoding corpus streams.
