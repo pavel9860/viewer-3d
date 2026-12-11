@@ -68,8 +68,8 @@ only where a number is small enough for the 2-byte compact form. The numbers:
   -> MechanicalPartProperties, HybridBody -> Solid, each plane -> its GSMInternal), as does the relation block;
 - the constants 0x1624, 0x1601 (each plane) and -1.
 Around it: the OSMX header (release string "V5R28SP6HF0", then `LS=0R`, once `LS=0O`), the `7c 0c` table of 12
-startup-catalog links (identical in all 19), the `7c 0b` block (identical but for its last 3 bytes, which look like
-uninitialised memory: c0 c0 c0, f3 f3 f3), and the name table (the same names but the part's and the solid's).
+startup-catalog links (identical in all 19), the `7c 0b` extension records (identical but for the solid's
+colour, RGBA c0c0c0ff, f3f3f3ff, ...; earlier read here as uninitialised memory, which was wrong), and the name table (the same names but the part's and the solid's).
 
 ## CATProdCont
 The same pattern, with document links `e5 33` (51 bytes: document GUID, T, counter) and a name table that shares
@@ -122,14 +122,37 @@ One `7c 09` frame per object, in object order (record k belongs to object k: tru
 f&4: (with f&1: a value) else u8 (0 or 1) and a value; f&8: compact; f&0x10, f&0x40: a value (value = `e5` link,
 `f6` GUID or compact). The `7c 0a` body gives values to the object's link attributes (kinds 0x17, 0x1a, written
 `fe` in `7c 07`): name ref, then a value (compact, `fd` + compact + ref, or `e5` link), or for a list type a
-compact n, compact 0, n (value, compact) pairs; ends with `fe`.
+compact n, compact 0, n items; ends with `fe` (or the frame ends). Value: compact; `fd`, an object (compact index, or `e5` link + compact
+for an object of another document), name ref (that object's attribute: a list attribute given as `fd` points at another object's list instead of
+holding a count); `05` + compact (object index); `e5` link + compact. List item: a value and a compact, or `fe`
+alone (no item).
 
 ### Link frame (`7c 0c`)
 Compact count, then entries: compact, one or more `e5` links, optional `e6` + compact. In 2987 streams the count
 is the number of entries; in 16 it is not (open).
 
-### Whole streams (doc/osmx.py decode/encode_full; frame `7c 0b` still carried as bytes)
-Byte-exact: 38 of 38 streams of the datum-solid parts; all 81 V5R28 CATProdCont; 41 of 81 V5R28 CATPrtCont;
-corpus-wide 785 of 891 CATProdCont, 138 of ~900 CATPrtCont. Open, by count: relation list values with `fd`; a
-relation head form (`compact 5`); kinds 3 and 8; layout B (formats before 0xa0); link-frame counts; frame `7c 0b`
-(its last three bytes vary between otherwise identical parts and look uninitialised).
+### Extension records (frame `7c 0b`)
+One record per object, in object order (record count = object count in every stream that parses: all 1501 OSMX
+streams of the corpus list). Record: compact n, n entries: name ref, compact code, value by code: 0 none;
+2..5 compact; 6 real (`e6` + f64, `e7`/`e8`/`e9`); 11, 14 name ref; 13 packed: u8 tag 0xe8..0xef, then
+tag-0xe6 bytes (the solid's colour is `ec` 84 03 R G B A under VPMesh). Examples: FromCATPart/IsRoot (code 2,
+value 1) on the product, VPGlobal/FromArtToShape on planes, VPMesh (colour) on the solid,
+FeatureForColor/SelectingFeatureForColorUuid on coloured faces. The names they use come last in the name table.
+
+### Semantic layer (doc/osmx_sem.py)
+decode(stream) gives a document: header fields, link-table entries, and objects with named fields (kind,
+flags, class, name, id, stamp or GUID, tag and times, mode, refs, link), typed attributes (name, key, type code,
+type name, value or list, block), trailer (knowledgeware parameter: unit, kind, value), relation (head, values by
+attribute name) and extension record. Names are strings; the name table is not kept: build() makes it in
+first-use order (objects, relations, extension records) and then appends the names no record uses
+(document['extra_names']). This order reproduces every table that decodes.
+doc/osmx_sem_generate.py edits decoded documents (renames the part and solid, moves every stamp), builds them
+and decodes them back: the result equals the edited document, the new names are in the table and the old ones
+are gone (38 of 38 datum-solid streams). Whether CATIA accepts such files is not yet tested.
+
+### Whole streams (doc/osmx_sem.py decode/build; doc/osmx.py token codec)
+Semantic decode/build, byte-exact: 38 of 38 streams of the datum-solid parts; all V5R28 parts that load (76
+CATPrtCont, 76 CATProdCont; 5 of the 81 listed no longer open as CATIA files); corpus-wide (all V5 releases in the list): 407 of 407
+CATPrtCont, 406 of 407 CATProdCont (the other holds a kind-8 object), 202 of 851 other OSMX containers.
+Open: kinds 3 and 8; layout B (formats before 0xa0); other container types; link-frame counts (16 streams;
+entries are read to the frame end, the count is kept as given).
