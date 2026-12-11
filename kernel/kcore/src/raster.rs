@@ -166,7 +166,9 @@ pub struct Seg {
 
 /// one chunk's binning output: the records, and per tile (row-major) the indices of the records overlapping it in
 /// record order: `list[start[t]..start[t + 1]]`. `need` is the list length the frame required; when it exceeds
-/// `list.len()` the caller grows the list and bins again. The same for the edge segments.
+/// `list.len()` the caller grows the list and bins again. The same for the edge segments (`sneed`, `slist`).
+/// When the frame has more records than `rec.len()` (or segments than `seg.len()`) the excess is only counted: `need`
+/// (`sneed`) is then the count with `OVER` set, the tile lists are not built, and the caller grows the array and bins again.
 pub struct Bins<'a> {
     pub rec: &'a mut [Rec],
     pub start: &'a mut [u32],
@@ -177,6 +179,9 @@ pub struct Bins<'a> {
     pub slist: &'a mut [u32],
     pub sneed: &'a mut u32,
 }
+
+/// set in `Bins::need` / `sneed` (with the count in the low bits) when the records / segments did not fit their array
+pub const OVER: u32 = 1 << 31;
 
 /// the frame: colours, and with `KEEP_DEPTH` the depth (1/z) and triangle id of every pixel (else empty slices)
 pub struct Frame<'a> {
@@ -457,6 +462,10 @@ pub fn bin(m: &Mesh, cl: &[Cluster], cam: &Cam, c: &mut [Vtx], b: &mut Bins, t0:
 pub fn finish_bins(cam: &Cam, b: &mut Bins, nr: usize) {
     let (ntx, nty) = (cam.ntx as usize, cam.nty as usize);
     let rec = &*b.rec;
+    if nr > rec.len() {
+        *b.need = nr as u32 | OVER;
+        return;
+    }
     bucket(nr, |i| { let r = &rec[i]; [r.minx, r.maxx, r.miny, r.maxy] }, ntx, nty, b.start, b.list, b.need);
 }
 
@@ -567,7 +576,8 @@ pub fn bin_clusters(m: &Mesh, paint: Paint, cl: &[Cluster], cam: &Cam, vw: &View
                 let (minx, maxx) = (minx.max(0), maxx.min(wl));
                 let pl = planes(&x, &y, &z, area.abs() as f64, &[cn[corner[0].min(2)], cn[corner[1].min(2)], cn[corner[2].min(2)]], minx, miny);
                 let flat = (cn[0] == cn[1] && cn[1] == cn[2]) as u32;
-                rec[nr] = Rec { x, y, z, area: area.abs() as f64, tid: tid0 + t as u32, rgb, minx, maxx, miny, maxy, pl, flat, key, pad: 0 };
+                // (records beyond the array are only counted: `finish_bins` reports them)
+                if nr < rec.len() { rec[nr] = Rec { x, y, z, area: area.abs() as f64, tid: tid0 + t as u32, rgb, minx, maxx, miny, maxy, pl, flat, key, pad: 0 }; }
                 nr += 1;
             }
         }
@@ -1286,8 +1296,7 @@ pub fn finish_edges(cam: &Cam, b: &mut Bins, nr: usize) {
     let (wm, hm) = (cam.w as i32 - 1, cam.h as i32 - 1);
     let seg = &*b.seg;
     if nr > seg.len() {
-        // too many segments for the record array: report them as needed list entries (the caller grows both)
-        *b.sneed = nr as u32 + b.slist.len() as u32 + 1;
+        *b.sneed = nr as u32 | OVER;
         return;
     }
     let boxf = |i: usize| { let s = &seg[i]; [(s.x[0].min(s.x[1]).max(0.0) as i32).min(wm), (s.x[0].max(s.x[1]).max(0.0) as i32).min(wm), (s.y[0].min(s.y[1]).max(0.0) as i32).min(hm), (s.y[0].max(s.y[1]).max(0.0) as i32).min(hm)] };

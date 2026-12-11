@@ -1,5 +1,5 @@
 //! native timing of kcore::raster on a `brep mesh --out` file (baked, or instanced with `--instanced`): raster_bench FILE.mesh [W H]
-//! Reports (HASHES=file: frame hashes of 6 views, compared when the file exists; FLAT=1: flat shading; FULL=1 with PROF=file: whole frames only), per phase (bin triangles, bin edges, tile setup with background fill, triangles, shading, edges), the mean over 6 views of the fastest of 9
+//! Reports (HASHES=file: frame hashes of 6 views, compared when the file exists; FLAT=1: flat shading; FULL=N with PROF=file: one pass with stage switches N per repetition; REPS=n repetitions), per phase (bin triangles, bin edges, tile setup with background fill, triangles, shading, edges), the mean over 6 views of the fastest of 9
 //! repetitions (robust to a busy machine), on one thread.
 use kcore::raster::*;
 use std::time::Instant;
@@ -80,7 +80,8 @@ fn cpu() -> f64 {
     t.s as f64 + t.ns as f64 * 1e-9
 }
 
-/// what one thread needs for its chunk: capacities of its records, segments and vertex cache
+/// what one thread starts with for its chunk: capacities of its records, segments and vertex cache (the records and
+/// segments grow when a frame needs more: `Ch::bin`)
 pub struct Caps { pub rec: usize, pub seg: usize, pub vc: usize }
 
 /// one chunk's binning output and vertex cache (the page's per-thread buffers)
@@ -92,17 +93,24 @@ impl Ch {
     fn bins(&mut self) -> Bins<'_> {
         Bins { rec: &mut self.rec, start: &mut self.start, list: &mut self.list, need: &mut self.need, seg: &mut self.seg, sstart: &mut self.sstart, slist: &mut self.slist, sneed: &mut self.sneed }
     }
-    /// bin chunk `i` of `k` with `w`, growing the lists until they hold the frame (as the page does); returns the CPU seconds
-    /// of the last attempt for the triangles and for the edges (the scene bins both at once: all in the first)
+    /// bin chunk `i` of `k` with `w`, growing the records, segments and lists until they hold the frame (as the page does);
+    /// returns the CPU seconds of the last attempt for the triangles and for the edges (the scene bins both at once: all in
+    /// the first)
     fn bin(&mut self, w: &dyn Work, k: usize, i: usize, cam: &Cam) -> (f64, f64) {
         loop {
             let t = w.bin(k, i, cam, self);
+            if self.need & OVER != 0 { self.rec = vec![Rec::default(); grown(self.need & !OVER)]; }
+            if self.sneed & OVER != 0 { self.seg = vec![Seg::default(); grown(self.sneed & !OVER)]; }
+            if (self.need | self.sneed) & OVER != 0 { continue; }
             if self.need as usize <= self.list.len() && self.sneed as usize <= self.slist.len() { return t; }
-            if self.need as usize > self.list.len() { self.list = vec![0; self.need as usize * 5 / 4]; }
-            if self.sneed as usize > self.slist.len() { self.slist = vec![0; self.sneed as usize * 5 / 4]; }
+            if self.need as usize > self.list.len() { self.list = vec![0; grown(self.need)]; }
+            if self.sneed as usize > self.slist.len() { self.slist = vec![0; grown(self.sneed)]; }
         }
     }
 }
+
+/// the capacity a buffer grows to when a frame needs `n` entries
+fn grown(n: u32) -> usize { n as usize * 5 / 4 + 64 }
 
 /// a scene to bin: the baked mesh, or the instanced file
 pub trait Work: Sync {
@@ -125,7 +133,13 @@ impl Baked<'_> {
 impl Work for Baked<'_> {
     fn triangles(&self) -> usize { self.nt }
     fn segments(&self) -> usize { self.nseg - 64 }
-    fn caps(&self, k: usize) -> Vec<Caps> { self.ranges(k).0.iter().map(|&(a, b)| Caps { rec: RECS_PER_TRI * (b - a), seg: self.nseg, vc: self.nv }).collect() }
+    fn caps(&self, k: usize) -> Vec<Caps> {
+        let (tr, er) = self.ranges(k);
+        tr.iter().zip(&er).map(|(&(a, b), &(e0, e1))| {
+            let segs: usize = (e0..e1).map(|e| self.es.e[EW * e + 1] as usize).sum();
+            Caps { rec: b - a, seg: segs / 4 + 64, vc: self.nv }
+        }).collect()
+    }
     fn bin(&self, k: usize, i: usize, cam: &Cam, c: &mut Ch) -> (f64, f64) {
         let (tr, er) = self.ranges(k);
         let t0 = cpu();
@@ -204,8 +218,8 @@ fn main() {
                 let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
                 // all, without edges, triangles only, and the tile setup with the background fill alone (what is left of a frame with nothing drawn)
                 let mut run = |flags: u32| { let c = Cam { flags: cam.flags | flags, ..cam }; let t = cpu(); for tile in 0..ntl { draw_tile(&c, &chs, &mut fr, tile); } cpu() - t };
-                // FULL=1 (for PROF): only the whole frame, once per repetition
-                if std::env::var("FULL").is_ok() { run(0); continue; }
+                // FULL=N (for PROF): only one pass per repetition, with the stage switches N (0: the whole frame; 96: triangles only)
+                if let Ok(f) = std::env::var("FULL") { run(f.parse().unwrap_or(0)); continue; }
                 let (all, noedge, tris, clear) = (run(0), run(NO_EDGES), run(NO_EDGES | NO_SHADE), run(NO_EDGES | NO_SHADE | NO_TRIS));
                 best[0] = best[0].min(tb);
                 best[1] = best[1].min(eb);
