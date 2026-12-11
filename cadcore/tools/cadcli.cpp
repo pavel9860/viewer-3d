@@ -879,14 +879,21 @@ static void print_hex(ByteView b) {
     for (std::size_t j = 0; j < b.size; ++j) std::printf("%c%c", hex[b[j] >> 4], hex[b[j] & 15]);
 }
 
-// cgm CATPART [OUT.cgmir]: decode summary as one JSON line; the IR to OUT.
+// cgm CATPART [OUT.cgmir]: decode summary as one JSON line; the IR to OUT (refused unless OUT is new or already a CGMIR file).
 static int cmd_cgm(int argc, char** argv) {
     if (argc < 3) return 2;
+    // One part and at most one output: a list of parts (e.g. from xargs) would make the second part the output.
+    if (argc > 4) { std::fprintf(stderr, "cgm: one PART and an optional OUT.cgmir only\n"); return 2; }
+    const char* out = argc > 3 ? argv[3] : nullptr;
+    // The output may only replace an IR file: never a part, a product or any other data.
+    if (out && fs::exists(out)) {
+        char head[5] = {};
+        std::ifstream(out, std::ios::binary).read(head, sizeof head);
+        if (std::memcmp(head, "CGMIR", sizeof head) != 0) { std::fprintf(stderr, "cgm: %s exists and is not a CGMIR file; not overwritten\n", out); return 2; }
+    }
     auto bytes = read_file(argv[2]);
     namespace cgm = formats::catia::cgm;
     cgm::DecodeOptions opt;
-    const char* out = nullptr;
-    if (argc > 3) out = argv[3];
     try {
         const auto found = cgm::locate_stream(ByteView(bytes.data(), bytes.size()));
         const auto& st = found.data;
