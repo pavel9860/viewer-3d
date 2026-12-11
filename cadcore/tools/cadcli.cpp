@@ -39,6 +39,7 @@
 #include "encode/catpart/cgm_from_ir.hpp"
 #include "encode/catpart/ir_compare.hpp"
 #include "encode/round_trip.hpp"
+#include "encode/v5_store.hpp"
 #include "cadcore/stats.hpp"
 #include "formats/catia/cgm_model.hpp"
 #include "formats/catia/cgm_compact.hpp"
@@ -634,6 +635,141 @@ static int cmd_streams(int argc, char** argv) {
     return 0;
 }
 
+// restore V5_CFV2_FILE...: rewrites each store from its own catalog (parents, names, times, flags, catalog fields 21 and
+// 27) and its streams with encode/v5_store in id order (CATPart layout), and compares with the file byte for byte; a
+// file with free space between its segments (left by earlier saves) is compared by the order of its data instead, and
+// one whose ids are not in depth-first order, with a stream in several segments, or with entries without flag 0x10
+// (all left by later, partial saves) is counted apart when it differs.
+static int cmd_restore(int argc, char** argv) {
+    namespace vs = enc::v5_store;
+    auto u32 = [](const std::uint8_t* p) { return std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3]; };
+    auto u16 = [](const std::uint8_t* p) { return std::uint16_t(p[0] << 8 | p[1]); };
+    int same = 0, deferred = 0, gapped = 0, resaved = 0, differ = 0, failed = 0;
+    for (int a = 2; a < argc; ++a) {
+        const auto bytes = read_file(argv[a]);
+        try {
+            const std::uint8_t* f = bytes.data();
+            if (bytes.size() < 64 || std::memcmp(f, "V5_CFV2", 8) != 0) throw std::runtime_error("not V5_CFV2");
+            const std::uint32_t off = u32(f + 8), len = u32(f + 12);
+            if (std::uint64_t(off) + len > bytes.size()) throw std::runtime_error("catalog outside the file");
+            const std::uint8_t* c = f + off;
+            vs::Layout lay;
+            lay.order = vs::Layout::Order::ById;
+            lay.field21 = u16(c + 21);
+            lay.catalog_offset_less = off - u32(c + 27);
+            lay.mark = f[0x3b];
+            if (len >= 12 && std::memcmp(c + len - 8, "CB__END", 7) != 0) lay.catalog_align = 1024;
+            std::size_t p = 64;
+            p += std::uint64_t(u32(c + p)) + 8;  // the nameless record of id 1, the gap
+            std::vector<vs::Entry> e;
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> placed;  // (first segment offset, id) of the file
+            std::uint64_t used = 0;
+            bool fragmented = false;  // a stream in several segments: rewritten in place by later saves
+            auto need = [&](std::uint64_t end) {
+                if (end > len) throw std::runtime_error("catalog entry past the catalog");
+            };
+            need(68);
+            while (p + 12 <= len && std::memcmp(c + p + 4, "CB__END", 7) != 0) {
+                need(p + 80);
+                vs::Entry x;
+                x.parent = u32(c + p);
+                const std::uint8_t* body = c + p + 4;
+                x.kind = std::uint16_t(u32(body));
+                for (int k = 0; k < 3; ++k) x.times[k] = u32(body + 12 + 8 * k) | std::uint64_t(u32(body + 16 + 8 * k)) << 32;
+                x.flags = u32(body + 36);
+                const std::uint32_t nl = u32(c + p + 76);
+                for (std::uint32_t i = 0; i + 2 < nl; i += 2) x.name += char(c[p + 80 + i + 1]);
+                need(std::uint64_t(p) + 80 + nl + 30);
+                const std::size_t r = p + 80 + nl;
+                x.id = u32(c + r + 4);
+                const std::uint32_t rl = u32(c + r);
+                need(std::uint64_t(r) + rl);
+                if (rl < 30) throw std::runtime_error("short catalog record");
+                // segment table closing the record: u32 count before count x 20 bytes is located from the record's size
+                const std::uint32_t size = u32(c + r + 14);
+                for (std::uint32_t n = 0; 26 + 4 + 20 * std::uint64_t(n) <= rl; ++n) {
+                    const std::uint8_t* t = c + r + rl - 4 - 20 * std::size_t(n);
+                    if (u32(t) != n) continue;
+                    std::uint64_t sum = 0;
+                    for (std::uint32_t k = 0; k < n; ++k) sum += u32(t + 4 + 20 * k + 4);
+                    if (sum != size) continue;
+                    if (n) placed.push_back({u32(t + 4), x.id});
+                    x.stored = n > 0;
+                    if (n > 1) fragmented = true;
+                    if (n && u32(t + 4 + 16)) lay.numbered_segments = true;
+                    used += sum;
+                    // segments in logical order (ordinals 1..n in older files, 0 and in order in newer ones)
+                    std::vector<std::pair<std::uint32_t, std::uint32_t>> seg;  // (logical, k)
+                    for (std::uint32_t k = 0; k < n; ++k) seg.push_back({u32(t + 4 + 20 * k + 12), k});
+                    std::sort(seg.begin(), seg.end());
+                    if (x.kind == 2)
+                        for (const auto& q : seg) {
+                            const std::uint8_t* g = t + 4 + 20 * q.second;
+                            if (std::uint64_t(u32(g)) + u32(g + 4) > bytes.size()) throw std::runtime_error("segment outside the file");
+                            x.own.insert(x.own.end(), f + u32(g), f + u32(g) + u32(g + 4));
+                        }
+                    break;
+                }
+                if (std::getenv("RESTORE_DEBUG")) std::printf("  id %u parent %u kind %u flags %x %s\n", x.id, x.parent, x.kind, x.flags, x.name.c_str());
+                e.push_back(std::move(x));
+                p = r + rl;
+            }
+            for (std::size_t i = 0; i < e.size(); ++i)
+                if (e[i].id != i + 2 || e[i].parent >= e[i].id || (i && e[i].parent < 2))
+                    throw std::runtime_error("ids not consecutive from 2, or a parent after its child");
+            // a complete save marks every entry with 0x10 (entries without it were kept from an earlier save)
+            bool complete = true;
+            for (const auto& x : e) complete = complete && (x.flags & 0x10);
+            // ids in depth-first order: every entry's parent is the previous entry or one of its ancestors
+            bool depth_first = true;
+            for (std::size_t i = 1; depth_first && i < e.size(); ++i) {
+                std::uint32_t a = e[i - 1].kind == 1 ? e[i - 1].id : e[i - 1].parent;
+                while (a && a != e[i].parent) a = e[a - 2].parent;
+                depth_first = a != 0;
+            }
+            auto out = vs::write(lay, e, "CATPart");
+            if (out != bytes) {
+                lay.defer_top_lists = true;
+                auto late = vs::write(lay, e, "CATPart");
+                if (late == bytes) ++deferred;
+                else lay.defer_top_lists = false;
+                if (late == bytes) out = std::move(late);
+                else out = vs::write(lay, e, "CATPart");  // offsets of e back to the plain order for the report
+            }
+            std::sort(placed.begin(), placed.end());
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> mine;
+            for (const auto& x : e)
+                if (x.stored) mine.push_back({x.offset, x.id});
+            std::sort(mine.begin(), mine.end());
+            bool order = placed.size() == mine.size();
+            for (std::size_t i = 0; order && i < mine.size(); ++i) order = placed[i].second == mine[i].second;
+            const bool gaps = 0x40 + used + len != bytes.size();
+            if (const char* o = std::getenv("RESTORE_OUT")) std::ofstream(o, std::ios::binary).write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size()));
+            if (out == bytes) ++same;
+            else if (gaps && order) ++gapped;
+            else if (!depth_first || fragmented || !complete) ++resaved;
+            else {
+                if (!order) {
+                    std::printf("order differs %s\n  file:", argv[a]);
+                    for (const auto& q : placed) std::printf(" %u", q.second);
+                    std::printf("\n  ours:");
+                    for (const auto& q : mine) std::printf(" %u", q.second);
+                    std::printf("\n");
+                }
+                std::size_t i = 0;
+                while (i < out.size() && i < bytes.size() && out[i] == bytes[i]) ++i;
+                std::printf("differ %s: sizes %zu %zu, first difference at %zu%s\n", argv[a], out.size(), bytes.size(), i, gaps ? ", free space" : "");
+                ++differ;
+            }
+        } catch (const std::exception& ex) {
+            std::printf("failed %s: %s\n", argv[a], ex.what());
+            ++failed;
+        }
+    }
+    std::printf("%d identical (%d with deferred top lists), %d with free space and the same data order, %d changed by later saves, %d differ, %d failed\n", same, deferred, gapped, resaved, differ, failed);
+    return differ || failed ? 1 : 0;
+}
+
 // cgm FILE [OUT.cgmir]: the CGMGeom stream's dialect, records, decoded B-rep and left-out faces;
 // writes the flat IR when OUT is given.
 // JSON string contents: quotes and backslashes become single quotes.
@@ -934,6 +1070,7 @@ int main(int argc, char** argv) {
     if (cmd == "cgm") return cmd_cgm(argc, argv);
     if (cmd == "cgmrec") return cmd_cgmrec(argc, argv);
     if (cmd == "cgmrt") return cmd_cgmrt(argc, argv);
-    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw] | cgmrt CATPART...\n");
+    if (cmd == "restore") return cmd_restore(argc, argv);
+    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw] | cgmrt CATPART... | restore V5_FILE...\n");
     return 2;
 }

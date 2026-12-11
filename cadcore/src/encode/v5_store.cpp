@@ -82,6 +82,7 @@ Bytes write(const Layout& layout, std::vector<Entry>& e, const char* what) {
             ++children;
         }
         Bytes& own = it->own;
+        own.clear();
         put_u32be(own, std::uint32_t(12 + list.size()));
         put_u32be(own, it->id);
         put_u32be(own, children);
@@ -89,22 +90,40 @@ Bytes write(const Layout& layout, std::vector<Entry>& e, const char* what) {
     }
     for (Entry& x : e) x.size = std::uint32_t(x.data().size());
 
-    // Data in the corpus order: a storage's child storages (each in this order), its streams, then its own list.
     const std::size_t data_start = v3 ? uvr::kDataStart : kHeaderEnd;
     std::vector<std::uint32_t> order;
-    // CGR: a storage's child storages (each in this order), its streams, then its own list; CATPart: its children in id
-    // order (storages in place), then its own list
-    const bool by_id = layout.order == Layout::Order::ById;
-    auto place = [&](auto&& self, std::uint32_t storage) -> void {
-        for (const Entry& x : e)
-            if (x.parent == storage && x.kind == st::kStorage) self(self, x.id);
-            else if (x.parent == storage && by_id) order.push_back(x.id);
-        if (!by_id)
+    if (layout.order == Layout::Order::ById) {
+        // CATPart: entries in id order (depth first); a storage's list follows its last descendant (with
+        // defer_top_lists, the lists of the root's storages wait until the end)
+        std::vector<std::uint32_t> open;
+        auto inside = [&](std::uint32_t x, std::uint32_t storage) {
+            for (; x; x = at(x).parent)
+                if (x == storage) return true;
+            return false;
+        };
+        auto close = [&](std::uint32_t s) {
+            if (at(s).stored) order.push_back(s);
+        };
+        for (const Entry& x : e) {
+            while (open.size() > (layout.defer_top_lists ? 2u : 1u) && !inside(x.id, open.back())) {
+                close(open.back());
+                open.pop_back();
+            }
+            if (x.kind == st::kStorage) open.push_back(x.id);
+            else if (x.stored) order.push_back(x.id);
+        }
+        for (auto it = open.rbegin(); it != open.rend(); ++it) close(*it);
+    } else {
+        // CGR: a storage's child storages (each in this order), its streams, then its own list
+        auto place = [&](auto&& self, std::uint32_t storage) -> void {
+            for (const Entry& x : e)
+                if (x.parent == storage && x.kind == st::kStorage) self(self, x.id);
             for (const Entry& x : e)
                 if (x.parent == storage && x.kind == st::kStream) order.push_back(x.id);
-        if (at(storage).stored) order.push_back(storage);
-    };
-    place(place, 2);
+            if (at(storage).stored) order.push_back(storage);
+        };
+        place(place, 2);
+    }
     std::uint64_t cursor = data_start;
     for (std::uint32_t x : order) {
         at(x).offset = std::uint32_t(cursor);
@@ -143,11 +162,12 @@ Bytes write(const Layout& layout, std::vector<Entry>& e, const char* what) {
         put_u32be(cat, x.size);
         put_u32be(cat, x.size);
         put_u32be(cat, 0);
-        put_u32be(cat, 0);
+        put_u32be(cat, layout.numbered_segments ? 1 : 0);
     }
     const std::size_t catalog_bytes = cat.size() + 4 + sizeof st::kCatalogEnd;
     put_u32be(cat, std::uint32_t(catalog_bytes));
     put_text(cat, st::kCatalogEnd, sizeof st::kCatalogEnd);
+    if (layout.catalog_align) cat.resize((cat.size() + 2 * layout.catalog_align - 1) / layout.catalog_align * layout.catalog_align, 0);
     const std::size_t head_bytes = v3 ? uvr::kCatalogHead : 0;  // the entries always reach past it
     const std::uint64_t file_size = catalog_offset + cat.size() - head_bytes;
     if (file_size > 0xffffffffu) fail(EncodeErrorCode::Unsupported, std::string(what) + ": the file would exceed 4 GiB (u32 offsets)");
@@ -163,6 +183,7 @@ Bytes write(const Layout& layout, std::vector<Entry>& e, const char* what) {
     out.insert(out.end(), 8, 0xff);
     out.resize(kHeaderMarkAt, 0);
     out.insert(out.end(), std::begin(kHeaderMark), std::end(kHeaderMark));
+    out[kHeaderMarkAt + 3] = layout.mark;
     out.insert(out.end(), cat.begin(), cat.begin() + std::ptrdiff_t(head_bytes));
     for (std::uint32_t x : order) out.insert(out.end(), at(x).data().begin(), at(x).data().end());
     out.insert(out.end(), cat.begin() + std::ptrdiff_t(head_bytes), cat.end());
