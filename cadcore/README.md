@@ -19,9 +19,9 @@ At most 4 workers; heavy runs under `ulimit -v 8388608`. Keep IR files off a mem
 about 300 MB).
 
 ## Open work
-- CATIA reader (all 1,683 local parts, 2026-12-09: 71 kernel failure messages, 0 faces skipped). Open decoder cases
-  (`research/cgm/FINDINGS.md`, Status): V5R12 circle p-curves on NURBS surfaces (12 in the corpus, all on symmetric
-  domains, so the centre's origin is not established).
+- CATIA reader (1,561 local parts with a B-rep, 2026-12-10: 0 failed or skipped faces, 0 open mesh edges). Open decoder cases
+  (`research/cgm/FINDINGS.md`, Status 2026-12-10): V5R12 circle p-curves on NURBS surfaces (12 in the corpus, parameter box
+  as wide as the knot range, so the centre's origin is not established); kind 13 matrix order (no asymmetric matrix).
 - Encoders (2026-12-09): 3mf, cgr, drc (edgebreaker, sequential, lossless), dxf (ascii, binary), gltf (gltf, glb),
   obj, off, ply, stl and 3dxml (xml, uvr) pass the full corpus round trip (`roundtrip_corpus --full`, 0 failures);
   every loss is declared in `tests/support/loss_model.cpp`. Not started: CATPart and CATProduct writers. Open:

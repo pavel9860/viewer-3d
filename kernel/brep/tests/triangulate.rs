@@ -143,6 +143,14 @@ fn notch_poking_through_the_boundary() {
     let mut edges = std::collections::HashSet::new();
     for t in &region.tris { for k in 0..3 { let (a, b) = (t[k], t[(k + 1) % 3]); edges.insert((a.min(b), a.max(b))); } }
     assert!(region.boundary.iter().all(|&(a, b)| edges.contains(&(a.min(b), a.max(b)))));
+    // the tip's lobe (outside the square) is kept as a fold: one clockwise triangle between the two crossings and the tip,
+    // whose edges are the neighbours' (the tip's two edges and the chord between the crossings)
+    assert_eq!(region.folds.len(), 1);
+    let f = region.folds[0];
+    assert!(brep::exact::orient2d(region.pts[f[0]], region.pts[f[1]], region.pts[f[2]]).0 < 0);
+    let tip = f.iter().filter(|&&i| region.pts[i] == [-0.1, 5.0]).count();
+    let crossing = f.iter().filter(|&&i| region.src[i].0 == usize::MAX).count();
+    assert_eq!((tip, crossing), (1, 2));
 }
 
 /// an outline that runs past its corner and back along itself (a collinear overlap with different sample points):
@@ -155,4 +163,14 @@ fn edge_retraced_past_the_corner() {
     let got: f64 = region.tris.iter().map(|t| area(&[region.pts[t[0]], region.pts[t[1]], region.pts[t[2]]])).sum();
     assert!((got - 100.0).abs() < 1e-9, "{got}");
     assert!((region.area - 100.0).abs() < 1e-9);
+}
+
+/// `triangulate_src` (the STEP mesher's entry) keeps the rings as given: the notch of the test above gives no
+/// computed crossing point, so every point has a ring source and the mesher can index its rings with it
+#[test]
+fn triangulate_src_has_ring_sources_only() {
+    let ring = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [1.0, 4.5], [-0.1, 5.0], [1.0, 5.5], [10.0, 6.0], [10.0, 10.0], [0.0, 10.0]];
+    let (pts, src, _) = brep::tri::triangulate_src(&[ring]);
+    assert_eq!(pts.len(), src.len());
+    assert!(src.iter().all(|s| s.0 != usize::MAX));
 }

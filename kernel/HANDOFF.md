@@ -1,60 +1,49 @@
-# Kernel hand-off (2026-12-09)
+# Kernel hand-off (2026-12-11)
 
-State of the B-rep kernel on `main` after the instancing and CGM-faces merges and what is left to finish it. Percentages are estimates of the remaining
-work by area, from the measurements below, not a formal metric. Delete this file when its items are done or moved.
+State of the B-rep kernel on `main` a617a9b. Open work in detail: `kernel/README.md` "Open work". Delete this file when
+its items are done or moved.
 
-## Done
-| Area | State | Measured |
-|---|---|---|
-| Core (geometry, NURBS, exact predicates, SSI, topology, trim, triangulation, check) | done | `ssi_cases` all pass, `pred_bench` 0 wrong signs |
-| Booleans, fillets, sewing, functional layer (`fk`) | done for the verified cases | 15 CATIA STEP files: A-B, A^B, AuB hashes stable |
-| STEP import (AP203/214/242, units, colours, AP242 triangles) | done | 557 files, 159,832 faces; `step_edges` 27,782 edges, 0 misses |
-| STEP and IR writers, round trip | done | IR byte-identical on 15 files |
-| CATIA CGM IR -> B-rep -> mesh | done | 1,683 parts: 549,982 faces, 0 skipped, 0 failed; 1,657 of 1,657 complete; 236 open mesh edges (dropped lobes of overshooting curves) |
-| IR additions agreed with cadcore (TOLS, torus scales, bent plane, hyperbola) | done, both sides | skipped faces 62 -> 0 |
-| Instanced scenes (KINS file: parts once + per-instance similarity transforms, culling; `brep mesh --instanced`, `kcore::instance`, `raster.js` `createInstRenderer`) | done | flat shading pixel-identical to the expanded baked path; 43-instance assembly 86 MB -> 12.7 MB |
-| Thread pool, determinism (1 vs 4 workers), load-aware speed tests | done | 358 tests pass, 1 ignored |
+## Done since the last hand-off
+- Instanced scenes (KINS file, per-instance culling; native and browser).
+- CATIA CGM: failed faces 71 -> 0, open mesh edges 236 -> 0 (fold triangles, shared crossing points); `cgm --out` on the
+  largest part 18 min -> 30 s; corrupt inputs (no `V5_CFV` header) reported apart from kernel statistics.
+- Edges: depth test with the surface's depth slope (edges on grazing surfaces were hidden).
+- STEP mesher: no longer takes the self-overlap path (38 files had panicked); output identical to before.
+- Renderer speed pass, pixels identical: draw about 20% less one-thread CPU on 99k triangles; record arrays grow on overflow.
 
-## Progress by area (estimate)
-| Area | Done | Left |
-|---|---|---|
-| STEP import | 95% | 18,313 validator violations, judged file data; not proved per file |
-| CATIA CGM to mesh | 99% | 0 failed faces; see item 2; surface kind 13 matrix order unproved (corpus matrices are symmetric) |
-| Booleans and modelling | 80% | verified on 15 files with a cylinder tool only; no corpus-wide boolean or fillet run |
-| Writers (STEP, IR) | 90% | exact entities missing for kinds 13/14 (spline fits instead) |
-| CPU renderer, 60 fps at 4K | 65% | native <= 16.6 ms up to about 41k triangles; 63k: 21.5 ms, 99k: 28 ms; browser meets it only at 16.6k (13.1 ms with stripes) |
-| Other exact formats (IGES, SAT, Parasolid, OCCT BREP, 3DM) | 0% | blocked on the IR v3 decision |
-| **Kernel overall** | **about 80%** | weighted by remaining effort: renderer and other formats are the largest parts |
+## Measured (quiet machine, 2026-12-11, native, 4 threads, 3840x2160, median of 5 interleaved runs)
+| Mesh | Triangles | Edge segments | Before -> after ms |
+|---|---|---|---|
+| small part | 7k | 9k | 6.4 -> 6.2 |
+| large assembly | 99k | 898k | 20.8 -> 17.8 (best 17.1) |
+| same, full detail | 1.39M | 898k | 38.7 -> 36.4 |
+| board | 208k | 125k | 29.6 -> 28.5 |
 
-## To finish (by payoff)
-1. Renderer: shading cost (about 30% of thread time; a cheaper reciprocal square root changes pixels, the user
-   decides); stripes presenting as the page default (fastest in the browser, 1-3 ms under one opaque canvas: a
-   page-structure change, the user decides); measure on a GPU-composited canvas (`--use-angle=gl-egl` gives WebGL on
-   the Intel GPU headless; 2D canvas acceleration not verified); instancing leftovers: record buffers sized for the
-   worst case (no overflow growth), WebGL/preview expand instances (no instanced WebGL), `render_test`/`preview_test`
-   not run on KINS files, timings measured on a loaded machine only.
-2. CGM leftovers: 236 open mesh edges from dropped lobes of curves that overshoot a boundary (a conforming mesh needs
-   the contact as an edge sample of both edges); circle p-curve frame on NURBS (knot start or box middle, not told
-   apart); `cgm --out` on the 292k-face part takes minutes in the writer while meshing takes 4 s; the 6 changed parts
-   await the user's visual check.
-3. IR v3 (3D vertices and edge curves, faces without p-curves) to open IGES, SAT, Parasolid, OCCT BREP, 3DM: needs the
-   user's go (proposal in `cadcore/research/cgm/KERNEL_SPEC.md`).
-4. Corpus-wide boolean and fillet checks (today 15 files, one tool shape).
-5. Tessellation: edges sampled 10x finer than faces (`tess::Opts::edge_ratio` 0.1) gives 2-3x the triangles.
+Meshes in `kernel/web/meshes` carry no edges (old files): regenerate with `brep mesh FILE.stp --out DIR` for edge timings.
 
-## Decisions on record
-- The user judges visuals. Edge detail levels were rejected (2026-12-09): full edges, only off-screen, behind-eye and
-  sub-pixel edges are skipped.
-- Presenting the CPU frame through a WebGL texture is not approved.
-- IR: TOLS is a tagged trailing section, magic stays v2; a coedge end at a vertex may lie off it by its edge's tolerance
-  plus the largest other tolerance there (CGM stores no vertex tolerance).
-- Waiting for the user: faces that fail after triangulation still emit triangles; colours, edges, preview UI, detail
-  levels.
+## Left (by payoff)
+1. Renderer: 99k with edges is 1.2 ms over 16.6 ms. Costs: binning, triangle fill setup (`small`), edge pixels. Browser
+   4-thread timing on a quiet machine not done. User decisions: cheaper reciprocal square root (changes pixels), stripes
+   as page default. Not approved: presenting through WebGL.
+2. IR v3 to open IGES, SAT, Parasolid, OCCT BREP, 3DM: waiting for the user's go (`cadcore/research/cgm/KERNEL_SPEC.md`).
+3. Corpus-wide boolean and fillet checks (today 15 files, one tool shape).
+4. Tessellation: edges sampled 10x finer than faces (`tess::Opts::edge_ratio` 0.1), 2-3x the triangles.
+5. CGM, unproved for lack of a separating corpus instance: circle p-curve frame on NURBS, kind 13 matrix order
+   (`cadcore/research/cgm/FINDINGS.md`, Status 2026-12-10). 15 overwritten CATIA parts need the user's backup.
+6. Writers: kinds 13/14 as spline fits; STEP: 18,313 validator violations not proved per file.
+
+## Waiting for the user
+- Visual check of renders in `renders/cgm-faces`, `renders/cgm-edges`, `renders/cgm-leftovers` (git-ignored).
+- Whether smooth (tangent) edges should be drawn stronger than half intensity.
+- preview_test "middle click recentres" fails on main too (not investigated).
+- cadcore `corpus` ctest fails 15 assertions (assembly_gt.cpp:78), not checked against its base.
 
 ## How to resume
-- Build and test: `cd kernel && cargo test --release -j4 --workspace` under `ulimit -v 8388608`, `RUST_TEST_THREADS=4`.
-- Corpus: `BREP_STEP_LIST` or `kernel/data/catia_steps.tsv` (git-ignored); CGM corpus via `tools/cgm_corpus.py`.
-- Renderer: `cargo run --release -p kcore --example raster_bench FILE.mesh 3840 2160` (`DUMP`, `NOBOUNDS`, `LEVEL`);
-  browser: `web/cpu_bench.py`; measure only on an idle machine.
-- Branches left: `wip/cpu-raster` (superseded by the merged instancing; can be deleted).
+- Tests: `cd kernel && cargo test --release -j4 --workspace` under `ulimit -v 8388608`, `RUST_TEST_THREADS=4`; the
+  git-ignored `kernel/data/catia_steps.tsv` is stale (8 of 15 paths gone): set `BREP_STEP_LIST` to a valid list.
+- CGM corpus: `kernel/tools/cgm_corpus.py` with the git-ignored `kernel/results/2026-12-09-cgm/parts.txt`.
+- Renderer: `raster_bench FILE.mesh 3840 2160` (`MODE=mt|st`, `LEVEL`, `HASHES`, `DUMP`, `PERVIEW`); measure only when
+  `uptime` shows no other load; interleave old/new builds.
+- Leftover: worktree `.claude/worktrees/agent-a2b63de4c0a7c67f5` holds an unmerged cadcore speed round; branch
+  `wip/cpu-raster` is superseded.
 - Rules: public repo, no data, sample names or local paths (`tools/private_guard.py`); at most 4 workers, 8 GB.

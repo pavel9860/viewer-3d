@@ -477,17 +477,23 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
  */
 function makeRenderer(rt, nw, m, src) {
   const X = rt.X;
-  const REC = X.raster_sizes(1), SEG = X.raster_sizes(5), DESC = X.raster_sizes(7);
+  const REC = X.raster_sizes(1), SEG = X.raster_sizes(5), DESC = X.raster_sizes(7), RPT0 = X.raster_sizes(4);
+  // `Bins::need` / `sneed` carry this bit when the records / segments did not fit their array (the count is in the low bits)
+  const OVER = 0x80000000;
   const TW = X.raster_sizes(8), TH = X.raster_sizes(9);
   const bin = (parg, i) => src.kind ? X.raster_scene_bin(parg, i) : X.raster_bin(parg, i);
   const pcam = alloc(rt, CAM_BYTES), pdesc = alloc(rt, 4 * DESC * nw), parg = alloc(rt, 4 * src.words);
-  // per chunk: triangle records, tile starts and list; segments, tile starts and list (the lists grow when a frame needs more)
-  const chunk = src.recs.map((n, i) => ({ rec: alloc(rt, REC * n), start: 0, list: 0, np: 0, seg: alloc(rt, SEG * (src.esegs[i] + 1)), nseg: src.esegs[i] + 1, sstart: 0, slist: 0, snp: 0 }));
+  // per chunk: triangle records, tile starts and list; segments, tile starts and list. The record and segment arrays start at
+  // what a frame normally needs (a record per triangle, a quarter of the segments; `src.recs` and `src.esegs` are the worst
+  // cases) and, like the lists, grow when a frame needs more.
+  const chunk = src.recs.map((n, i) => { const rcap = Math.ceil(n / RPT0), scap = (src.esegs[i] >> 2) + 64; return { rec: alloc(rt, REC * rcap), rcap, start: 0, list: 0, np: 0, seg: alloc(rt, SEG * scap), nseg: scap, sstart: 0, slist: 0, snp: 0 }; });
   let ntiles = 0, frame = 0, cap = 0, frameNo = 0, keep = false;
-  const setDesc = () => { const U = u32(rt); chunk.forEach((c, i) => U.set([c.rec, c.start, c.list, c.np, 0, src.recs[i], c.seg, c.sstart, c.slist, c.snp, 0, c.nseg], pdesc / 4 + DESC * i)); };
+  const setDesc = () => { const U = u32(rt); chunk.forEach((c, i) => U.set([c.rec, c.start, c.list, c.np, 0, c.rcap, c.seg, c.sstart, c.slist, c.snp, 0, c.nseg], pdesc / 4 + DESC * i)); };
   const growList = (c, n) => { c.np = n; c.list = alloc(rt, 4 * n); };
   const growSegList = (c, n) => { c.snp = n; c.slist = alloc(rt, 4 * n); };
-  chunk.forEach((c, i) => { growList(c, 4 * src.recs[i] + 1024); growSegList(c, 2 * c.nseg + 1024); });
+  const growRec = (c, i, n) => { c.rcap = Math.max(n, Math.min(src.recs[i], n + (n >> 1))); c.rec = alloc(rt, REC * c.rcap); };
+  const growSeg = (c, i, n) => { c.nseg = Math.max(n, Math.min(src.esegs[i] + 1, n + (n >> 1))); c.seg = alloc(rt, SEG * c.nseg); };
+  chunk.forEach((c, i) => { growList(c, 4 * c.rcap + 1024); growSegList(c, 2 * c.nseg + 1024); });
   const ctl = () => new Int32Array(rt.mem.buffer, rt.ctl, 8);
   const main = stripes ? { ctx: stripes[0].getContext('2d', ctxOpts), img: new ImageData(stripes[0].width, stripes[0].height) } : null;
 
@@ -499,14 +505,15 @@ function makeRenderer(rt, nw, m, src) {
     }
   }
   const argBlock = (faces, hasEdges) => src.argBlock({ pcam, pdesc, frame }, faces, hasEdges);
-  // the lists a frame outgrew (their needs are in the descriptors after binning): grown here
+  // the arrays a frame outgrew (their needs are in the descriptors after binning; a frame whose records or segments did not
+  // fit has no lists): grown here
   function overflow() {
     const D = u32(rt);
     let any = false;
     chunk.forEach((c, i) => {
       const need = D[pdesc / 4 + DESC * i + 4], sneed = D[pdesc / 4 + DESC * i + 10];
-      if (need > c.np) { growList(c, need + (need >> 2)); any = true; }
-      if (sneed > c.snp) { growSegList(c, sneed + (sneed >> 2)); any = true; }
+      if (need & OVER) { growRec(c, i, need & ~OVER); any = true; } else if (need > c.np) { growList(c, need + (need >> 2)); any = true; }
+      if (sneed & OVER) { growSeg(c, i, sneed & ~OVER); any = true; } else if (sneed > c.snp) { growSegList(c, sneed + (sneed >> 2)); any = true; }
     });
     return any;
   }

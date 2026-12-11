@@ -134,7 +134,7 @@ impl Kins {
         edge_bounds(&ep, &mut ee);
         let n = normals(&v, &t);
         let (nv, nt) = (v.len() / 3, t.len() / 3);
-        Flat { nv, nt, v, t, n, c: vec![0.7f32; 3 * nt], nc, ep, ee, level: self.level, levels: self.levels }
+        Flat { nv, nt, v, t, n, c: vec![0.7f32; 3 * nt], nc, ep, ee, ef: vec![], tf: vec![], level: self.level, levels: self.levels }
     }
 
     /// the borrowed scene the renderer bins
@@ -180,7 +180,7 @@ impl Work for Scene<'_> {
         let caps = lists.iter().map(|l| {
             let nt: usize = l.iter().map(|&i| self.k.parts[self.k.insts[i as usize].part as usize].t.len() / 3).sum();
             let ns: usize = l.iter().map(|&i| self.k.parts[self.k.insts[i as usize].part as usize].ew.chunks(EW).map(|w| w[1] as usize).sum::<usize>()).sum();
-            Caps { rec: RECS_PER_TRI * nt, seg: ns + 64, vc: self.cache_len }
+            Caps { rec: nt, seg: ns / 4 + 64, vc: self.cache_len }
         }).collect();
         self.assign.write().unwrap().insert(k, lists);
         caps

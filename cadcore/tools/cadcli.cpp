@@ -36,6 +36,8 @@
 #include "cadcore/compare.hpp"
 #include "cadcore/decode.hpp"
 #include "cadcore/encode.hpp"
+#include "encode/catpart/cgm_from_ir.hpp"
+#include "encode/catpart/ir_compare.hpp"
 #include "encode/round_trip.hpp"
 #include "cadcore/stats.hpp"
 #include "formats/catia/cgm_model.hpp"
@@ -688,6 +690,36 @@ static int cmd_cgm(int argc, char** argv) {
     return 0;
 }
 
+// cgmrt CATPART...: CATPart encoder round trip of the exact B-rep, one JSON line per file: the part's CGM IR is written as
+// a V5R19 CGM stream (encode/catpart) and read back; "same" when both IRs agree (encode/catpart/ir_compare.hpp).
+static int cmd_cgmrt(int argc, char** argv) {
+    namespace cgm = formats::catia::cgm;
+    namespace cp = enc::catpart;
+    int bad = 0;
+    for (int i = 2; i < argc; ++i) {
+        std::string result, why;
+        std::size_t faces = 0;
+        try {
+            const auto bytes = read_file(argv[i]);
+            const auto found = cgm::locate_stream(ByteView(bytes.data(), bytes.size()));
+            if (!found.data) { result = "no-cgm"; why = found.why; }
+            else {
+                const cgm::Ir ir = cgm::decode(cgm::frame(ByteView(found.data->data(), found.data->size())));
+                faces = ir.faces.size();
+                try {
+                    const auto st = cp::write_stream(cp::cgm_records(ir).records);
+                    const cgm::Ir back = cgm::decode(cgm::frame(ByteView(st.data(), st.size())));
+                    why = cp::compare(ir, back);
+                    result = why.empty() ? "same" : "differs";
+                } catch (const EncodeError& e) { result = "unsupported"; why = e.message(); }
+            }
+        } catch (const std::exception& e) { result = "error"; why = e.what(); }
+        bad += result == "differs" || result == "error";
+        std::printf("{\"file\":\"%s\",\"result\":\"%s\",\"faces\":%zu,\"why\":\"%s\"}\n", json_text(argv[i]).c_str(), result.c_str(), faces, json_text(why).c_str());
+    }
+    return bad ? 1 : 0;
+}
+
 // cgmrec CATPART [--raw]: every CGM record in canonical (varint-dialect) form, one JSON line each:
 // {"id", "type", "refs", "p" [, "body" with --raw]} or {"id", "type", "code", "error", "body"}.
 static int cmd_cgmrec(int argc, char** argv) {
@@ -902,6 +934,7 @@ int main(int argc, char** argv) {
     if (cmd == "streams") return cmd_streams(argc, argv);
     if (cmd == "cgm") return cmd_cgm(argc, argv);
     if (cmd == "cgmrec") return cmd_cgmrec(argc, argv);
-    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw]\n");
+    if (cmd == "cgmrt") return cmd_cgmrt(argc, argv);
+    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw] | cgmrt CATPART...\n");
     return 2;
 }

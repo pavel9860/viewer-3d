@@ -45,6 +45,13 @@ fn render(v: &[f64], t: &[u32], n: &[f64], cam: Cam, nch: usize) -> Out { render
 /// edge polylines (points, four words per edge)
 #[allow(clippy::too_many_arguments)]
 fn render_with(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], &[u32])>, cam: Cam, nch: usize) -> Out {
+    render_caps(v, t, n, nc, ed, cam, nch, false)
+}
+
+/// `render_with`; with `grow` the record and segment arrays start with one entry each and are grown as the page does, until
+/// the frame fits
+#[allow(clippy::too_many_arguments)]
+fn render_caps(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], &[u32])>, cam: Cam, nch: usize, grow: bool) -> Out {
     let (nv, nt) = (v.len() / 3, t.len() / 3);
     let c = vec![0.6f32; 3 * nt];
     let m = Mesh { v, t, n, c: &c, nc };
@@ -67,6 +74,19 @@ fn render_with(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], 
     let mut chunks = vec![];
     for (i, (s, &(a, b))) in store.iter_mut().zip(&ranges).enumerate() {
         let mut cache = vec![Vtx::default(); nv];
+        if grow {
+            s.0 = vec![Rec::default(); 1];
+            s.4 = vec![Seg::default(); 1];
+            loop {
+                let mut bins = Bins { rec: &mut s.0, start: &mut s.1, list: &mut s.2, need: &mut s.3, seg: &mut s.4, sstart: &mut s.5, slist: &mut s.6, sneed: &mut s.7 };
+                bin(&m, &cl, &cam, &mut cache, &mut bins, a, b);
+                bin_edges(&edges, &cam, &mut bins, ne * i / nch, ne * (i + 1) / nch);
+                let (rn, sn) = (*bins.need, *bins.sneed);
+                if rn & OVER == 0 && sn & OVER == 0 { break; }
+                if rn & OVER != 0 { s.0 = vec![Rec::default(); (rn & !OVER) as usize * 3 / 2]; }
+                if sn & OVER != 0 { s.4 = vec![Seg::default(); (sn & !OVER) as usize * 3 / 2]; }
+            }
+        }
         let mut bins = Bins { rec: &mut s.0, start: &mut s.1, list: &mut s.2, need: &mut s.3, seg: &mut s.4, sstart: &mut s.5, slist: &mut s.6, sneed: &mut s.7 };
         bin(&m, &cl, &cam, &mut cache, &mut bins, a, b);
         assert!(*bins.need as usize <= bins.list.len(), "list too small in the test");
@@ -228,6 +248,26 @@ fn smooth_and_edges_do_not_depend_on_the_split() {
         for nch in [3, 4, 2] {
             let b = render_with(&v, &t, &n, &nc, Some((&p, &e)), c, nch);
             assert!(a.color == b.color && a.id == b.id && a.depth == b.depth, "view {k}: {nch} chunks differ");
+        }
+    }
+}
+
+/// record and segment arrays that start too small and grow on overflow give the frame the worst-case arrays give
+#[test]
+fn grown_record_and_segment_arrays_draw_the_same_frame() {
+    let (v, t, n) = sphere(0.8, 30, 17);
+    let nc = sphere_nc(&v, &t);
+    let circle = |f: &dyn Fn(f64) -> [f32; 3]| (0..=64).flat_map(|i| f(2.0 * std::f64::consts::PI * i as f64 / 64.0)).collect::<Vec<f32>>();
+    let mut p = circle(&|a| [0.8 * a.cos() as f32, 0.8 * a.sin() as f32, 0.0]);
+    p.extend(circle(&|a| [0.8 * a.cos() as f32, 0.0, 0.8 * a.sin() as f32]));
+    let e = [0u32, 65, 0, 0x00ff_00ff, 65, 65, 1, 0x00ff_ffff];
+    for (k, &(ax, ay, dist)) in [(0.3, 0.2, 2.5), (1.1, -0.7, 1.6), (0.0, 1.0, 0.9)].iter().enumerate() {
+        let mut c = cam(ax, ay, dist, 171, 133, 3);
+        c.look.bias = 0.02;
+        let a = render_with(&v, &t, &n, &nc, Some((&p, &e)), c, 1);
+        for nch in [1, 3] {
+            let b = render_caps(&v, &t, &n, &nc, Some((&p, &e)), c, nch, true);
+            assert!(a.color == b.color && a.id == b.id && a.depth == b.depth, "view {k}: grown arrays with {nch} chunks differ");
         }
     }
 }
@@ -436,4 +476,25 @@ fn edges_under_a_pixel_are_rejected_by_their_sphere() {
     let e = [0u32, 2, 0, 0];
     assert_eq!(black(&render_with(&v, &t, &n, &[], Some((&seg(0.4 * px), &e)), c, 1)), 0);
     assert!(black(&render_with(&v, &t, &n, &[], Some((&seg(4.0 * px), &e)), c, 1)) >= 3);
+}
+
+/// an edge on a surface seen at a grazing angle: the surface's depth changes by far more than `look.bias` between a
+/// pixel's centre and the edge, and the edge must still be drawn along its whole length
+#[test]
+fn edge_on_a_grazing_surface_is_drawn() {
+    // a large square at z = 0 facing +z, the camera turned about y almost edge-on (1.5 rad)
+    let v = vec![-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0];
+    let t = vec![0u32, 1, 2, 0, 2, 3];
+    let n = vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    // the edge runs along x on the surface at y = 0.3: across the screen it is a line of constant depth
+    let p = vec![-0.9f32, 0.3, 0.0, 0.9, 0.3, 0.0];
+    let e = [0u32, 2, 0, 0];
+    let mut c = cam(1.5, 0.0, 3.0, 256, 256, 2);
+    c.look.bias = 0.0;
+    let o = render_with(&v, &t, &n, &[], Some((&p, &e)), c, 1);
+    // every column the edge spans has a black pixel
+    let cols: Vec<usize> = (0..256).filter(|&x| (0..256).any(|y| o.color[y * 256 + x] == 0xff00_0000)).collect();
+    let span = cols.last().unwrap() - cols.first().unwrap() + 1;
+    assert!(span > 40, "the edge spans only {span} columns");
+    assert_eq!(cols.len(), span, "the edge has gaps: {} of {span} columns drawn", cols.len());
 }
