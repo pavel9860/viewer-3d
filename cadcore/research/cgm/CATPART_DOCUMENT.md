@@ -75,3 +75,22 @@ uninitialised memory: c0 c0 c0, f3 f3 f3), and the name table (the same names bu
 The same pattern, with document links `e5 33` (51 bytes: document GUID, T, counter) and a name table that shares
 equal strings (part number = nomenclature leaves one entry out and shifts later indices). Byte templates therefore do
 not generalise: the writer needs an OSMX encoder (name pool, chunks, relations) proven by re-encoding corpus streams.
+
+## OSMX stream, top level: re-encoded byte-exact in all 3413 OSMX streams of the corpus (doc/osmx.py)
+Every container type and every release from V5R17 (format 0x9c) to V5R33. Little-endian.
+- `OSMX`, u8 format version (0x9c..0xa7; V5R28 = 0xa7), `82 00`, u32 n, n bytes of options
+  (`NOTHING-CNEXTINFOS-UpdateVersion-StreamBlock-SafeEarlyBlock[-StrongEarly]`), u8 n+1, release string
+  (`V5R28SP6HF0`; V5R25 adds ` built on <date>`);
+- version >= 0x9f: `e7`, u8 (4 or 5); version >= 0xa6: `LS=0`;
+- u32 offset of the name table;
+- link frame (`7c 0c`; `7c 03` in old streams), a compact number, the objects frame `7c 04`, the relations frame
+  `7c 08`, the frame `7c 0b`, `fe`, the name table `7c 02`.
+- frame: `7c`, u8 tag, u32 length counted from the `7c`, body.
+- compact number: 0..0x4f one byte 0x81+v; below 0x1400 two bytes 0xd1+(v>>8), v&255 (lead bytes d1..e4);
+  otherwise `80` + u32. Every number in every stream uses the shortest form.
+- name table: a compact count, then names: u8 len+1 and the bytes for names up to 48 bytes, else `00`, u32 len,
+  bytes.
+- objects frame: `7c 05` object frames, then `de`. Object frame: u8 kind (0, 2, 3, 7, 8), then for kinds 0/2/7 a
+  header frame `7c 06` and one or more attribute frames `7c 07`, then a trailer.
+- name references (classes, names): one byte 0x34+i for i <= 201, else `32` + u32 (i+1).
+- The compact number after the links is the object count in 2165 streams, not in 1248 (open).
