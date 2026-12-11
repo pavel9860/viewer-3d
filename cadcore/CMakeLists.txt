@@ -81,6 +81,7 @@ add_library(cadcore STATIC
   src/encode/dxf.cpp
   src/encode/drc.cpp
   src/encode/cgr_scene.cpp
+  src/encode/v5_store.cpp
   src/encode/cgr_store.cpp
   src/encode/cgr.cpp
   src/encode/threedxml.cpp
