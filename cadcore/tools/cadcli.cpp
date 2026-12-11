@@ -38,7 +38,13 @@
 #include "cadcore/encode.hpp"
 #include "encode/catpart/cgm_from_ir.hpp"
 #include "encode/catpart/ir_compare.hpp"
+#include "encode/catpart/mfbrp.hpp"
+#include "encode/catpart/osmx.hpp"
 #include "encode/round_trip.hpp"
+#include "encode/v5_store.hpp"
+#include <array>
+#include "formats/catia/data.hpp"
+#include "encode/catpart/cgm_writer.hpp"
 #include "cadcore/stats.hpp"
 #include "formats/catia/cgm_model.hpp"
 #include "formats/catia/cgm_compact.hpp"
@@ -57,6 +63,9 @@ namespace fs = std::filesystem;
 using namespace cadcore;
 
 using cadtools::options_for;
+
+// Byte-equal whatever the allocators.
+template <class A, class B> bool bytes_equal(const A& a, const B& b) { return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin()); }
 using cadtools::read_file;
 
 static std::string json_escape(const std::string& s) {
@@ -635,6 +644,229 @@ static int cmd_streams(int argc, char** argv) {
     return 0;
 }
 
+// A V5_CFV2 store read back from its own catalog: every entry (names with control characters too), its times, flags and
+// data, and the layout fields; `placed` lists (first segment offset, id) of the file, `used` the bytes of all segments.
+struct V5Read {
+    enc::v5_store::Layout lay;
+    std::vector<enc::v5_store::Entry> e;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> placed;
+    std::uint64_t used = 0;
+    std::uint32_t catalog_bytes = 0;
+    bool fragmented = false;  // a stream in several segments: rewritten in place by later saves
+};
+static V5Read read_v5(const std::vector<std::uint8_t>& bytes) {
+    namespace vs = enc::v5_store;
+    auto u32 = [](const std::uint8_t* p) { return std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3]; };
+    auto u16 = [](const std::uint8_t* p) { return std::uint16_t(p[0] << 8 | p[1]); };
+    V5Read out;
+    auto& lay = out.lay;
+    auto& e = out.e;
+    auto& placed = out.placed;
+    auto& used = out.used;
+    auto& fragmented = out.fragmented;
+    const std::uint8_t* f = bytes.data();
+    if (bytes.size() < 64 || std::memcmp(f, "V5_CFV2", 8) != 0) throw std::runtime_error("not V5_CFV2");
+    const std::uint32_t off = u32(f + 8), len = u32(f + 12);
+    if (std::uint64_t(off) + len > bytes.size()) throw std::runtime_error("catalog outside the file");
+    const std::uint8_t* c = f + off;
+    lay.order = vs::Layout::Order::ById;
+    lay.field21 = u16(c + 21);
+    lay.catalog_offset_less = off - u32(c + 27);
+    lay.mark = f[0x3b];
+    if (len >= 12 && std::memcmp(c + len - 8, "CB__END", 7) != 0) lay.catalog_align = 1024;
+    std::size_t p = 64;
+    p += std::uint64_t(u32(c + p)) + 8;  // the nameless record of id 1, the gap
+    auto need = [&](std::uint64_t end) {
+        if (end > len) throw std::runtime_error("catalog entry past the catalog");
+    };
+    need(68);
+    while (p + 12 <= len && std::memcmp(c + p + 4, "CB__END", 7) != 0) {
+        need(p + 80);
+        vs::Entry x;
+        x.parent = u32(c + p);
+        const std::uint8_t* body = c + p + 4;
+        x.kind = std::uint16_t(u32(body));
+        for (int k = 0; k < 3; ++k) x.times[k] = u32(body + 12 + 8 * k) | std::uint64_t(u32(body + 16 + 8 * k)) << 32;
+        x.flags = u32(body + 36);
+        const std::uint32_t nl = u32(c + p + 76);
+        for (std::uint32_t i = 0; i + 2 < nl; i += 2) x.name += char(c[p + 80 + i + 1]);
+        need(std::uint64_t(p) + 80 + nl + 30);
+        const std::size_t r = p + 80 + nl;
+        x.id = u32(c + r + 4);
+        const std::uint32_t rl = u32(c + r);
+        need(std::uint64_t(r) + rl);
+        if (rl < 30) throw std::runtime_error("short catalog record");
+        // segment table closing the record: u32 count before count x 20 bytes is located from the record's size
+        const std::uint32_t size = u32(c + r + 14);
+        for (std::uint32_t n = 0; 26 + 4 + 20 * std::uint64_t(n) <= rl; ++n) {
+            const std::uint8_t* t = c + r + rl - 4 - 20 * std::size_t(n);
+            if (u32(t) != n) continue;
+            std::uint64_t sum = 0;
+            for (std::uint32_t k = 0; k < n; ++k) sum += u32(t + 4 + 20 * k + 4);
+            if (sum != size) continue;
+            if (n) placed.push_back({u32(t + 4), x.id});
+            x.stored = n > 0;
+            if (n > 1) fragmented = true;
+            if (n && u32(t + 4 + 16)) lay.numbered_segments = true;
+            used += sum;
+            // segments in logical order (ordinals 1..n in older files, 0 and in order in newer ones)
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> seg;  // (logical, k)
+            for (std::uint32_t k = 0; k < n; ++k) seg.push_back({u32(t + 4 + 20 * k + 12), k});
+            std::sort(seg.begin(), seg.end());
+            if (x.kind == 2)
+                for (const auto& q : seg) {
+                    const std::uint8_t* g = t + 4 + 20 * q.second;
+                    if (std::uint64_t(u32(g)) + u32(g + 4) > bytes.size()) throw std::runtime_error("segment outside the file");
+                    x.own.insert(x.own.end(), f + u32(g), f + u32(g) + u32(g + 4));
+                }
+            break;
+        }
+        if (std::getenv("RESTORE_DEBUG")) std::printf("  id %u parent %u kind %u flags %x %s\n", x.id, x.parent, x.kind, x.flags, x.name.c_str());
+        e.push_back(std::move(x));
+        p = r + rl;
+    }
+    for (std::size_t i = 0; i < e.size(); ++i)
+        if (e[i].id != i + 2 || e[i].parent >= e[i].id || (i && e[i].parent < 2))
+            throw std::runtime_error("ids not consecutive from 2, or a parent after its child");
+    out.catalog_bytes = len;
+    return out;
+}
+
+// restore V5_CFV2_FILE...: rewrites each store from its own catalog (parents, names, times, flags, catalog fields 21 and
+// 27) and its streams with encode/v5_store in id order (CATPart layout), and compares with the file byte for byte; a
+// file with free space between its segments (left by earlier saves) is compared by the order of its data instead, and
+// one whose ids are not in depth-first order, with a stream in several segments, or with entries without flag 0x10
+// (all left by later, partial saves) is counted apart when it differs.
+static int cmd_restore(int argc, char** argv) {
+    namespace vs = enc::v5_store;
+    int same = 0, deferred = 0, gapped = 0, resaved = 0, differ = 0, failed = 0;
+    for (int a = 2; a < argc; ++a) {
+        const auto bytes = read_file(argv[a]);
+        try {
+            auto r = read_v5(bytes);
+            auto& lay = r.lay;
+            auto& e = r.e;
+            const auto& placed0 = r.placed;
+            auto placed = placed0;
+            const std::uint64_t used = r.used;
+            const std::uint32_t len = r.catalog_bytes;
+            const bool fragmented = r.fragmented;
+            // a complete save marks every entry with 0x10 (entries without it were kept from an earlier save)
+            bool complete = true;
+            for (const auto& x : e) complete = complete && (x.flags & 0x10);
+            // ids in depth-first order: every entry's parent is the previous entry or one of its ancestors
+            bool depth_first = true;
+            for (std::size_t i = 1; depth_first && i < e.size(); ++i) {
+                std::uint32_t up = e[i - 1].kind == 1 ? e[i - 1].id : e[i - 1].parent;
+                while (up && up != e[i].parent) up = e[up - 2].parent;
+                depth_first = up != 0;
+            }
+            auto out = vs::write(lay, e, "CATPart");
+            if (!bytes_equal(out, bytes)) {
+                lay.defer_top_lists = true;
+                auto late = vs::write(lay, e, "CATPart");
+                if (bytes_equal(late, bytes)) ++deferred;
+                else lay.defer_top_lists = false;
+                if (bytes_equal(late, bytes)) out = std::move(late);
+                else out = vs::write(lay, e, "CATPart");  // offsets of e back to the plain order for the report
+            }
+            std::sort(placed.begin(), placed.end());
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> mine;
+            for (const auto& x : e)
+                if (x.stored) mine.push_back({x.offset, x.id});
+            std::sort(mine.begin(), mine.end());
+            bool order = placed.size() == mine.size();
+            for (std::size_t i = 0; order && i < mine.size(); ++i) order = placed[i].second == mine[i].second;
+            const bool gaps = 0x40 + used + len != bytes.size();
+            if (const char* o = std::getenv("RESTORE_OUT")) std::ofstream(o, std::ios::binary).write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size()));
+            if (bytes_equal(out, bytes)) ++same;
+            else if (gaps && order) ++gapped;
+            else if (!depth_first || fragmented || !complete) ++resaved;
+            else {
+                if (!order) {
+                    std::printf("order differs %s\n  file:", argv[a]);
+                    for (const auto& q : placed) std::printf(" %u", q.second);
+                    std::printf("\n  ours:");
+                    for (const auto& q : mine) std::printf(" %u", q.second);
+                    std::printf("\n");
+                }
+                std::size_t i = 0;
+                while (i < out.size() && i < bytes.size() && out[i] == bytes[i]) ++i;
+                std::printf("differ %s: sizes %zu %zu, first difference at %zu%s\n", argv[a], out.size(), bytes.size(), i, gaps ? ", free space" : "");
+                ++differ;
+            }
+        } catch (const std::exception& ex) {
+            std::printf("failed %s: %s\n", argv[a], ex.what());
+            ++failed;
+        }
+    }
+    std::printf("%d identical (%d with deferred top lists), %d with free space and the same data order, %d changed by later saves, %d differ, %d failed\n", same, deferred, gapped, resaved, differ, failed);
+    return differ || failed ? 1 : 0;
+}
+
+// cgmswap IN.CATPart OUT.CATPart: an experiment for CATIA. Rewrites the part's CGMGeom stream in the varint (V5R19)
+// dialect, record for record with the same ids, types, references and canonical payloads (compact streams through
+// cgm_compact), and re-stores the file with its own layout; every other stream is kept.
+static int cmd_cgmswap(int argc, char** argv) {
+    if (argc < 4) return 2;
+    namespace cg = formats::catia::cgm;
+    try {
+        const auto bytes = read_file(argv[2]);
+        const ByteView file(bytes.data(), bytes.size());
+        auto r = read_v5(bytes);
+        const auto data = formats::catia::read_data_stream(file);
+        if (!data) throw std::runtime_error("no Data stream");
+        std::string name;
+        std::array<std::uint32_t, 4> guid{};
+        for (const auto& sec : data->sections) {
+            if (sec.cls != "CGMGeom") continue;
+            for (const auto& it : sec.items)
+                if (it.tag == 3 && it.body.size >= 16) {
+                    char b[64];
+                    for (int k = 0; k < 4; ++k) guid[k] = load_be<std::uint32_t>(it.body.data + 4 * k);
+                    std::snprintf(b, sizeof b, "Cont_%x_%x_%x_%x", guid[0], guid[1], guid[2], guid[3]);
+                    name = b;
+                }
+        }
+        if (name.empty()) throw std::runtime_error("no CGMGeom container");
+        enc::v5_store::Entry* geom = nullptr;
+        for (auto& x : r.e)
+            if (x.name == name) geom = &x;
+        if (!geom) throw std::runtime_error("no stream " + name);
+        const auto old = geom->own;
+        const cg::Stream st = cg::frame(ByteView(old.data(), old.size()));
+        std::vector<enc::catpart::Record> out;
+        auto add = [&](std::uint32_t id, const cg::Canonical& c) {
+            enc::catpart::Record rec;
+            rec.id = id;
+            rec.type = c.type;
+            rec.flags = c.type == 500 || c.type == 130 ? 0x13 : 0x03;
+            rec.refs = c.refs;
+            rec.payload.b = c.payload;
+            out.push_back(std::move(rec));
+        };
+        if (st.dialect == cg::Dialect::Varint) throw std::runtime_error("already varint");
+        const auto layout = cg::compact_layout(st);
+        if (!layout) throw std::runtime_error("unknown compact layout");
+        const auto recs = cg::canonical_records(st, *layout);
+        for (std::size_t i = 0; i < recs.size(); ++i) {
+            if (!recs[i].error.empty()) throw std::runtime_error("record " + std::to_string(st.records[i].id) + ": " + recs[i].error);
+            add(st.records[i].id, recs[i].c);
+        }
+        enc::catpart::StreamOptions opt;
+        opt.guid = guid;
+        geom->own = enc::catpart::write_stream(out, opt);
+        r.lay.defer_top_lists = true;
+        const auto result = enc::v5_store::write(r.lay, r.e, "CATPart");
+        std::ofstream(argv[3], std::ios::binary).write(reinterpret_cast<const char*>(result.data()), std::streamsize(result.size()));
+        std::printf("%s: %zu records, CGM %zu -> %zu bytes, file %zu -> %zu bytes\n", argv[3], out.size(), old.size(), geom->own.size(), bytes.size(), result.size());
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "cgmswap: %s\n", ex.what());
+        return 1;
+    }
+    return 0;
+}
+
 // cgm FILE [OUT.cgmir]: the CGMGeom stream's dialect, records, decoded B-rep and left-out faces;
 // writes the flat IR when OUT is given.
 // JSON string contents: quotes and backslashes become single quotes.
@@ -718,6 +950,119 @@ static int cmd_cgmrt(int argc, char** argv) {
         std::printf("{\"file\":\"%s\",\"result\":\"%s\",\"faces\":%zu,\"why\":\"%s\"}\n", json_text(argv[i]).c_str(), result.c_str(), faces, json_text(why).c_str());
     }
     return bad ? 1 : 0;
+}
+
+// The container streams of a V5 store read back with read_v5: (class from the Data stream, the stream's entry).
+static std::vector<std::pair<std::string, enc::v5_store::Entry*>> container_entries(const std::vector<std::uint8_t>& bytes, V5Read& r) {
+    const auto data = formats::catia::read_data_stream(ByteView(bytes.data(), bytes.size()));
+    if (!data) throw std::runtime_error("no Data stream");
+    std::vector<std::pair<std::string, enc::v5_store::Entry*>> out;
+    for (const auto& sec : data->sections)
+        for (const auto& it : sec.items) {
+            if (it.tag != 3 || it.body.size < 16) continue;
+            char b[64];
+            std::uint32_t g[4];
+            for (int k = 0; k < 4; ++k) g[k] = load_be<std::uint32_t>(it.body.data + 4 * k);
+            std::snprintf(b, sizeof b, "Cont_%x_%x_%x_%x", g[0], g[1], g[2], g[3]);
+            for (auto& x : r.e)
+                if (x.name == b) out.emplace_back(sec.cls, &x);
+        }
+    return out;
+}
+
+static bool is_osmx(const enc::v5_store::Entry& x) { return x.own.size() >= 4 && std::memcmp(x.own.data(), "OSMX", 4) == 0; }
+
+// osmxrt V5_FILE...: every OSMX container (CATPrtCont, CATProdCont, ...) and the CATMFBRP container decoded to a
+// document and built back; one JSON line per container: {"file", "container", "result": same | differs | open, "why"}.
+static int cmd_osmxrt(int argc, char** argv) {
+    namespace ox = enc::catpart::osmx;
+    int bad = 0;
+    for (int i = 2; i < argc; ++i) {
+        auto line = [&](const std::string& cont, const char* result, const std::string& why) {
+            std::printf("{\"file\":\"%s\",\"container\":\"%s\",\"result\":\"%s\",\"why\":\"%s\"}\n", json_text(argv[i]).c_str(), json_text(cont).c_str(), result, json_text(why).c_str());
+        };
+        try {
+            const auto bytes = read_file(argv[i]);
+            auto r = read_v5(bytes);
+            for (const auto& [cls, x] : container_entries(bytes, r)) {
+                const bool mf = cls == "CATMFBRP";
+                if (!mf && !is_osmx(*x)) continue;
+                try {
+                    const ByteView v(x->own.data(), x->own.size());
+                    const auto back = mf ? enc::catpart::mfbrp::build(enc::catpart::mfbrp::decode(v)) : ox::build(ox::decode(v));
+                    const bool same = back == x->own;
+                    bad += !same;
+                    line(cls, same ? "same" : "differs", "");
+                } catch (const DecodeError& e) { line(cls, "open", e.message()); }
+            }
+        } catch (const std::exception& e) { ++bad; line("", "error", e.what()); }
+    }
+    return bad ? 1 : 0;
+}
+
+// catpartgen IN.CATPart OUT.CATPart [--part NAME] [--product NAME] [--solid NAME] [--colour RRGGBBAA] [--stamps D]:
+// an experiment for CATIA. The part's CATPrtCont and CATProdCont are decoded to documents, edited and built again
+// by the OSMX codec (not copied): the part (MechanicalPart), product (ASMPRODUCT) and solid (Solid) renamed wherever
+// their names occur, the solid's colour (VPMesh extension record), every object stamp moved by D. Every other stream
+// is kept; the store is written with the file's own layout.
+static int cmd_catpartgen(int argc, char** argv) {
+    if (argc < 4) return 2;
+    namespace ox = enc::catpart::osmx;
+    try {
+        std::string part, product, solid;
+        std::optional<std::uint32_t> colour;
+        std::int64_t dstamp = 0;
+        for (int i = 4; i + 1 < argc; i += 2) {
+            const std::string k = argv[i], v = argv[i + 1];
+            if (k == "--part") part = v;
+            else if (k == "--product") product = v;
+            else if (k == "--solid") solid = v;
+            else if (k == "--colour") colour = std::uint32_t(std::stoul(v, nullptr, 16));
+            else if (k == "--stamps") dstamp = std::stoll(v);
+            else throw std::runtime_error("unknown option " + k);
+        }
+        const auto bytes = read_file(argv[2]);
+        auto r = read_v5(bytes);
+        std::vector<std::pair<ox::Document, enc::v5_store::Entry*>> docs;
+        std::map<std::string, std::string> to;
+        for (const auto& [cls, x] : container_entries(bytes, r)) {
+            if ((cls != "CATPrtCont" && cls != "CATProdCont") || !is_osmx(*x)) continue;
+            docs.emplace_back(ox::decode(ByteView(x->own.data(), x->own.size())), x);
+            for (const auto& o : docs.back().first.objects) {
+                const auto& h = o.header;
+                if (h.cls == "MechanicalPart" && !part.empty()) to[h.name] = part;
+                if (h.cls == "ASMPRODUCT" && !product.empty()) to[h.name] = product;
+                if (h.cls == "Solid" && !solid.empty()) to[h.name] = solid;
+            }
+        }
+        if (docs.size() != 2) throw std::runtime_error("CATPrtCont and CATProdCont expected");
+        int coloured = 0;
+        for (auto& [d, x] : docs) {
+            ox::rename(d, to);
+            for (auto& o : d.objects) {
+                if (dstamp) {
+                    if (!o.header.guid) o.header.stamp = std::uint64_t(std::int64_t(o.header.stamp) + dstamp);
+                    if (o.trailer.has_stamp) o.trailer.stamp = std::uint64_t(std::int64_t(o.trailer.stamp) + dstamp);
+                }
+                if (colour && o.header.cls == "Solid" && o.ext)
+                    for (auto& e : *o.ext)
+                        if (e.name == "VPMesh" && e.value.k == ox::Value::K::Packed && e.value.n == 0xec && e.value.b.size() == 6) {
+                            for (int k = 0; k < 4; ++k) e.value.b[2 + k] = std::uint8_t(*colour >> (24 - 8 * k));
+                            ++coloured;
+                        }
+            }
+            x->own = ox::build(d);
+        }
+        if (colour && !coloured) throw std::runtime_error("no solid colour record (VPMesh) to set");
+        r.lay.defer_top_lists = true;
+        const auto result = enc::v5_store::write(r.lay, r.e, "CATPart");
+        std::ofstream(argv[3], std::ios::binary).write(reinterpret_cast<const char*>(result.data()), std::streamsize(result.size()));
+        std::printf("%s: %zu names renamed, %d colour records, file %zu -> %zu bytes\n", argv[3], to.size(), coloured, bytes.size(), result.size());
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "catpartgen: %s\n", ex.what());
+        return 1;
+    }
+    return 0;
 }
 
 // cgmrec CATPART [--raw]: every CGM record in canonical (varint-dialect) form, one JSON line each:
@@ -935,6 +1280,10 @@ int main(int argc, char** argv) {
     if (cmd == "cgm") return cmd_cgm(argc, argv);
     if (cmd == "cgmrec") return cmd_cgmrec(argc, argv);
     if (cmd == "cgmrt") return cmd_cgmrt(argc, argv);
-    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw] | cgmrt CATPART...\n");
+    if (cmd == "restore") return cmd_restore(argc, argv);
+    if (cmd == "cgmswap") return cmd_cgmswap(argc, argv);
+    if (cmd == "osmxrt") return cmd_osmxrt(argc, argv);
+    if (cmd == "catpartgen") return cmd_catpartgen(argc, argv);
+    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw] | cgmrt CATPART... | restore V5_FILE... | cgmswap IN.CATPart OUT.CATPart | osmxrt V5_FILE... | catpartgen IN.CATPart OUT.CATPart [--part N] [--product N] [--solid N] [--colour RRGGBBAA] [--stamps D]\n");
     return 2;
 }

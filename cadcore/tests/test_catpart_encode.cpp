@@ -172,3 +172,54 @@ TEST_CASE("CATPart CGM: kinds without a writer and broken models are refused, no
     dangling[0].refs = {2};
     CHECK(throws([&] { cp::write_stream(dangling); }));
 }
+
+#include <algorithm>
+
+#include "encode/v5_store.hpp"
+#include "formats/catia/store.hpp"
+
+TEST_CASE("CATPart store: data in id order, storage lists after their last descendant, the root's storages' at the end") {
+    namespace vs = cadcore::enc::v5_store;
+    // root 2 { CATIA1 3 { 4, 5, container 6 { 7, 8 }, 9 }, 10 }: the corpus order is 4 5 7 8 6 9 10 3 2
+    auto entry = [](const char* name, std::uint32_t id, std::uint32_t parent, std::uint16_t kind, std::size_t bytes) {
+        vs::Entry e;
+        e.name = name;
+        e.id = id;
+        e.parent = parent;
+        e.kind = kind;
+        e.own.assign(bytes, std::uint8_t(id));
+        e.times = {0x01d0000000000000ull + id, 0, 0};
+        e.flags = 0x12;
+        return e;
+    };
+    std::vector<vs::Entry> e{entry(".root", 2, 0, 1, 0),   entry("CATIA1", 3, 2, 1, 0), entry("Format", 4, 3, 2, 24),
+                             entry("Data", 5, 3, 2, 100),  entry("0_1", 6, 3, 1, 0),    entry("Cont_0_1", 7, 6, 2, 40),
+                             entry("\x03P", 8, 6, 2, 0),   entry("\x03Q", 9, 3, 2, 8),  entry("\x03R", 10, 2, 2, 12)};
+    e[6].stored = false;  // an empty stream without a segment
+    vs::Layout lay;
+    lay.order = vs::Layout::Order::ById;
+    lay.defer_top_lists = true;
+    lay.field21 = 12;
+    lay.catalog_offset_less = 2400;
+    lay.catalog_align = 1024;
+    const auto out = vs::write(lay, e, "CATPart");
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> at;
+    for (const auto& x : e)
+        if (x.stored) at.push_back({x.offset, x.id});
+    std::sort(at.begin(), at.end());
+    std::vector<std::uint32_t> order;
+    for (const auto& a : at) order.push_back(a.second);
+    CHECK((order == std::vector<std::uint32_t>{4, 5, 7, 6, 9, 10, 3, 2}));
+    CHECK(out[0x3b] == 2);
+    const std::uint32_t off = std::uint32_t(out[8]) << 24 | std::uint32_t(out[9]) << 16 | std::uint32_t(out[10]) << 8 | out[11];
+    const std::uint32_t len = std::uint32_t(out[12]) << 24 | std::uint32_t(out[13]) << 16 | std::uint32_t(out[14]) << 8 | out[15];
+    CHECK(len % 1024 == 0);
+    CHECK(off + len == out.size());
+    CHECK(std::all_of(out.end() - 1024, out.end(), [](std::uint8_t b) { return b == 0; }));  // at least 1 KiB of padding
+    const auto st = cadcore::formats::catia::read_store(cadcore::ByteView(out.data(), out.size()));
+    const auto* data = st.find("Data");
+    REQUIRE(data != nullptr);
+    CHECK(cadcore::formats::catia::read_stream(cadcore::ByteView(out.data(), out.size()), st, *data) == e[3].own);
+    // a second write of the same entries gives the same bytes (storage lists are rebuilt, not appended)
+    CHECK(vs::write(lay, e, "CATPart") == out);
+}
