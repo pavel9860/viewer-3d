@@ -117,11 +117,19 @@ form; the round trip is byte-exact for every kind 0/2/7 object in the corpus.
 - Kinds 3 and 8 (no header frame; 10334 and 168 objects) are not decoded; the datum-solid parts use none.
 
 ### OSMX relations (frame `7c 08`)
-A list of `7c 09` frames, each holding a head and one `7c 0a` frame. Head: u8 f; f&1: name ref; f&2: compact
-object index; f&4: (with f&1: compact) else `01` + compact object index or `00` + `e5` link; f&8, f&0x10: compact;
-f&0x40: compact or `e5` link. The `7c 0a` body gives values to the indexed object's link attributes (kinds 0x17,
-0x1a: `fe` in `7c 07`): name ref, then a value (compact object index, `fd` + compact + ref, or `e5` link), or for a
-list type a compact n, compact 0, n (value, compact) pairs; ends with `fe`.
-Byte-exact: all 19 datum-solid parts; 1343 of 3413 corpus streams. Open: names that are not attributes of the
-indexed object (their type comes from elsewhere, probably the startup catalogs), and the first relation frame
-of some containers (CameraStartupContainer, CATMaterialCont).
+One `7c 09` frame per object, in object order (record k belongs to object k: true in every decodable record,
+18,000 checked in V5R28), each holding a head and one `7c 0a` frame. Head: u8 f; f&1: name ref; f&2: compact;
+f&4: (with f&1: a value) else u8 (0 or 1) and a value; f&8: compact; f&0x10, f&0x40: a value (value = `e5` link,
+`f6` GUID or compact). The `7c 0a` body gives values to the object's link attributes (kinds 0x17, 0x1a, written
+`fe` in `7c 07`): name ref, then a value (compact, `fd` + compact + ref, or `e5` link), or for a list type a
+compact n, compact 0, n (value, compact) pairs; ends with `fe`.
+
+### Link frame (`7c 0c`)
+Compact count, then entries: compact, one or more `e5` links, optional `e6` + compact. In 2987 streams the count
+is the number of entries; in 16 it is not (open).
+
+### Whole streams (doc/osmx.py decode/encode_full; frame `7c 0b` still carried as bytes)
+Byte-exact: 38 of 38 streams of the datum-solid parts; all 81 V5R28 CATProdCont; 41 of 81 V5R28 CATPrtCont;
+corpus-wide 785 of 891 CATProdCont, 138 of ~900 CATPrtCont. Open, by count: relation list values with `fd`; a
+relation head form (`compact 5`); kinds 3 and 8; layout B (formats before 0xa0); link-frame counts; frame `7c 0b`
+(its last three bytes vary between otherwise identical parts and look uninitialised).

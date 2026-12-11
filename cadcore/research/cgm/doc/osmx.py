@@ -166,21 +166,22 @@ def attr_types(attr_tokens):
             out.setdefault(ts[j][1],ts[j+2][1])
     return out
 
+def rel_head_value(R_):
+    x=R_.peek()
+    if x==0xe5: R_.k()
+    elif x==0xf6: R_.g()
+    else: R_.c()
+
 def relation_head(R_):
     f=R_.byte(); idx=None
     if f&1: R_.r()
     if f&2: idx=R_.c()
     if f&4:
-        if f&1: R_.c()
-        else:
-            m=R_.byte()
-            if m==1: idx=R_.c()
-            else: R_.k()
+        if f&1: rel_head_value(R_)
+        else: R_.byte(); rel_head_value(R_)
     if f&8: R_.c()
-    if f&0x10: R_.c()
-    if f&0x40:
-        if R_.peek()==0xe5: R_.k()
-        else: R_.c()
+    if f&0x10: rel_head_value(R_)
+    if f&0x40: rel_head_value(R_)
     return f,idx
 
 def rel_value(R_):
@@ -201,3 +202,54 @@ def relation_body(R_,types):
                 for _ in range(k): rel_value(R_); R_.c()
         else: rel_value(R_)
     if R_.i<end: R_.byte()
+
+# ---- whole stream: decode every part to tokens, encode back
+def links_tokens(b):
+    R_=R(b); n=R_.c()
+    for _ in range(n):
+        R_.c()
+        while R_.peek()==0xe5: R_.k()
+        if R_.i<len(b) and R_.peek()==0xe6: R_.byte(); R_.c()
+    assert R_.i==len(b),'links'
+    return R_.t
+
+def object_tokens(b):
+    """object frame body -> (kind, header tokens, attribute tokens, trailer tokens)"""
+    kind=b[0]; assert kind in (0,2,7) and b[1:3]==b'\x7c\x06','object kind %d'%kind
+    h=b[7:1+u32(b,3)]; RH=R(h); header_a(RH); assert RH.i==len(h),'header'
+    q=1+u32(b,3); assert b[q:q+2]==b'\x7c\x07'; L=u32(b,q+2)
+    RA=R(b[q+6:q+L]); attributes(RA); assert RA.i==L-6,'attributes'
+    RT=R(b[q+L:]); trailer(RT,kind); assert RT.i==len(RT.b),'trailer'
+    return kind,RH.t,RA.t,RT.t
+def put_object(o):
+    kind,h,a,t=o
+    return put_frame(5,bytes([kind])+put_frame(6,put_toks(h))+put_frame(7,put_toks(a))+put_toks(t))
+
+def relations_tokens(rb,types):
+    out=[]; q=0
+    while q<len(rb):
+        assert rb[q:q+2]==b'\x7c\x09'; L9=u32(rb,q+2); fr=rb[q+6:q+L9]; q+=L9
+        RH=R(fr); f,idx=relation_head(RH); p=RH.i
+        assert fr[p:p+2]==b'\x7c\x0a'; L=u32(fr,p+2); assert p+L==len(fr)
+        RB=R(fr[p+6:p+L])
+        relation_body(RB,types[len(out)] if len(out)<len(types) else {}); assert RB.i==L-6,'relation'
+        out.append((RH.t,RB.t))
+    return out
+def put_relations(rs): return b''.join(put_frame(9,put_toks(h)+put_frame(10,put_toks(b))) for h,b in rs)
+
+def decode(d):
+    r=parse(d)
+    r['links']=links_tokens(r['links']) if r['links_tag']==0x0c else r['links']
+    ob=r['objects']; q=0; objs=[]
+    while ob[q:q+2]==b'\x7c\x05':
+        L=u32(ob,q+2); objs.append(object_tokens(ob[q+6:q+L])); q+=L
+    assert ob[q:]==b'\xde','objects end'
+    r['objects']=objs
+    r['relations']=relations_tokens(r['relations'],[attr_types(o[2]) for o in objs])
+    return r
+def encode_full(r):
+    r=dict(r)
+    if r['links_tag']==0x0c: r['links']=put_toks(r['links'])
+    r['objects']=b''.join(put_object(o) for o in r['objects'])+b'\xde'
+    r['relations']=put_relations(r['relations'])
+    return encode(r)
