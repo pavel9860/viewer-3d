@@ -38,6 +38,7 @@
 #include "cadcore/encode.hpp"
 #include "encode/catpart/cgm_from_ir.hpp"
 #include "encode/catpart/ir_compare.hpp"
+#include "encode/catpart/mfbrp.hpp"
 #include "encode/catpart/osmx.hpp"
 #include "encode/round_trip.hpp"
 #include "encode/v5_store.hpp"
@@ -947,8 +948,28 @@ static int cmd_cgmrt(int argc, char** argv) {
     return bad ? 1 : 0;
 }
 
-// osmxrt V5_FILE...: every OSMX container (CATPrtCont, CATProdCont, ...) decoded to a document and built back; one
-// JSON line per container: {"file", "container", "result": same | differs | open, "why"}.
+// The container streams of a V5 store read back with read_v5: (class from the Data stream, the stream's entry).
+static std::vector<std::pair<std::string, enc::v5_store::Entry*>> container_entries(const std::vector<std::uint8_t>& bytes, V5Read& r) {
+    const auto data = formats::catia::read_data_stream(ByteView(bytes.data(), bytes.size()));
+    if (!data) throw std::runtime_error("no Data stream");
+    std::vector<std::pair<std::string, enc::v5_store::Entry*>> out;
+    for (const auto& sec : data->sections)
+        for (const auto& it : sec.items) {
+            if (it.tag != 3 || it.body.size < 16) continue;
+            char b[64];
+            std::uint32_t g[4];
+            for (int k = 0; k < 4; ++k) g[k] = load_be<std::uint32_t>(it.body.data + 4 * k);
+            std::snprintf(b, sizeof b, "Cont_%x_%x_%x_%x", g[0], g[1], g[2], g[3]);
+            for (auto& x : r.e)
+                if (x.name == b) out.emplace_back(sec.cls, &x);
+        }
+    return out;
+}
+
+static bool is_osmx(const enc::v5_store::Entry& x) { return x.own.size() >= 4 && std::memcmp(x.own.data(), "OSMX", 4) == 0; }
+
+// osmxrt V5_FILE...: every OSMX container (CATPrtCont, CATProdCont, ...) and the CATMFBRP container decoded to a
+// document and built back; one JSON line per container: {"file", "container", "result": same | differs | open, "why"}.
 static int cmd_osmxrt(int argc, char** argv) {
     namespace ox = enc::catpart::osmx;
     int bad = 0;
@@ -958,29 +979,86 @@ static int cmd_osmxrt(int argc, char** argv) {
         };
         try {
             const auto bytes = read_file(argv[i]);
-            const auto r = read_v5(bytes);
-            const auto data = formats::catia::read_data_stream(ByteView(bytes.data(), bytes.size()));
-            if (!data) throw std::runtime_error("no Data stream");
-            for (const auto& sec : data->sections)
-                for (const auto& it : sec.items) {
-                    if (it.tag != 3 || it.body.size < 16) continue;
-                    char b[64];
-                    std::uint32_t g[4];
-                    for (int k = 0; k < 4; ++k) g[k] = load_be<std::uint32_t>(it.body.data + 4 * k);
-                    std::snprintf(b, sizeof b, "Cont_%x_%x_%x_%x", g[0], g[1], g[2], g[3]);
-                    for (const auto& x : r.e) {
-                        if (x.name != b || x.own.size() < 4 || std::memcmp(x.own.data(), "OSMX", 4) != 0) continue;
-                        try {
-                            const auto back = ox::build(ox::decode(ByteView(x.own.data(), x.own.size())));
-                            const bool same = back == x.own;
-                            bad += !same;
-                            line(sec.cls, same ? "same" : "differs", "");
-                        } catch (const DecodeError& e) { line(sec.cls, "open", e.message()); }
-                    }
-                }
+            auto r = read_v5(bytes);
+            for (const auto& [cls, x] : container_entries(bytes, r)) {
+                const bool mf = cls == "CATMFBRP";
+                if (!mf && !is_osmx(*x)) continue;
+                try {
+                    const ByteView v(x->own.data(), x->own.size());
+                    const auto back = mf ? enc::catpart::mfbrp::build(enc::catpart::mfbrp::decode(v)) : ox::build(ox::decode(v));
+                    const bool same = back == x->own;
+                    bad += !same;
+                    line(cls, same ? "same" : "differs", "");
+                } catch (const DecodeError& e) { line(cls, "open", e.message()); }
+            }
         } catch (const std::exception& e) { ++bad; line("", "error", e.what()); }
     }
     return bad ? 1 : 0;
+}
+
+// catpartgen IN.CATPart OUT.CATPart [--part NAME] [--product NAME] [--solid NAME] [--colour RRGGBBAA] [--stamps D]:
+// an experiment for CATIA. The part's CATPrtCont and CATProdCont are decoded to documents, edited and built again
+// by the OSMX codec (not copied): the part (MechanicalPart), product (ASMPRODUCT) and solid (Solid) renamed wherever
+// their names occur, the solid's colour (VPMesh extension record), every object stamp moved by D. Every other stream
+// is kept; the store is written with the file's own layout.
+static int cmd_catpartgen(int argc, char** argv) {
+    if (argc < 4) return 2;
+    namespace ox = enc::catpart::osmx;
+    try {
+        std::string part, product, solid;
+        std::optional<std::uint32_t> colour;
+        std::int64_t dstamp = 0;
+        for (int i = 4; i + 1 < argc; i += 2) {
+            const std::string k = argv[i], v = argv[i + 1];
+            if (k == "--part") part = v;
+            else if (k == "--product") product = v;
+            else if (k == "--solid") solid = v;
+            else if (k == "--colour") colour = std::uint32_t(std::stoul(v, nullptr, 16));
+            else if (k == "--stamps") dstamp = std::stoll(v);
+            else throw std::runtime_error("unknown option " + k);
+        }
+        const auto bytes = read_file(argv[2]);
+        auto r = read_v5(bytes);
+        std::vector<std::pair<ox::Document, enc::v5_store::Entry*>> docs;
+        std::map<std::string, std::string> to;
+        for (const auto& [cls, x] : container_entries(bytes, r)) {
+            if ((cls != "CATPrtCont" && cls != "CATProdCont") || !is_osmx(*x)) continue;
+            docs.emplace_back(ox::decode(ByteView(x->own.data(), x->own.size())), x);
+            for (const auto& o : docs.back().first.objects) {
+                const auto& h = o.header;
+                if (h.cls == "MechanicalPart" && !part.empty()) to[h.name] = part;
+                if (h.cls == "ASMPRODUCT" && !product.empty()) to[h.name] = product;
+                if (h.cls == "Solid" && !solid.empty()) to[h.name] = solid;
+            }
+        }
+        if (docs.size() != 2) throw std::runtime_error("CATPrtCont and CATProdCont expected");
+        int coloured = 0;
+        for (auto& [d, x] : docs) {
+            ox::rename(d, to);
+            for (auto& o : d.objects) {
+                if (dstamp) {
+                    if (!o.header.guid) o.header.stamp = std::uint64_t(std::int64_t(o.header.stamp) + dstamp);
+                    if (o.trailer.has_stamp) o.trailer.stamp = std::uint64_t(std::int64_t(o.trailer.stamp) + dstamp);
+                }
+                if (colour && o.header.cls == "Solid" && o.ext)
+                    for (auto& e : *o.ext)
+                        if (e.name == "VPMesh" && e.value.k == ox::Value::K::Packed && e.value.n == 0xec && e.value.b.size() == 6) {
+                            for (int k = 0; k < 4; ++k) e.value.b[2 + k] = std::uint8_t(*colour >> (24 - 8 * k));
+                            ++coloured;
+                        }
+            }
+            x->own = ox::build(d);
+        }
+        if (colour && !coloured) throw std::runtime_error("no solid colour record (VPMesh) to set");
+        r.lay.defer_top_lists = true;
+        const auto result = enc::v5_store::write(r.lay, r.e, "CATPart");
+        std::ofstream(argv[3], std::ios::binary).write(reinterpret_cast<const char*>(result.data()), std::streamsize(result.size()));
+        std::printf("%s: %zu names renamed, %d colour records, file %zu -> %zu bytes\n", argv[3], to.size(), coloured, bytes.size(), result.size());
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "catpartgen: %s\n", ex.what());
+        return 1;
+    }
+    return 0;
 }
 
 // cgmrec CATPART [--raw]: every CGM record in canonical (varint-dialect) form, one JSON line each:
@@ -1201,6 +1279,7 @@ int main(int argc, char** argv) {
     if (cmd == "restore") return cmd_restore(argc, argv);
     if (cmd == "cgmswap") return cmd_cgmswap(argc, argv);
     if (cmd == "osmxrt") return cmd_osmxrt(argc, argv);
-    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw] | cgmrt CATPART... | restore V5_FILE... | cgmswap IN.CATPart OUT.CATPart | osmxrt V5_FILE...\n");
+    if (cmd == "catpartgen") return cmd_catpartgen(argc, argv);
+    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw] | cgmrt CATPART... | restore V5_FILE... | cgmswap IN.CATPart OUT.CATPart | osmxrt V5_FILE... | catpartgen IN.CATPart OUT.CATPart [--part N] [--product N] [--solid N] [--colour RRGGBBAA] [--stamps D]\n");
     return 2;
 }

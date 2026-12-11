@@ -586,6 +586,34 @@ Document decode(ByteView s) {
     return d;
 }
 
+void rename(Document& d, const std::map<std::string, std::string>& to) {
+    auto n = [&](std::string& s) {
+        const auto it = to.find(s);
+        if (it != to.end()) s = it->second;
+    };
+    auto v = [&](Value& x) { n(x.s); };
+    auto rel = [&](Relation& h) {
+        n(h.ref); v(h.v4); v(h.v10); v(h.v40);
+        for (auto& r : h.values) { n(r.name); v(r.one); for (auto& i : r.items) v(i); }
+    };
+    auto ext = [&](std::vector<ExtEntry>& rec) { for (auto& e : rec) { n(e.name); v(e.value); } };
+    for (auto& o : d.objects) {
+        n(o.header.cls); n(o.header.name);
+        for (auto& s : o.header.refs) n(s);
+        for (auto& a : o.attrs) {
+            n(a.name); n(a.type_name); v(a.one);
+            for (auto& i : a.list.items) v(i);
+            if (a.block) { for (auto& s : a.block->refs1) n(s); for (auto& s : a.block->refs2) n(s); }
+        }
+        if (o.trailer.param) { n(o.trailer.param->unit); v(o.trailer.param->value); }
+        if (o.relation) rel(*o.relation);
+        if (o.ext) ext(*o.ext);
+    }
+    for (auto& h : d.more_relations) rel(h);
+    for (auto& r : d.more_ext) ext(r);
+    for (auto& s : d.extra_names) n(s);
+}
+
 Bytes build(const Document& d) {
     Pool pool;
     const Parts p = encode_parts(d, pool);

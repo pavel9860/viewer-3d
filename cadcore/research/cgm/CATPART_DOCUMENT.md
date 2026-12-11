@@ -31,7 +31,9 @@ order; stamps increase (one document counter, high half constant); tags are the 
 d is one document-wide value. The stream opens with a 7c 0c table of 46-byte document links (e5 2e) to the startup
 catalogs.
 
-## CATMFBRP (B-rep naming): grammar parsed exactly in all 19 parts (doc/mfbrp.py)
+## CATMFBRP (B-rep naming): grammar parsed exactly in all 19 parts (doc/mfbrp.py; C++ encode/catpart/mfbrp.cpp)
+C++ codec byte-exact (`cadcli osmxrt`): 19 of 19 datum-solid parts, 78 of 407 corpus parts; the other 329 use other
+forms (251 another header, 60 longer node ends, ...) and are refused, not misread. The tail ends with 8 zero bytes.
 Little-endian. `0f 00`, u32 1, u8 0, u32 N, N node records, u32 M, M leaf records, the tail.
 - record: u16 kind, u32 entry, u32 length, `length` bytes; records follow each other with no gap (952 of 952 pairs).
 - node (kind 2), one per feature with a result: u8 0, 8-byte stamp (u32 document value, as in the OSMX headers, and
@@ -45,7 +47,7 @@ Little-endian. `0f 00`, u32 1, u8 0, u32 N, N node records, u32 M, M leaf record
 - entries: numbered from 5 in record order (node, then its children's entries right after it).
 - tail: u32 0, u32 count, records (u16 5, u32 key, u32 length, body: cell, u32 1, label as u16 n + characters); keys
   1..4: three CGM points (type 14) and one edge curve (type 192), labelled "0"; in 11 parts a fifth record (key 30, 41,
-  ...: the value a face leaf lists; a type 150 cell labelled "19"); then u16 4, u32 1, 2, 3, 4, and 10 zero bytes.
+  ...: the value a face leaf lists; a type 150 cell labelled "19"); then u16 4, u32 1, 2, 3, 4, and 8 zero bytes.
   Open: what the fifth record and the leaves that name it stand for (48 of 743 faces; a writer leaves them out).
 
 Prototype readers (Python, research only): doc/v5.py (catalog with control-character names, Data sections), doc/osm.py
@@ -93,7 +95,8 @@ Every container type and every release from V5R17 (format 0x9c) to V5R33. Little
 - objects frame: `7c 05` object frames, then `de`. Object frame: u8 kind (0, 2, 3, 7, 8), then for kinds 0/2/7 a
   header frame `7c 06` and one or more attribute frames `7c 07`, then a trailer.
 - name references (classes, names): one byte 0x34+i for i <= 201, else `32` + u32 (i+1).
-- The compact number after the links is the object count in 2165 streams, not in 1248 (open).
+- The compact number after the links is the id counter: never below the highest object id (all 1191 streams that
+  decode), equal to it in 775; larger where objects were deleted. A writer numbering objects 1..n writes n.
 
 ### OSMX objects (format >= 0xa0): kinds 0, 2, 7 re-encoded byte-exact, 532302 of 532302 (doc/osmx.py)
 Token codec: every field is read as a typed token (compact number, name reference, `ea` u32 id, `f6` GUID, `e5`
@@ -129,7 +132,7 @@ alone (no item).
 
 ### Link frame (`7c 0c`)
 Compact count, then entries: compact, one or more `e5` links, optional `e6` + compact. In 2987 streams the count
-is the number of entries; in 16 it is not (open).
+is the number of entries in all 1015 streams that decode (the 16 exceptions seen earlier were misread streams).
 
 ### Extension records (frame `7c 0b`)
 One record per object, in object order (record count = object count in every stream that parses: all 1501 OSMX
@@ -156,3 +159,11 @@ CATPrtCont, 76 CATProdCont; 5 of the 81 listed no longer open as CATIA files); c
 CATPrtCont, 406 of 407 CATProdCont (the other holds a kind-8 object), 202 of 851 other OSMX containers.
 Open: kinds 3 and 8; layout B (formats before 0xa0); other container types; link-frame counts (16 streams;
 entries are read to the frame end, the count is kept as given).
+
+## CATIA test: generated feature data (cadcli catpartgen)
+`cadcli catpartgen IN OUT --part N --product N --solid N --colour RRGGBBAA [--stamps D]` decodes a part's CATPrtCont
+and CATProdCont, renames the part, product and solid wherever their names occur, sets the solid's colour (VPMesh
+extension record), optionally moves every object stamp, and builds both streams with the OSMX codec; all other streams
+are kept. Without options the output is byte-identical to the input. Test files 4A (names, colour) and 4B (also
+stamps + 4096) from the first datum-solid part: CATIA's verdict pending. The display mesh (CATCGRCont) keeps its own
+colour, so in visualisation mode the old colour may show.

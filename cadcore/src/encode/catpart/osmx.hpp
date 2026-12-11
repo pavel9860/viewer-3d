@@ -14,6 +14,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -174,6 +175,10 @@ struct Document {
     std::vector<std::string> extra_names;
     bool operator==(const Document&) const = default;
 };
+
+// Every name in the document (classes, object names, attribute names and values, units, relation and extension
+// names, extra names) replaced where `to` maps it.
+void rename(Document& doc, const std::map<std::string, std::string>& to);
 
 // Throws DecodeError (Malformed, Unsupported for object kinds 3 and 8 and header layout B).
 Document decode(ByteView stream);

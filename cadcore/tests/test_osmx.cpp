@@ -126,3 +126,14 @@ TEST_CASE_L("OSMX document: every truncation is refused", "fuzz") {
         CHECK(threw);
     }
 }
+
+TEST_CASE_L("OSMX document: renaming replaces a name everywhere and drops the old one from the table", "unit") {
+    ox::Document d = sample(2);
+    ox::rename(d, {{"Bracket", "Renamed"}, {"elts", "items"}, {"VPMesh", "Mesh2"}});
+    const ox::Bytes s = ox::build(d);
+    const std::string all(s.begin(), s.end());
+    CHECK(all.find("Bracket") == std::string::npos);
+    CHECK(all.find("Renamed") != std::string::npos);
+    CHECK(all.find("items") != std::string::npos);
+    CHECK(ox::decode(ByteView(s.data(), s.size())) == d);
+}
