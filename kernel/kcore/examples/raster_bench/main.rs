@@ -1,5 +1,5 @@
 //! native timing of kcore::raster on a `brep mesh --out` file (baked, or instanced with `--instanced`): raster_bench FILE.mesh [W H]
-//! Reports, per phase (bin triangles, bin edges, triangles, shading, edges), the mean over 6 views of the fastest of 9
+//! Reports (HASHES=file: frame hashes of 6 views, compared when the file exists; FLAT=1: flat shading; FULL=N with PROF=file: one pass with stage switches N per repetition; REPS=n repetitions), per phase (bin triangles, bin edges, tile setup with background fill, triangles, shading, edges), the mean over 6 views of the fastest of 9
 //! repetitions (robust to a busy machine), on one thread.
 use kcore::raster::*;
 use std::time::Instant;
@@ -80,7 +80,8 @@ fn cpu() -> f64 {
     t.s as f64 + t.ns as f64 * 1e-9
 }
 
-/// what one thread needs for its chunk: capacities of its records, segments and vertex cache
+/// what one thread starts with for its chunk: capacities of its records, segments and vertex cache (the records and
+/// segments grow when a frame needs more: `Ch::bin`)
 pub struct Caps { pub rec: usize, pub seg: usize, pub vc: usize }
 
 /// one chunk's binning output and vertex cache (the page's per-thread buffers)
@@ -92,17 +93,24 @@ impl Ch {
     fn bins(&mut self) -> Bins<'_> {
         Bins { rec: &mut self.rec, start: &mut self.start, list: &mut self.list, need: &mut self.need, seg: &mut self.seg, sstart: &mut self.sstart, slist: &mut self.slist, sneed: &mut self.sneed }
     }
-    /// bin chunk `i` of `k` with `w`, growing the lists until they hold the frame (as the page does); returns the CPU seconds
-    /// of the last attempt for the triangles and for the edges (the scene bins both at once: all in the first)
+    /// bin chunk `i` of `k` with `w`, growing the records, segments and lists until they hold the frame (as the page does);
+    /// returns the CPU seconds of the last attempt for the triangles and for the edges (the scene bins both at once: all in
+    /// the first)
     fn bin(&mut self, w: &dyn Work, k: usize, i: usize, cam: &Cam) -> (f64, f64) {
         loop {
             let t = w.bin(k, i, cam, self);
+            if self.need & OVER != 0 { self.rec = vec![Rec::default(); grown(self.need & !OVER)]; }
+            if self.sneed & OVER != 0 { self.seg = vec![Seg::default(); grown(self.sneed & !OVER)]; }
+            if (self.need | self.sneed) & OVER != 0 { continue; }
             if self.need as usize <= self.list.len() && self.sneed as usize <= self.slist.len() { return t; }
-            if self.need as usize > self.list.len() { self.list = vec![0; self.need as usize * 5 / 4]; }
-            if self.sneed as usize > self.slist.len() { self.slist = vec![0; self.sneed as usize * 5 / 4]; }
+            if self.need as usize > self.list.len() { self.list = vec![0; grown(self.need)]; }
+            if self.sneed as usize > self.slist.len() { self.slist = vec![0; grown(self.sneed)]; }
         }
     }
 }
+
+/// the capacity a buffer grows to when a frame needs `n` entries
+fn grown(n: u32) -> usize { n as usize * 5 / 4 + 64 }
 
 /// a scene to bin: the baked mesh, or the instanced file
 pub trait Work: Sync {
@@ -125,7 +133,13 @@ impl Baked<'_> {
 impl Work for Baked<'_> {
     fn triangles(&self) -> usize { self.nt }
     fn segments(&self) -> usize { self.nseg - 64 }
-    fn caps(&self, k: usize) -> Vec<Caps> { self.ranges(k).0.iter().map(|&(a, b)| Caps { rec: RECS_PER_TRI * (b - a), seg: self.nseg, vc: self.nv }).collect() }
+    fn caps(&self, k: usize) -> Vec<Caps> {
+        let (tr, er) = self.ranges(k);
+        tr.iter().zip(&er).map(|(&(a, b), &(e0, e1))| {
+            let segs: usize = (e0..e1).map(|e| self.es.e[EW * e + 1] as usize).sum();
+            Caps { rec: b - a, seg: segs / 4 + 64, vc: self.nv }
+        }).collect()
+    }
     fn bin(&self, k: usize, i: usize, cam: &Cam, c: &mut Ch) -> (f64, f64) {
         let (tr, er) = self.ranges(k);
         let t0 = cpu();
@@ -188,30 +202,35 @@ fn main() {
         // one thread, per phase
         let mut ch = Ch::new(&work.caps(1)[0], ntl);
         let (mut col, mut dep, mut id) = (vec![0u32; npx], vec![0f32; 0], vec![0i32; 0]);
-        let mut tt = [0.0f64; 5];
+        let mut tt = [0.0f64; 6];
         let mut frame = 0;
-        let mut pairs = 0u32;
+        let (mut pairs, mut spairs) = (0u32, 0u32);
         if std::env::var("PROF").is_ok() { prof::start(); }
         for &(ax, ay) in &views {
-            let mut best = [f64::MAX; 5];
-            for _ in 0..9 {
+            let mut best = [f64::MAX; 6];
+            for _ in 0..std::env::var("REPS").ok().and_then(|x| x.parse().ok()).unwrap_or(9) {
                 frame += 1;
                 let cam = mkcam(ax, ay, frame, kins_flags(&kins));
                 let (tb, eb) = ch.bin(work, 1, 0, &cam);
                 pairs = ch.need;
+                spairs = ch.sneed;
                 let bi = ch.bins();
                 let chs = [bi];
                 let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
-                // all, without edges, triangles only (the rest is the background fill)
+                // all, without edges, triangles only, and the tile setup with the background fill alone (what is left of a frame with nothing drawn)
                 let mut run = |flags: u32| { let c = Cam { flags: cam.flags | flags, ..cam }; let t = cpu(); for tile in 0..ntl { draw_tile(&c, &chs, &mut fr, tile); } cpu() - t };
-                let (all, noedge, tris) = (run(0), run(NO_EDGES), run(NO_EDGES | NO_SHADE));
+                // FULL=N (for PROF): only one pass per repetition, with the stage switches N (0: the whole frame; 96: triangles only)
+                if let Ok(f) = std::env::var("FULL") { run(f.parse().unwrap_or(0)); continue; }
+                let (all, noedge, tris, clear) = (run(0), run(NO_EDGES), run(NO_EDGES | NO_SHADE), run(NO_EDGES | NO_SHADE | NO_TRIS));
                 best[0] = best[0].min(tb);
                 best[1] = best[1].min(eb);
-                best[2] = best[2].min(tris);
+                best[2] = best[2].min((tris - clear).max(0.0));
+                best[5] = best[5].min(clear);
                 best[3] = best[3].min((noedge - tris).max(0.0));
                 best[4] = best[4].min((all - noedge).max(0.0));
             }
-            for k in 0..5 { tt[k] += best[k] / views.len() as f64; }
+            for k in 0..6 { tt[k] += best[k] / views.len() as f64; }
+            if std::env::var("PERVIEW").is_ok() { println!("view ({ax}, {ay}): bin {:.2}+{:.2} clear {:.2} tris {:.2} shade {:.2} edges {:.2} ms; {pairs} triangle-tile pairs, {spairs} segment-tile pairs", best[0] * 1e3, best[1] * 1e3, best[5] * 1e3, best[2] * 1e3, best[3] * 1e3, best[4] * 1e3); }
         }
         if let Ok(p) = std::env::var("PROF") { prof::dump(&p); }
         if let Ok(p) = std::env::var("DUMP") {
@@ -229,6 +248,24 @@ fn main() {
                 Err(_) => std::fs::write(p, col.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap(),
             }
         }
+        // HASHES=file: a hash of each of the 6 views' frames (edges on, one thread), written, or with the file present compared
+        // with it: the number of views whose frame is not byte-identical
+        if let Ok(p) = std::env::var("HASHES") {
+            let mut lines = String::new();
+            for (vi, &(ax, ay)) in views.iter().enumerate() {
+                let cam = mkcam(ax, ay, 200 + vi as u32, kins_flags(&kins));
+                ch.bin(work, 1, 0, &cam);
+                let chs = [ch.bins()];
+                let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
+                for tile in 0..ntl { draw_tile(&cam, &chs, &mut fr, tile); }
+                let h = col.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x100_0000_01b3));
+                lines += &format!("{h:016x}\n");
+            }
+            match std::fs::read_to_string(&p) {
+                Ok(old) => println!("{} of {} views differ from {p}", old.lines().zip(lines.lines()).filter(|(a, b)| a != b).count(), views.len()),
+                Err(_) => std::fs::write(&p, lines).unwrap(),
+            }
+        }
         // EDGEAUDIT=1: per view, what becomes of every B-rep edge of the file (see `audit`)
         if std::env::var("EDGEAUDIT").is_ok() {
             if let Some(fl) = &flat {
@@ -244,7 +281,7 @@ fn main() {
                 }
             }
         }
-        println!("one thread CPU time, ms per frame (best of 9, mean of 6 views): bin tris {:.2}, bin edges {:.2}, tris {:.2}, shade {:.2}, edges {:.2}; {pairs} triangle-tile pairs (last view){}", tt[0] * 1e3, tt[1] * 1e3, tt[2] * 1e3, tt[3] * 1e3, tt[4] * 1e3, if kins.is_some() { " (instanced scene: edges are binned with the triangles)" } else { "" });
+        println!("one thread CPU time, ms per frame (best of 9, mean of 6 views): bin tris {:.2}, bin edges {:.2}, clear {:.2}, tris {:.2}, shade {:.2}, edges {:.2}; {pairs} triangle-tile pairs, {spairs} segment-tile pairs (last view){}", tt[0] * 1e3, tt[1] * 1e3, tt[5] * 1e3, tt[2] * 1e3, tt[3] * 1e3, tt[4] * 1e3, if kins.is_some() { " (instanced scene: edges are binned with the triangles)" } else { "" });
     }
     if mode != "st" { mt(work, &mkcam, kins_flags(&kins), &views, nthreads, ntl, npx); }
 }
@@ -297,7 +334,8 @@ fn load_baked(b: &[u8], f_px: f64, level_env: Option<usize>) -> Flat {
     renumber(&mut t, &mut vnew, &mut vold);
     let v: Vec<f64> = (0..3 * nv).map(|i| v[3 * vold[i / 3] as usize + i % 3]).collect();
     let n = normals(&v, &t);
-    let nc: Vec<i16> = if nrm_at.is_some() {
+    // FLAT=1: no corner normals, flat shading
+    let nc: Vec<i16> = if nrm_at.is_some() && std::env::var("FLAT").is_err() {
         let q = bl.nrm_at;
         let raw: Vec<i16> = (0..9 * nt).map(|i| i16::from_le_bytes(b[q + 2 * i..q + 2 * i + 2].try_into().unwrap())).collect();
         (0..9 * nt).map(|i| raw[9 * perm[i / 9] as usize + i % 9]).collect()

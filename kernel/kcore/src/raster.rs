@@ -166,7 +166,9 @@ pub struct Seg {
 
 /// one chunk's binning output: the records, and per tile (row-major) the indices of the records overlapping it in
 /// record order: `list[start[t]..start[t + 1]]`. `need` is the list length the frame required; when it exceeds
-/// `list.len()` the caller grows the list and bins again. The same for the edge segments.
+/// `list.len()` the caller grows the list and bins again. The same for the edge segments (`sneed`, `slist`).
+/// When the frame has more records than `rec.len()` (or segments than `seg.len()`) the excess is only counted: `need`
+/// (`sneed`) is then the count with `OVER` set, the tile lists are not built, and the caller grows the array and bins again.
 pub struct Bins<'a> {
     pub rec: &'a mut [Rec],
     pub start: &'a mut [u32],
@@ -177,6 +179,9 @@ pub struct Bins<'a> {
     pub slist: &'a mut [u32],
     pub sneed: &'a mut u32,
 }
+
+/// set in `Bins::need` / `sneed` (with the count in the low bits) when the records / segments did not fit their array
+pub const OVER: u32 = 1 << 31;
 
 /// the frame: colours, and with `KEEP_DEPTH` the depth (1/z) and triangle id of every pixel (else empty slices)
 pub struct Frame<'a> {
@@ -192,7 +197,11 @@ fn floor(x: f64) -> f64 {
 }
 #[inline(always)]
 fn ffloor(x: f32) -> f32 {
-    let t = x as i64 as f32;
+    // (|x| < 2^30: the conversion is exact in range and needs no saturation; NaN and larger values take the checked cast)
+    let t = if x.abs() < 1073741824.0 {
+        // SAFETY: x is finite and its truncation fits an i32
+        (unsafe { x.to_int_unchecked::<i32>() }) as f32
+    } else { x as i64 as f32 };
     if t > x { t - 1.0 } else { t }
 }
 #[inline(always)]
@@ -457,6 +466,10 @@ pub fn bin(m: &Mesh, cl: &[Cluster], cam: &Cam, c: &mut [Vtx], b: &mut Bins, t0:
 pub fn finish_bins(cam: &Cam, b: &mut Bins, nr: usize) {
     let (ntx, nty) = (cam.ntx as usize, cam.nty as usize);
     let rec = &*b.rec;
+    if nr > rec.len() {
+        *b.need = nr as u32 | OVER;
+        return;
+    }
     bucket(nr, |i| { let r = &rec[i]; [r.minx, r.maxx, r.miny, r.maxy] }, ntx, nty, b.start, b.list, b.need);
 }
 
@@ -567,7 +580,8 @@ pub fn bin_clusters(m: &Mesh, paint: Paint, cl: &[Cluster], cam: &Cam, vw: &View
                 let (minx, maxx) = (minx.max(0), maxx.min(wl));
                 let pl = planes(&x, &y, &z, area.abs() as f64, &[cn[corner[0].min(2)], cn[corner[1].min(2)], cn[corner[2].min(2)]], minx, miny);
                 let flat = (cn[0] == cn[1] && cn[1] == cn[2]) as u32;
-                rec[nr] = Rec { x, y, z, area: area.abs() as f64, tid: tid0 + t as u32, rgb, minx, maxx, miny, maxy, pl, flat, key, pad: 0 };
+                // (records beyond the array are only counted: `finish_bins` reports them)
+                if nr < rec.len() { rec[nr] = Rec { x, y, z, area: area.abs() as f64, tid: tid0 + t as u32, rgb, minx, maxx, miny, maxy, pl, flat, key, pad: 0 }; }
                 nr += 1;
             }
         }
@@ -610,6 +624,10 @@ struct Tile<'a> {
     id: [i32; TS * TH],
     /// least depth (1/z) per block of pixels; the pixels outside the frame count as infinitely near
     bmin: [f32; NBX * NBY],
+    /// per row: the pixels [rlo, rhi) (tile-local, `rhi` may reach into the row's padding) that a triangle may have touched;
+    /// outside them every id is -1 (an empty row has rlo >= rhi)
+    rlo: [u8; TH],
+    rhi: [u8; TH],
     /// the chunks' records (to order equal depths by triangle index)
     ch: &'a [Bins<'a>],
     /// pixel box [x0, x1) x [y0, y1) in the frame
@@ -650,7 +668,17 @@ fn bucket(n: usize, bx: impl Fn(usize) -> [i32; 4], ntx: usize, nty: usize, star
 pub fn draw_tile(cam: &Cam, chunks: &[Bins], fr: &mut Frame, tile: usize) {
     let (w, h) = (cam.w as usize, cam.h as usize);
     let (tx, ty) = (tile % cam.ntx as usize, tile / cam.ntx as usize);
-    let mut t = Tile { depth: [0.0; TS * TH], id: [-1; TS * TH], bmin: [0.0; NBX * NBY], ch: chunks, x0: tx * TW, x1: ((tx + 1) * TW).min(w), y0: ty * TH, y1: ((ty + 1) * TH).min(h) };
+    // nothing binned here (and no depth or ids to keep): the tile is background, without the depth and id arrays
+    let edges = cam.flags & 2 != 0 && cam.flags & NO_EDGES == 0;
+    if cam.flags & KEEP_DEPTH == 0 {
+        let tris: u32 = if cam.flags & NO_TRIS == 0 { chunks.iter().map(|b| b.start[tile + 1] - b.start[tile]).sum() } else { 0 };
+        let segs: u32 = if edges { chunks.iter().map(|b| b.sstart[tile + 1] - b.sstart[tile]).sum() } else { 0 };
+        if tris == 0 && segs == 0 {
+            fill_background(cam, (tx * TW, ((tx + 1) * TW).min(w), ty * TH, ((ty + 1) * TH).min(h)), fr);
+            return;
+        }
+    }
+    let mut t = Tile { depth: [0.0; TS * TH], id: [-1; TS * TH], bmin: [0.0; NBX * NBY], rlo: [u8::MAX; TH], rhi: [0; TH], ch: chunks, x0: tx * TW, x1: ((tx + 1) * TW).min(w), y0: ty * TH, y1: ((ty + 1) * TH).min(h) };
     let (nx, ny) = (t.x1 - t.x0, t.y1 - t.y0);
     if nx < TW || ny < TH {
         for y in 0..TH { for x in 0..TS { if x >= nx || y >= ny { t.depth[y * TS + x] = f32::MAX; } } }
@@ -679,8 +707,8 @@ pub fn draw_tile(cam: &Cam, chunks: &[Bins], fr: &mut Frame, tile: usize) {
             head[ci] = if cur[ci] < end[ci] { b.rec[b.list[cur[ci]] as usize].key } else { u32::MAX };
         }
     }
-    if cam.flags & NO_SHADE == 0 { shade_tile(cam, chunks, &mut t, fr); } else { fill_background(cam, &t, fr); }
-    if cam.flags & 2 != 0 && cam.flags & NO_EDGES == 0 {
+    if cam.flags & NO_SHADE == 0 { shade_tile(cam, chunks, &mut t, fr); } else { fill_background(cam, (t.x0, t.x1, t.y0, t.y1), fr); }
+    if edges {
         if cam.flags & KEYED_EDGES == 0 {
             for b in chunks {
                 for k in b.sstart[tile] as usize..b.sstart[tile + 1] as usize { draw_seg(&b.seg[b.slist[k] as usize], cam, &mut t, fr); }
@@ -847,6 +875,9 @@ fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) ->
             let (g0, g1) = (lo / 4, hi / 4);
             let ngroups = (g1 - g0 + 1) as usize;
             let s0 = 4 * g0;
+            let (ry, xl) = (yy as usize - t.y0, xa as usize - t.x0 + s0 as usize);
+            t.rlo[ry] = t.rlo[ry].min(xl as u8);
+            t.rhi[ry] = t.rhi[ry].max((xl + 4 * ngroups) as u8);
             let (mut c0, mut c1, mut c2) = (I4::splat(e0 + a0 * s0) + la0, I4::splat(e1 + a1 * s0) + la1, I4::splat(e2 + a2 * s0) + la2);
             let mut zv = F4::splat((zrow + dzdx * s0 as f64) as f32) + lz;
             let base = row + s0 as usize;
@@ -965,6 +996,9 @@ fn tri(r: &Rec, rid: i32, t: &mut Tile) {
             if xs <= xe {
                 let i = (xs - minx) as f64;
                 let row = (yy as usize - t.y0) * TS - t.x0;
+                let ry = yy as usize - t.y0;
+                t.rlo[ry] = t.rlo[ry].min((xs - t.x0 as i64) as u8);
+                t.rhi[ry] = t.rhi[ry].max((xe + 1 - t.x0 as i64) as u8);
                 won |= span(t, row + xs as usize, row + xe as usize + 1, depth_at(r0 + a0 * i, r1 + a1 * i, r2 + a2 * i), dzdx, zlo, zhi, rid, r.tid);
             }
         }
@@ -1021,8 +1055,8 @@ pub fn light4(s: &Shade, n: [F4; 3], dx: F4, dy: F4, base: [f32; 3]) -> [F4; 3] 
     let mut e = s.shine;
     while e > 0 {
         if e & 1 != 0 { acc = acc * p; }
-        p = p * p;
         e >>= 1;
+        if e > 0 { p = p * p; }
     }
     let h = F4::splat(s.spec) * acc;
     [F4::splat(base[0]) * diff + h, F4::splat(base[1]) * diff + h, F4::splat(base[2]) * diff + h]
@@ -1046,8 +1080,8 @@ pub fn light4_flat(s: &Shade, n: [f32; 3], dx: F4, dy: F4, base: [f32; 3]) -> [F
     let mut e = s.shine;
     while e > 0 {
         if e & 1 != 0 { acc = acc * p; }
-        p = p * p;
         e >>= 1;
+        if e > 0 { p = p * p; }
     }
     let h = F4::splat(s.spec) * acc;
     [F4::splat(base[0]) * diff + h, F4::splat(base[1]) * diff + h, F4::splat(base[2]) * diff + h]
@@ -1058,11 +1092,9 @@ pub fn byte(x: f32) -> u32 { (x.max(0.0).min(1.0) * 255.0 + 0.5) as u32 }
 
 /// four channels 0..1 to packed opaque colours
 #[inline(always)]
-fn pack4(c: [F4; 3]) -> [i32; 4] {
+fn pack4(c: [F4; 3]) -> I4 {
     let q = |v: F4| (v.max(F4::splat(0.0)).min(F4::splat(1.0)) * F4::splat(255.0) + F4::splat(0.5)).to_i32();
-    let mut o = [0i32; 4];
-    q(c[0]).or(q(c[1]).shl8()).or(q(c[2]).shl16()).or(I4::splat(0xff00_0000u32 as i32)).store(&mut o);
-    o
+    q(c[0]).or(q(c[1]).shl8()).or(q(c[2]).shl16()).or(I4::splat(0xff00_0000u32 as i32))
 }
 
 /// the graduated background colour of row y (top colour at the top)
@@ -1072,9 +1104,10 @@ fn background(cam: &Cam, y: usize) -> u32 {
     0xff00_0000 | byte(lk.bottom[0] + (lk.top[0] - lk.bottom[0]) * t) | byte(lk.bottom[1] + (lk.top[1] - lk.bottom[1]) * t) << 8 | byte(lk.bottom[2] + (lk.top[2] - lk.bottom[2]) * t) << 16
 }
 
-fn fill_background(cam: &Cam, t: &Tile, fr: &mut Frame) {
+/// the background over the pixel box (x0, x1, y0, y1)
+fn fill_background(cam: &Cam, (x0, x1, y0, y1): (usize, usize, usize, usize), fr: &mut Frame) {
     let w = cam.w as usize;
-    for y in t.y0..t.y1 { fr.color[y * w + t.x0..y * w + t.x1].fill(background(cam, y)); }
+    for y in y0..y1 { fr.color[y * w + x0..y * w + x1].fill(background(cam, y)); }
 }
 
 /// shade the covered pixels of a tile from their records (and set each pixel's id to the triangle's); the uncovered
@@ -1087,15 +1120,23 @@ fn shade_tile(cam: &Cam, chunks: &[Bins], t: &mut Tile, fr: &mut Frame) {
     for y in t.y0..t.y1 {
         let (row, lrow) = (y * w + t.x0, (y - t.y0) * TS);
         let bg = background(cam, y);
+        // only the pixels a triangle may have touched can be covered: the rest of the row is background
+        let (lo, hi) = (t.rlo[y - t.y0] as usize, (t.rhi[y - t.y0] as usize).min(nx));
+        if lo >= hi {
+            fr.color[row..row + nx].fill(bg);
+            continue;
+        }
+        fr.color[row..row + lo].fill(bg);
+        fr.color[row + hi..row + nx].fill(bg);
         let dy = F4::splat(-((y as f32 + 0.5) - sh.cy) * sh.inv_f);
-        let mut x = 0;
-        while x < nx {
+        let mut x = lo;
+        while x < hi {
             let rid = t.id[lrow + x];
             let mut e = x + 1;
             // four ids at a time (the row's padding keeps the loads inside it), then singly up to the tile's width
             let ridv = I4::splat(rid);
-            while e + 4 <= nx && !differs(I4::load(&t.id[lrow + e..lrow + e + 4]), ridv) { e += 4; }
-            while e < nx && t.id[lrow + e] == rid { e += 1; }
+            while e + 4 <= hi && !differs(I4::load(&t.id[lrow + e..lrow + e + 4]), ridv) { e += 4; }
+            while e < hi && t.id[lrow + e] == rid { e += 1; }
             if rid < 0 {
                 fr.color[row + x..row + e].fill(bg);
                 x = e;
@@ -1131,7 +1172,15 @@ fn shade_tile(cam: &Cam, chunks: &[Bins], t: &mut Tile, fr: &mut Frame) {
                     light4(&sh, n, dx, dy, base)
                 };
                 let px4 = pack4(c);
-                for i in 0..k { fr.color[row + p + i] = px4[i] as u32; }
+                if k == 4 {
+                    let out = &mut fr.color[row + p..row + p + 4];
+                    // SAFETY: four writable u32 (the slice is four long)
+                    unsafe { px4.storep(out.as_mut_ptr() as *mut i32) };
+                } else {
+                    let mut a = [0i32; 4];
+                    px4.store(&mut a);
+                    for i in 0..k { fr.color[row + p + i] = a[i] as u32; }
+                }
                 p += 4;
             }
             // the ids become the triangles' (for picking and tests)
@@ -1197,9 +1246,17 @@ pub fn edges_into(es: &Edges, ef: &[u32], paint: Paint, cam: &Cam, s: f64, order
         let (c, rad) = (view(cam, &[f32::from_bits(w[4]), f32::from_bits(w[5]), f32::from_bits(w[6])]), f32::from_bits(w[7]) as f64 * s);
         if c.2 + rad <= NEAR { continue; }
         if c.2 - rad > NEAR {
-            let rp = cam.f * rad * crate::own_sqrt(1.0 + (c.0 * c.0 + c.1 * c.1) / (c.2 * c.2)) / (c.2 - rad);
+            let q = 1.0 + (c.0 * c.0 + c.1 * c.1) / (c.2 * c.2);
             let (sx, sy) = (cxs + cam.f * c.0 / c.2, cys - cam.f * c.1 / c.2);
-            if 2.0 * rp < 1.0 || sx + rp < 0.0 || sx - rp > cam.w as f64 || sy + rp < 0.0 || sy - rp > cam.h as f64 { continue; }
+            // rp^2 without the root, good to 1e-15 relative: the root is taken only where it can decide (rp within 1e-9 of half
+            // a pixel, or a centre outside the frame, where rp is the margin)
+            let (fr, dz) = (cam.f * rad, c.2 - rad);
+            let rp2 = fr * fr * q / (dz * dz);
+            if rp2 < 0.25 * (1.0 - 1e-9) { continue; }
+            if !(rp2 > 0.25 * (1.0 + 1e-9) && sx >= 0.0 && sx <= cam.w as f64 && sy >= 0.0 && sy <= cam.h as f64) {
+                let rp = cam.f * rad * crate::own_sqrt(q) / dz;
+                if 2.0 * rp < 1.0 || sx + rp < 0.0 || sx - rp > cam.w as f64 || sy + rp < 0.0 || sy - rp > cam.h as f64 { continue; }
+            }
         }
         let col = |q: usize| { let c = ((base >> (8 * q)) & 255) as f32 / 255.0; byte(c + (look.edge[q] - c) * mix) };
         let rgb = 0xff00_0000 | col(0) | col(1) << 8 | col(2) << 16;
@@ -1251,8 +1308,7 @@ pub fn finish_edges(cam: &Cam, b: &mut Bins, nr: usize) {
     let (wm, hm) = (cam.w as i32 - 1, cam.h as i32 - 1);
     let seg = &*b.seg;
     if nr > seg.len() {
-        // too many segments for the record array: report them as needed list entries (the caller grows both)
-        *b.sneed = nr as u32 + b.slist.len() as u32 + 1;
+        *b.sneed = nr as u32 | OVER;
         return;
     }
     let boxf = |i: usize| { let s = &seg[i]; [(s.x[0].min(s.x[1]).max(0.0) as i32).min(wm), (s.x[0].max(s.x[1]).max(0.0) as i32).min(wm), (s.y[0].min(s.y[1]).max(0.0) as i32).min(hm), (s.y[0].max(s.y[1]).max(0.0) as i32).min(hm)] };
@@ -1267,14 +1323,21 @@ pub fn finish_edges(cam: &Cam, b: &mut Bins, nr: usize) {
 #[inline(always)]
 fn depth_slope(t: &Tile, lx: usize, ly: usize, d: f32, nx: i64, ny: i64) -> f32 {
     if d <= 0.0 || d >= f32::MAX { return 0.0; }
-    let at = |dx: i64, dy: i64| -> f32 {
-        let (x, y) = (lx as i64 + dx, ly as i64 + dy);
-        if x < 0 || y < 0 || x >= nx || y >= ny { return f32::MAX; }
-        let n = t.depth[y as usize * TS + x as usize];
-        if n <= 0.0 || n >= f32::MAX { f32::MAX } else { (n - d).abs() }
-    };
+    // the difference to a neighbour's depth; none (no surface there) is f32::MAX
+    let diff = |n: f32| if n <= 0.0 || n >= f32::MAX { f32::MAX } else { (n - d).abs() };
     let axis = |a: f32, b: f32| { let m = if a < b { a } else { b }; if m == f32::MAX { 0.0 } else { m } };
-    let (sx, sy) = (axis(at(-1, 0), at(1, 0)), axis(at(0, -1), at(0, 1)));
+    let (sx, sy) = if lx > 0 && ly > 0 && (lx as i64) + 1 < nx && (ly as i64) + 1 < ny {
+        // all four neighbours are in the tile
+        let i = ly * TS + lx;
+        (axis(diff(t.depth[i - 1]), diff(t.depth[i + 1])), axis(diff(t.depth[i - TS]), diff(t.depth[i + TS])))
+    } else {
+        let at = |dx: i64, dy: i64| -> f32 {
+            let (x, y) = (lx as i64 + dx, ly as i64 + dy);
+            if x < 0 || y < 0 || x >= nx || y >= ny { return f32::MAX; }
+            diff(t.depth[y as usize * TS + x as usize])
+        };
+        (axis(at(-1, 0), at(1, 0)), axis(at(0, -1), at(0, 1)))
+    };
     if sx > sy { sx } else { sy }
 }
 
@@ -1289,7 +1352,9 @@ fn draw_seg(s: &Seg, cam: &Cam, t: &mut Tile, fr: &mut Frame) {
         if x < x0t || x >= x1t || y < y0t || y >= y1t { return; }
         let (lx, ly) = ((x - x0t) as usize, (y - y0t) as usize);
         let d = t.depth[ly * TS + lx];
-        if z * (1.0 + bias * d) + depth_slope(t, lx, ly, d, x1t - x0t, y1t - y0t) >= d { fr.color[y as usize * w + x as usize] = s.rgb; }
+        // the slope is never negative: where the biased depth passes alone, it is not needed
+        let lim = z * (1.0 + bias * d);
+        if lim >= d || lim + depth_slope(t, lx, ly, d, x1t - x0t, y1t - y0t) >= d { fr.color[y as usize * w + x as usize] = s.rgb; }
     };
     if dx.abs() >= dy.abs() {
         let (lo, hi) = if s.x[0] <= s.x[1] { (0, 1) } else { (1, 0) };
