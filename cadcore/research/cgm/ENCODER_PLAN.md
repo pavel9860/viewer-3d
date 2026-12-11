@@ -16,7 +16,7 @@ document, tessellation) are not written yet, so no file for CATIA exists yet.**
 | CGMGeom container stream `Cont_<guid>` | `cgm.cpp` (framing), `cgm_model.cpp` (records), `cgm_compact*.cpp` | varint dialect: every record class the IR needs is decoded |
 | `CATSeeBodyCont` (u32 lists of shown CGM body ids) | `cgm.cpp` `see_body_lists` | proven (1,500 parts) |
 | `CATCGRCont`: nested `V5_CFV2` store with the display tessellation | `catpart.cpp`, `tessellation.cpp` | proven for reading; the CGR encoder writes the same mesh grammar |
-| Feature tree containers (`CATPrtCont`, `CATProdCont`, `CATCompoundCont`, `CATFeatCont` kinds: OSMX) | `osm.cpp`, `spec.cpp` | records framed and validated; semantics (which features a part needs) not known |
+| Feature tree containers (`CATPrtCont`, `CATProdCont`, `CATCompoundCont`, `CATFeatCont` kinds: OSMX) | `osm.cpp`, `spec.cpp`; codec `encode/catpart/osmx.cpp` | document codec proven: decode -> build byte-exact for all 407 corpus CATPrtCont, 406 of 407 CATProdCont, 202 other OSMX containers (`cadcli osmxrt`); open: object kinds 3/8, formats before 0xa0. Which objects a new part needs: the datum-solid template (CATPART_DOCUMENT.md); CATIA acceptance of generated streams not yet tested |
 | `CATMFBRP`, `CATBRepModeContainer`, `CATStdCont` (`_STD`), `AppliCont` | none | not decoded |
 | `Format`, `GesToler`, `Indexe`, `Project` (obfuscated bytes), `ProjectHeader`, `TimeStamp` | none | not decoded |
 

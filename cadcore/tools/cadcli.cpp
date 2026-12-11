@@ -38,6 +38,7 @@
 #include "cadcore/encode.hpp"
 #include "encode/catpart/cgm_from_ir.hpp"
 #include "encode/catpart/ir_compare.hpp"
+#include "encode/catpart/osmx.hpp"
 #include "encode/round_trip.hpp"
 #include "encode/v5_store.hpp"
 #include <array>
@@ -946,6 +947,42 @@ static int cmd_cgmrt(int argc, char** argv) {
     return bad ? 1 : 0;
 }
 
+// osmxrt V5_FILE...: every OSMX container (CATPrtCont, CATProdCont, ...) decoded to a document and built back; one
+// JSON line per container: {"file", "container", "result": same | differs | open, "why"}.
+static int cmd_osmxrt(int argc, char** argv) {
+    namespace ox = enc::catpart::osmx;
+    int bad = 0;
+    for (int i = 2; i < argc; ++i) {
+        auto line = [&](const std::string& cont, const char* result, const std::string& why) {
+            std::printf("{\"file\":\"%s\",\"container\":\"%s\",\"result\":\"%s\",\"why\":\"%s\"}\n", json_text(argv[i]).c_str(), json_text(cont).c_str(), result, json_text(why).c_str());
+        };
+        try {
+            const auto bytes = read_file(argv[i]);
+            const auto r = read_v5(bytes);
+            const auto data = formats::catia::read_data_stream(ByteView(bytes.data(), bytes.size()));
+            if (!data) throw std::runtime_error("no Data stream");
+            for (const auto& sec : data->sections)
+                for (const auto& it : sec.items) {
+                    if (it.tag != 3 || it.body.size < 16) continue;
+                    char b[64];
+                    std::uint32_t g[4];
+                    for (int k = 0; k < 4; ++k) g[k] = load_be<std::uint32_t>(it.body.data + 4 * k);
+                    std::snprintf(b, sizeof b, "Cont_%x_%x_%x_%x", g[0], g[1], g[2], g[3]);
+                    for (const auto& x : r.e) {
+                        if (x.name != b || x.own.size() < 4 || std::memcmp(x.own.data(), "OSMX", 4) != 0) continue;
+                        try {
+                            const auto back = ox::build(ox::decode(ByteView(x.own.data(), x.own.size())));
+                            const bool same = back == x.own;
+                            bad += !same;
+                            line(sec.cls, same ? "same" : "differs", "");
+                        } catch (const DecodeError& e) { line(sec.cls, "open", e.message()); }
+                    }
+                }
+        } catch (const std::exception& e) { ++bad; line("", "error", e.what()); }
+    }
+    return bad ? 1 : 0;
+}
+
 // cgmrec CATPART [--raw]: every CGM record in canonical (varint-dialect) form, one JSON line each:
 // {"id", "type", "refs", "p" [, "body" with --raw]} or {"id", "type", "code", "error", "body"}.
 static int cmd_cgmrec(int argc, char** argv) {
@@ -1163,6 +1200,7 @@ int main(int argc, char** argv) {
     if (cmd == "cgmrt") return cmd_cgmrt(argc, argv);
     if (cmd == "restore") return cmd_restore(argc, argv);
     if (cmd == "cgmswap") return cmd_cgmswap(argc, argv);
-    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw] | cgmrt CATPART... | restore V5_FILE... | cgmswap IN.CATPart OUT.CATPart\n");
+    if (cmd == "osmxrt") return cmd_osmxrt(argc, argv);
+    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw] | cgmrt CATPART... | restore V5_FILE... | cgmswap IN.CATPart OUT.CATPart | osmxrt V5_FILE...\n");
     return 2;
 }

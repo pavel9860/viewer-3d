@@ -87,7 +87,8 @@ add_library(cadcore STATIC
   src/encode/threedxml.cpp
   src/encode/catpart/cgm_writer.cpp
   src/encode/catpart/cgm_from_ir.cpp
-  src/encode/catpart/ir_compare.cpp)
+  src/encode/catpart/ir_compare.cpp
+  src/encode/catpart/osmx.cpp)
 target_include_directories(cadcore PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(cadcore PUBLIC Threads::Threads)
