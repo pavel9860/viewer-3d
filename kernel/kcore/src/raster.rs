@@ -197,7 +197,11 @@ fn floor(x: f64) -> f64 {
 }
 #[inline(always)]
 fn ffloor(x: f32) -> f32 {
-    let t = x as i64 as f32;
+    // (|x| < 2^30: the conversion is exact in range and needs no saturation; NaN and larger values take the checked cast)
+    let t = if x.abs() < 1073741824.0 {
+        // SAFETY: x is finite and its truncation fits an i32
+        (unsafe { x.to_int_unchecked::<i32>() }) as f32
+    } else { x as i64 as f32 };
     if t > x { t - 1.0 } else { t }
 }
 #[inline(always)]
@@ -1242,9 +1246,17 @@ pub fn edges_into(es: &Edges, ef: &[u32], paint: Paint, cam: &Cam, s: f64, order
         let (c, rad) = (view(cam, &[f32::from_bits(w[4]), f32::from_bits(w[5]), f32::from_bits(w[6])]), f32::from_bits(w[7]) as f64 * s);
         if c.2 + rad <= NEAR { continue; }
         if c.2 - rad > NEAR {
-            let rp = cam.f * rad * crate::own_sqrt(1.0 + (c.0 * c.0 + c.1 * c.1) / (c.2 * c.2)) / (c.2 - rad);
+            let q = 1.0 + (c.0 * c.0 + c.1 * c.1) / (c.2 * c.2);
             let (sx, sy) = (cxs + cam.f * c.0 / c.2, cys - cam.f * c.1 / c.2);
-            if 2.0 * rp < 1.0 || sx + rp < 0.0 || sx - rp > cam.w as f64 || sy + rp < 0.0 || sy - rp > cam.h as f64 { continue; }
+            // rp^2 without the root, good to 1e-15 relative: the root is taken only where it can decide (rp within 1e-9 of half
+            // a pixel, or a centre outside the frame, where rp is the margin)
+            let (fr, dz) = (cam.f * rad, c.2 - rad);
+            let rp2 = fr * fr * q / (dz * dz);
+            if rp2 < 0.25 * (1.0 - 1e-9) { continue; }
+            if !(rp2 > 0.25 * (1.0 + 1e-9) && sx >= 0.0 && sx <= cam.w as f64 && sy >= 0.0 && sy <= cam.h as f64) {
+                let rp = cam.f * rad * crate::own_sqrt(q) / dz;
+                if 2.0 * rp < 1.0 || sx + rp < 0.0 || sx - rp > cam.w as f64 || sy + rp < 0.0 || sy - rp > cam.h as f64 { continue; }
+            }
         }
         let col = |q: usize| { let c = ((base >> (8 * q)) & 255) as f32 / 255.0; byte(c + (look.edge[q] - c) * mix) };
         let rgb = 0xff00_0000 | col(0) | col(1) << 8 | col(2) << 16;
@@ -1311,14 +1323,21 @@ pub fn finish_edges(cam: &Cam, b: &mut Bins, nr: usize) {
 #[inline(always)]
 fn depth_slope(t: &Tile, lx: usize, ly: usize, d: f32, nx: i64, ny: i64) -> f32 {
     if d <= 0.0 || d >= f32::MAX { return 0.0; }
-    let at = |dx: i64, dy: i64| -> f32 {
-        let (x, y) = (lx as i64 + dx, ly as i64 + dy);
-        if x < 0 || y < 0 || x >= nx || y >= ny { return f32::MAX; }
-        let n = t.depth[y as usize * TS + x as usize];
-        if n <= 0.0 || n >= f32::MAX { f32::MAX } else { (n - d).abs() }
-    };
+    // the difference to a neighbour's depth; none (no surface there) is f32::MAX
+    let diff = |n: f32| if n <= 0.0 || n >= f32::MAX { f32::MAX } else { (n - d).abs() };
     let axis = |a: f32, b: f32| { let m = if a < b { a } else { b }; if m == f32::MAX { 0.0 } else { m } };
-    let (sx, sy) = (axis(at(-1, 0), at(1, 0)), axis(at(0, -1), at(0, 1)));
+    let (sx, sy) = if lx > 0 && ly > 0 && (lx as i64) + 1 < nx && (ly as i64) + 1 < ny {
+        // all four neighbours are in the tile
+        let i = ly * TS + lx;
+        (axis(diff(t.depth[i - 1]), diff(t.depth[i + 1])), axis(diff(t.depth[i - TS]), diff(t.depth[i + TS])))
+    } else {
+        let at = |dx: i64, dy: i64| -> f32 {
+            let (x, y) = (lx as i64 + dx, ly as i64 + dy);
+            if x < 0 || y < 0 || x >= nx || y >= ny { return f32::MAX; }
+            diff(t.depth[y as usize * TS + x as usize])
+        };
+        (axis(at(-1, 0), at(1, 0)), axis(at(0, -1), at(0, 1)))
+    };
     if sx > sy { sx } else { sy }
 }
 

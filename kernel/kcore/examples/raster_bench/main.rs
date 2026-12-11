@@ -204,7 +204,7 @@ fn main() {
         let (mut col, mut dep, mut id) = (vec![0u32; npx], vec![0f32; 0], vec![0i32; 0]);
         let mut tt = [0.0f64; 6];
         let mut frame = 0;
-        let mut pairs = 0u32;
+        let (mut pairs, mut spairs) = (0u32, 0u32);
         if std::env::var("PROF").is_ok() { prof::start(); }
         for &(ax, ay) in &views {
             let mut best = [f64::MAX; 6];
@@ -213,6 +213,7 @@ fn main() {
                 let cam = mkcam(ax, ay, frame, kins_flags(&kins));
                 let (tb, eb) = ch.bin(work, 1, 0, &cam);
                 pairs = ch.need;
+                spairs = ch.sneed;
                 let bi = ch.bins();
                 let chs = [bi];
                 let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
@@ -229,6 +230,7 @@ fn main() {
                 best[4] = best[4].min((all - noedge).max(0.0));
             }
             for k in 0..6 { tt[k] += best[k] / views.len() as f64; }
+            if std::env::var("PERVIEW").is_ok() { println!("view ({ax}, {ay}): bin {:.2}+{:.2} clear {:.2} tris {:.2} shade {:.2} edges {:.2} ms; {pairs} triangle-tile pairs, {spairs} segment-tile pairs", best[0] * 1e3, best[1] * 1e3, best[5] * 1e3, best[2] * 1e3, best[3] * 1e3, best[4] * 1e3); }
         }
         if let Ok(p) = std::env::var("PROF") { prof::dump(&p); }
         if let Ok(p) = std::env::var("DUMP") {
@@ -279,7 +281,7 @@ fn main() {
                 }
             }
         }
-        println!("one thread CPU time, ms per frame (best of 9, mean of 6 views): bin tris {:.2}, bin edges {:.2}, clear {:.2}, tris {:.2}, shade {:.2}, edges {:.2}; {pairs} triangle-tile pairs (last view){}", tt[0] * 1e3, tt[1] * 1e3, tt[5] * 1e3, tt[2] * 1e3, tt[3] * 1e3, tt[4] * 1e3, if kins.is_some() { " (instanced scene: edges are binned with the triangles)" } else { "" });
+        println!("one thread CPU time, ms per frame (best of 9, mean of 6 views): bin tris {:.2}, bin edges {:.2}, clear {:.2}, tris {:.2}, shade {:.2}, edges {:.2}; {pairs} triangle-tile pairs, {spairs} segment-tile pairs (last view){}", tt[0] * 1e3, tt[1] * 1e3, tt[5] * 1e3, tt[2] * 1e3, tt[3] * 1e3, tt[4] * 1e3, if kins.is_some() { " (instanced scene: edges are binned with the triangles)" } else { "" });
     }
     if mode != "st" { mt(work, &mkcam, kins_flags(&kins), &views, nthreads, ntl, npx); }
 }
