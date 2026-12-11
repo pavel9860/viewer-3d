@@ -31,12 +31,22 @@ order; stamps increase (one document counter, high half constant); tags are the 
 d is one document-wide value. The stream opens with a 7c 0c table of 46-byte document links (e5 2e) to the startup
 catalogs.
 
-## CATMFBRP (B-rep naming)
-Names the CGM cells the features use: the bodies of the three reference planes (CGM bodies 2, 35, 68: one face, four
-edges each, so the CGM stream carries them too), the solid's body (332) and its faces, which get the labels "1".."6"
-(u16 5, u32 1, one character). Cell reference: `01 00 04 00 <u32 CGM id>`. The record framing around the references
-(kinds 0x18 / 0x1d, entry numbers, parent entry) is not yet settled: the labels "1".."6" sit next to ids 96 (an edge),
-301, 323, 327, 310, 325, so the record boundary is not at the reference.
+## CATMFBRP (B-rep naming): grammar parsed exactly in all 19 parts (doc/mfbrp.py)
+Little-endian. `0f 00`, u32 1, u8 0, u32 N, N node records, u32 M, M leaf records, the tail.
+- record: u16 kind, u32 entry, u32 length, `length` bytes; records follow each other with no gap (952 of 952 pairs).
+- node (kind 2), one per feature with a result: u8 0, 8-byte stamp (u32 document value, as in the OSMX headers, and
+  u32 counter), u16 4, u32 CATPrtCont object id of the feature, u8 1 for a solid (0 for a reference plane), u32 n, n
+  child leaf entries, u16 0, cell (u16 1, u16 4, u32 CGM id of the feature's body, type 500), 6 zero bytes.
+  In order: xy-, yz-, zx-plane (objects 9, 11, 13), then the Solid (object 19).
+- leaf (kind 3): u32 parent node entry, u8 0, u16 0, label (u16 L, then when L != 0 u32 n and n characters, L = 4 + n),
+  u16 0, u16 1 for a solid face (0 for a plane cell), u16 m, m u32 keys of tail records, cell (u16 1, u16 4, u32 CGM
+  id), u8 0. A plane's leaves: its face (no label), its 4 edges "2".."5". The solid's leaves: its faces "1".."n" in the
+  order of the faces in the CGM shell record (all 19 parts).
+- entries: numbered from 5 in record order (node, then its children's entries right after it).
+- tail: u32 0, u32 count, records (u16 5, u32 key, u32 length, body: cell, u32 1, label as u16 n + characters); keys
+  1..4: three CGM points (type 14) and one edge curve (type 192), labelled "0"; in 11 parts a fifth record (key 30, 41,
+  ...: the value a face leaf lists; a type 150 cell labelled "19"); then u16 4, u32 1, 2, 3, 4, and 10 zero bytes.
+  Open: what the fifth record and the leaves that name it stand for (48 of 743 faces; a writer leaves them out).
 
 Prototype readers (Python, research only): doc/v5.py (catalog with control-character names, Data sections), doc/osm.py
 (OSMX objects and name table), doc/conts.py (container streams by class), doc/rel.py (saving release from Project).
