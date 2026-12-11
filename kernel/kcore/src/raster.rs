@@ -610,6 +610,10 @@ struct Tile<'a> {
     id: [i32; TS * TH],
     /// least depth (1/z) per block of pixels; the pixels outside the frame count as infinitely near
     bmin: [f32; NBX * NBY],
+    /// per row: the pixels [rlo, rhi) (tile-local, `rhi` may reach into the row's padding) that a triangle may have touched;
+    /// outside them every id is -1 (an empty row has rlo >= rhi)
+    rlo: [u8; TH],
+    rhi: [u8; TH],
     /// the chunks' records (to order equal depths by triangle index)
     ch: &'a [Bins<'a>],
     /// pixel box [x0, x1) x [y0, y1) in the frame
@@ -650,7 +654,17 @@ fn bucket(n: usize, bx: impl Fn(usize) -> [i32; 4], ntx: usize, nty: usize, star
 pub fn draw_tile(cam: &Cam, chunks: &[Bins], fr: &mut Frame, tile: usize) {
     let (w, h) = (cam.w as usize, cam.h as usize);
     let (tx, ty) = (tile % cam.ntx as usize, tile / cam.ntx as usize);
-    let mut t = Tile { depth: [0.0; TS * TH], id: [-1; TS * TH], bmin: [0.0; NBX * NBY], ch: chunks, x0: tx * TW, x1: ((tx + 1) * TW).min(w), y0: ty * TH, y1: ((ty + 1) * TH).min(h) };
+    // nothing binned here (and no depth or ids to keep): the tile is background, without the depth and id arrays
+    let edges = cam.flags & 2 != 0 && cam.flags & NO_EDGES == 0;
+    if cam.flags & KEEP_DEPTH == 0 {
+        let tris: u32 = if cam.flags & NO_TRIS == 0 { chunks.iter().map(|b| b.start[tile + 1] - b.start[tile]).sum() } else { 0 };
+        let segs: u32 = if edges { chunks.iter().map(|b| b.sstart[tile + 1] - b.sstart[tile]).sum() } else { 0 };
+        if tris == 0 && segs == 0 {
+            fill_background(cam, (tx * TW, ((tx + 1) * TW).min(w), ty * TH, ((ty + 1) * TH).min(h)), fr);
+            return;
+        }
+    }
+    let mut t = Tile { depth: [0.0; TS * TH], id: [-1; TS * TH], bmin: [0.0; NBX * NBY], rlo: [u8::MAX; TH], rhi: [0; TH], ch: chunks, x0: tx * TW, x1: ((tx + 1) * TW).min(w), y0: ty * TH, y1: ((ty + 1) * TH).min(h) };
     let (nx, ny) = (t.x1 - t.x0, t.y1 - t.y0);
     if nx < TW || ny < TH {
         for y in 0..TH { for x in 0..TS { if x >= nx || y >= ny { t.depth[y * TS + x] = f32::MAX; } } }
@@ -679,8 +693,8 @@ pub fn draw_tile(cam: &Cam, chunks: &[Bins], fr: &mut Frame, tile: usize) {
             head[ci] = if cur[ci] < end[ci] { b.rec[b.list[cur[ci]] as usize].key } else { u32::MAX };
         }
     }
-    if cam.flags & NO_SHADE == 0 { shade_tile(cam, chunks, &mut t, fr); } else { fill_background(cam, &t, fr); }
-    if cam.flags & 2 != 0 && cam.flags & NO_EDGES == 0 {
+    if cam.flags & NO_SHADE == 0 { shade_tile(cam, chunks, &mut t, fr); } else { fill_background(cam, (t.x0, t.x1, t.y0, t.y1), fr); }
+    if edges {
         if cam.flags & KEYED_EDGES == 0 {
             for b in chunks {
                 for k in b.sstart[tile] as usize..b.sstart[tile + 1] as usize { draw_seg(&b.seg[b.slist[k] as usize], cam, &mut t, fr); }
@@ -847,6 +861,9 @@ fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) ->
             let (g0, g1) = (lo / 4, hi / 4);
             let ngroups = (g1 - g0 + 1) as usize;
             let s0 = 4 * g0;
+            let (ry, xl) = (yy as usize - t.y0, xa as usize - t.x0 + s0 as usize);
+            t.rlo[ry] = t.rlo[ry].min(xl as u8);
+            t.rhi[ry] = t.rhi[ry].max((xl + 4 * ngroups) as u8);
             let (mut c0, mut c1, mut c2) = (I4::splat(e0 + a0 * s0) + la0, I4::splat(e1 + a1 * s0) + la1, I4::splat(e2 + a2 * s0) + la2);
             let mut zv = F4::splat((zrow + dzdx * s0 as f64) as f32) + lz;
             let base = row + s0 as usize;
@@ -965,6 +982,9 @@ fn tri(r: &Rec, rid: i32, t: &mut Tile) {
             if xs <= xe {
                 let i = (xs - minx) as f64;
                 let row = (yy as usize - t.y0) * TS - t.x0;
+                let ry = yy as usize - t.y0;
+                t.rlo[ry] = t.rlo[ry].min((xs - t.x0 as i64) as u8);
+                t.rhi[ry] = t.rhi[ry].max((xe + 1 - t.x0 as i64) as u8);
                 won |= span(t, row + xs as usize, row + xe as usize + 1, depth_at(r0 + a0 * i, r1 + a1 * i, r2 + a2 * i), dzdx, zlo, zhi, rid, r.tid);
             }
         }
@@ -1021,8 +1041,8 @@ pub fn light4(s: &Shade, n: [F4; 3], dx: F4, dy: F4, base: [f32; 3]) -> [F4; 3] 
     let mut e = s.shine;
     while e > 0 {
         if e & 1 != 0 { acc = acc * p; }
-        p = p * p;
         e >>= 1;
+        if e > 0 { p = p * p; }
     }
     let h = F4::splat(s.spec) * acc;
     [F4::splat(base[0]) * diff + h, F4::splat(base[1]) * diff + h, F4::splat(base[2]) * diff + h]
@@ -1046,8 +1066,8 @@ pub fn light4_flat(s: &Shade, n: [f32; 3], dx: F4, dy: F4, base: [f32; 3]) -> [F
     let mut e = s.shine;
     while e > 0 {
         if e & 1 != 0 { acc = acc * p; }
-        p = p * p;
         e >>= 1;
+        if e > 0 { p = p * p; }
     }
     let h = F4::splat(s.spec) * acc;
     [F4::splat(base[0]) * diff + h, F4::splat(base[1]) * diff + h, F4::splat(base[2]) * diff + h]
@@ -1058,11 +1078,9 @@ pub fn byte(x: f32) -> u32 { (x.max(0.0).min(1.0) * 255.0 + 0.5) as u32 }
 
 /// four channels 0..1 to packed opaque colours
 #[inline(always)]
-fn pack4(c: [F4; 3]) -> [i32; 4] {
+fn pack4(c: [F4; 3]) -> I4 {
     let q = |v: F4| (v.max(F4::splat(0.0)).min(F4::splat(1.0)) * F4::splat(255.0) + F4::splat(0.5)).to_i32();
-    let mut o = [0i32; 4];
-    q(c[0]).or(q(c[1]).shl8()).or(q(c[2]).shl16()).or(I4::splat(0xff00_0000u32 as i32)).store(&mut o);
-    o
+    q(c[0]).or(q(c[1]).shl8()).or(q(c[2]).shl16()).or(I4::splat(0xff00_0000u32 as i32))
 }
 
 /// the graduated background colour of row y (top colour at the top)
@@ -1072,9 +1090,10 @@ fn background(cam: &Cam, y: usize) -> u32 {
     0xff00_0000 | byte(lk.bottom[0] + (lk.top[0] - lk.bottom[0]) * t) | byte(lk.bottom[1] + (lk.top[1] - lk.bottom[1]) * t) << 8 | byte(lk.bottom[2] + (lk.top[2] - lk.bottom[2]) * t) << 16
 }
 
-fn fill_background(cam: &Cam, t: &Tile, fr: &mut Frame) {
+/// the background over the pixel box (x0, x1, y0, y1)
+fn fill_background(cam: &Cam, (x0, x1, y0, y1): (usize, usize, usize, usize), fr: &mut Frame) {
     let w = cam.w as usize;
-    for y in t.y0..t.y1 { fr.color[y * w + t.x0..y * w + t.x1].fill(background(cam, y)); }
+    for y in y0..y1 { fr.color[y * w + x0..y * w + x1].fill(background(cam, y)); }
 }
 
 /// shade the covered pixels of a tile from their records (and set each pixel's id to the triangle's); the uncovered
@@ -1087,15 +1106,23 @@ fn shade_tile(cam: &Cam, chunks: &[Bins], t: &mut Tile, fr: &mut Frame) {
     for y in t.y0..t.y1 {
         let (row, lrow) = (y * w + t.x0, (y - t.y0) * TS);
         let bg = background(cam, y);
+        // only the pixels a triangle may have touched can be covered: the rest of the row is background
+        let (lo, hi) = (t.rlo[y - t.y0] as usize, (t.rhi[y - t.y0] as usize).min(nx));
+        if lo >= hi {
+            fr.color[row..row + nx].fill(bg);
+            continue;
+        }
+        fr.color[row..row + lo].fill(bg);
+        fr.color[row + hi..row + nx].fill(bg);
         let dy = F4::splat(-((y as f32 + 0.5) - sh.cy) * sh.inv_f);
-        let mut x = 0;
-        while x < nx {
+        let mut x = lo;
+        while x < hi {
             let rid = t.id[lrow + x];
             let mut e = x + 1;
             // four ids at a time (the row's padding keeps the loads inside it), then singly up to the tile's width
             let ridv = I4::splat(rid);
-            while e + 4 <= nx && !differs(I4::load(&t.id[lrow + e..lrow + e + 4]), ridv) { e += 4; }
-            while e < nx && t.id[lrow + e] == rid { e += 1; }
+            while e + 4 <= hi && !differs(I4::load(&t.id[lrow + e..lrow + e + 4]), ridv) { e += 4; }
+            while e < hi && t.id[lrow + e] == rid { e += 1; }
             if rid < 0 {
                 fr.color[row + x..row + e].fill(bg);
                 x = e;
@@ -1131,7 +1158,15 @@ fn shade_tile(cam: &Cam, chunks: &[Bins], t: &mut Tile, fr: &mut Frame) {
                     light4(&sh, n, dx, dy, base)
                 };
                 let px4 = pack4(c);
-                for i in 0..k { fr.color[row + p + i] = px4[i] as u32; }
+                if k == 4 {
+                    let out = &mut fr.color[row + p..row + p + 4];
+                    // SAFETY: four writable u32 (the slice is four long)
+                    unsafe { px4.storep(out.as_mut_ptr() as *mut i32) };
+                } else {
+                    let mut a = [0i32; 4];
+                    px4.store(&mut a);
+                    for i in 0..k { fr.color[row + p + i] = a[i] as u32; }
+                }
                 p += 4;
             }
             // the ids become the triangles' (for picking and tests)
@@ -1289,7 +1324,9 @@ fn draw_seg(s: &Seg, cam: &Cam, t: &mut Tile, fr: &mut Frame) {
         if x < x0t || x >= x1t || y < y0t || y >= y1t { return; }
         let (lx, ly) = ((x - x0t) as usize, (y - y0t) as usize);
         let d = t.depth[ly * TS + lx];
-        if z * (1.0 + bias * d) + depth_slope(t, lx, ly, d, x1t - x0t, y1t - y0t) >= d { fr.color[y as usize * w + x as usize] = s.rgb; }
+        // the slope is never negative: where the biased depth passes alone, it is not needed
+        let lim = z * (1.0 + bias * d);
+        if lim >= d || lim + depth_slope(t, lx, ly, d, x1t - x0t, y1t - y0t) >= d { fr.color[y as usize * w + x as usize] = s.rgb; }
     };
     if dx.abs() >= dy.abs() {
         let (lo, hi) = if s.x[0] <= s.x[1] { (0, 1) } else { (1, 0) };
