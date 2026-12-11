@@ -12,6 +12,9 @@
 #include <atomic>
 #include <cstring>
 #include <utility>
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 #include "cadcore/error.hpp"
 
@@ -391,9 +394,10 @@ Buffer inflate(ByteView raw, std::size_t expected_size, std::size_t max_output) 
     return std::move(out.buf);
 }
 
+namespace {
 // CRC-32 (IEEE 802.3, reflected), slicing-by-8: eight bytes per step through eight tables, where
 // table k maps a byte to its CRC contribution k bytes further on.
-std::uint32_t crc32(const std::uint8_t* data, std::size_t size, std::uint32_t crc) {
+std::uint32_t crc32_tables(const std::uint8_t* data, std::size_t size, std::uint32_t crc) {
     static const auto T = [] {
         std::array<std::array<std::uint32_t, 256>, 8> t{};
         for (std::uint32_t i = 0; i < 256; ++i) {
@@ -414,6 +418,50 @@ std::uint32_t crc32(const std::uint8_t* data, std::size_t size, std::uint32_t cr
     }
     for (; i < size; ++i) crc = T[0][(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
     return ~crc;
+}
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+// Carry-less multiplication folding (PCLMULQDQ): the data, with the running register XORed into its first four bytes, is
+// folded 64 bytes per step in four 128-bit lanes and then into one lane; a fold multiplies a lane by x^distance mod P
+// (reflected constants), which keeps the message's remainder mod P. The last lane and the tail bytes then go through the
+// tables: the same CRC as crc32_tables, several times faster.
+__attribute__((target("pclmul,sse4.1"))) std::uint32_t crc32_clmul(const std::uint8_t* data, std::size_t size, std::uint32_t crc) {
+    if (size < 64) return crc32_tables(data, size, crc);
+    const __m128i k64 = _mm_set_epi64x(0x1c6e41596ll, 0x154442bd4ll);  // fold by 512 bits (lo, hi)
+    const __m128i k16 = _mm_set_epi64x(0x0ccaa009ell, 0x1751997d0ll);  // fold by 128 bits
+    auto load = [&](std::size_t at) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + at)); };
+    auto fold = [](__m128i x, __m128i k, __m128i next) __attribute__((target("pclmul,sse4.1"))) {
+        return _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x, k, 0x00), _mm_clmulepi64_si128(x, k, 0x11)), next);
+    };
+    __m128i x0 = _mm_xor_si128(load(0), _mm_cvtsi32_si128(int(~crc))), x1 = load(16), x2 = load(32), x3 = load(48);
+    std::size_t i = 64;
+    for (; i + 64 <= size; i += 64) {
+        x0 = fold(x0, k64, load(i));
+        x1 = fold(x1, k64, load(i + 16));
+        x2 = fold(x2, k64, load(i + 32));
+        x3 = fold(x3, k64, load(i + 48));
+    }
+    __m128i x = fold(fold(fold(x0, k16, x1), k16, x2), k16, x3);
+    for (; i + 16 <= size; i += 16) x = fold(x, k16, load(i));
+    alignas(16) std::uint8_t last[16];
+    _mm_store_si128(reinterpret_cast<__m128i*>(last), x);
+    // the lane's CRC from a zero register (crc32_tables inverts on entry and on exit), then the tail from that register
+    const std::uint32_t reg = ~crc32_tables(last, 16, ~0u);
+    return crc32_tables(data + i, size - i, ~reg);
+}
+
+bool has_clmul() {
+    static const bool yes = __builtin_cpu_supports("pclmul") && __builtin_cpu_supports("sse4.1");
+    return yes;
+}
+#endif
+}  // namespace
+
+std::uint32_t crc32(const std::uint8_t* data, std::size_t size, std::uint32_t crc) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    if (has_clmul()) return crc32_clmul(data, size, crc);
+#endif
+    return crc32_tables(data, size, crc);
 }
 
 // ---- speculative parallel decoding ---------------------------------------------------------------

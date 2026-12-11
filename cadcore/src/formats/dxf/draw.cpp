@@ -514,19 +514,37 @@ void hatch_pattern(const HatchData& h, const Ocs& o, double z, Sink& out, Color 
         if (k1 - k0 > 200000) { losses.push_back("HATCH: pattern too dense to draw (more than 200,000 lines)"); return; }
         double period = 0;
         for (double x : f.dashes) period += std::fabs(x);
+        // Edges sorted by the first line number that can cross them, swept with an active list: each line tests only the
+        // edges whose line-number range (widened by one for rounding; the exact test below decides) holds it, instead of
+        // every edge of the boundary.
+        struct Edge { Vec3 p, q; long long first, last; };
+        std::vector<Edge> edges;
+        for (const auto& l : h.loops)
+            for (std::size_t i = 0; i < l.size(); ++i) {
+                const Vec3 p = l[i], q = l[(i + 1) % l.size()];
+                const double a = dot(p - f.base, nrm) / spacing, c = dot(q - f.base, nrm) / spacing;
+                const double lo_k = std::max(std::min(a, c), double(k0) - 1), hi_k = std::min(std::max(a, c), double(k1) + 1);
+                if (!(lo_k <= hi_k)) continue;  // outside every line (NaN-safe)
+                edges.push_back({p, q, (long long)std::floor(lo_k) - 1, (long long)std::ceil(hi_k) + 1});
+            }
+        std::sort(edges.begin(), edges.end(), [](const Edge& x, const Edge& y) { return x.first < y.first; });
+        std::vector<const Edge*> active;
+        std::size_t next = 0;
+        std::vector<double> ts;
         for (long long k = k0; k <= k1; ++k) {
             const Vec3 b = f.base + f.offset * double(k);
-            // crossings of the line b + t d with every loop edge
-            std::vector<double> ts;
-            for (const auto& l : h.loops)
-                for (std::size_t i = 0; i < l.size(); ++i) {
-                    const Vec3 p = l[i], q = l[(i + 1) % l.size()];
-                    const double sp = dot(p - b, nrm), sq = dot(q - b, nrm);
-                    if ((sp > 0) == (sq > 0)) continue;
-                    const double a = sp / (sp - sq);
-                    const Vec3 x = p + (q - p) * a;
-                    ts.push_back(dot(x - b, d));
-                }
+            while (next < edges.size() && edges[next].first <= k) active.push_back(&edges[next++]);
+            active.erase(std::remove_if(active.begin(), active.end(), [&](const Edge* e) { return e->last < k; }), active.end());
+            // crossings of the line b + t d with the loop edges that can reach it
+            ts.clear();
+            for (const Edge* e : active) {
+                const Vec3 p = e->p, q = e->q;
+                const double sp = dot(p - b, nrm), sq = dot(q - b, nrm);
+                if ((sp > 0) == (sq > 0)) continue;
+                const double a = sp / (sp - sq);
+                const Vec3 x = p + (q - p) * a;
+                ts.push_back(dot(x - b, d));
+            }
             std::sort(ts.begin(), ts.end());
             for (std::size_t i = 0; i + 1 < ts.size(); i += 2) {
                 const double t0 = ts[i], t1 = ts[i + 1];
