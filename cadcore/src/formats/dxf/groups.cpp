@@ -245,7 +245,7 @@ GroupStream read_binary(ByteView data) {
     gs.groups.reserve(data.size / kBytesPerGroup + 16);
     Reader r(data, kSentinel.size());
     while (r.remaining() > 0) {
-        Group& g = gs.groups.emplace_back();
+        Group g;  // a whole record: the array's allocator leaves emplaced elements unconstructed (hex would be garbage)
         const std::size_t at = r.pos();
         if (short_codes) {
             const std::uint8_t c = r.u8();
@@ -274,6 +274,7 @@ GroupStream read_binary(ByteView data) {
                 break;
             }
         }
+        gs.groups.push_back(g);
         if (g.code == 0 && g.str == "EOF") { gs.saw_eof = true; break; }
     }
     return gs;

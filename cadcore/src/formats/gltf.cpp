@@ -236,9 +236,21 @@ std::vector<std::uint8_t> base64(std::string_view s) {
     }();
     std::vector<std::uint8_t> out(s.size() / 4 * 3 + 3);
     std::uint8_t* o = out.data();
+    // whole groups of four data characters: three bytes each
+    const auto* in = reinterpret_cast<const std::uint8_t*>(s.data());
+    std::size_t i = 0;
+    for (; i + 4 <= s.size(); i += 4) {
+        const int a = table[in[i]], b = table[in[i + 1]], c = table[in[i + 2]], d = table[in[i + 3]];
+        if ((a | b | c | d) < 0) break;  // a line break, padding or an invalid character: the general loop below
+        const std::uint32_t v = std::uint32_t(a) << 18 | std::uint32_t(b) << 12 | std::uint32_t(c) << 6 | std::uint32_t(d);
+        o[0] = std::uint8_t(v >> 16);
+        o[1] = std::uint8_t(v >> 8);
+        o[2] = std::uint8_t(v);
+        o += 3;
+    }
     std::uint32_t acc = 0;
     int bits = 0;
-    for (const char c : s) {
+    for (const char c : s.substr(i)) {
         const int v = table[std::uint8_t(c)];
         if (v < 0) {
             if (v == -2) continue;

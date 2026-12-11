@@ -42,6 +42,24 @@ TEST_CASE("CRC-32 matches the standard check value") {
     CHECK(codec::crc32(nullptr, 0) == 0u);
 }
 
+TEST_CASE("CRC-32 equals the bitwise definition at every length and start value") {
+    std::vector<std::uint8_t> d(1500);
+    std::uint32_t s = 12345;
+    for (auto& b : d) b = std::uint8_t((s = s * 1103515245u + 12345u) >> 16);
+    auto bitwise = [&](std::size_t n, std::uint32_t crc) {
+        crc = ~crc;
+        for (std::size_t i = 0; i < n; ++i) {
+            crc ^= d[i];
+            for (int k = 0; k < 8; ++k) crc = crc & 1 ? 0xEDB88320u ^ (crc >> 1) : crc >> 1;
+        }
+        return ~crc;
+    };
+    bool all = true;
+    for (std::size_t n = 0; n <= d.size(); ++n)
+        for (std::uint32_t start : {0u, 0xDEADBEEFu}) all &= codec::crc32(d.data(), n, start) == bitwise(n, start);
+    CHECK(all);
+}
+
 TEST_CASE("deflate round trip through our encoder and decoder") {
     for (std::size_t n : {0u, 1u, 2u, 3u, 100u, 4096u, 70000u, 300000u}) {
         for (bool rep : {true, false}) {

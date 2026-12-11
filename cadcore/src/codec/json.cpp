@@ -118,6 +118,15 @@ private:
         v.type = Type::Number;
         const char* b = s_.data() + start;
         const char* e = s_.data() + p_;
+        if (integral && e - b <= 16) {  // at most 15 digits: exact in an int64 and in a double, which from_chars would give too
+            std::int64_t i = 0;
+            for (const char* q = *b == '-' ? b + 1 : b; q != e; ++q) i = i * 10 + (*q - '0');
+            if (*b == '-') i = -i;
+            v.is_integer = true;
+            v.integer = i;
+            v.number = (*b == '-' && i == 0) ? -0.0 : double(i);
+            return v;
+        }
         auto r = std::from_chars(b, e, v.number);
         if (r.ec == std::errc::result_out_of_range) v.number = (*b == '-') ? -HUGE_VAL : HUGE_VAL;
         else if (r.ec != std::errc() || r.ptr != e) error("bad number");

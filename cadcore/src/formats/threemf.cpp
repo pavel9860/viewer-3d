@@ -74,6 +74,39 @@ template <std::size_t N> void pick(const xml::Element& e, const std::string_view
     }
 }
 
+// The raw flat content of `parent` read with xml::scan_flat in pieces cut at '<', on up to `threads` threads: fn(piece, value,
+// has) per element. False when the content is not flat, a piece leaves scan_flat's form, or fn throws (an invalid value):
+// the caller then reads it with Document::for_each_element, which reports the same values or the error in document order.
+template <std::size_t N, class F>
+bool scan_pieces(const xml::Element& parent, unsigned threads, std::string_view element, const std::string_view (&names)[N], std::size_t& pieces, F&& fn) {
+    if (!parent.is_raw || !parent.raw_flat) return false;
+    const std::string_view c = parent.raw;
+    constexpr double kNsPerByte = 1.5;  // attribute values found and parsed (3MF vertex and triangle lists)
+    const std::size_t n = pieces_for(c.size(), kNsPerByte, threads);
+    std::vector<std::size_t> cut{0};
+    for (std::size_t k = 1; k < n; ++k) {
+        const std::size_t at = c.find('<', std::max(cut.back(), c.size() * k / n));
+        cut.push_back(at == std::string_view::npos ? c.size() : at);
+    }
+    cut.push_back(c.size());
+    std::vector<Slot<bool>> ok(n);
+    std::vector<std::function<void()>> tasks;
+    for (std::size_t k = 0; k < n; ++k)
+        tasks.push_back([&, k] {
+            try {
+                ok[k].value = xml::scan_flat(c.substr(cut[k], cut[k + 1] - cut[k]), element, names,
+                                             [&](const std::string_view(&v)[N], const bool(&h)[N]) { fn(k, v, h); });
+            } catch (const DecodeError&) {
+                ok[k].value = false;
+            }
+        });
+    run_all(tasks, threads);
+    for (const auto& o : ok)
+        if (!o.value) return false;
+    pieces = n;
+    return true;
+}
+
 bool parse_color(std::string_view s, Color& out) {
     if ((s.size() != 7 && s.size() != 9) || s[0] != '#') return false;
     auto h = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
@@ -118,7 +151,7 @@ struct ModelFile {
     std::unique_ptr<xml::Document> doc;
     const xml::Element* model = nullptr;
     std::map<std::string, const xml::Element*> objects;          // id -> <object>
-    std::map<std::string, std::vector<Color>> property_groups;   // id -> colours
+    std::map<std::string, std::vector<Color>, std::less<>> property_groups;  // id -> colours
 };
 
 class Decoder3mf {
@@ -165,11 +198,16 @@ private:
                     std::vector<Slot<std::vector<Color>>> piece(kMaxThreads);
                     std::size_t n = 0;
                     const std::string_view attr = ln == "basematerials" ? "displaycolor" : "color";
-                    mf->doc->for_each_element(*r, threads_, n, [&](std::size_t k, const xml::Element& e) {
+                    const std::string_view names[1] = {attr};
+                    auto add = [&](std::size_t k, std::string_view value) {
                         Color c{200, 200, 200, 255};
-                        parse_color(e.attr(attr), c);
+                        parse_color(value, c);
                         piece[k].value.push_back(c);
-                    });
+                    };
+                    if (!scan_pieces(*r, threads_, "", names, n, [&](std::size_t k, const std::string_view (&v)[1], const bool (&)[1]) { add(k, v[0]); })) {
+                        for (auto& p : piece) p.value.clear();
+                        mf->doc->for_each_element(*r, threads_, n, [&](std::size_t k, const xml::Element& e) { add(k, e.attr(attr)); });
+                    }
                     mf->property_groups[id] = join(piece, n);
                 }
             }
@@ -189,21 +227,27 @@ private:
         if (const xml::Element* verts = mesh_node->child("vertices")) {
             std::vector<Slot<std::vector<float>>> piece(kMaxThreads);
             std::size_t n = 0;
-            mf.doc->for_each_element(*verts, threads_, n, [&](std::size_t k, const xml::Element& v) {
-                if (v.local() != "vertex") return;
-                static constexpr std::string_view names[3] = {"x", "y", "z"};
-                std::string_view val[3];
-                bool has[3];
-                pick(v, names, val, has);
+            static constexpr std::string_view names[3] = {"x", "y", "z"};
+            auto add = [&](std::size_t k, const std::string_view (&val)[3]) {
                 const float x = to_real<float>(val[0], "x"), y = to_real<float>(val[1], "y"), z = to_real<float>(val[2], "z");
                 piece[k].value.insert(piece[k].value.end(), {x, y, z});
-            });
+            };
+            if (!scan_pieces(*verts, threads_, "vertex", names, n, [&](std::size_t k, const std::string_view (&val)[3], const bool (&)[3]) { add(k, val); })) {
+                for (auto& p : piece) p.value.clear();
+                mf.doc->for_each_element(*verts, threads_, n, [&](std::size_t k, const xml::Element& v) {
+                    if (v.local() != "vertex") return;
+                    std::string_view val[3];
+                    bool has[3];
+                    pick(v, names, val, has);
+                    add(k, val);
+                });
+            }
             m.positions = join(piece, n);
         }
         const auto nv = static_cast<long long>(m.vertex_count());
         const std::string obj_pid(obj.attr("pid"));
         const long long obj_pindex = obj.has_attr("pindex") ? to_int(obj.attr("pindex"), "pindex") : 0;
-        auto lookup = [&](const std::string& pid, long long index, Color& out) {
+        auto lookup = [&](std::string_view pid, long long index, Color& out) {
             auto g = mf.property_groups.find(pid);
             if (g == mf.property_groups.end() || index < 0 || index >= static_cast<long long>(g->second.size())) return false;
             out = g->second[std::size_t(index)];
@@ -216,19 +260,26 @@ private:
             std::vector<Slot<std::vector<std::uint32_t>>> piece(kMaxThreads);
             std::vector<Slot<std::vector<Color>>> colors(kMaxThreads);
             std::size_t n = 0;
-            mf.doc->for_each_element(*tris, threads_, n, [&](std::size_t k, const xml::Element& t) {
-                if (t.local() != "triangle") return;
-                static constexpr std::string_view names[5] = {"v1", "v2", "v3", "pid", "p1"};
-                std::string_view val[5];
-                bool has[5];
-                pick(t, names, val, has);
+            static constexpr std::string_view names[5] = {"v1", "v2", "v3", "pid", "p1"};
+            auto add = [&](std::size_t k, const std::string_view (&val)[5], const bool (&has)[5]) {
                 const long long a = to_int(val[0], "v1"), b = to_int(val[1], "v2"), c = to_int(val[2], "v3");
                 if (a < 0 || b < 0 || c < 0 || a >= nv || b >= nv || c >= nv) fail(ErrorCode::Malformed, "3MF triangle index out of range in object " + id);
                 piece[k].value.insert(piece[k].value.end(), {std::uint32_t(a), std::uint32_t(b), std::uint32_t(c)});
                 Color col = obj_color;
-                if (has[3] || has[4]) lookup(has[3] ? std::string(val[3]) : obj_pid, has[4] ? to_int(val[4], "p1") : obj_pindex, col);
+                if (has[3] || has[4]) lookup(has[3] ? val[3] : std::string_view(obj_pid), has[4] ? to_int(val[4], "p1") : obj_pindex, col);
                 colors[k].value.push_back(col);
-            });
+            };
+            if (!scan_pieces(*tris, threads_, "triangle", names, n, add)) {
+                for (auto& p : piece) p.value.clear();
+                for (auto& c : colors) c.value.clear();
+                mf.doc->for_each_element(*tris, threads_, n, [&](std::size_t k, const xml::Element& t) {
+                    if (t.local() != "triangle") return;
+                    std::string_view val[5];
+                    bool has[5];
+                    pick(t, names, val, has);
+                    add(k, val, has);
+                });
+            }
             m.indices = join(piece, n);
             std::uint32_t tri = 0;
             for (std::size_t k = 0; k < n; ++k)
