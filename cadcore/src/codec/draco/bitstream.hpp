@@ -68,9 +68,18 @@ class BitSpan {
 public:
     BitSpan() = default;
     BitSpan(const std::uint8_t* d, std::size_t n) : d_(d), n_(n) {}
-    std::uint32_t bits(int k);
+    std::uint32_t bits(int k) {
+        if (k <= 32 && (pos_ >> 3) + 8 <= n_) [[likely]] {  // one unaligned load covers up to 32 bits at any bit offset
+            const std::uint64_t w = load_le<std::uint64_t>(d_ + (pos_ >> 3)) >> (pos_ & 7);
+            pos_ += std::uint64_t(k);
+            return std::uint32_t(w & ((std::uint64_t(1) << k) - 1));
+        }
+        return bits_tail(k);
+    }
 
 private:
+    std::uint32_t bits_tail(int k);  // the last bytes of the span, bit by bit
+
     const std::uint8_t* d_ = nullptr;
     std::size_t n_ = 0;
     std::uint64_t pos_ = 0;
@@ -80,7 +89,15 @@ private:
 class BitDecoder {
 public:
     void start(Stream& s);  // prob_zero u8, size, data
-    bool next();
+    bool next() {
+        if (!buf_) [[unlikely]] not_started();
+        const std::uint32_t p = 256u - prob_zero_;  // kP8Precision - prob_zero
+        if (state_ < 4096u && off_ > 0) state_ = state_ * 256u + buf_[--off_];  // kAnsLBase, kIoBase
+        const std::uint32_t x = state_, quot = x >> 8, rem = x & 255u, xn = quot * p;
+        const bool val = rem < p;
+        state_ = val ? xn + rem : x - xn - p;
+        return val;
+    }
     bool started() const { return buf_ != nullptr; }
 
 private:
@@ -88,6 +105,7 @@ private:
     std::int64_t off_ = 0;
     std::uint32_t state_ = 0;
     std::uint8_t prob_zero_ = 0;
+    [[noreturn]] static void not_started();
 };
 
 // Symbol decoding ("DecodeSymbols"): tagged or raw rANS-coded unsigned values.
