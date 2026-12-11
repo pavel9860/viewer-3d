@@ -349,17 +349,34 @@ struct Scan {
 // `storage` holds the transcoded text when a copy is needed.
 std::string_view as_utf8(std::string_view raw, std::string& storage);
 
-// Start offsets of the lines of t[from, end) (after each '\n'), found on up to `threads` threads.
-std::vector<std::size_t> line_starts(std::string_view t, std::size_t from, unsigned threads);
+// The lines of t[from, end): the newlines of every 64 KB block, counted on up to `threads` threads, from which the
+// start of any line is found by scanning at most one block. A line starts at `from` and after every '\n' before the end.
+class LineIndex {
+public:
+    LineIndex() = default;
+    LineIndex(std::string_view t, std::size_t from, unsigned threads);
+    bool empty() const { return t_.data() == nullptr; }
+    // pos is the start of a line.
+    bool line_start(std::size_t pos) const;
+    // Lines from the line at pos (a line start) to the end, that one included.
+    std::size_t lines_from(std::size_t pos) const;
+    // Start of the line r lines after the line at pos (r = 0: pos); the end of t when there are fewer.
+    std::size_t line_after(std::size_t pos, std::size_t r) const;
 
-// Parallel parse of `count` records written one per line, the first at line start `pos` of a text
-// whose line starts are `lines` (line_starts). Part k gets records [first, first + n) starting at
-// its line, and parse(k, line_offset, first, n) returns the offset after its last record. Returns
-// the offset after record count - 1, or npos when the layout is not one record per line (a part
-// ends elsewhere than the next part's line, or throws): the caller then parses sequentially.
+private:
+    static constexpr std::size_t kBlock = std::size_t(1) << 16;
+    std::string_view t_;
+    std::size_t from_ = 0;
+    std::vector<std::uint32_t> counts_;  // newlines per block
+};
+
+// Parallel parse of `count` records written one per line, the first at line start `pos` of the text of `lines`.
+// Part k gets records [first, first + n) starting at its line, and parse(k, line_offset, first, n) returns the offset
+// after its last record. Returns the offset after record count - 1, or npos when the layout is not one record per
+// line (a part ends elsewhere than the next part's line, or throws): the caller then parses sequentially.
 // Requires count >= 2 * threads; parts = 1 returns npos at once.
-std::size_t parallel_line_records(const std::vector<std::size_t>& lines, std::size_t pos, std::size_t count, std::size_t text_size, unsigned threads,
-                                  std::size_t& parts, const std::function<std::size_t(std::size_t, std::size_t, std::size_t, std::size_t)>& parse);
+std::size_t parallel_line_records(const LineIndex& lines, std::size_t pos, std::size_t count, unsigned threads, std::size_t& parts,
+                                  const std::function<std::size_t(std::size_t, std::size_t, std::size_t, std::size_t)>& parse);
 
 inline std::string_view trim(std::string_view s) {
     auto ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
