@@ -57,3 +57,147 @@ def encode(r):
     body=put_frame(r['links_tag'],r['links'])+put_compact(r['count'])+put_frame(0x04,r['objects'])+put_frame(0x08,r['relations'])+put_frame(0x0b,r['tail'])+b'\xfe'
     o+=P32(len(o)+4+len(body))+body+put_frame(0x02,put_names(r['names']))
     return bytes(o)
+
+# ---- objects: token codec. A token is (kind, value); encode(tokens) must give the bytes back.
+#  'c' compact number, 's' signed compact (two's complement u32), 'r' name reference, 'u' ea+u32 id,
+#  'g' f6+16-byte GUID, 'b' raw bytes, 'k' e5 link (bytes after the length), 'x' ec short string
+def put_ref(i): return bytes([0x34+i]) if i<=0xfd-0x34 else b'\x32'+P32(i+1)
+def put_tok(t,v):
+    if t=='c': return put_compact(v)
+    if t=='s': return put_compact(v&0xffffffff)
+    if t=='r': return put_ref(v)
+    if t=='u': return b'\xea'+P32(v)
+    if t=='g': return b'\xf6'+v
+    if t=='b': return v
+    if t=='k': return b'\xe5'+P32(len(v))+v
+    if t=='x': return b'\xec'+bytes([len(v)])+v
+    raise ValueError(t)
+def put_toks(ts): return b''.join(put_tok(t,v) for t,v in ts)
+
+class R:
+    def __init__(s,b): s.b=b; s.i=0; s.t=[]
+    def byte(s,n=1): s.t.append(('b',s.b[s.i:s.i+n])); s.i+=n; return s.b[s.i-n]
+    def peek(s): return s.b[s.i]
+    def c(s): v,s.i=compact(s.b,s.i); s.t.append(('c',v)); return v
+    def sc(s):
+        v,s.i=compact(s.b,s.i); s.t.append(('s',v)); return v-(1<<32) if v>=1<<31 else v
+    def r(s):
+        x=s.b[s.i]
+        if x==0x32: v=u32(s.b,s.i+1)-1; s.i+=5
+        else: assert 0x34<=x<=0xfd,'ref %02x at %d'%(x,s.i); v=x-0x34; s.i+=1
+        s.t.append(('r',v)); return v
+    def u(s): assert s.b[s.i]==0xea; v=u32(s.b,s.i+1); s.i+=5; s.t.append(('u',v)); return v
+    def g(s): assert s.b[s.i]==0xf6; s.t.append(('g',s.b[s.i+1:s.i+17])); s.i+=17
+    def k(s): n=u32(s.b,s.i+1); s.t.append(('k',s.b[s.i+5:s.i+5+n])); s.i+=5+n
+    def x(s): n=s.b[s.i+1]; s.t.append(('x',s.b[s.i+2:s.i+2+n])); s.i+=2+n
+
+def header_a(R_):
+    f0=R_.byte(); f1=R_.byte(); R_.r(); R_.r(); R_.u()
+    if R_.peek()==0xfe: R_.byte(); R_.g()
+    else: R_.c(); R_.byte()
+    if f1&8: R_.c()
+    for _ in range(3): R_.c()
+    R_.byte()
+    if f0&8:
+        for _ in range(R_.c()): R_.r()
+    if R_.peek()==0xe5: R_.k()
+    elif R_.peek()==0xfd: R_.byte()
+    R_.c()
+
+def value(R_,kind,inlist=False):
+    x=R_.peek()
+    if x==0xfe: R_.byte(); return
+    if kind in (0x07,0x15):
+        if x==0xe6: R_.byte(9); return
+        if x in (0xe7,0xe8,0xe9): R_.byte(); return
+        R_.c(); return
+    if kind in (0x12,0x1d): R_.r(); return
+    if kind==0x18:
+        R_.c(); y=R_.peek()
+        if y==0xe5: R_.k()
+        elif y==0xec: R_.x()
+        else: assert y==0xe8,'r18'; R_.byte(3)
+        if inlist: R_.c()
+        return
+    if kind==0x0a: n=R_.c(); R_.c(); R_.byte(n) if n else None; return
+    R_.c()
+
+def attributes(R_,terminated=True):
+    end=len(R_.b)
+    while R_.i<end and R_.peek()!=0xfe:
+        R_.r(); R_.c()
+        assert R_.peek() in (0xe8,0xe9),'type'
+        t=R_.b[R_.i:R_.i+(3 if R_.peek()==0xe8 else 4)]; R_.byte(len(t))
+        R_.r()
+        if R_.peek()==0xfe: R_.byte()
+        elif t[1]&0x20:
+            n=R_.c()
+            if n:
+                R_.c()
+                if t[2]==0x0a: R_.byte(n)
+                else:
+                    for _ in range(n): value(R_,t[2],True)
+        else: value(R_,t[2])
+        if len(t)==4 and t[3]&1:
+            assert R_.peek()==0x88; R_.byte()
+            for _ in range(R_.c()): value(R_,7)
+            for _ in range(3): R_.c()
+            for _ in range(-min(0,R_.sc())): R_.r()
+            for _ in range(R_.c()): value(R_,7)
+            for _ in range(-min(0,R_.sc())): R_.r()
+        assert R_.peek()==0xfe,'end'; R_.byte()
+    if R_.i<end: R_.byte()   # list end
+
+def trailer(R_,kind):
+    """object trailer after the attribute frame, to the end of the object."""
+    end=len(R_.b)
+    if R_.i==end: return
+    if kind==2:
+        R_.c(); k=R_.c(); R_.c(); R_.r(); value(R_,k)
+    if R_.i==end: return
+    if R_.peek()==0xfe: R_.byte(); R_.g()
+    else: R_.c(); R_.byte()
+
+def attr_types(attr_tokens):
+    """name index -> type bytes, from an object's 7c07 tokens."""
+    out={}; ts=attr_tokens
+    for j in range(len(ts)-2):
+        if ts[j][0]=='r' and ts[j+1][0]=='c' and ts[j+2][0]=='b' and len(ts[j+2][1]) in (3,4) and ts[j+2][1][0] in (0xe8,0xe9):
+            out.setdefault(ts[j][1],ts[j+2][1])
+    return out
+
+def relation_head(R_):
+    f=R_.byte(); idx=None
+    if f&1: R_.r()
+    if f&2: idx=R_.c()
+    if f&4:
+        if f&1: R_.c()
+        else:
+            m=R_.byte()
+            if m==1: idx=R_.c()
+            else: R_.k()
+    if f&8: R_.c()
+    if f&0x10: R_.c()
+    if f&0x40:
+        if R_.peek()==0xe5: R_.k()
+        else: R_.c()
+    return f,idx
+
+def rel_value(R_):
+    x=R_.peek()
+    if x==0xfd: R_.byte(); R_.c(); R_.r()
+    elif x==0xe5: R_.k()
+    else: R_.c()
+
+def relation_body(R_,types):
+    end=len(R_.b)
+    while R_.i<end and R_.peek()!=0xfe:
+        n=R_.r(); t=types.get(n)
+        assert t is not None,'name %d not an attribute'%n
+        if t[1]&0x20:
+            k=R_.c()
+            if k:
+                R_.c()
+                for _ in range(k): rel_value(R_); R_.c()
+        else: rel_value(R_)
+    if R_.i<end: R_.byte()

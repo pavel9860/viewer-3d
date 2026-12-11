@@ -94,3 +94,34 @@ Every container type and every release from V5R17 (format 0x9c) to V5R33. Little
   header frame `7c 06` and one or more attribute frames `7c 07`, then a trailer.
 - name references (classes, names): one byte 0x34+i for i <= 201, else `32` + u32 (i+1).
 - The compact number after the links is the object count in 2165 streams, not in 1248 (open).
+
+### OSMX objects (format >= 0xa0): kinds 0, 2, 7 re-encoded byte-exact, 532302 of 532302 (doc/osmx.py)
+Token codec: every field is read as a typed token (compact number, name reference, `ea` u32 id, `f6` GUID, `e5`
+link = u32 length + bytes, `ec` short string = u8 length + bytes, raw bytes) and written back in its one canonical
+form; the round trip is byte-exact for every kind 0/2/7 object in the corpus.
+- object frame `7c 05`: u8 kind, header frame `7c 06`, attribute frame `7c 07`, trailer.
+- header (layout A; layout B, which starts with a name reference, occurs only in formats 0x9c..0x9f):
+  u8 f0, u8 f1, class ref, name ref, `ea` u32 object id, (stamp compact + u8) or (`fe` `f6` GUID),
+  [f1 & 8: compact], three compacts (tag, then two times), u8 mode, [f0 & 8: compact n, n refs],
+  [`e5` link or `fd`], compact.
+- attributes: until `fe`: name ref, compact, type code (`e8` + 2 bytes or `e9` + 3 bytes), type-name ref, value,
+  `fe`. Type byte 1 bit 0x20: a list (compact n; when n > 0 a compact 0 and n values; kind 0x0a lists are n raw
+  bytes). Type byte 2 is the value kind: 0x07/0x15 real (`e6` + f64, or `e7`/`e8`/`e9`, or a compact), 0x12/0x1d
+  name ref, 0x18 object reference (compact, then `e5` link, `ec` string or `e8` + 2 bytes; a compact more in a
+  list), 0x0a bytes, others a compact; `fe` is no value. Type byte 3 bit 0x01 adds `88`, a real list, three zeros,
+  a signed count k (-k refs), a real list, a signed count k (-k refs). The list ends with `fe`, except in
+  CATCatalogManager objects (2970 of 2970), where it does not.
+- trailer: kind 0/7: stamp compact + u8, or `fe` `f6` GUID, or nothing (mostly when the header has a link).
+  Kind 2 (knowledgeware parameters: LENGTH, Real, String, Boolean, ...): compact, value kind, compact, name ref,
+  value of that kind, then compact + u8, or `fe` `f6` GUID, or nothing.
+- Kinds 3 and 8 (no header frame; 10334 and 168 objects) are not decoded; the datum-solid parts use none.
+
+### OSMX relations (frame `7c 08`)
+A list of `7c 09` frames, each holding a head and one `7c 0a` frame. Head: u8 f; f&1: name ref; f&2: compact
+object index; f&4: (with f&1: compact) else `01` + compact object index or `00` + `e5` link; f&8, f&0x10: compact;
+f&0x40: compact or `e5` link. The `7c 0a` body gives values to the indexed object's link attributes (kinds 0x17,
+0x1a: `fe` in `7c 07`): name ref, then a value (compact object index, `fd` + compact + ref, or `e5` link), or for a
+list type a compact n, compact 0, n (value, compact) pairs; ends with `fe`.
+Byte-exact: all 19 datum-solid parts; 1343 of 3413 corpus streams. Open: names that are not attributes of the
+indexed object (their type comes from elsewhere, probably the startup catalogs), and the first relation frame
+of some containers (CameraStartupContainer, CATMaterialCont).
