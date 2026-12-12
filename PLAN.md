@@ -28,6 +28,7 @@ stored tessellation.
 | D8 | Crate split: `brep` = geometry, topology, operations, tessellation; `step` (p21, step*, units, style, tessellated, report, step_write, step_ent); `cgmir` (cgm*, roundtrip); `meshio` (KINS); `kcore` math used by brep. | 6.5k of brep's 15.3k lines are file I/O; brep calls platform `sin`/`cos` 42 times each while kcore has its own math for bit-identical native/WASM results. |
 | D9 | `fk` frozen: stays in the workspace, its tests keep running, no new work. | User decision 2026-12-11 (future LLM integration). |
 | D10 | Determinism: a frame and a decode give the same bits on 1 and 4 workers and native vs WASM; checked by hashes in tests. | Exists for the renderer (`raster_bench HASHES`) and cadcore threads 1 vs 6; not for brep in WASM. |
+| D11 | Standard libraries are allowed freely: the C and C++ standard libraries (glibc, libstdc++, libc++ and Emscripten's runtime), Rust `core`/`alloc`/`std`, and the browser's built-in APIs. No other third-party code is compiled or linked. | User decision 2026-12-12. |
 
 ## 3. Current state (measured, 2026-12-11/12)
 
