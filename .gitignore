@@ -21,3 +21,4 @@ __pycache__/
 /.private-names
 *.local.md
 *_NOTE.md
+Testing/
