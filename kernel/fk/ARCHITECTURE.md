@@ -259,8 +259,7 @@ solids for `web/view.html`.
 
 ### Limitations
 
-- `created_by: "boolean"` matches no face: brep gives every face of a boolean result `Origin { OP_BOOLEAN, src: input face index + 1 }`
-  (`brep/src/boolean.rs:718`) while the rule for "boolean" is `src == 0` (the rule for edges, `select.rs` `born`). Faces made by `extrude`/`revolve`/primitives are `base`.
+- `created_by` is decided by `Origin.op` of the face or edge (`fk/src/select.rs` `born`: `base` = 0, `boolean` = `OP_BOOLEAN`, `fillet`, `chamfer`); faces made by `extrude`/`revolve`/primitives are `base`.
 - `volume` on B-spline faces is accurate to the face's tolerance only (about 1e-6 relative), not to 1e-12.
 - `area(sketch)` uses the platform `atan2` for arc sweeps (not the own math), so its last bits may differ across platforms.
 - An invalid sketch (self-intersecting polygon, hole touching the outline) is only detected at `extrude`/`revolve`, because
