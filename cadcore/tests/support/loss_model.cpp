@@ -1237,10 +1237,15 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
              return c.meshes.size() < c.src.meshes.size();
          }},
         {"unreferenced-polylines", [](Ctx& c, std::string&) {
-             std::set<std::uint32_t> used;
-             for (const Node& n : c.s.nodes) used.insert(n.polylines.begin(), n.polylines.end());
-             const bool r = used.size() < c.s.polylines.size();
-             if (c.is("gltf") || c.is("3mf") || c.is("dxf") || c.is("3dxml")) map_polylines(c.s, [](const Polyline& p) { return std::vector<Polyline>{p}; });  // only the referenced ones remain
+             std::set<std::uint32_t> used;  // reached from the root, as the encoder counts them (a node nothing links to is not)
+             for (std::uint32_t id : reachable_nodes(c.src)) used.insert(c.src.nodes[id].polylines.begin(), c.src.nodes[id].polylines.end());
+             const bool r = used.size() < c.src.polylines.size();
+             if (c.is("gltf") || c.is("3mf") || c.is("dxf") || c.is("3dxml")) {  // only the polylines reached from the root remain
+                 const std::vector<std::uint32_t> reach = reachable_nodes(c.src);
+                 for (std::uint32_t id = 0; id < c.s.nodes.size() && id < c.src.nodes.size(); ++id)
+                     if (std::find(reach.begin(), reach.end(), id) == reach.end()) c.s.nodes[id].polylines.clear();
+                 map_polylines(c.s, [](const Polyline& p) { return std::vector<Polyline>{p}; });
+             }
              return r;
          }},
         {"mesh-boundaries", [](Ctx& c, std::string&) { return c.instances.size() > 1; }},

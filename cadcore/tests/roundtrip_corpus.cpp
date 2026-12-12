@@ -11,6 +11,7 @@
 // numbers removed). --profile prints where the time went. Exit status 1 when any pair fails.
 #ifdef CADCORE_HAS_ENCODE
 
+#include <functional>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -68,6 +69,25 @@ std::string cause_of(const Outcome& o) {
 
 double ms_since(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
 
+// Size of the scene as the encoders see it: triangles + vertices + polyline points with every instance baked (a mesh placed
+// 30,000 times counts 30,000 times).
+std::uint64_t placed_triangles(const cadcore::Scene& scene) {
+    std::vector<std::uint64_t> memo(scene.nodes.size(), UINT64_MAX);
+    std::vector<bool> open(scene.nodes.size(), false);
+    std::function<std::uint64_t(std::size_t)> count = [&](std::size_t i) -> std::uint64_t {
+        if (memo[i] != UINT64_MAX) return memo[i];
+        if (open[i]) return 0;  // a cycle is the decoder's bug, not this count's  // a cycle is the decoder's bug, not this count's
+        open[i] = true;
+        std::uint64_t n = 0;
+        for (std::uint32_t m : scene.nodes[i].meshes) n += scene.meshes[m].triangle_count() + scene.meshes[m].vertex_count();
+        for (std::uint32_t l : scene.nodes[i].polylines) n += scene.polylines[l].points.size() / 3;
+        for (std::uint32_t c : scene.nodes[i].children) n += count(c);
+        open[i] = false;
+        return memo[i] = n;
+    };
+    return scene.nodes.empty() ? scene.triangle_count() : count(0);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -116,6 +136,7 @@ int main(int argc, char** argv) {
     // Largest files first; scenes under test hold at most kTriangles triangles together (one larger scene runs alone), which
     // bounds the memory whatever the number of workers.
     constexpr std::uint64_t kTriangles = 8000000;
+    constexpr std::uint64_t kMaxPlaced = 3000000;  // instances baked: keeps one file under about 10 s and 2 GB for every encoder
     std::vector<std::size_t> order(rows.size());
     for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
     std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return rows[a].bytes > rows[b].bytes; });
@@ -131,6 +152,7 @@ int main(int argc, char** argv) {
         for (std::size_t k; (k = next++) < rows.size();) {
             Row& row = rows[order[k]];
             if (row.bytes > max_bytes) continue;
+            if (verbose) std::fprintf(stderr, "start %s\n", row.path.string().c_str());
             cadcore::Scene scene;
             const auto t0 = std::chrono::steady_clock::now();
             try {
@@ -143,6 +165,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             row.decode_ms = ms_since(t0);
+            if (verbose) std::fprintf(stderr, "  decoded in %.0f ms\n", row.decode_ms);
             row.format = scene.format;
             if (scene.meshes.empty() && scene.polylines.empty()) {
                 row.fate = Fate::NoGeometry;
@@ -155,6 +178,13 @@ int main(int argc, char** argv) {
                 row.reason = std::to_string(scene.triangle_count()) + " triangles";
                 continue;
             }
+            const std::uint64_t placed = placed_triangles(scene);
+            if (verbose) std::fprintf(stderr, "  %zu nodes, %zu stored, %ju placed records\n", scene.nodes.size(), scene.triangle_count(), std::uintmax_t(placed));
+            if (placed > kMaxPlaced) {  // the encoders bake every instance: GBs of text
+                row.fate = Fate::Untested;
+                row.reason = std::to_string(placed) + " placed records (instances baked)";
+                continue;
+            }
             row.fate = Fate::Tested;
             const std::uint64_t size = std::min<std::uint64_t>(scene.triangle_count() + 1, kTriangles);
             {
@@ -164,6 +194,7 @@ int main(int argc, char** argv) {
             }
             const Hold hold{gate, freed, held, size};
             for (const Pair& p : pairs) row.outcomes.push_back(run_pair(p, scene, 1));
+            if (verbose) std::fprintf(stderr, "done %.0f ms total %s\n", ms_since(t0), row.path.filename().string().c_str());
         }
     };
     std::vector<std::thread> pool;

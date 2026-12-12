@@ -104,12 +104,13 @@ std::vector<TextBuf> format_ranges(std::size_t n, std::size_t bytes_per_item, un
     return pieces;
 }
 
-Bytes Pieces::finish(unsigned threads) const {
+Bytes Pieces::finish(unsigned threads) {
     std::vector<std::size_t> at(list_.size() + 1, 0);
     for (std::size_t i = 0; i < list_.size(); ++i) at[i + 1] = at[i] + list_[i].size();
     Bytes out(at.back());
     parallel_for(list_.size(), 1, at.back() < (1u << 20) ? 1 : threads, [&](std::size_t b, std::size_t e) {
         for (std::size_t i = b; i < e; ++i) std::memcpy(out.data() + at[i], list_[i].data(), list_[i].size());
+        for (std::size_t i = b; i < e; ++i) list_[i].release();
     });
     return out;
 }

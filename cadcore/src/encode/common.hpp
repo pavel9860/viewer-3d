@@ -72,6 +72,7 @@ public:
     }
     const char* data() const { return buf_.get(); }
     std::size_t size() const { return n_; }
+    void release() { buf_.reset(); n_ = cap_ = 0; }
 
 private:
     void grow(std::size_t cap) {
@@ -144,13 +145,13 @@ inline constexpr std::size_t kGrain = 1 << 14;
 std::vector<TextBuf> format_ranges(std::size_t n, std::size_t bytes_per_item, unsigned threads,
                                    const std::function<void(std::size_t, std::size_t, TextBuf&)>& fn);
 
-// A file as consecutive pieces; finish() allocates it once and copies the pieces in parallel.
+// A file as consecutive pieces; finish() allocates it once and copies the pieces in parallel, freeing each piece after its copy (peak: the file plus the pieces not yet copied).
 class Pieces {
 public:
     void add(std::string_view s) { TextBuf t(s.size()); t.append(s); list_.push_back(std::move(t)); }
     void add(TextBuf&& t) { list_.push_back(std::move(t)); }
     void add(std::vector<TextBuf>&& ts) { for (TextBuf& t : ts) list_.push_back(std::move(t)); }
-    Bytes finish(unsigned threads) const;
+    Bytes finish(unsigned threads);
 
 private:
     std::vector<TextBuf> list_;
