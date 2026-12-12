@@ -18,5 +18,5 @@ pub fn below(r: &mut Rng, n: usize) -> usize { (r.next() % n.max(1) as u64) as u
 pub fn step_files() -> Vec<String> {
     let path = std::env::var("BREP_STEP_LIST").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../data/catia_steps.tsv").to_string());
     let Ok(list) = std::fs::read_to_string(path) else { return vec![] };
-    list.lines().filter(|l| !l.is_empty()).filter_map(|l| l.rsplit('\t').next()).map(String::from).collect()
+    list.lines().filter(|l| !l.is_empty()).filter_map(|l| l.rsplit('\t').next()).map(String::from).filter(|p| std::path::Path::new(p).exists()).collect()
 }
