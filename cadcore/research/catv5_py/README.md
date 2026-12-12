@@ -14,8 +14,6 @@ catia/
     __main__.py     CLI
   tests/            unit tests on synthetic records (stdlib unittest)
   tools/            corpus_eval.py (whole sample set), render_sheet.py (PNG sheets)
-  review/           renders waiting for the user's visual review
-  eval/             first evaluation of catpart-parser (superseded)
 ```
 
 ```bash
