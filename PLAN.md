@@ -1,0 +1,182 @@
+# Plan: browser CAD viewer (CATIA V5-like), ready for editing later
+
+Status: 2026-12-12. This is the one plan. The per-folder READMEs describe how to build and run; open items live here only.
+
+## 1. Scope
+
+**Now:** a full CAD viewer that runs in the browser with no server: open every decoded format (CATIA V5, STEP, mesh
+formats), show it at 60 fps at 3840x2160 on the CPU, and give a CATIA V5 user interface (P3 level: specification tree,
+compass, render styles, selection, measuring, sections).
+
+**Later (keep the seams, build nothing):** editing and saving. One common model; formats are converted to it and written
+back from it (`§4`). The viewer already loads the three things editing needs: feature tree (read-only), exact geometry,
+stored tessellation.
+
+**Not now:** the functional kernel `fk` (kept, frozen), IR v3 formats (IGES, SAT, Parasolid, 3DM), CATPart writer, DWG.
+
+## 2. Architecture decisions
+
+| # | Decision | Why (fact) |
+|---|---|---|
+| D1 | Everything runs in the browser in WASM: cadcore (decoders), brep (STEP reader, CGM to B-rep, tessellation, picking and measuring), kcore (renderer). `serve.py` becomes a development tool only. | Today only kcore is in WASM (`kernel/wasm/src/lib.rs`); `cadcore/CMakeLists.txt:125` names `wasm/bindings.cpp`, which does not exist; the viewer converts through native `cadcli` / `brep` (`kernel/web/serve.py`). |
+| D2 | One worker pool in the page: 4 workers on shared memory, used by all three modules. | Three pools today: `cadcore/src/core/parallel.cpp`, `brep/src/par.rs` (`std::thread`, not available in WASM), `raster.js` workers. |
+| D3 | One scene model (cadcore `Scene`/`Node`: tree, placements, properties, warnings) for every format; brep's assembly output fills the same model. | Two models today: cadcore `Scene` and `brep/src/assembly.rs` tree JSON. |
+| D4 | One display format, KINS v2, made in memory in the browser (and as an optional cache file). `.mesh` is dropped. | `.mesh` is KINS with one instance; written twice (C++ `cadcli.cpp:271`, Rust `mesh_file.rs`). KINS: 34 B per triangle + 12 B per vertex, uncompressed, no chunk table; the renderer widens it to `Float64Array` (`raster.js:240, 420`). |
+| D5 | Display source per part: stored tessellation when the file has one (fast); exact B-rep (CGM IR or STEP through brep) when it does not, and on demand for face/edge picking and measuring. | CATIA parts carry both; 1,561 corpus parts mesh from CGM with 0 failed faces; the viewer path today ignores the exact path. |
+| D6 | Stable ids from the file on every displayed face and edge (CGM id, STEP `#id`), kept through tessellation, picking and the tree. | The seam for editing (§4) and for measuring; the face id column exists, the source id is not carried to the page. |
+| D7 | One renderer for the product: the CPU renderer (goal: 60 fps at 3840x2160). WebGL stays only if the user keeps it as a fallback (decision U1). | The preview UI runs on WebGL (`preview.js` uses `gl.js`); the CPU renderer is reached only by test pages. Two renderers double every display feature. |
+| D8 | Crate split: `brep` = geometry, topology, operations, tessellation; `step` (p21, step*, units, style, tessellated, report, step_write, step_ent); `cgmir` (cgm*, roundtrip); `meshio` (KINS); `kcore` math used by brep. | 6.5k of brep's 15.3k lines are file I/O; brep calls platform `sin`/`cos` 42 times each while kcore has its own math for bit-identical native/WASM results. |
+| D9 | `fk` frozen: stays in the workspace, its tests keep running, no new work. | User decision 2026-12-11 (future LLM integration). |
+| D10 | Determinism: a frame and a decode give the same bits on 1 and 4 workers and native vs WASM; checked by hashes in tests. | Exists for the renderer (`raster_bench HASHES`) and cadcore threads 1 vs 6; not for brep in WASM. |
+
+## 3. Current state (measured, 2026-12-11/12)
+
+| Part | State |
+|---|---|
+| Decoders (cadcore, C++, 27k lines) | 12 mesh formats + CATPart/CATProduct/CGR/3DXML decode; encoders round-trip the corpus with 0 failures; CATIA OSMX feature-tree containers decode and rebuild byte-exact (407/407 CATPrtCont). 10x speed goal not met (CATPart/CATProduct 1.5-2.5x, PLY 3.5-6x after the 2026-12-11 round; most others about 1x). |
+| Exact CATIA geometry | 1,561 parts: 0 failed faces, 0 open mesh edges. Two readings unproved (circle p-curve frame on NURBS, kind 13 matrix order). |
+| B-rep kernel (Rust, no dependencies) | STEP reader (parallel), validator, SSI, booleans, fillets, tessellation, STEP writer; native only. |
+| Renderer (CPU) | Quiet machine, native, 4 threads, 3840x2160: 7k triangles 6.2 ms, 99k + 898k edge segments 17.8 ms (goal 16.6), 208k 28.5 ms, 1.39M 36.4 ms. Browser 4-thread timing on a quiet machine not done. |
+| UI (`preview.js`) | CATIA-like menus, spec tree, compass, triad, render styles, hide/show, tree selection, PNG. No 3D picking, no measuring, no sections, no properties. |
+| Tests | Rust 371 tests, 35 s. cadcore fast labels pass (about 35 s). Failing: `step_p21` corpus test (stale local list, `unwrap` instead of skip), cadcore `corpus` (15 CATParts overwritten 2026-12-09, need the user's backup), `roundtrip_corpus_full` (`bad_alloc` under 8 GB on a 30 MB DXF; 6 binary DXFs: "unreferenced-polylines"), `preview_test` "middle click recentres". No CI. |
+| Repository | 8 branches, 4 worktrees; 7 branches left unmerged (superseded or WIP). |
+
+## 4. Seam for editing (design only; nothing is built now)
+
+All formats convert to one common model; no operation is written per format. Industry practice is the same: imports are
+translated to the system's own model and arrive without history; foreign geometry is edited by direct operations that the
+system records as its own features.
+
+| Layer | Content | Now |
+|---|---|---|
+| Document | immutable snapshots, a change = a new version | brep `Body` copy-on-write arenas exist |
+| History | own features (sketch, pad, boolean, fillet, direct edits) | not built |
+| Results | exact bodies and mesh bodies side by side | exact only |
+| Attributes | names, colours, layers, PMI per body/face/edge; stable ids | colours; D6 |
+| Assembly | D3 | |
+| Source link | per entity: format, source ids, undecoded bytes, so unchanged entities are written back byte-for-byte | OSMX and CGM codecs round-trip; not linked to entities |
+
+What the viewer must keep for this: D3, D5, D6, and the CATIA feature tree read (T6.3).
+
+## 5. Tasks
+
+Each task: what, then **done when**. Phases run in order; tasks inside a phase are independent unless noted.
+
+### Phase 0: clean-up and guardrails
+- T0.1 Delete unmerged superseded branches and the 4 worktrees after checking each holds nothing unmerged and needed
+  (`kernel/tess-fix`, `cadcore/cgm-faces`, `wip/*`). **Done when** `git branch` lists main and live work only.
+- T0.2 Root: delete `gmon.out`; add `Testing/` to `.gitignore` (ctest writes it at the root). **Done when** `git status` is clean after a test run.
+- T0.3 Docs: `FORMAT_COVERAGE.md` (dated 2026-11-22: says STEP not started, CATPart B-rep gap) regenerated from
+  `SAMPLES.md` data and the current decoders; `kernel/README.md` "Open work" (measurement log) reduced to a pointer here;
+  `fk/ARCHITECTURE.md` stale reference `boolean.rs:718`. **Done when** no doc contradicts the code.
+- T0.4 Retire `catia/` (Python tessellation decoder, superseded by cadcore): move what is still research into
+  `cadcore/research/`, delete the rest. **Done when** nothing imports it and its unit tests are ported or dropped.
+- T0.5 Fix the failing tests: `step_p21` skips missing files; the local STEP list rebuilt; `roundtrip_corpus_full` within
+  8 GB (stream the 30 MB DXF case) and the 6 "unreferenced-polylines" DXFs; `preview_test` middle click. **Done when** all
+  suites pass except the 15 overwritten CATParts (U5).
+- T0.6 CI (GitHub Actions, no samples): `cargo test --workspace`, `ctest -L fast`, clippy, rustfmt, clang-format check,
+  `private_guard`, WASM builds. **Done when** a pull request shows green checks in under 10 minutes.
+
+### Phase 1: everything in the browser (D1, D2)
+- T1.1 cadcore WASM: write `cadcore/wasm/bindings.cpp` (decode bytes -> Scene in shared memory, no copies; linked files
+  through a resolver callback). Toolchain per U2. **Done when** every corpus file decodes in WASM with output equal to
+  native (scene hash) and warnings equal.
+- T1.2 brep WASM: `par.rs` backend on the page's workers (shared memory, atomics, as `kernel/wasm/build.sh` does for kcore).
+  **Done when** STEP import and CGM-to-mesh run in the page and body hashes (`examples/body_hash`) equal native.
+- T1.3 brep uses kcore math (D8, D10). **Done when** native and WASM give identical body and mesh hashes on the STEP and
+  CGM corpus, and the speed check (T7.4) shows no loss.
+- T1.4 One worker pool for all modules (D2): a scheduler in JS that owns 4 workers; decode, mesh and render jobs share it.
+  **Done when** a CATProduct opens with decode, meshing and first frame overlapping, and at most 4 threads exist.
+- T1.5 File access: drag and drop, `<input>` files and folders, File System Access API for folders (CATProduct links);
+  no upload anywhere. **Done when** a CATProduct opened from a folder resolves its parts locally.
+- T1.6 `serve.py` reduced to static serving with COOP/COEP (development). **Done when** the viewer works from any static host.
+
+### Phase 2: data path and display format (D3, D4, D5, D6)
+- T2.1 Crate split (D8) with no behaviour change. **Done when** every body hash and frame hash is unchanged.
+- T2.2 One scene model (D3): brep assembly output written into the cadcore-shaped scene (shared layout, both languages read
+  it). **Done when** STEP and CATProduct trees come through one code path to the page.
+- T2.3 KINS v2 (D4): positions quantized per part box, normals per vertex where smooth (octahedral), meshopt-coded indices
+  (own codec in cadcore), chunk table per part and level, edges and face ids per part, stable source ids (D6). Measure size
+  and decode time against KINS v1 on the corpus before switching. **Done when** v2 is smaller and decodes faster on the
+  corpus, frames equal v1 within the declared quantization, and `.mesh` readers and writers are removed (both languages).
+- T2.4 Renderer reads f32 (no `Float64Array` widening). **Done when** memory per triangle in the page drops and frame hashes
+  are equal or the difference is declared and accepted.
+- T2.5 Streaming: show the tree and coarse levels first, refine per chunk. **Done when** the first frame of the largest
+  assembly appears before all parts are decoded.
+- T2.6 Display source per part (D5): stored tessellation first; CGM/STEP exact path when absent; exact B-rep kept in the
+  page for picking and measuring. **Done when** B-rep-only CATParts display in the viewer (today: warning only).
+- T2.7 Tessellation density: `tess::Opts::edge_ratio` 0.1 gives 2-3x the triangles; choose by measured visual error (U3).
+
+### Phase 3: renderer at 60 fps 3840x2160 (D7)
+- T3.1 Quiet-machine browser benchmark (4 workers, `cpu_bench`), the reference for every later change. **Done when** a
+  table per corpus scene exists with run-to-run spread below 5 %.
+- T3.2 Binning (about 27 % of the 99k frame): bin clusters, not triangles. T3.3 Triangle setup (`small`, f64 per-triangle
+  setup) in f32 where exact coverage allows. T3.4 Edge pixels (about 17 %). T3.5 Background and copy-out (memory bound):
+  clear only tiles touched last frame; present as stripes (fastest measured: 1-3 ms under one opaque canvas) per U4.
+  **Done when** 99k + edges <= 16.6 ms in the browser, frame hashes unchanged (or the pixel change approved).
+- T3.6 Large scenes (1.39M, 208k): per-instance level of detail by screen size, occlusion by the previous frame's depth.
+  **Done when** every corpus scene stays <= 16.6 ms while navigating, full detail on release.
+- T3.7 Picking from the renderer's id buffer (`KEEP_DEPTH` frame has triangle ids): instance, face, edge, vertex under the
+  cursor in under 1 ms.
+
+### Phase 4: CATIA V5-like UI (P3)
+Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) once per group.
+- T4.1 Shell: menu bar (Start, File, Edit, View, Insert, Tools, Window, Help), toolbars docked right and bottom, status
+  bar with prompts, workbench name, keyboard shortcuts.
+- T4.2 Specification tree: product / part / body / geometrical set nodes, expand/collapse, tree zoom and pan, sync with
+  3D selection both ways, show/hide, hidden-space swap, properties (name, file, release, warnings).
+- T4.3 Navigation: CATIA mouse (exists, `nav.js`), compass (drag to rotate, snap to planes), axis triad, standard views,
+  normal view on a picked face, fit all, zoom area, animated view changes.
+- T4.4 Render styles (exist) plus transparency, per-instance colour override, material colours from the file.
+- T4.5 Selection: pre-highlight on hover, click, Ctrl/Shift, box and trap selection, selection filter (instance, face,
+  edge, vertex), "Clear selection".
+- T4.6 Measure: Measure Between and Measure Item (distance, angle, radius, diameter, length, area, volume, centre of
+  gravity, bounding box): exact on B-rep (in-page brep), else on the mesh with the error shown.
+- T4.7 Sections: clipping plane by compass or picked face, capped sections, section curves.
+- T4.8 Notes and warnings panel (every decoder loss shown, never silent), file info, timings.
+- T4.9 Capture: PNG at any resolution, saved views (camera bookmarks).
+- T4.10 Feature tree read-only (needs T6.3): CATIA features listed under each part as CATIA shows them.
+
+### Phase 5: formats for the viewer
+- T5.1 Every format in `SAMPLES.md` that decodes in cadcore opens in the viewer with tree, colours, warnings. **Done when**
+  a corpus run in headless Chrome opens every file with 0 failures and warnings equal to native.
+- T5.2 CGR links from CATProducts (`_Shapes`) resolved. T5.3 glTF normals and UVs carried into the scene (not yet).
+- T5.4 CATDrawing (16 samples, not started): only if the user wants 2D (U7).
+
+### Phase 6: preparation for editing (no editing)
+- T6.1 Source ids end to end (D6): from file to tree, picking and measuring.
+- T6.2 Exact model kept per part in the page (copy-on-write `Body`), addressed by source ids.
+- T6.3 CATIA feature tree semantics: OSMX objects to feature records (type, name, parameters, parent/child), from the
+  Python semantic layer (`cadcore/research/cgm/doc/`) into C++. **Done when** the tree of every corpus part lists the same
+  features as CATIA (ground truth: user's CATIA screenshots, U6).
+- T6.4 CATIA shown-body rule (CATSeeBodyCont) used for which body is displayed.
+
+### Phase 7: tests and code quality
+- T7.1 Test layout: unit tests next to the code; corpus tests labelled and skipped (never panicking) without samples;
+  browser tests in one headless-Chrome runner (`preview_test`, `render_test`, `nav_test`, `index.html` merged into one
+  harness with a JSON result). Default run under 2 minutes (`ctest -L fast`, `cargo test`, browser smoke).
+- T7.2 Identity tests: native vs WASM hashes (decode, body, mesh, frame); 1 vs 4 workers; KINS v1 vs v2 frames.
+- T7.3 UI tests: every menu command, tree sync, selection, measure values against exact answers on generated parts
+  (`cadcore/testgen`), sections.
+- T7.4 Speed checks in CI: per-phase budgets (decode per MB, mesh per face, frame per scene) with the load-aware budgets of
+  `testkit`; a change that is slower fails. Baselines re-measured on a quiet host only.
+- T7.5 Smell checks: extend `cadcore/tests/tools/dup_detect.py` to Rust and JS; line width 120 enforced (773 Rust lines over 160 today);
+  clippy `-D warnings`; clang-tidy; no new dependencies (Cargo.lock / CMake checked).
+- T7.6 Unnecessary machinery: remove or merge, each with a measured reason:
+  - 11 pages in `kernel/web` -> one app page + one test harness (+ `cpu_bench`).
+  - two `.mesh` writers -> none (T2.3); two CGMIR codecs (C++ and Rust) -> keep, cross-checked by one shared test vector set.
+  - `brep::fxhash` vs `kcore` hash -> one.
+  - three thread pools -> one per language, one in the page (D2).
+  - WebGL renderer -> per U1.
+  - environment-variable debug switches (`BREP_DEBUG`, `BREP_FACE`) -> keep, but not in WASM builds.
+- T7.7 WASM size budget per module, checked in CI.
+
+## 6. Decisions waiting for the user
+- U1 Keep WebGL as a fallback renderer, or CPU renderer only.
+- U2 cadcore to WASM: Emscripten (its libc/libc++ are linked into the module) or another route, given the no-third-party-code rule.
+- U3 Visual error allowed for tessellation (edge density, T2.7) and quantization (T2.3).
+- U4 Present by stripes (four canvases) as the default; cheaper reciprocal square root (changes pixels); WebGL texture present (not approved so far).
+- U5 Restore the 15 overwritten CATParts from backup.
+- U6 Visual reviews: UI groups (Phase 4), CATIA feature trees (T6.3), smooth-edge intensity, renders in `renders/` (cgm-faces, cgm-edges, cgm-leftovers).
+- U7 2D drawings (CATDrawing, DXF view) in scope or not.
+- U8 CATPart encoder: CATIA test files waiting in `renders/catpart-test/` (open? names shown? solid red?), template in code vs copied sample. Paused while the viewer is the scope.
