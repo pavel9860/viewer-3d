@@ -24,7 +24,7 @@ stored tessellation.
 | D4 | One display format, KINS v2, made in memory in the browser (and as an optional cache file). `.mesh` is dropped. | `.mesh` is KINS with one instance; written twice (C++ `cadcli.cpp:271`, Rust `mesh_file.rs`). KINS: 34 B per triangle + 12 B per vertex, uncompressed, no chunk table; the renderer widens it to `Float64Array` (`raster.js:240, 420`). |
 | D5 | Display source per part: stored tessellation when the file has one (fast); exact B-rep (CGM IR or STEP through brep) when it does not, and on demand for face/edge picking and measuring. | CATIA parts carry both; 1,561 corpus parts mesh from CGM with 0 failed faces; the viewer path today ignores the exact path. |
 | D6 | Stable ids from the file on every displayed face and edge (CGM id, STEP `#id`), kept through tessellation, picking and the tree. | The seam for editing (§4) and for measuring; the face id column exists, the source id is not carried to the page. |
-| D7 | One renderer for the product: the CPU renderer (goal: 60 fps at 3840x2160). WebGL stays only if the user keeps it as a fallback (decision U1). | The preview UI runs on WebGL (`preview.js` uses `gl.js`); the CPU renderer is reached only by test pages. Two renderers double every display feature. |
+| D7 | Both renderers stay for now (user decision 2026-12-12): WebGL (`gl.js`) drives the UI; the CPU renderer keeps its goal (60 fps at 3840x2160). Every display feature is specified once (look constants in `look.js`, frame-hash tests) and implemented in both. | WebGL measured 2026-12-12 (headless Chrome, Intel UHD 630, 3840x2073, load 5.8, meshes without edges): GPU 3.7 ms (7.9k triangles), 10.7 ms (66k), 10.7 ms (223k); the page frame 28-45 ms, cause not found (T3.0). The CPU renderer holds 4 workers that decoding and meshing also need. |
 | D8 | Crate split: `brep` = geometry, topology, operations, tessellation; `step` (p21, step*, units, style, tessellated, report, step_write, step_ent); `cgmir` (cgm*, roundtrip); `meshio` (KINS); `kcore` math used by brep. | 6.5k of brep's 15.3k lines are file I/O; brep calls platform `sin`/`cos` 42 times each while kcore has its own math for bit-identical native/WASM results. |
 | D9 | `fk` frozen: stays in the workspace, its tests keep running, no new work. | User decision 2026-12-11 (future LLM integration). |
 | D10 | Determinism: a frame and a decode give the same bits on 1 and 4 workers and native vs WASM; checked by hashes in tests. | Exists for the renderer (`raster_bench HASHES`) and cadcore threads 1 vs 6; not for brep in WASM. |
@@ -79,7 +79,7 @@ Each task: what, then **done when**. Phases run in order; tasks inside a phase a
 
 ### Phase 1: everything in the browser (D1, D2)
 - T1.1 cadcore WASM: write `cadcore/wasm/bindings.cpp` (decode bytes -> Scene in shared memory, no copies; linked files
-  through a resolver callback). Toolchain per U2. **Done when** every corpus file decodes in WASM with output equal to
+  through a resolver callback). Toolchain: Emscripten (user decision 2026-12-12; no rewrite). **Done when** every corpus file decodes in WASM with output equal to
   native (scene hash) and warnings equal.
 - T1.2 brep WASM: `par.rs` backend on the page's workers (shared memory, atomics, as `kernel/wasm/build.sh` does for kcore).
   **Done when** STEP import and CGM-to-mesh run in the page and body hashes (`examples/body_hash`) equal native.
@@ -108,6 +108,8 @@ Each task: what, then **done when**. Phases run in order; tasks inside a phase a
 - T2.7 Tessellation density: `tess::Opts::edge_ratio` 0.1 gives 2-3x the triangles; choose by measured visual error (U3).
 
 ### Phase 3: renderer at 60 fps 3840x2160 (D7)
+- T3.0 WebGL page frame: find where the 25 ms outside the GPU go (measured with `fps.html`: GPU 3.7-10.7 ms, frame 28-45 ms); test the Nvidia GPU and meshes with edges; quiet machine. **Done when** the WebGL page holds <= 16.6 ms on every corpus scene, or the remaining cost is named and measured.
+- T3.0b Instanced WebGL draws for KINS (today WebGL expands instances).
 - T3.1 Quiet-machine browser benchmark (4 workers, `cpu_bench`), the reference for every later change. **Done when** a
   table per corpus scene exists with run-to-run spread below 5 %.
 - T3.2 Binning (about 27 % of the 99k frame): bin clusters, not triangles. T3.3 Triangle setup (`small`, f64 per-triangle
@@ -167,13 +169,11 @@ Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) onc
   - two `.mesh` writers -> none (T2.3); two CGMIR codecs (C++ and Rust) -> keep, cross-checked by one shared test vector set.
   - `brep::fxhash` vs `kcore` hash -> one.
   - three thread pools -> one per language, one in the page (D2).
-  - WebGL renderer -> per U1.
+  - two renderers kept (D7): one look specification, one picking interface, frame comparison between them in the browser tests.
   - environment-variable debug switches (`BREP_DEBUG`, `BREP_FACE`) -> keep, but not in WASM builds.
 - T7.7 WASM size budget per module, checked in CI.
 
 ## 6. Decisions waiting for the user
-- U1 Keep WebGL as a fallback renderer, or CPU renderer only.
-- U2 cadcore to WASM: Emscripten (its libc/libc++ are linked into the module) or another route, given the no-third-party-code rule.
 - U3 Visual error allowed for tessellation (edge density, T2.7) and quantization (T2.3).
 - U4 Present by stripes (four canvases) as the default; cheaper reciprocal square root (changes pixels); WebGL texture present (not approved so far).
 - U5 Restore the 15 overwritten CATParts from backup.
