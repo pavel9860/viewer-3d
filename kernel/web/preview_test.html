@@ -8,7 +8,9 @@
 // End-to-end test of the preview page: CATIA mouse gestures (synthetic mouse events on the canvas), menus, toolbar,
 // specification tree (select, hide, swap), error messages, and opening a file through the page's own entry point.
 // google-chrome --headless=new --dump-dom http://localhost:PORT/preview_test.html  -> "ALL PASS" or the failures
-// (meshes/part.mesh and meshes/assembly.mesh from `brep mesh --out web/meshes` are needed)
+// (meshes/part.mesh: any single part; meshes/assembly.mesh: an assembly of more than 30 instances, made with
+//  `brep mesh FILE.stp --instanced --out web/meshes`; both are git-ignored local files, usually symlinks. A flat baked file as
+//  assembly.mesh makes the tree checks fail.)
 const f = document.getElementById('f'), fails = [];
 const check = (c, m) => { if (!c) fails.push(m); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
