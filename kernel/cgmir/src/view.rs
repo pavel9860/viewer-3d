@@ -1,21 +1,27 @@
 //! A CGM IR as triangles for the viewer: the shown shells tessellated at 1e-3 of the solids' diagonal (the density `cgm` uses, the
 //! one the mesh hashes are made at; the density is chosen under T2.7), grouped by face.
 use crate::cgm::Model;
-use crate::cgm_mesh::{edge_bbox, shown_shells, tessellate};
+use crate::cgm_mesh::{edge_bbox, shown_shells, tessellate_with};
+use brep::tess::{Density, SAG_REL};
+
+/// the density the viewer meshes B-rep parts at unless asked otherwise: `SAG_REL` of the diagonal, the edges at the faces' tolerance (what
+/// the CGM mesh hashes are made at; the STEP mesher's `Density::default()` draws edges at 0.1 of it). Chosen under T2.7 (U3).
+pub const DENSITY: Density = Density { sag_rel: SAG_REL, edge_ratio: 1.0 };
 
 /// positions (f32 xyz), triangles (3 indices), and the number of triangles of each face in order (the triangles are sorted by face)
 #[derive(Debug, Default)]
 pub struct Geometry { pub pos: Vec<f32>, pub tri: Vec<u32>, pub face_tris: Vec<u32>, pub failed: usize }
 
 /// the shown shells of an IR tessellated: the mesh and its sag
-fn tessellated(ir: &[u8], workers: usize) -> Result<(crate::cgm_mesh::Mesh, f64), String> {
+fn tessellated(ir: &[u8], d: Density, workers: usize) -> Result<(crate::cgm_mesh::Mesh, f64), String> {
     let m = Model::read(ir)?;
     let solids: Vec<usize> = (0..m.shells.len()).filter(|&i| m.shells[i].solid).collect();
     let size = |shells: &[usize]| { let b = edge_bbox(&m, shells); ((b[3] - b[0]).powi(2) + (b[4] - b[1]).powi(2) + (b[5] - b[2]).powi(2)).sqrt() };
     // the tolerance is relative to the solids' size; a part of surfaces only (no solids) takes the size of its shells
     let all: Vec<usize> = (0..m.shells.len()).collect();
     let diag = if solids.is_empty() { size(&all) } else { size(&solids) };
-    let sag = 1e-3 * if diag.is_finite() && diag > 0.0 { diag } else { 1.0 };
+    let sag = d.sag_rel * if diag.is_finite() && diag > 0.0 { diag } else { 1.0 };
+    let tessellate = |m: &Model, sag: f64, shells: &[usize], workers: usize| tessellate_with(m, sag, d.edge_ratio, shells, workers);
     // the solids the part shows; a part of surfaces only shows its sheets, then all its shells
     let mut mesh = tessellate(&m, sag, &shown_shells(&m, false), workers);
     if mesh.tris.is_empty() { mesh = tessellate(&m, sag, &shown_shells(&m, true), workers); }
@@ -25,8 +31,11 @@ fn tessellated(ir: &[u8], workers: usize) -> Result<(crate::cgm_mesh::Mesh, f64)
 }
 
 /// IR bytes -> the geometry the viewer draws for a part that has no stored tessellation
-pub fn geometry(ir: &[u8], workers: usize) -> Result<Geometry, String> {
-    let (mesh, _) = tessellated(ir, workers)?;
+pub fn geometry(ir: &[u8], workers: usize) -> Result<Geometry, String> { geometry_with(ir, DENSITY, workers) }
+
+/// `geometry` at the given density. `geometry` uses `DENSITY`
+pub fn geometry_with(ir: &[u8], d: Density, workers: usize) -> Result<Geometry, String> {
+    let (mesh, _) = tessellated(ir, d, workers)?;
     let failed = mesh.failed.len();
     let mut order: Vec<usize> = (0..mesh.tris.len()).collect();
     order.sort_by_key(|&t| mesh.tri_face[t]);   // stable: the face groups are contiguous, the order inside a face is kept
@@ -108,7 +117,7 @@ fn baked(mut p: Part, w: &[f64; 16], rotate_normals: bool) -> Part {
 /// over the parts (in world units). In `tree` the tokens `@T{k}@ @N{k}@ @F{k}@ @M{k}@` (first triangle, triangle count, first face,
 /// face count of B-rep part k) are replaced by their numbers, and `@WARN@` (after existing warnings) / `@WARN0@` (alone) by the
 /// warnings of the B-rep parts that could not be meshed.
-pub fn merge(stored: Option<Stored>, breps: &[Brep], tree: &str, levels: usize, workers: usize) -> Merged {
+pub fn merge(stored: Option<Stored>, breps: &[Brep], tree: &str, levels: usize, d: Density, workers: usize) -> Merged {
     let mut parts: Vec<Part> = vec![];
     let mut insts: Vec<Placement> = vec![];
     let mut errs_by_part: Vec<(Vec<f64>, f64)> = vec![];   // (errors of the levels in world units, scale)
@@ -137,7 +146,7 @@ pub fn merge(stored: Option<Stored>, breps: &[Brep], tree: &str, levels: usize, 
     let mut counts = vec![];
     let (mut text, mut fails) = (tree.to_string(), vec![]);
     for (k, b) in breps.iter().enumerate() {
-        let meshed = tessellated(&b.ir, workers).ok().filter(|(m, _)| !m.tris.is_empty());
+        let meshed = tessellated(&b.ir, d, workers).ok().filter(|(m, _)| !m.tris.is_empty());
         let Some((cm, sag)) = meshed else { counts.push((0, 0)); fails.push(b.warning.clone()); fill(&mut text, k, 0, 0, face_next, 0); continue };
         let m = cm.into_tess();
         let nf = m.face.iter().map(|&f| f + 1).max().unwrap_or(0);

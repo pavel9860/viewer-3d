@@ -90,8 +90,12 @@ function placedTriangles(s) {
   };
   return count(0);
 }
-function viewStep(bytes) {
+// the tessellation density options of a job (`sagRel`: chord as a fraction of the part's diagonal, `edgeRatio`: the edges' tolerance as a
+// fraction of that; absent or not positive: the defaults of the path), set on the kbrep instance before it meshes
+function setDensity(x, p) { x.set_density(p?.sagRel > 0 ? p.sagRel : 0, p?.edgeRatio > 0 ? p.edgeRatio : 0); }
+function viewStep(bytes, p) {
   const x = kbrep();
+  setDensity(x, p);
   return withBytes(x, bytes, (p, n) => {
     const len = x.step_view_mesh(p, n);
     const info = new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.result_ptr(), x.result_len()).slice());
@@ -105,7 +109,7 @@ function viewStep(bytes) {
 // together (`view_merge`, cgmir::view::merge), which meshes each part with levels, normals and edges and writes the one display file. The
 // IR bytes are kept for the page (picking and measuring later). `levels`: the coarser detail levels of the parts (0: none).
 // Returns { mesh, brep: [IR], ms, counts } or null when no part waits.
-function mergeBreps(s, levels) {
+function mergeBreps(s, levels, dens) {
   if (!s.brepCount()) return null;
   const vp = s.viewParts();
   if (!vp.breps.length) return null;
@@ -130,6 +134,7 @@ function mergeBreps(s, levels) {
     o += pad8(136 + irs[i].length + warn[i].length);
   });
   const t0 = performance.now(), x = kbrep();
+  setDensity(x, dens);
   const r = withBytes(x, blob, (p, len) => {
     const l = x.view_merge(p, len);
     const info = new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.result_ptr(), x.result_len()).slice());
@@ -146,7 +151,7 @@ function mergeBreps(s, levels) {
   return { mesh: r.b.slice(4 + 8 * n), brep: irs, ms: performance.now() - t0, counts, shown };
 }
 async function job(kind, p) {
-  if (kind === 'view-step') { const r = viewStep(p.bytes); if (r.error) throw new Error(r.error); return { result: r, transfer: [r.mesh.buffer] }; }
+  if (kind === 'view-step') { const r = viewStep(p.bytes, p); if (r.error) throw new Error(r.error); return { result: r, transfer: [r.mesh.buffer] }; }
   if (kind === 'step-mesh') return brepJob('step_mesh_hash', p.bytes);
   if (kind === 'step-hash') return brepJob('step_hash', p.bytes);
   if (kind === 'cgm-mesh') return brepJob('cgm_mesh_hash', p.bytes);
@@ -157,7 +162,7 @@ async function job(kind, p) {
     const bytes = set ? set.read(set.byPath.get(norm(p.main))) : p.bytes;
     const s = cad.decode(bytes, set ? p.main.split('/').pop() : p.name, set?.resolver ?? null, null, set?.locator ?? null);
     if (kind === 'view-decode') {
-      const merged = mergeBreps(s, p.levels ?? 10);
+      const merged = mergeBreps(s, p.levels ?? 10, p);
       const mesh = merged ? merged.mesh : s.viewMesh();
       const left = (w) => { const shown = merged ? [...merged.shown] : []; return w.filter((x) => { const i = shown.indexOf(x); if (i < 0) return true; shown.splice(i, 1); return false; }); };
       const info = { format: s.format(), warnings: left(s.warnings()), brepMs: merged ? [merged.ms] : [], brepTriangles: merged ? merged.counts.map((c) => c[0]) : [], brepParts: merged ? merged.counts.length : 0 };

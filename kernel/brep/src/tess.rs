@@ -23,6 +23,13 @@ pub struct Opts {
     pub edge_ratio: f64,
 }
 impl Default for Opts { fn default() -> Self { Opts { chord: 1e-3, max_tris: 200_000, edge_ratio: 0.1 } } }
+/// The display tessellation's density as plain options: the chordal tolerance as a fraction of the part's diagonal (`sag_rel`), and the
+/// edges' as a fraction of that (`edge_ratio`). Defaults: the values every mesh hash and file is made with (`SAG_REL`, `Opts::default()`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Density { pub sag_rel: f64, pub edge_ratio: f64 }
+impl Default for Density { fn default() -> Self { Density { sag_rel: SAG_REL, edge_ratio: Opts::default().edge_ratio } } }
+/// the default chordal tolerance relative to the part's diagonal
+pub const SAG_REL: f64 = 1e-3;
 impl Opts { fn edge_chord(&self) -> f64 { self.chord * self.edge_ratio } }
 
 /// identity of a mesh point: a topological vertex, the k-th tessellation point of an edge, or a face-interior point
@@ -43,11 +50,13 @@ pub struct Stats {
     pub coarse: usize,
     /// largest measured chord deviation (at edge midpoints and triangle centroids)
     pub max_dev: f64,
+    /// triangles by their largest measured deviation, in units of `Opts::chord` (see `refine::dev_quantile`)
+    pub dev_hist: [u32; crate::refine::DEV_BINS],
     /// corners whose surface normal is undefined (zero vector in the mesh)
     pub bad_normals: usize,
 }
 
-struct FaceMesh { keys: Vec<Key>, pos: Vec<V>, nrm: Vec<V>, uses: Vec<EdgeUse>, tri: Vec<[usize; 3]>, coarse: bool, dev: f64 }
+struct FaceMesh { keys: Vec<Key>, pos: Vec<V>, nrm: Vec<V>, uses: Vec<EdgeUse>, tri: Vec<[usize; 3]>, coarse: bool, dev: f64, hist: [u32; crate::refine::DEV_BINS] }
 
 
 /// The mesh of a face whose boundary points all lie within `4 chord` of each other: the loops' points projected into the
@@ -61,7 +70,7 @@ fn tiny_face(tr: &Trim, rkeys: &[Vec<(Key, V)>], fi: u32, chord: f64) -> Option<
         if !it.sense { pts.reverse(); }
         EdgeUse { edge: it.e.0, face: fi, nrm: vec![n; pts.len()], pts }
     }).collect();
-    Some(FaceMesh { keys, pos, nrm, uses, tri, coarse: false, dev: 0.0 })
+    Some(FaceMesh { keys, pos, nrm, uses, tri, coarse: false, dev: 0.0, hist: Default::default() })
 }
 
 /// the points, triangles and outward normal of `tiny_face`
@@ -154,7 +163,7 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
     let ev1 = |q: P2| { let r = tr.raw(q); let d = s.ev1(r[0], r[1]); D2 { u: mulv(d.u, tr.sg), uv: mulv(d.uv, tr.sg), ..d } };
     let r = crate::refine::refine_with(&ev, &ev1, &mut uv, &mut pos, &mut tri, &same_edge, &ro);
     keys.extend((n0..uv.len()).map(|i| Key::F(fi, i as u32)));
-    let (coarse, dev) = (r.coarse, r.dev);
+    let (coarse, dev, hist) = (r.coarse, r.dev, r.hist);
     if cw { for t in tri.iter_mut() { t.swap(1, 2); } }
     // outward surface normals at the mesh points and along the edges (zero where undefined)
     let toward = [0.5 * (uv.iter().map(|q| q[0]).fold(f64::MAX, f64::min) + uv.iter().map(|q| q[0]).fold(f64::MIN, f64::max)), 0.5 * (uv.iter().map(|q| q[1]).fold(f64::MAX, f64::min) + uv.iter().map(|q| q[1]).fold(f64::MIN, f64::max))];
@@ -165,7 +174,7 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
         if !it.sense { pts.reverse(); nrm.reverse(); }
         EdgeUse { edge: it.e.0, face: fi, pts, nrm }
     }).collect();
-    FaceMesh { keys, pos, nrm, uses, tri, coarse, dev }
+    FaceMesh { keys, pos, nrm, uses, tri, coarse, dev, hist }
 }
 
 /// tessellate the given faces into one mesh, merged on shared vertices and edge points
@@ -244,6 +253,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
         if fm.coarse && crate::debug("tess") { let f = b.faces.get(faces[fi]); eprintln!("coarse face STEP #{} dom {:?} per {} {} tris {} dev {:.2e}", f.origin.src, f.surface.dom(), f.surface.per_u(), f.surface.per_v(), fm.tri.len(), fm.dev); }
         if fm.dev > 1.5 * o.chord && crate::debug("tess") { let f = b.faces.get(faces[fi]); eprintln!("deviant face STEP #{} dom {:?} per {} {} tris {} dev {:.2e} (chord {:.2e})", f.origin.src, f.surface.dom(), f.surface.per_u(), f.surface.per_v(), fm.tri.len(), fm.dev, o.chord); }
         st.max_dev = st.max_dev.max(fm.dev);
+        for (a, b) in st.dev_hist.iter_mut().zip(fm.hist) { *a += b; }
         let ids: Vec<u32> = fm.keys.iter().zip(&fm.pos).map(|(k, p)| *index.entry(*k).or_insert_with(|| { m.pos.push(*p); (m.pos.len() - 1) as u32 })).collect();
         for c in fm.tri {
             let t = [ids[c[0]], ids[c[1]], ids[c[2]]];
@@ -276,12 +286,64 @@ pub fn open_edges(m: &Mesh) -> (usize, usize) {
 }
 
 /// enclosed volume of a closed mesh (divergence theorem)
+/// the angle (degrees, orientation ignored) between each corner's exact surface normal and its triangle's normal, per triangle the
+/// largest: (maximum, the value 99 % of the triangles stay within, the value 99 % of the surface area stays within, the fraction of
+/// corners whose normal points against the triangle's); corners without a normal are skipped
+pub fn normal_deviation(m: &Mesh) -> (f64, f64, f64, f64) {
+    let (mut flipped, mut corners) = (0usize, 0usize);
+    let mut d: Vec<(f64, f64)> = vec![];
+    for (t, n) in m.tri.iter().zip(&m.nrm) {
+        let [a, b, c] = t.map(|i| m.pos[i as usize]);
+        let g = cross(sub(b, a), sub(c, a));
+        let gl = norm(g);
+        if gl <= 0.0 { continue; }
+        let mut w = 0.0f64;
+        for k in n {
+            let nl = norm(k.map(|x| x as f64));
+            if nl > 0.0 { let c = dot(g, k.map(|x| x as f64)) / (gl * nl); corners += 1; flipped += (c < 0.0) as usize; w = w.max(c.abs().clamp(0.0, 1.0).acos().to_degrees()); }
+        }
+        d.push((w, 0.5 * gl));
+    }
+    if d.is_empty() { return (0.0, 0.0, 0.0, 0.0); }
+    d.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total: f64 = d.iter().map(|x| x.1).sum();
+    let mut acc = 0.0;
+    let by_area = d.iter().find(|x| { acc += x.1; acc >= 0.99 * total }).map_or(d[d.len() - 1].0, |x| x.0);
+    (d[d.len() - 1].0, d[((d.len() as f64 * 0.99).ceil() as usize).clamp(1, d.len()) - 1].0, by_area, flipped as f64 / corners.max(1) as f64)
+}
+
 pub fn mesh_volume(m: &Mesh) -> f64 { m.tri.iter().map(|t| dot(m.pos[t[0] as usize], cross(m.pos[t[1] as usize], m.pos[t[2] as usize]))).sum::<f64>() / 6.0 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::make::{block, cylinder};
+    #[test]
+    fn the_default_density_is_what_hashes_and_files_are_made_at() {
+        assert_eq!(Density::default(), Density { sag_rel: 1e-3, edge_ratio: 0.1 });
+        assert_eq!(Opts::default().edge_ratio, Density::default().edge_ratio);
+    }
+
+    #[test]
+    fn deviation_bins_and_quantiles() {
+        use crate::refine::{dev_bin, dev_quantile, DEV_BINS};
+        assert_eq!((dev_bin(0.0, 1.0), dev_bin(1e-9, 1.0), dev_bin(100.0, 1.0)), (0, 0, DEV_BINS - 1));
+        // a deviation lies below the upper end of its bin, within a factor 2^(1/4)
+        for r in [0.02, 0.1, 0.5, 0.99, 1.0, 2.5] {
+            let mut h = [0u32; DEV_BINS];
+            h[dev_bin(r, 1.0)] = 1;
+            let q = dev_quantile(&h, 1.0);
+            assert!(q >= r && q <= r * 2f64.powf(0.25) * 1.0001, "{r} -> {q}");
+        }
+    }
+
+    #[test]
+    fn normal_deviation_of_a_flat_mesh_is_zero() {
+        let m = Mesh { pos: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], tri: vec![[0, 1, 2]], face: vec![0], nrm: vec![[[[0.0, 0.0, 1.0]; 3]; 1][0]], edges: vec![] };
+        let (max, p99, area, flipped) = normal_deviation(&m);
+        assert!(max < 1e-6 && p99 < 1e-6 && area < 1e-6 && flipped == 0.0);
+    }
+
     #[test]
     fn primitives_tessellate_watertight_and_converge() {
         for (b, v) in [(block([0.0; 3], [1.0, 2.0, 3.0]), 48.0), (cylinder([0.0; 3], 0.5, 2.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]), std::f64::consts::PI)] {
@@ -290,6 +352,9 @@ mod tests {
             assert_eq!(open_edges(&m), (0, 0));
             assert_eq!((st.empty, st.coarse), (0, 0));
             assert!(st.max_dev <= 1e-4, "{st:?}");
+            // the deviation histogram counts every curved triangle once and puts 99 % of them within the chord
+            assert!(st.dev_hist.iter().sum::<u32>() as usize <= m.tri.len());
+            assert!(crate::refine::dev_quantile(&st.dev_hist, 0.99) <= 1.0, "{:?}", st.dev_hist);
             assert!((mesh_volume(&m) - v).abs() / v < 1e-3, "volume {}", mesh_volume(&m));
         }
     }

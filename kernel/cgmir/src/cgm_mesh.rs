@@ -30,6 +30,9 @@ pub struct Mesh {
     /// faces whose refinement ran out of passes or triangles before meeting the chord (meshed, coarser than asked),
     /// with the largest deviation left
     pub coarse: Vec<(u32, f64)>,
+    /// triangles by their largest measured deviation in units of `sag` (`brep::refine::dev_quantile`), and the largest deviation
+    pub dev_hist: [u32; brep::refine::DEV_BINS],
+    pub max_dev: f64,
     /// per triangle: the outward unit surface normals at its three corners (the face's surface at the corner's (u, v))
     pub nrm: Vec<Corner>,
     /// the B-rep edges as polylines (kind, faces: indices into `faces`; see `mesh_attr`)
@@ -217,10 +220,14 @@ pub fn edge_bbox(m: &Model, shells: &[usize]) -> [f64; 6] {
 }
 
 /// meshes the faces of the given shells on `workers` threads (the result does not depend on their number)
-pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh {
+pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh { tessellate_with(m, sag, 1.0, shells, workers) }
+
+/// `tessellate` with the edges' chordal tolerance `edge_ratio * sag` (1.0: edges and faces alike, what `tessellate` does; the STEP mesher's
+/// default is 0.1, see `brep::tess::Opts::edge_ratio`)
+pub fn tessellate_with(m: &Model, sag: f64, edge_ratio: f64, shells: &[usize], workers: usize) -> Mesh {
     let timing = brep::debug("time");
     let t_all = brep::clock::Instant::now();
-    let mut out = Mesh { p: vec![], tris: vec![], tri_face: vec![], faces: vec![], failed: vec![], edge_pts: vec![], edge_uses: HashMap::new(), coarse: vec![], nrm: vec![], edges: vec![] };
+    let mut out = Mesh { p: vec![], tris: vec![], tri_face: vec![], faces: vec![], failed: vec![], edge_pts: vec![], edge_uses: HashMap::new(), coarse: vec![], dev_hist: Default::default(), max_dev: 0.0, nrm: vec![], edges: vec![] };
     let mut vtx: Vec<Option<u32>> = vec![None; m.vertices];
     let mut edges: HashMap<usize, EdgeSamples> = HashMap::new();
     // faces of the shells, each once
@@ -258,7 +265,7 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
     for &c in &coedges {
         *out.edge_uses.entry(m.coedges[c].edge).or_default() += 1;
         let ce = &m.coedges[along[&m.coedges[c].edge]];
-        fr.entry(ce.edge).or_insert_with(|| sample(|t| m.point(ce, t), ce.t[0], ce.t[1], sag));
+        fr.entry(ce.edge).or_insert_with(|| sample(|t| m.point(ce, t), ce.t[0], ce.t[1], sag * edge_ratio));
     }
     let cap: HashMap<usize, usize> = fr.iter().map(|(&e, f)| (e, 4 * f.len() + 64)).collect();
     let valid = |fi: usize| { let f = &m.faces[fi]; m.bad_surface[f.surface].is_none() && f.loops.iter().flat_map(|l| l.clone()).all(|c| m.bad_pcurve[m.coedges[c].pcurve].is_none()) };
@@ -344,6 +351,8 @@ pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh
         t_ref += fo.t[2];
         out.failed.extend(fo.failed.into_iter().map(|w| (fo.id, w)));
         if let Some(dev) = fo.coarse { out.coarse.push((fo.id, dev)); }
+        out.max_dev = out.max_dev.max(fo.dev);
+        for (a, b) in out.dev_hist.iter_mut().zip(fo.hist) { *a += b; }
         let Some(fm) = fo.mesh else { continue };
         let (rec, index, new, tri, flip) = (fm.rec, fm.index, fm.new, fm.tri, fm.flip);
         if timing { slow.push((fo.t.iter().sum(), fo.id, tri.len())); }
@@ -475,6 +484,8 @@ struct FaceOut {
     id: u32,
     failed: Vec<String>,
     coarse: Option<f64>,
+    dev: f64,
+    hist: [u32; brep::refine::DEV_BINS],
     t: [f64; 3],
     mesh: Option<FaceMeshOut>,
 }
@@ -512,7 +523,7 @@ fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
 fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let (m, sag) = (cx.m, cx.sag);
     let face = &m.faces[fi];
-    let mut fo = FaceOut { id: face.id, failed: vec![], coarse: None, t: [0.0; 3], mesh: None };
+    let mut fo = FaceOut { id: face.id, failed: vec![], coarse: None, dev: 0.0, hist: Default::default(), t: [0.0; 3], mesh: None };
     let fail = |mut fo: FaceOut, why: String| { fo.failed.push(why); fo };
     if let Some(why) = &m.bad_surface[face.surface] { return fail(fo, format!("surface kind {}: {why}", m.surface_kinds[face.surface])); }
     if let Some(c) = face.loops.iter().flat_map(|l| l.clone()).find(|&c| m.bad_pcurve[m.coedges[c].pcurve].is_some()) {
@@ -639,6 +650,7 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
         let t0 = brep::clock::Instant::now();
         let r = brep::refine::refine(&|q: P2| s.ev(q[0], q[1]), &mut uvs, &mut pos, &mut tri, &same_edge, &cx.ropts);
         fo.t[2] = t0.elapsed().as_secs_f64();
+        (fo.dev, fo.hist) = (r.dev, r.hist);
         if r.coarse || r.dev > 1.5 * sag { fo.coarse = Some(r.dev); }
     }
     // BREP_FACE=ID: also the refined triangles in UV

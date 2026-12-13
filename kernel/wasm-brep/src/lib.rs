@@ -4,6 +4,25 @@ use std::sync::Mutex;
 
 static RESULT: Mutex<String> = Mutex::new(String::new());
 static MESH: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+/// the tessellation density options of this instance (f64 bits; 0: the path's default), see `set_density`
+static SAG_REL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static EDGE_RATIO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Sets the display tessellation's density for the following `step_view_mesh`, `cgm_view_geometry` and `view_merge` calls of this
+/// instance: `sag_rel`, the chordal tolerance as a fraction of the part's diagonal, and `edge_ratio`, the edges' tolerance as a fraction
+/// of that. A value that is not positive (or not finite) restores the default of the path: `sag_rel` 1e-3; `edge_ratio` 0.1 for STEP
+/// and 1.0 for CGM parts.
+#[unsafe(no_mangle)]
+pub extern "C" fn set_density(sag_rel: f64, edge_ratio: f64) {
+    let ok = |x: f64| if x.is_finite() && x > 0.0 { x.to_bits() } else { 0 };
+    SAG_REL.store(ok(sag_rel), std::sync::atomic::Ordering::Relaxed);
+    EDGE_RATIO.store(ok(edge_ratio), std::sync::atomic::Ordering::Relaxed);
+}
+/// the density set by `set_density`, with `edge_ratio` defaulting to `edge_default`
+fn density(edge_default: f64) -> brep::tess::Density {
+    let get = |a: &std::sync::atomic::AtomicU64, d: f64| match a.load(std::sync::atomic::Ordering::Relaxed) { 0 => d, b => f64::from_bits(b) };
+    brep::tess::Density { sag_rel: get(&SAG_REL, brep::tess::SAG_REL), edge_ratio: get(&EDGE_RATIO, edge_default) }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn alloc(n: usize) -> *mut u8 { let mut v = Vec::<u8>::with_capacity(n); let p = v.as_mut_ptr(); std::mem::forget(v); p }
@@ -70,7 +89,7 @@ pub unsafe extern "C" fn cgm_mesh_hash(p: *const u8, n: usize) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn step_view_mesh(p: *const u8, n: usize) -> usize {
     let raw = unsafe { std::slice::from_raw_parts(p, n) };
-    match step::viewmesh::from_step(raw, 1e-3, brep::tess::Opts::default().edge_ratio, brep::par::WORKERS) {
+    match { let d = density(brep::tess::Density::default().edge_ratio); step::viewmesh::from_step(raw, d.sag_rel, d.edge_ratio, brep::par::WORKERS) } {
         Ok((b, note)) => { let l = b.len(); *MESH.lock().unwrap() = b; *RESULT.lock().unwrap() = note; l }
         Err(e) => { *RESULT.lock().unwrap() = e; 0 }
     }
@@ -84,7 +103,7 @@ pub unsafe extern "C" fn step_view_mesh(p: *const u8, n: usize) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cgm_view_geometry(p: *const u8, n: usize) -> usize {
     let raw = unsafe { std::slice::from_raw_parts(p, n) };
-    match cgmir::view::geometry(raw, brep::par::WORKERS) {
+    match cgmir::view::geometry_with(raw, density(1.0), brep::par::WORKERS) {
         Ok(g) => {
             let mut b = Vec::with_capacity(12 + 4 * (g.pos.len() + g.tri.len() + g.face_tris.len()));
             for x in [g.pos.len() / 3, g.tri.len() / 3, g.face_tris.len()] { b.extend((x as u32).to_le_bytes()); }
@@ -131,7 +150,7 @@ pub unsafe extern "C" fn view_merge(p: *const u8, n: usize) -> usize {
         o += (136 + il + wl).div_ceil(8) * 8;
     }
     let stored = (has != 0).then_some(cgmir::view::Stored { pos, tri, face, faces });
-    let m = cgmir::view::merge(stored, &breps, &tree, levels as usize, brep::par::WORKERS);
+    let m = cgmir::view::merge(stored, &breps, &tree, levels as usize, density(1.0), brep::par::WORKERS);
     let mut b = Vec::with_capacity(4 + 8 * nb + m.bytes.len());
     b.extend((nb as u32).to_le_bytes());
     for (t, f) in &m.counts { b.extend(t.to_le_bytes()); b.extend(f.to_le_bytes()); }

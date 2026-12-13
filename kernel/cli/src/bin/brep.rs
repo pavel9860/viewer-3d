@@ -49,7 +49,8 @@ fn main() {
             let c = args.get(3).filter(|a| !a.starts_with("--")).and_then(|s| s.parse().ok()).unwrap_or(1e-3);
             let er = args.iter().position(|a| a == "--edge-ratio").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(brep::tess::Opts::default().edge_ratio);
             let inst = args.iter().any(|a| a == "--instanced");
-            files.iter().map(|f| mesh_file(f, c, er, out.as_deref(), inst)).sum()
+            let q = args.iter().any(|a| a == "--quality");
+            files.iter().map(|f| mesh_file(f, c, er, out.as_deref(), inst, q)).sum()
         }
         _ => { eprintln!("unknown command {}", args[1]); 2 }
     };
@@ -176,7 +177,7 @@ fn unmatched(r: &Body) {
 
 /// tessellate every shell; closed shells must give closed meshes. Volume and area vs the exact face integrals are
 /// indicators (area per face catches facets that cut across their surface, which volume does not).
-fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>, instanced: bool) -> usize {
+fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>, instanced: bool, quality: bool) -> usize {
     use brep::tess::{open_edges, tessellate, Opts};
     let Some(mut im) = import(f) else { return 1 };
     let tol = im.body.tol;
@@ -206,6 +207,14 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>, instanced:
         }
     }
     t += ms(t0);
+    if quality {
+        // one JSON line: the visual error of this tessellation. Deviations are fractions of the model diagonal (the chord's unit):
+        // largest and 99th percentile (per triangle: its edges' and centroid's distance to the exact surface, as the refinement measures it;
+        // the percentile is the upper end of a histogram bin, 19 % wide), and the angle between the corners' exact normals and the facet's
+        let (nmax, n99, n99a, nflip) = brep::tess::normal_deviation(&whole);
+        let d99 = brep::refine::dev_quantile(&st.dev_hist, 0.99) * chord;
+        println!("{{\"file\":\"{}\",\"chord\":{chord:e},\"edge_ratio\":{edge_ratio},\"tris\":{},\"ms\":{t:.1},\"diag_mm\":{:.6e},\"dev_max\":{:.4e},\"dev_p99\":{d99:.4e},\"normal_max_deg\":{nmax:.3},\"normal_p99_deg\":{n99:.3},\"normal_p99_area_deg\":{n99a:.3},\"normal_flipped\":{nflip:.4},\"coarse\":{},\"empty\":{},\"hist\":{:?}}}", base(f), whole.tri.len(), im.diag, st.max_dev, st.coarse, st.empty, st.dev_hist);
+    }
     empty += st.empty;
     coarse += st.coarse;
     dev = dev.max(st.max_dev);

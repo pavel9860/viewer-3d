@@ -33,6 +33,25 @@ pub struct Outcome {
     pub coarse: bool,
     /// largest measured chord deviation (edge midpoints and triangle centroids)
     pub dev: f64,
+    /// triangles by their largest deviation (edges and centroid), see `dev_bin`
+    pub hist: [u32; DEV_BINS],
+}
+
+/// bins of the deviation histogram: 4 per octave of the deviation over the chord, 2^-6 chord and below in bin 0, 4 chords and up in the last
+pub const DEV_BINS: usize = 32;
+/// the bin of a deviation `dev` for tolerance `chord`
+pub fn dev_bin(dev: f64, chord: f64) -> usize {
+    let r = dev / chord;
+    if !(r > 0.0) { 0 } else { ((4.0 * r.log2() + 24.0).floor().max(0.0) as usize).min(DEV_BINS - 1) }
+}
+/// the deviation (in units of the chord) that the fraction `q` of the triangles in `hist` stay within, as the upper end of its bin
+pub fn dev_quantile(hist: &[u32; DEV_BINS], q: f64) -> f64 {
+    let total: u64 = hist.iter().map(|&x| x as u64).sum();
+    if total == 0 { return 0.0; }
+    let need = (q * total as f64).ceil() as u64;
+    let mut acc = 0u64;
+    for (i, &c) in hist.iter().enumerate() { acc += c as u64; if acc >= need { return 2f64.powf((i as f64 + 1.0 - 24.0) / 4.0); } }
+    2f64.powf((DEV_BINS as f64 - 24.0) / 4.0)
 }
 
 fn ekey(a: usize, c: usize) -> (usize, usize) { (a.min(c), a.max(c)) }
@@ -320,11 +339,14 @@ pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P
         queue.extend(touched.iter().copied());
     }
     // the deviation left: every edge (boundary ones included) and every centroid
+    if o.flat { out.hist[0] = m.tri.len() as u32; }
     for t in 0..m.tri.len() {
         if o.flat { break; }
         let x = m.tri[t];
-        for k in 0..3 { let e = m.edge_info(x[k], x[(k + 1) % 3]).0; out.dev = out.dev.max(e); }
-        out.dev = out.dev.max(m.cent_dev(t));
+        let mut d = m.cent_dev(t);
+        for k in 0..3 { d = d.max(m.edge_info(x[k], x[(k + 1) % 3]).0); }
+        out.dev = out.dev.max(d);
+        out.hist[dev_bin(d, o.chord)] += 1;
     }
     if m.flips == 0 { out.coarse = true; }
     *tri = m.tri;

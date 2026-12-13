@@ -43,7 +43,7 @@ fn stored_and_brep_parts_are_one_file_with_levels_normals_and_edges() {
         Brep { ir: b"not an ir".to_vec(), world: world([0.; 3], 1.0, false), warning: "c: exact B-rep only".into() },
     ];
     let tree = TREE.replace("@WARN@", "@WARN@");
-    let m = merge(Some(stored), &breps[..2], &tree.replace(",{\"tri\":[@T1@,@N1@],\"face\":[@F1@,@M1@]}", &format!(",{{\"tri\":[@T1@,@N1@],\"face\":[@F1@,@M1@]}}")), 3, 1);
+    let m = merge(Some(stored), &breps[..2], &tree.replace(",{\"tri\":[@T1@,@N1@],\"face\":[@F1@,@M1@]}", &format!(",{{\"tri\":[@T1@,@N1@],\"face\":[@F1@,@M1@]}}")), 3, cgmir::view::DENSITY, 1);
     let d = meshio::kins2::read(&m.bytes).unwrap();
     assert_eq!((d.parts, d.insts, d.levels), (3, 3, 4));
     assert_eq!(d.chunks[0][0].nt, 1);                      // the stored triangle
@@ -65,7 +65,7 @@ fn stored_and_brep_parts_are_one_file_with_levels_normals_and_edges() {
 #[test]
 fn a_part_that_cannot_be_meshed_keeps_its_warning_and_an_empty_range() {
     let breps = [Brep { ir: b"damaged".to_vec(), world: world([0.; 3], 1.0, false), warning: "c: exact B-rep only".into() }];
-    let m = merge(None, &breps, r#"{"warnings":[@WARN0@],"i":[{"tri":[@T0@,@N0@],"face":[@F0@,@M0@]}]}"#, 0, 1);
+    let m = merge(None, &breps, r#"{"warnings":[@WARN0@],"i":[{"tri":[@T0@,@N0@],"face":[@F0@,@M0@]}]}"#, 0, cgmir::view::DENSITY, 1);
     assert_eq!(m.counts, vec![(0, 0)]);
     let d = meshio::kins2::read(&m.bytes).unwrap();
     assert_eq!(d.parts, 0);
@@ -75,7 +75,7 @@ fn a_part_that_cannot_be_meshed_keeps_its_warning_and_an_empty_range() {
 #[test]
 fn without_levels_the_file_has_one_and_a_lone_brep_part_is_the_only_part() {
     let breps = [Brep { ir: CUBE.to_vec(), world: world([0.; 3], 1.0, false), warning: String::new() }];
-    let (a, b) = (merge(None, &breps, "{}", 0, 1), merge(None, &breps, "{}", 10, 1));
+    let (a, b) = (merge(None, &breps, "{}", 0, cgmir::view::DENSITY, 1), merge(None, &breps, "{}", 10, cgmir::view::DENSITY, 1));
     let (da, db) = (meshio::kins2::read(&a.bytes).unwrap(), meshio::kins2::read(&b.bytes).unwrap());
     assert_eq!((da.parts, da.insts, da.levels), (1, 1, 1));
     assert_eq!(db.levels, 11);
@@ -86,7 +86,7 @@ fn without_levels_the_file_has_one_and_a_lone_brep_part_is_the_only_part() {
 #[test]
 fn a_small_part_stores_its_levels_once() {
     let breps = [Brep { ir: CUBE.to_vec(), world: world([0.; 3], 1.0, false), warning: String::new() }];
-    let (a, b) = (merge(None, &breps, "{}", 0, 1), merge(None, &breps, "{}", 10, 1));
+    let (a, b) = (merge(None, &breps, "{}", 0, cgmir::view::DENSITY, 1), merge(None, &breps, "{}", 10, cgmir::view::DENSITY, 1));
     // 84 triangles: below the threshold, so ten more levels cost ten table entries and no data
     assert_eq!(b.bytes.len() - a.bytes.len(), 10 * 32);
     let t = meshio::kins2::table(&b.bytes).unwrap();
@@ -95,4 +95,26 @@ fn a_small_part_stores_its_levels_once() {
     assert!(chunks.iter().all(|e| e.at == chunks[0].at && e.len == chunks[0].len && e.b == chunks[0].b));
     let d = meshio::kins2::read(&b.bytes).unwrap();
     assert_eq!(d.chunks[0][10].nt, d.chunks[0][0].nt);
+}
+
+// ---- tessellation density as plain options (T2.7)
+
+use brep::tess::Density;
+use cgmir::view::{geometry_with, DENSITY};
+
+#[test]
+fn the_default_density_is_what_the_hashes_and_files_are_made_at() {
+    // STEP: 1e-3 of the diagonal with edges at 0.1 of that; CGM parts: the edges at the faces' tolerance. Changing any of these is
+    // user decision U3 (PLAN.md T2.7) and changes every mesh hash.
+    assert_eq!(Density::default(), Density { sag_rel: 1e-3, edge_ratio: 0.1 });
+    assert_eq!(DENSITY, Density { sag_rel: 1e-3, edge_ratio: 1.0 });
+    let (a, b) = (geometry(CUBE, 1).unwrap(), geometry_with(CUBE, DENSITY, 1).unwrap());
+    assert_eq!((a.pos, a.tri, a.face_tris), (b.pos, b.tri, b.face_tris));
+}
+
+#[test]
+fn a_finer_edge_ratio_cannot_make_a_flat_part_coarser() {
+    let n = |d: Density| geometry_with(CUBE, d, 1).unwrap().tri.len();
+    assert!(n(Density { edge_ratio: 0.1, ..DENSITY }) >= n(DENSITY));
+    assert!(n(Density { sag_rel: 1e-4, ..DENSITY }) >= n(DENSITY));
 }

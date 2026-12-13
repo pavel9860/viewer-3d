@@ -1,4 +1,4 @@
-//! cgm IR... [--sag S] [--sheets] [--all-solids] [--bodies] [--stl OUT.stl] [--out DIR]
+//! cgm IR... [--sag S] [--edge-ratio R] [--quality] [--sheets] [--all-solids] [--bodies] [--stl OUT.stl] [--out DIR]
 //!
 //! Meshes CATIA CGM B-reps (IR from `cadcli cgm PART OUT`) and prints one JSON line per part:
 //! faces, left-out faces, triangles, area, volume, closure. By default the shells the part shows
@@ -33,11 +33,14 @@ fn write_mesh(dir: &str, name: &str, m: brep::tess::Mesh, chord: f64) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut files = vec![];
-    let (mut sag_rel, mut stl, mut sheets, mut all, mut bodies, mut out) = (1e-3, None, false, false, false, None);
+    let (mut sag_rel, mut stl, mut sheets, mut all, mut bodies, mut out) = (brep::tess::SAG_REL, None, false, false, false, None);
+    let (mut edge_ratio, mut quality) = (1.0f64, false);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--sag" => { sag_rel = args[i + 1].parse().expect("--sag S (fraction of the part's diagonal)"); i += 1; }
+            "--edge-ratio" => { edge_ratio = args[i + 1].parse().expect("--edge-ratio R (the edges' tolerance as a fraction of --sag; default 1)"); i += 1; }
+            "--quality" => quality = true,
             "--stl" => { stl = Some(args[i + 1].clone()); i += 1; }
             "--out" => { out = Some(args[i + 1].clone()); i += 1; }
             "--sheets" => sheets = true,
@@ -47,7 +50,7 @@ fn main() {
         }
         i += 1;
     }
-    if files.is_empty() { eprintln!("usage: cgm IR... [--sag S] [--sheets] [--all-solids] [--bodies] [--stl OUT.stl] [--out DIR]"); std::process::exit(2); }
+    if files.is_empty() { eprintln!("usage: cgm IR... [--sag S] [--edge-ratio R] [--quality] [--sheets] [--all-solids] [--bodies] [--stl OUT.stl] [--out DIR]"); std::process::exit(2); }
     let mut bad = 0;
     for f in &files {
         let t0 = Instant::now();
@@ -70,8 +73,16 @@ fn main() {
         }
         if brep::debug("gaps") { for (k, (n, g)) in cgmir::cgm_mesh::edge_gaps(&m) { eprintln!("{f}: gap (surface, p-curve) {:?} x {:?}: {n} edges, max {:.1e} of diag", k[0], k[1], g / sag * sag_rel); } }
         let shells = if all { solids.clone() } else { shown_shells(&m, sheets) };
-        let mesh = tessellate(&m, sag, &shells, WORKERS);
+        let tq = Instant::now();
+        let mesh = cgmir::cgm_mesh::tessellate_with(&m, sag, edge_ratio, &shells, WORKERS);
+        let tq = tq.elapsed().as_secs_f64() * 1e3;
         let s = stats(&mesh);
+        if quality {
+            // one JSON line: the visual error (fractions of the solids' diagonal; see `brep mesh --quality`)
+            let (d99, hist) = (brep::refine::dev_quantile(&mesh.dev_hist, 0.99) * sag_rel, mesh.max_dev / (sag / sag_rel));
+            let nm = { let t = brep::tess::Mesh { pos: mesh.p.clone(), tri: mesh.tris.clone(), face: mesh.tri_face.clone(), nrm: mesh.nrm.clone(), edges: vec![] }; brep::tess::normal_deviation(&t) };
+            println!("{{\"file\":\"{}\",\"chord\":{sag_rel:e},\"edge_ratio\":{edge_ratio},\"tris\":{},\"ms\":{tq:.1},\"diag\":{:.6e},\"dev_max\":{hist:.4e},\"dev_p99\":{d99:.4e},\"normal_max_deg\":{:.3},\"normal_p99_deg\":{:.3},\"normal_p99_area_deg\":{:.3},\"normal_flipped\":{:.4},\"coarse\":{},\"failed\":{},\"hist\":{:?}}}", f.rsplit('/').next().unwrap(), mesh.tris.len(), sag / sag_rel, nm.0, nm.1, nm.2, nm.3, mesh.coarse.len(), mesh.failed.len(), mesh.dev_hist);
+        }
         let oc = cgmir::cgm_mesh::open_causes(&mesh);
         let bb = s.bbox;
         let bb = bb.map(num);

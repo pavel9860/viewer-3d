@@ -108,6 +108,7 @@ Each task: what, then **done when**. Phases run in order; tasks inside a phase a
 - T2.6 Display source per part (D5): stored tessellation first; CGM/STEP exact path when absent; exact B-rep kept in the
   page for picking and measuring. **Done when** B-rep-only CATParts display in the viewer (today: warning only).
 - T2.7 Tessellation density: `tess::Opts::edge_ratio` 0.1 gives 2-3x the triangles; choose by measured visual error (U3).
+  Status: options only, defaults unchanged (U3 open). `brep::tess::Density {sag_rel, edge_ratio}` (defaults 1e-3 / 0.1; CGM parts use 1e-3 / 1.0 as `cgmir::view::DENSITY`); CLI `brep mesh C --edge-ratio R --quality`, `cgm --sag S --edge-ratio R --quality` print one JSON line of triangles, time, max and 99th-percentile deviation (fractions of the diagonal) and normal deviation; kbrep `set_density(sag_rel, edge_ratio)` and the pool jobs `view-step` / `view-decode` params `sagRel`, `edgeRatio` (absent: the defaults). The measured table is in the T2.7 report, not here.
 
 ### Phase 3: renderer at 60 fps 3840x2160 (D7)
 - T3.0 WebGL page frame: find where the 25 ms outside the GPU go (measured with `fps.html`: GPU 3.7-10.7 ms, frame 28-45 ms); test the Nvidia GPU and meshes with edges; quiet machine. **Done when** the WebGL page holds <= 16.6 ms on every corpus scene, or the remaining cost is named and measured.
@@ -177,6 +178,7 @@ Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) onc
 
 ## 6. Decisions waiting for the user
 - U3 Visual error allowed for tessellation (edge density, T2.7) and quantization (T2.3).
+  Quantization decided 2026-12-13: keep 16-bit positions, 12-bit normals, 1 deg split (provisional, named constants in KINS2). Tessellation still open: T2.7 measured, proposal sag_rel 1e-3 with edge_ratio 0.3.
 - U4 Present by stripes (four canvases) as the default; cheaper reciprocal square root (changes pixels); WebGL texture present (not approved so far).
 - U5 Restore the 15 overwritten CATParts from backup.
 - U6 Visual reviews: UI groups (Phase 4), CATIA feature trees (T6.3), smooth-edge intensity, renders in `renders/` (cgm-faces, cgm-edges, cgm-leftovers).
