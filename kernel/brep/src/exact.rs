@@ -1,6 +1,7 @@
 //! Robust orientation predicates: floating-point filter, then Shewchuk-style staged evaluation
 //! (exact products of rounded differences, first-order tail correction) and an allocation-free exact
 //! fallback on fixed stack expansions (in-circle: on growable expansions). Signs are always exact.
+use kcore::dmath::Det;
 
 const EPS: f64 = 1.1102230246251565e-16; // 2^-53
 
@@ -278,7 +279,7 @@ mod tests {
         for _ in 0..50_000 {
             // three points on a circle and a fourth on it (rounded), inside or outside by a few ulps
             let (cx, cy, rad) = (r.f(), r.f(), 0.1 + r.f());
-            let p = |t: f64| [cx + rad * (t * 6.283185307179586).cos(), cy + rad * (t * 6.283185307179586).sin()];
+            let p = |t: f64| [cx + rad * (t * 6.283185307179586).dcos(), cy + rad * (t * 6.283185307179586).dsin()];
             let mut t = [r.f(), r.f(), r.f()];
             t.sort_by(f64::total_cmp);
             let (a, b, c, d) = (p(t[0]), p(t[1]), p(t[2]), p(r.f()));

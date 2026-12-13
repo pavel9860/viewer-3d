@@ -105,7 +105,7 @@ mod tests {
     const O: V = [0.0; 3];
 
     fn run(name: &str, a: Body, b: Body, op: Op, want: f64, nonmanifold: usize) {
-        let t0 = std::time::Instant::now();
+        let t0 = crate::clock::Instant::now();
         let (r, st) = boolean(&a, &b, op, 4);
         let faces: Vec<Id<Face>> = r.faces.ids().collect();
         let (v, bad) = crate::mesh::volume(&r, &faces);

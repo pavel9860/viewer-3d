@@ -1,4 +1,5 @@
 //! Vectors, the parametric surface interface and the analytic surfaces of the kernel.
+use kcore::dmath::Det;
 use std::f64::consts::PI;
 
 pub type V = [f64; 3];
@@ -135,7 +136,7 @@ impl Surf for Plane {
 pub struct Cyl { pub r: f64, pub h: f64, pub x: V, pub y: V, pub z: V }
 impl Surf for Cyl {
     fn ev(&self, u: f64, v: f64) -> D2 {
-        let (s, c) = u.sin_cos();
+        let (s, c) = u.dsin_cos();
         let radial = addv(mulv(self.x, self.r * c), mulv(self.y, self.r * s));
         D2 { p: addv(radial, mulv(self.z, v)), u: addv(mulv(self.x, -self.r * s), mulv(self.y, self.r * c)), v: self.z, uu: mulv(radial, -1.0), uv: [0.0; 3], vv: [0.0; 3] }
     }
@@ -144,13 +145,13 @@ impl Surf for Cyl {
     fn implicit(&self, p: V) -> Option<f64> { let q = [dot(p, self.x), dot(p, self.y)]; Some(((q[0] * q[0] + q[1] * q[1]).sqrt() - self.r).abs()) }
     fn analytic(&self) -> Option<Analytic> { Some(Analytic::Cylinder { o: [0.0; 3], axis: unit(self.z), r: self.r }) }
     fn kind(&self) -> SurfKind<'_> { SurfKind::Cylinder { o: [0.0; 3], x: self.x, y: self.y, z: self.z, r: self.r } }
-    fn uv_of(&self, p: V) -> [f64; 2] { [dot(p, self.y).atan2(dot(p, self.x)).rem_euclid(2.0 * PI), dot(p, self.z)] }
+    fn uv_of(&self, p: V) -> [f64; 2] { [dot(p, self.y).datan2(dot(p, self.x)).rem_euclid(2.0 * PI), dot(p, self.z)] }
 }
 
 pub struct Sphere { pub r: f64 }
 impl Surf for Sphere {
     fn ev(&self, u: f64, v: f64) -> D2 {
-        let (su, cu, sv, cv, r) = (u.sin(), u.cos(), v.sin(), v.cos(), self.r);
+        let (su, cu, sv, cv, r) = (u.dsin(), u.dcos(), v.dsin(), v.dcos(), self.r);
         D2 { p: [r * cv * cu, r * cv * su, r * sv], u: [-r * cv * su, r * cv * cu, 0.0], v: [-r * sv * cu, -r * sv * su, r * cv],
              uu: [-r * cv * cu, -r * cv * su, 0.0], uv: [r * sv * su, -r * sv * cu, 0.0], vv: [-r * cv * cu, -r * cv * su, -r * sv] }
     }
@@ -160,13 +161,13 @@ impl Surf for Sphere {
     fn implicit(&self, p: V) -> Option<f64> { Some((norm(p) - self.r).abs()) }
     fn analytic(&self) -> Option<Analytic> { Some(Analytic::Sphere { c: [0.0; 3], r: self.r }) }
     fn kind(&self) -> SurfKind<'_> { SurfKind::Sphere { c: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], r: self.r } }
-    fn uv_of(&self, p: V) -> [f64; 2] { [p[1].atan2(p[0]).rem_euclid(2.0 * PI), (p[2] / norm(p).max(1e-300)).clamp(-1.0, 1.0).asin()] }
+    fn uv_of(&self, p: V) -> [f64; 2] { [p[1].datan2(p[0]).rem_euclid(2.0 * PI), (p[2] / norm(p).max(1e-300)).clamp(-1.0, 1.0).dasin()] }
 }
 
 pub struct Torus { pub big: f64, pub r: f64 }
 impl Surf for Torus {
     fn ev(&self, u: f64, v: f64) -> D2 {
-        let (su, cu, sv, cv) = (u.sin(), u.cos(), v.sin(), v.cos());
+        let (su, cu, sv, cv) = (u.dsin(), u.dcos(), v.dsin(), v.dcos());
         let w = self.big + self.r * cv;
         D2 { p: [w * cu, w * su, self.r * sv], u: [-w * su, w * cu, 0.0], v: [-self.r * sv * cu, -self.r * sv * su, self.r * cv],
              uu: [-w * cu, -w * su, 0.0], uv: [self.r * sv * su, -self.r * sv * cu, 0.0], vv: [-self.r * cv * cu, -self.r * cv * su, -self.r * sv] }
@@ -177,7 +178,7 @@ impl Surf for Torus {
     fn implicit(&self, p: V) -> Option<f64> { Some(self.side(p).2) }
     fn analytic(&self) -> Option<Analytic> { (self.r <= self.big).then(|| Analytic::Torus { c: [0.0; 3], axis: [0.0, 0.0, 1.0], big: self.big, r: self.r }) }
     fn kind(&self) -> SurfKind<'_> { SurfKind::Torus { c: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], big: self.big, r: self.r } }
-    fn uv_of(&self, p: V) -> [f64; 2] { let (s, w, _) = self.side(p); [(s * p[1]).atan2(s * p[0]).rem_euclid(2.0 * PI), p[2].atan2(w).rem_euclid(2.0 * PI)] }
+    fn uv_of(&self, p: V) -> [f64; 2] { let (s, w, _) = self.side(p); [(s * p[1]).datan2(s * p[0]).rem_euclid(2.0 * PI), p[2].datan2(w).rem_euclid(2.0 * PI)] }
 }
 impl Torus {
     /// (side, w, distance to the tube circle): with r > big (spindle torus) the radius big + r cos v goes negative, so a
@@ -195,16 +196,16 @@ impl Torus {
 pub struct Cone { pub t: f64, pub v0: f64, pub v1: f64 }
 impl Surf for Cone {
     fn ev(&self, u: f64, v: f64) -> D2 {
-        let (su, cu, t) = (u.sin(), u.cos(), self.t);
+        let (su, cu, t) = (u.dsin(), u.dcos(), self.t);
         D2 { p: [v * t * cu, v * t * su, v], u: [-v * t * su, v * t * cu, 0.0], v: [t * cu, t * su, 1.0], uu: [-v * t * cu, -v * t * su, 0.0], uv: [-t * su, t * cu, 0.0], vv: [0.0; 3] }
     }
     fn dom(&self) -> [f64; 4] { [0.0, 2.0 * PI, self.v0, self.v1] }
     fn per_u(&self) -> bool { true }
-    fn implicit(&self, p: V) -> Option<f64> { let a = self.t.abs().atan(); Some(((p[0] * p[0] + p[1] * p[1]).sqrt() * a.cos() - p[2].abs() * a.sin()).abs()) }
+    fn implicit(&self, p: V) -> Option<f64> { let a = self.t.abs().datan(); Some(((p[0] * p[0] + p[1] * p[1]).sqrt() * a.dcos() - p[2].abs() * a.dsin()).abs()) }
     /// apex at the origin; for v < 0 the surface lies on the -z nappe (v0 < 0 < v1 would span both nappes)
-    fn analytic(&self) -> Option<Analytic> { (self.v0 >= 0.0 || self.v1 <= 0.0).then(|| Analytic::Cone { apex: [0.0; 3], axis: if self.v1 <= 0.0 { [0.0, 0.0, -1.0] } else { [0.0, 0.0, 1.0] }, half_angle: self.t.abs().atan() }) }
+    fn analytic(&self) -> Option<Analytic> { (self.v0 >= 0.0 || self.v1 <= 0.0).then(|| Analytic::Cone { apex: [0.0; 3], axis: if self.v1 <= 0.0 { [0.0, 0.0, -1.0] } else { [0.0, 0.0, 1.0] }, half_angle: self.t.abs().datan() }) }
     /// the nappe where v t < 0 is the same surface at u + pi
-    fn uv_of(&self, p: V) -> [f64; 2] { let s = if p[2] * self.t < 0.0 { -1.0 } else { 1.0 }; [(s * p[1]).atan2(s * p[0]).rem_euclid(2.0 * PI), p[2]] }
+    fn uv_of(&self, p: V) -> [f64; 2] { let s = if p[2] * self.t < 0.0 { -1.0 } else { 1.0 }; [(s * p[1]).datan2(s * p[0]).rem_euclid(2.0 * PI), p[2]] }
     /// the apex (v = 0) is a pole when it is an end of the range
     fn poles(&self) -> [bool; 2] { [self.v0 == 0.0 && self.v1 > 0.0, self.v1 == 0.0 && self.v0 < 0.0] }
     fn kind(&self) -> SurfKind<'_> { SurfKind::Cone { apex: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], t: self.t } }

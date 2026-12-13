@@ -2,6 +2,7 @@
 //!
 //! Import runs in phases: parse (parallel, see `p21`), vertex ids (sequential: first use fixes the id), edges and
 //! faces (parallel per entity, results assembled in entity-id order so ids and floats do not depend on threads).
+use kcore::dmath::Det;
 use crate::geom::*;
 use crate::nurbs::*;
 use crate::p21::*;
@@ -146,10 +147,10 @@ fn curve_at(m: &M, id: u32, depth: u32, hint: &[V]) -> R<Option<Box<dyn Crv>>> {
             let (c, x, y, _) = m.ax2(a.rf(1)?)?;
             let (ha, hb) = (a.num(2)? * m.k(id), a.num(3)? * m.k(id));
             if !(ha > 0.0 && hb > 0.0) { return Ok(None); }
-            let at = |t: f64| addv(c, addv(mulv(x, ha * t.cosh()), mulv(y, hb * t.sinh())));
-            conic_arc(hint, |p| (dot(sub(p, c), y) / hb).asinh(), at, |t0, t1| {
+            let at = |t: f64| addv(c, addv(mulv(x, ha * t.dcosh()), mulv(y, hb * t.dsinh())));
+            conic_arc(hint, |p| (dot(sub(p, c), y) / hb).dasinh(), at, |t0, t1| {
                 let (mid, h) = (0.5 * (t0 + t1), 0.5 * (t1 - t0));
-                (addv(c, addv(mulv(x, ha * mid.cosh() / h.cosh()), mulv(y, hb * mid.sinh() / h.cosh()))), h.cosh())
+                (addv(c, addv(mulv(x, ha * mid.dcosh() / h.dcosh()), mulv(y, hb * mid.dsinh() / h.dcosh()))), h.dcosh())
             })
         }
         // the segments in order, each over the range it covers; the parameter of segment i runs over [i, i + 1]
@@ -223,7 +224,7 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
         }
         "CONICAL_SURFACE" => {
             let (o, x, y, z) = m.ax2(a.rf(1)?)?;
-            let (r, t) = (a.num(2)? * m.k(id), (a.num(3)? * m.rad(id)).tan());
+            let (r, t) = (a.num(2)? * m.k(id), (a.num(3)? * m.rad(id)).dtan());
             if t.abs() < 1e-12 { return Ok(None); }
             let apex = sub(o, mulv(z, r / t));
             let (lo, hi) = range(apex, z);

@@ -7,6 +7,7 @@
 //! curves are the edge's parallel lines or coaxial circles and the blend is a cylinder (plane/plane) or a torus
 //! (plane/cylinder). Chamfer rule: the contact points are `p + d m_i`, m_i the in-face direction normal to the
 //! edge; the blend is the plane (plane/plane) or cone (plane/cylinder) through the two contact curves.
+use kcore::dmath::Det;
 use super::curves::TorusV;
 use super::{size, unsup, Fail};
 use crate::geom::*;
@@ -118,7 +119,7 @@ impl Blend {
         let tiny = 1e-9 * scale;
         bl.contact = [bl.geo.family(ball.q[0], tiny)?, bl.geo.family(ball.q[1], tiny)?];
         if let (Op::Fillet(r), Geo::Line { d }) = (op, geo) {
-            let theta = dot(ball.w[0], ball.w[1]).clamp(-1.0, 1.0).acos();
+            let theta = dot(ball.w[0], ball.w[1]).clamp(-1.0, 1.0).dacos();
             let z = if dot(cross(ball.w[0], ball.w[1]), d) > 0.0 { d } else { mulv(d, -1.0) };
             bl.tube = Some(Tube { c: ball.o, x: ball.w[0], y: cross(z, ball.w[0]), z, r, theta });
         }
@@ -159,7 +160,7 @@ impl Blend {
                 let tc = addv(c, mulv(a, dot(sub(bl.o, c), a)));
                 let big = dot(sub(bl.o, tc), rho);
                 if big <= 1e-9 * scale { return size("the fillet is wider than the cylinder's radius"); }
-                let ang = |w: V| dot(w, a).atan2(dot(w, rho));
+                let ang = |w: V| dot(w, a).datan2(dot(w, rho));
                 let (v0, v1) = (ang(bl.w[0]), ang(bl.w[1]));
                 let dv = (v1 - v0 + PI).rem_euclid(2.0 * PI) - PI;
                 (moved(Box::new(TorusV { big, r, shift: v0 + 0.5 * dv - PI }), rho, cross(a, rho), a, tc), addv(bl.o, mulv(unit(addv(bl.w[0], bl.w[1])), r)))

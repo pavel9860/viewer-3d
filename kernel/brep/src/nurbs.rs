@@ -1,4 +1,5 @@
 //! NURBS curves/surfaces, extrusion and revolution surfaces, with derivatives up to order 2.
+use kcore::dmath::Det;
 use crate::geom::*;
 use std::f64::consts::PI;
 
@@ -336,17 +337,17 @@ impl Crv for LineC {
 /// necessarily orthogonal)
 pub struct ConicC { pub c: V, pub x: V, pub y: V, pub a: f64, pub b: f64 }
 impl Crv for ConicC {
-    fn ev(&self, t: f64) -> (V, V, V) { let (s, c) = t.sin_cos(); (addv(self.c, addv(mulv(self.x, self.a * c), mulv(self.y, self.b * s))), addv(mulv(self.x, -self.a * s), mulv(self.y, self.b * c)), addv(mulv(self.x, -self.a * c), mulv(self.y, -self.b * s))) }
+    fn ev(&self, t: f64) -> (V, V, V) { let (s, c) = t.dsin_cos(); (addv(self.c, addv(mulv(self.x, self.a * c), mulv(self.y, self.b * s))), addv(mulv(self.x, -self.a * s), mulv(self.y, self.b * c)), addv(mulv(self.x, -self.a * c), mulv(self.y, -self.b * s))) }
     fn range(&self) -> (f64, f64) { (0.0, 2.0 * PI) }
     fn periodic(&self) -> bool { true }
-    fn point(&self, t: f64) -> V { let (s, c) = t.sin_cos(); addv(self.c, addv(mulv(self.x, self.a * c), mulv(self.y, self.b * s))) }
+    fn point(&self, t: f64) -> V { let (s, c) = t.dsin_cos(); addv(self.c, addv(mulv(self.x, self.a * c), mulv(self.y, self.b * s))) }
     /// q - c = a cos t x + b sin t y solved in the plane of x and y (least squares through the Gram matrix)
     fn param_of(&self, p: V) -> Option<f64> {
         let q = sub(p, self.c);
         let (xy, r1, r2) = (dot(self.x, self.y), dot(q, self.x), dot(q, self.y));
         let det = 1.0 - xy * xy;
         let (al, be) = ((r1 - xy * r2) / det, (r2 - xy * r1) / det);
-        Some((be / self.b).atan2(al / self.a).rem_euclid(2.0 * PI))
+        Some((be / self.b).datan2(al / self.a).rem_euclid(2.0 * PI))
     }
     fn form(&self) -> Option<Form> { Some(Form::Conic { c: self.c, x: self.x, y: self.y, a: self.a, b: self.b }) }
     fn kind(&self) -> CrvKind<'_> { CrvKind::Form(Form::Conic { c: self.c, x: self.x, y: self.y, a: self.a, b: self.b }) }
@@ -437,7 +438,7 @@ pub struct RevS { pub c: Box<dyn Crv>, pub a: V, pub z: V }
 impl Surf for RevS {
     fn ev(&self, u: f64, v: f64) -> D2 {
         let (p, d1, d2) = self.c.ev(v);
-        let (s, c) = u.sin_cos();
+        let (s, c) = u.dsin_cos();
         let z = self.z;
         let rot = |q: V| addv(addv(mulv(q, c), mulv(cross(z, q), s)), mulv(z, dot(z, q) * (1.0 - c)));
         let drot = |q: V| addv(mulv(q, -s), addv(mulv(cross(z, q), c), mulv(z, dot(z, q) * s)));

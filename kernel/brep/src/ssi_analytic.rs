@@ -11,6 +11,7 @@
 //! on the axis, coincident surfaces), returns `None` so the general tracer handles it.
 //! Curves are clipped to both surfaces' parameter domains (bisection to the boundary). Each piece keeps its exact
 //! curve (a line or a conic) and a sampling of it within `TOPO_REL` of its size, for the topology steps.
+use kcore::dmath::Det;
 use crate::geom::*;
 use crate::nurbs::{ConicC, Crv, LineC};
 use crate::trim::TOPO_REL;
@@ -103,7 +104,7 @@ fn meridian(q: Analytic, o: V, a: V) -> Mer {
         Analytic::Cylinder { r, .. } => Mer::Line { p: [r, 0.0], d: [0.0, 1.0], half: false },
         Analytic::Cone { apex, axis, half_angle } => {
             let s = dot(axis, a).signum();
-            Mer::Line { p: [0.0, z(apex)], d: [half_angle.sin(), s * half_angle.cos()], half: true }
+            Mer::Line { p: [0.0, z(apex)], d: [half_angle.dsin(), s * half_angle.dcos()], half: true }
         }
         Analytic::Torus { c, big, r, .. } => Mer::Circle { c: [big, z(c)], r },
     }
@@ -338,7 +339,7 @@ fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf) -> Vec<Cut> {
         }
         Exact::Conic { x, y, ref brk, .. } => {
             let m = norm(x).max(norm(y));
-            let h = 2.0 * (1.0 - sag / m).max(-1.0).acos();
+            let h = 2.0 * (1.0 - sag / m).max(-1.0).dacos();
             let n = ((2.0 * PI / h).ceil() as usize).max(8);
             if brk.is_empty() {
                 let (pieces, all_in) = walk(0.0, 2.0 * PI, n, true, false);

@@ -35,6 +35,10 @@ fn pool() -> &'static Pool {
 struct Gate { open: bool, active: usize, failed: bool }
 struct Shared { gate: Mutex<Gate>, idle: Condvar }
 
+#[cfg(target_arch = "wasm32")]
+pub fn map<T: Send>(n: usize, _workers: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> { (0..n).map(f).collect() }
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn map<T: Send>(n: usize, workers: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let helpers = workers.clamp(1, n.max(1)).min(MAX_HELPERS + 1) - 1;
     if helpers == 0 { return (0..n).map(f).collect(); }

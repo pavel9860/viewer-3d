@@ -44,6 +44,8 @@ pub mod report;
 pub mod simplify;
 pub mod style;
 pub mod par;
+pub mod clock;
+pub mod hash;
 pub mod refine;
 pub mod roundtrip;
 pub mod ssi;

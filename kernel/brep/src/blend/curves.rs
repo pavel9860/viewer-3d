@@ -1,5 +1,6 @@
 //! Curves and surfaces that only blends need: the section of a cylinder by a plane, a torus whose parameter window
 //! is moved, the nearest crossing of two curves, parameters next to a known one.
+use kcore::dmath::Det;
 use crate::geom::*;
 use crate::nurbs::{t_of, Crv, CrvKind, Form};
 use std::f64::consts::PI;
@@ -11,7 +12,7 @@ use std::f64::consts::PI;
 pub struct CylSec { pub c: V, pub x: V, pub y: V, pub z: V, pub r: f64, pub po: V, pub pn: V }
 impl Crv for CylSec {
     fn ev(&self, t: f64) -> (V, V, V) {
-        let (s, c) = t.sin_cos();
+        let (s, c) = t.dsin_cos();
         let k = dot(self.pn, self.z);
         let rad = |a: f64, b: f64| addv(mulv(self.x, self.r * a), mulv(self.y, self.r * b));
         let (q, dq, ddq) = (rad(c, s), rad(-s, c), rad(-c, -s));
@@ -21,7 +22,7 @@ impl Crv for CylSec {
     }
     fn range(&self) -> (f64, f64) { (0.0, 2.0 * PI) }
     fn periodic(&self) -> bool { true }
-    fn param_of(&self, p: V) -> Option<f64> { let q = sub(p, self.c); Some(dot(q, self.y).atan2(dot(q, self.x)).rem_euclid(2.0 * PI)) }
+    fn param_of(&self, p: V) -> Option<f64> { let q = sub(p, self.c); Some(dot(q, self.y).datan2(dot(q, self.x)).rem_euclid(2.0 * PI)) }
     /// c + h0 z + r cos t (x - (n.x / k) z) + r sin t (y - (n.y / k) z): an ellipse with conjugate semi-diameters
     fn kind(&self) -> CrvKind<'_> {
         let k = dot(self.pn, self.z);

@@ -173,7 +173,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     // edge tolerances: start at the chord; edges whose tessellation makes loops cross (loops closer than the chord)
     // or whose UV segments leave the chord tolerance are refined, for every face that uses them
     let mut sag: FxMap<Id<Edge>, f64> = FxMap::default();
-    let t0 = std::time::Instant::now();
+    let t0 = crate::clock::Instant::now();
     // only faces using an edge refined in the previous round can change: the others are not rebuilt (a sewn model
     // has edges that never resolve, and rebuilding every face's trim each round cost 8 passes over the model)
     let mut users: FxMap<Id<Edge>, Vec<usize>> = FxMap::default();
@@ -222,7 +222,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     // the rounds are bounded: faces whose edges the last round refined are not yet rebuilt
     let built = par::map(todo.len(), workers, |j| build(todo[j], &sag));
     for (&i, t) in todo.iter().zip(built) { trims[i] = Some(t); }
-    let t1 = std::time::Instant::now();
+    let t1 = crate::clock::Instant::now();
     // the faces with the most boundary points go first: they cost the most, and a big one met last leaves the other
     // workers idle at the end
     let mut order: Vec<usize> = (0..faces.len()).collect();
@@ -233,7 +233,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     let mut slot: Vec<usize> = vec![0; faces.len()];
     for (j, &i) in order.iter().enumerate() { slot[i] = j; }
     for i in 0..faces.len() { fms.push(meshed[slot[i]].take().unwrap()); }
-    let t2 = std::time::Instant::now();
+    let t2 = crate::clock::Instant::now();
     let mut st = Stats { faces: faces.len(), ..Default::default() };
     let mut m = Mesh::default();
     let mut uses: Vec<EdgeUse> = vec![];

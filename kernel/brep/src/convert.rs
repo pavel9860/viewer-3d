@@ -1,5 +1,6 @@
 //! Exact changes of representation that writers need: a conic's principal axes, a conic arc or a polyline as a
 //! B-spline, the cubic spline of Hermite data.
+use kcore::dmath::Det;
 use crate::geom::*;
 use crate::nurbs::{BspC, PolyC};
 use std::f64::consts::FRAC_PI_2;
@@ -21,7 +22,7 @@ pub fn conic_axes(c: V, x: V, y: V, a: f64, b: f64) -> Axes {
     // an orthogonal pair keeps its axes (swapped when the second is longer); else t0 turns the parameter to the
     // axes: tan 2 t0 = 2 A.B / (|A|^2 - |B|^2)
     let (p, q) = if orthogonal { if aa >= bb { (pa, pb) } else { (pb, mulv(pa, -1.0)) } } else {
-        let (s, k) = (0.5 * (2.0 * ab).atan2(aa - bb)).sin_cos();
+        let (s, k) = (0.5 * (2.0 * ab).datan2(aa - bb)).dsin_cos();
         (addv(mulv(pa, k), mulv(pb, s)), addv(mulv(pb, k), mulv(pa, -s)))
     };
     Axes { c, x: unit(p), z, a: norm(p), b: norm(q) }
@@ -32,8 +33,8 @@ pub fn conic_axes(c: V, x: V, y: V, a: f64, b: f64) -> Axes {
 pub fn conic_arc(c: V, a: V, b: V, t0: f64, t1: f64) -> BspC {
     let n = (((t1 - t0) / FRAC_PI_2 - 1e-9).ceil() as usize).max(1);
     let th = (t1 - t0) / n as f64;
-    let w = (0.5 * th).cos();
-    let at = |t: f64, s: f64| { let q = addv(c, addv(mulv(a, t.cos() * s), mulv(b, t.sin() * s))); [q[0], q[1], q[2]] };
+    let w = (0.5 * th).dcos();
+    let at = |t: f64, s: f64| { let q = addv(c, addv(mulv(a, t.dcos() * s), mulv(b, t.dsin() * s))); [q[0], q[1], q[2]] };
     let mut cp = vec![];
     let hom = |q: V, w: f64| [q[0] * w, q[1] * w, q[2] * w, w];
     cp.push(hom(at(t0, 1.0), 1.0));
@@ -95,7 +96,7 @@ mod tests {
         let y2 = cross(ax.z, ax.x);
         for k in 0..=40 {
             let t = 0.4 + 5.1 * k as f64 / 40.0;
-            let p = addv(c, addv(mulv(x, a * t.cos()), mulv(y, b * t.sin())));
+            let p = addv(c, addv(mulv(x, a * t.dcos()), mulv(y, b * t.dsin())));
             // on the principal-axes ellipse
             let q = sub(p, c);
             let e = (dot(q, ax.x) / ax.a).powi(2) + (dot(q, y2) / ax.b).powi(2) - 1.0;

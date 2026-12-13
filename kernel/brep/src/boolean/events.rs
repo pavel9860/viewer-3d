@@ -143,7 +143,7 @@ pub(super) fn pair_pieces(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb:
     if sa.analytic().zip(sb.analytic()).map_or(false, |(a, b)| crate::ssi_analytic::coincident(a, b, weld)) { return imprint(w, trims, weld, fa, fb); }
     // only the parts under the faces matter: intersect the surfaces over the faces' parameter boxes
     let (wa, wb) = (window(sa, &trims[fa.ix()]), window(sb, &trims[fb.ix()]));
-    let t0 = std::time::Instant::now();
+    let t0 = crate::clock::Instant::now();
     let curves: Vec<Raw> = match crate::ssi_analytic::intersect(&wa, &wb) {
         Some(cs) => cs.into_iter().map(|Cut { crv, pts, closed, sag }| Raw { pts, closed, crv: Some(crv), sag, own: None }).collect(),
         None => intersect(&wa, &wb).0.into_iter().filter(|c| c.kind != Kind::Isolated).map(|c| Raw { closed: c.ends.0 == End::Closed && norm(sub(c.pts[0], c.pts[c.pts.len() - 1])) < 1e-12, pts: c.pts, crv: None, sag: SSI_SAG, own: None }).collect(),

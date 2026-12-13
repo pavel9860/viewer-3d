@@ -1,4 +1,5 @@
 //! Where a curve meets a surface or another curve: closed forms for lines and circles, damped Gauss-Newton otherwise.
+use kcore::dmath::Det;
 use super::*;
 
 /// where a line meets a plane, cylinder or sphere in closed form: the root nearest `t0` of the quadratic in the line
@@ -41,7 +42,7 @@ pub(super) fn circle_plane(c: &dyn Crv, s: &dyn Surf, t0: f64) -> Option<(f64, f
     let Analytic::Plane { o: q, n } = s.analytic()? else { return None };
     // in the circle's frame: n.(o + u x + v y - q) = 0 is the line nx u + ny v = h
     let (nx, ny, h) = (dot(n, x), dot(n, y), dot(n, sub(q, o)));
-    let l = nx.hypot(ny);
+    let l = nx.dhypot(ny);
     if l <= 1e-12 { return None; }
     let dist = h / l; // signed distance of the line from the centre
     let foot = [nx * dist / l, ny * dist / l];
@@ -51,7 +52,7 @@ pub(super) fn circle_plane(c: &dyn Crv, s: &dyn Surf, t0: f64) -> Option<(f64, f
         let along = [-ny / l, nx / l];
         vec![[foot[0] + along[0] * k, foot[1] + along[1] * k], [foot[0] - along[0] * k, foot[1] - along[1] * k]]
     };
-    let ts = pts.iter().map(|p| p[1].atan2(p[0]));
+    let ts = pts.iter().map(|p| p[1].datan2(p[0]));
     // the parameter of each point moved by whole periods next to t0
     let t = ts.map(|t| t + (2.0 * PI) * ((t0 - t) / (2.0 * PI)).round()).min_by(|u, v| (u - t0).abs().total_cmp(&(v - t0).abs()))?;
     Some((t, dot(n, sub(c.point(t), q)).abs()))

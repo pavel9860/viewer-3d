@@ -266,7 +266,7 @@ fn assemble(w: &Body, faces: &[Id<Face>], res: Vec<FaceRes>, st: &mut Stats) -> 
 /// one pass; `unite`: first replace overlapping bodies by their unions (see `boolean_many`)
 pub(super) fn many(a: &Body, tools: &[&Body], op: Op, workers: usize, unite: bool, cache: &FaceCache) -> (Body, Stats) {
     let mut st = Stats::default();
-    let clock = std::time::Instant::now();
+    let clock = crate::clock::Instant::now();
     let lap = |what: &str| if crate::debug("time") { eprintln!("  {what}: {:.2} ms", clock.elapsed().as_secs_f64() * 1e3); };
     let mut w = a.clone();
     w.tol = tools.iter().fold(a.tol, |t, b| t.max(b.tol));

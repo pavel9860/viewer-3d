@@ -2,6 +2,7 @@
 //! identical code. Every function uses only IEEE add/sub/mul/div and own implementations of sin and sqrt.
 #![no_std]
 
+pub mod dmath;
 pub mod instance;
 pub mod raster;
 pub mod simd;
@@ -51,7 +52,10 @@ pub fn own_sqrt(x: f64) -> f64 {
     y
 }
 /// sin: fdlibm kernels, 2-part Cody-Waite reduction (|x| < ~1e5)
-pub fn own_sin(x: f64) -> f64 {
+pub fn own_sin(x: f64) -> f64 { own_sincos(x).0 }
+/// cos, same kernels
+pub fn own_cos(x: f64) -> f64 { own_sincos(x).1 }
+fn own_sincos(x: f64) -> (f64, f64) {
     const INV: f64 = 6.366_197_723_675_813_4e-1;
     const P1: f64 = 1.570_796_326_734_125_614_17e0;
     const P2: f64 = 6.077_100_506_506_192_249_32e-11;
@@ -61,7 +65,7 @@ pub fn own_sin(x: f64) -> f64 {
     let z = r * r;
     let s = r + r * z * (-1.666_666_666_666_663_243_48e-1 + z * (8.333_333_333_322_489_461_24e-3 + z * (-1.984_126_982_985_794_931_34e-4 + z * (2.755_731_370_707_006_767_89e-6 + z * (-2.505_076_025_340_686_341_95e-8 + z * 1.589_690_995_211_550_102_21e-10)))));
     let c = 1.0 - 0.5 * z + z * z * (4.166_666_666_666_660_190_37e-2 + z * (-1.388_888_888_887_410_957_49e-3 + z * (2.480_158_728_947_672_941_78e-5 + z * (-2.755_731_435_139_066_330_35e-7 + z * (2.087_572_321_298_174_827_90e-9 + z * -1.135_964_755_778_819_482_65e-11)))));
-    match k & 3 { 0 => s, 1 => c, 2 => -s, _ => -c }
+    match k & 3 { 0 => (s, c), 1 => (c, -s), 2 => (-s, -c), _ => (-c, s) }
 }
 
 #[inline]

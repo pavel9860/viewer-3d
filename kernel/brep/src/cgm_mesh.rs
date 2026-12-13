@@ -6,6 +6,7 @@
 //! (outer loop counter-clockwise, holes clockwise: CGM stores each loop's senses up to one direction
 //! for the whole loop), are triangulated (`tri`) and refined to `sag` by `refine` (the STEP mesher's: Delaunay
 //! flips in the surface metric, longest-edge bisection, so facets stay tangent to the surface).
+use kcore::dmath::Det;
 use crate::cgm::*;
 use crate::geom::*;
 use crate::exact::orient2d;
@@ -218,7 +219,7 @@ pub fn edge_bbox(m: &Model, shells: &[usize]) -> [f64; 6] {
 /// meshes the faces of the given shells on `workers` threads (the result does not depend on their number)
 pub fn tessellate(m: &Model, sag: f64, shells: &[usize], workers: usize) -> Mesh {
     let timing = crate::debug("time");
-    let t_all = std::time::Instant::now();
+    let t_all = crate::clock::Instant::now();
     let mut out = Mesh { p: vec![], tris: vec![], tri_face: vec![], faces: vec![], failed: vec![], edge_pts: vec![], edge_uses: HashMap::new(), coarse: vec![], nrm: vec![], edges: vec![] };
     let mut vtx: Vec<Option<u32>> = vec![None; m.vertices];
     let mut edges: HashMap<usize, EdgeSamples> = HashMap::new();
@@ -532,7 +533,7 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     }
     let s = m.surfaces[face.surface].as_ref();
     // UV rings with their mesh point indices and the edge whose coedge gave each point
-    let t0 = std::time::Instant::now();
+    let t0 = crate::clock::Instant::now();
     let (mut rings, dirs, edge_uv) = match face_rings(m, fi, cx.fr, cx.along) {
         Ok((_, _, winds)) if !winds_balance(&winds) => return fail(fo, format!("the loops wind around the surface (net {:?} periods per loop, in no way that cancels): the face would be unbounded", winds)),
         Ok((r, edge_uv, _)) => {
@@ -579,7 +580,7 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     rings.swap(0, outer);
     let uv_rings: Vec<Vec<P2>> = rings.iter().map(|r| r.0.clone()).collect();
     fo.t[0] = t0.elapsed().as_secs_f64();
-    let t0 = std::time::Instant::now();
+    let t0 = crate::clock::Instant::now();
     let region = crate::tri::triangulate_region(&uv_rings);
     fo.t[1] = t0.elapsed().as_secs_f64();
     // Where the face's own loops cross themselves the region is the part of positive winding and has points that are no
@@ -635,7 +636,7 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let same_edge = |a: usize, c: usize| a < index.len() && c < index.len() && cx.on_edge.get(&index[a]).zip(cx.on_edge.get(&index[c])).is_some_and(|(x, y)| x.iter().any(|e| y.contains(e)));
     let n0 = index.len();
     if covered && lost == 0 {
-        let t0 = std::time::Instant::now();
+        let t0 = crate::clock::Instant::now();
         let r = crate::refine::refine(&|q: P2| s.ev(q[0], q[1]), &mut uvs, &mut pos, &mut tri, &same_edge, &cx.ropts);
         fo.t[2] = t0.elapsed().as_secs_f64();
         if r.coarse || r.dev > 1.5 * sag { fo.coarse = Some(r.dev); }
@@ -789,7 +790,7 @@ fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashM
             let n = fr[&e].len();
             let v = if k == 0 { m.edges[e][0] } else if k + 1 == n { m.edges[e][1] } else { continue };
             match first.get(&v) {
-                Some(f) if (f[0] - q[0]).hypot(f[1] - q[1]) <= 1e-9 * ext.max(1.0) => *q = *f,
+                Some(f) if (f[0] - q[0]).dhypot(f[1] - q[1]) <= 1e-9 * ext.max(1.0) => *q = *f,
                 Some(_) => {}
                 None => { first.insert(v, *q); }
             }
@@ -892,9 +893,9 @@ mod tests {
     /// side's sample points fall between the other's, the chords of the two sides cross when w is below the chord tolerance
     fn band(r: f64, w: f64, th: f64, dth: f64) -> Model {
         let r2 = r - w;
-        let pt = |r: f64, a: f64| [r * a.cos(), r * a.sin()];
+        let pt = |r: f64, a: f64| [r * a.dcos(), r * a.dsin()];
         let (p1, q1, p2, q2) = (pt(r, 0.0), pt(r, th), pt(r2, dth), pt(r2, th - dth));
-        let seg = |a: [f64; 2], b: [f64; 2]| { let d = [b[0] - a[0], b[1] - a[1]]; let l = d[0].hypot(d[1]); (PCurve::Line { o: a, d: [d[0] / l, d[1] / l] }, l) };
+        let seg = |a: [f64; 2], b: [f64; 2]| { let d = [b[0] - a[0], b[1] - a[1]]; let l = d[0].dhypot(d[1]); (PCurve::Line { o: a, d: [d[0] / l, d[1] / l] }, l) };
         let (l1, n1) = seg(q1, q2);
         let (l2, n2) = seg(p2, p1);
         model(vec![PCurve::Circle { c: [0.0; 2], r, s: 1.0 }, l1, PCurve::Circle { c: [0.0; 2], r: r2, s: 1.0 }, l2],
@@ -919,16 +920,16 @@ mod tests {
     fn a_face_thinner_than_the_chord_tolerance_meshes() {
         let (r1, r2, th): (f64, f64, f64) = (10.0, 10.02, 0.3);
         let p = [r1, 0.0];
-        let q = [r1 * th.cos(), r1 * th.sin()];
+        let q = [r1 * th.dcos(), r1 * th.dsin()];
         let (mx, my) = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0);
-        let (l, ml) = (((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt(), mx.hypot(my));
+        let (l, ml) = (((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt(), mx.dhypot(my));
         let d2 = (r2 * r2 - l * l / 4.0).sqrt();
         let c2 = [mx - mx / ml * d2, my - my / ml * d2];
-        let ang = |c: [f64; 2], x: [f64; 2]| (x[1] - c[1]).atan2(x[0] - c[0]);
+        let ang = |c: [f64; 2], x: [f64; 2]| (x[1] - c[1]).datan2(x[0] - c[0]);
         let (a0, a1) = (ang(c2, p), ang(c2, q));
         let m = model(vec![PCurve::Circle { c: [0.0; 2], r: r1, s: 1.0 }, PCurve::Circle { c: c2, r: r2, s: 1.0 }], vec![[0, 1], [0, 1]],
             vec![(0, 0, 1, [0.0, th * r1]), (1, 1, -1, [a0 * r2, a1 * r2])], Some(0..2));
-        let seg = |r: f64, a: f64| 0.5 * r * r * (a - a.sin());
+        let seg = |r: f64, a: f64| 0.5 * r * r * (a - a.dsin());
         let want = seg(r1, th) - seg(r2, a1 - a0);
         let mesh = tessellate(&m, 3e-3, &[0], 1);
         assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
@@ -1000,7 +1001,7 @@ mod tests {
         for th in [0.5 * std::f64::consts::PI, std::f64::consts::PI, 1.5 * std::f64::consts::PI] {
             let mesh = tessellate(&cone_sector(th), 1e-3, &[0], 1);
             assert!(mesh.failed.is_empty(), "angle {th}: {:?}", mesh.failed);
-            let want = th * std::f64::consts::FRAC_PI_4.cos() / 2.0;
+            let want = th * std::f64::consts::FRAC_PI_4.dcos() / 2.0;
             let area = stats(&mesh).area;
             assert!((area - want).abs() < 2e-3 * want, "angle {th}: area {area} vs {want}");
         }
@@ -1153,7 +1154,7 @@ mod tests {
         let mut coedges = vec![];
         for k in 0..n {
             let (a, b) = (pts[k], pts[(k + 1) % n]);
-            let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let l = (b[0] - a[0]).dhypot(b[1] - a[1]);
             pcs.push(PCurve::Line { o: a, d: [(b[0] - a[0]) / l, (b[1] - a[1]) / l] });
             edges.push([k, (k + 1) % n]);
             coedges.push((k, k, 1, [0.0, l]));
@@ -1207,7 +1208,7 @@ mod tests {
         let mesh = tessellate(&m, 1e-3, &[0], 1);
         assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
         let n = 400;
-        let want: f64 = (0..n * n).map(|k| { let (u, v) = ((k / n) as f64 + 0.5, (k % n) as f64 + 0.5); r / (5.0 + u / n as f64).hypot(v / n as f64) / (n * n) as f64 }).sum();
+        let want: f64 = (0..n * n).map(|k| { let (u, v) = ((k / n) as f64 + 0.5, (k % n) as f64 + 0.5); r / (5.0 + u / n as f64).dhypot(v / n as f64) / (n * n) as f64 }).sum();
         let area = stats(&mesh).area;
         assert!((area - want).abs() < 2e-3 * want, "{area} vs {want}");
     }
@@ -1222,7 +1223,7 @@ mod tests {
         assert_eq!((m.pcurve_kinds.clone(), m.bad_pcurve.clone()), (vec![1, 6], vec![None, None]));
         let mesh = tessellate(&m, 1e-4, &[0], 1);
         assert!(mesh.failed.is_empty(), "{:?}", mesh.failed);
-        let want = s2 - 1f64.asinh();
+        let want = s2 - 1f64.dasinh();
         let area = stats(&mesh).area;
         assert!((area - want).abs() < 1e-3 * want, "{area} vs {want}");
     }

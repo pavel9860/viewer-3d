@@ -1,4 +1,5 @@
 //! Arrangement of a face's split boundary and cuts in UV into regions.
+use kcore::dmath::Det;
 use super::*;
 
 /// a region of a face: loops of (edge, coedge sense), outer first
@@ -41,7 +42,7 @@ pub(super) fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_
     let mut of_vertex: HashMap<Id<Vertex>, Vec<usize>> = HashMap::new();
     let mut node = |v: Id<Vertex>, q: P2| -> usize {
         let at = of_vertex.entry(v).or_default();
-        if let Some(&i) = at.iter().find(|&&i| (nodes[i].1[0] - q[0]).hypot(nodes[i].1[1] - q[1]) < NODE) { return i; }
+        if let Some(&i) = at.iter().find(|&&i| (nodes[i].1[0] - q[0]).dhypot(nodes[i].1[1] - q[1]) < NODE) { return i; }
         nodes.push((v, q));
         at.push(nodes.len() - 1);
         nodes.len() - 1
@@ -65,7 +66,7 @@ pub(super) fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_
         let at = |i: usize| if h % 2 == 0 { p[i] } else { p[p.len() - 1 - i] };
         let o = at(0);
         let q = (1..p.len()).map(at).find(|q| *q != o).unwrap_or(o);
-        (q[1] - o[1]).atan2(q[0] - o[0])
+        (q[1] - o[1]).datan2(q[0] - o[0])
     };
     let mut out: Vec<Vec<usize>> = vec![vec![]; nodes.len()];
     for h in 0..nh { if alive[h / 2] { out[from(h)].push(h); } }
@@ -80,7 +81,7 @@ pub(super) fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_
             let near = items.iter().enumerate().filter(|(i, _)| *i != h / 2).map(|(i, it)| (it.1.windows(2).map(|w| crate::trim::pt_seg(q, w[0], w[1])).fold(f64::MAX, f64::min), i)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
             let it = &items[near.1];
             eprintln!("     nearest other item edge {:?} at uv dist {:.2e}, its ends {:?} {:?} vertices {:?}", it.0, near.0, it.1[0], it.1[it.1.len() - 1], it.3);
-            eprintln!("   dangling node {n} vertex {:?} uv {:?} item edge {:?} ({} pts, len uv {:.2e}) nodes of same vertex {same_v:?}", nodes[n].0, nodes[n].1, items[h / 2].0, items[h / 2].1.len(), { let p = &items[h / 2].1; p.windows(2).map(|q| (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1])).sum::<f64>() });
+            eprintln!("   dangling node {n} vertex {:?} uv {:?} item edge {:?} ({} pts, len uv {:.2e}) nodes of same vertex {same_v:?}", nodes[n].0, nodes[n].1, items[h / 2].0, items[h / 2].1.len(), { let p = &items[h / 2].1; p.windows(2).map(|q| (q[1][0] - q[0][0]).dhypot(q[1][1] - q[0][1])).sum::<f64>() });
         }
     }
     let mut pos = vec![0usize; nh];
@@ -101,7 +102,7 @@ pub(super) fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_
     let probe = |poly: &[P2], ok: &dyn Fn(P2) -> bool| -> Option<P2> {
         let n = poly.len();
         let size = area(poly).abs().sqrt();
-        let mut segs: Vec<(f64, usize)> = (0..n).map(|i| { let (a, b) = (poly[i], poly[(i + 1) % n]); ((b[0] - a[0]).hypot(b[1] - a[1]), i) }).filter(|x| x.0 > 0.0).collect();
+        let mut segs: Vec<(f64, usize)> = (0..n).map(|i| { let (a, b) = (poly[i], poly[(i + 1) % n]); ((b[0] - a[0]).dhypot(b[1] - a[1]), i) }).filter(|x| x.0 > 0.0).collect();
         segs.sort_by(|x, y| y.0.total_cmp(&x.0));
         for f in [0.1, 0.03, 0.01, 1e-3, 1e-4, 1e-5] {
             for &(l, i) in segs.iter().take(8) {
@@ -123,9 +124,9 @@ pub(super) fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_
     let rbox: Vec<([f64; 4], f64)> = regs.iter().map(|(_, p, _)| (p.iter().fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, q| [b[0].min(q[0]), b[1].max(q[0]), b[2].min(q[1]), b[3].max(q[1])]), area(p))).collect();
     for (hi, (_, hp)) in holes.iter().enumerate() {
         let n = hp.len();
-        let Some(i) = (0..n).max_by(|&i, &j| { let l = |i: usize| (hp[(i + 1) % n][0] - hp[i][0]).hypot(hp[(i + 1) % n][1] - hp[i][1]); l(i).total_cmp(&l(j)) }) else { continue };
+        let Some(i) = (0..n).max_by(|&i, &j| { let l = |i: usize| (hp[(i + 1) % n][0] - hp[i][0]).dhypot(hp[(i + 1) % n][1] - hp[i][1]); l(i).total_cmp(&l(j)) }) else { continue };
         let (a, b) = (hp[i], hp[(i + 1) % n]);
-        let d = 1e-7 / (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-300);
+        let d = 1e-7 / (b[0] - a[0]).dhypot(b[1] - a[1]).max(1e-300);
         let m = [(a[0] + b[0]) / 2.0 - (b[1] - a[1]) * d, (a[1] + b[1]) / 2.0 + (b[0] - a[0]) * d];
         let in_box = |r: usize| { let b = rbox[r].0; m[0] >= b[0] && m[0] <= b[1] && m[1] >= b[2] && m[1] <= b[3] };
         if let Some(r) = (0..regs.len()).filter(|&r| in_box(r) && in_poly(m, &regs[r].1)).min_by(|&x, &y| rbox[x].1.total_cmp(&rbox[y].1)) { regs[r].2.push(hi); }

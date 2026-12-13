@@ -51,6 +51,7 @@ jobs:
         with:
           workspaces: kernel/wasm
       - run: sh kernel/wasm/build.sh
+      - run: sh kernel/wasm-brep/build.sh
 
   cadcore-wasm:
     runs-on: ubuntu-latest

@@ -3,6 +3,7 @@
 //! branch points are located and curves split there; tangential curves are traced with a least-squares
 //! corrector; curves are clipped exactly at domain boundaries; parametric poles are crossed, not treated
 //! as edges. Tolerant mode (model tolerance) treats contacts within tolerance as tangential.
+use kcore::dmath::Det;
 use crate::geom::*;
 use std::f64::consts::PI;
 
@@ -278,7 +279,7 @@ impl Ctx<'_> {
                 let used = norm(chord);
                 let (na2, nb2) = (self.a.ev(nx[0], nx[1]), self.b.ev(nx[2], nx[3]));
                 let tn = cross(cross(na2.u, na2.v), cross(nb2.u, nb2.v));
-                let turn = if norm(tn) > 1e-300 { dot(unit(tn), t).abs().min(1.0).acos() } else { 0.0 };
+                let turn = if norm(tn) > 1e-300 { dot(unit(tn), t).abs().min(1.0).dacos() } else { 0.0 };
                 let kappa = turn / used.max(1e-300);
                 tp = t;
                 h = (h * 1.5).min(0.1);
@@ -340,7 +341,7 @@ impl Ctx<'_> {
             let nd = if dot(nd, t) < 0.0 { mulv(nd, -1.0) } else { nd };
             let used = norm(sub(np, p));
             // curvature only from steps long enough for the turn to be meaningful (tolerant ridges are noisy)
-            let kappa = if used > 1e-5 { dot(nd, t).min(1.0).acos() / used } else { 0.0 };
+            let kappa = if used > 1e-5 { dot(nd, t).min(1.0).dacos() / used } else { 0.0 };
             x = nx;
             t = nd;
             h = (h * 1.5).min(0.1);

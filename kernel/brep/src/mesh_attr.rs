@@ -10,6 +10,7 @@
 //! its two faces agree within `SMOOTH_ANGLE` at every sample (a tangent edge), `Sharp` otherwise, `Boundary` when
 //! only one face uses it. An edge whose two uses belong to the same face (a seam) is not an edge of the model's
 //! shape and is dropped, as are degenerate edges (all points equal: a pole).
+use kcore::dmath::Det;
 use crate::geom::*;
 use crate::par;
 use crate::tess::Mesh;
@@ -69,7 +70,7 @@ pub fn classify(mut uses: Vec<EdgeUse>) -> Vec<MeshEdge> {
             (_, None) => continue,
             (2, Some(b)) => {
                 let cos = a.nrm.iter().zip(&b.nrm).map(|(x, y)| dot(*x, *y)).fold(1.0, f64::min);
-                (if cos >= SMOOTH_ANGLE.cos() { EdgeKind::Smooth } else { EdgeKind::Sharp }, [a.face, b.face])
+                (if cos >= SMOOTH_ANGLE.dcos() { EdgeKind::Smooth } else { EdgeKind::Sharp }, [a.face, b.face])
             }
             // more than two uses (non-manifold): always drawn
             (_, Some(b)) => (EdgeKind::Sharp, [a.face, b.face]),

@@ -59,7 +59,7 @@ pub struct FileReport {
 /// Read a file the way the viewer does (product structure, then every face in millimetres, colours, triangulated
 /// sets) and report what was not used. The structure is read first so that its entities count as used.
 pub fn analyze(raw: &[u8], workers: usize) -> R<FileReport> {
-    let t0 = std::time::Instant::now();
+    let t0 = crate::clock::Instant::now();
     let (mut m, tol) = crate::step::model(raw, workers)?;
     let notes = match crate::assembly::structure(raw, &m) { Ok(s) => s.notes, Err(e) => vec![format!("product structure not read: {e}")] };
     let im = crate::step::import_subset(raw, &mut m, tol, crate::step::Units::Model, None, workers)?;

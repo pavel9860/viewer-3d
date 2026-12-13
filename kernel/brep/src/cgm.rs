@@ -1,6 +1,7 @@
 //! CATIA CGM exact B-rep, read from the flat IR written by cadcore (`cadcli cgm PART OUT.cgmir`,
 //! format in cadcore/src/formats/catia/cgm_model.hpp). Surfaces and p-curves keep CGM's own
 //! parametrizations; faces are bounded by p-curves, so each coedge is a parameter range on one.
+use kcore::dmath::Det;
 use crate::geom::*;
 use crate::nurbs::BspS;
 use std::sync::Arc;
@@ -94,10 +95,10 @@ impl Expr {
     pub fn at(&self, t: f64) -> f64 {
         match self {
             Expr::Poly(v) => v[0] + t * (v[1] + t * v[2]),
-            Expr::Cos(v) => v[3] + v[0] * (v[1] - v[2] * t).cos(),
+            Expr::Cos(v) => v[3] + v[0] * (v[1] - v[2] * t).dcos(),
             Expr::Quot(a, b) => a.at(t) / b.at(t),
             Expr::Lin(v, k) => k.iter().zip(v).map(|(e, c)| c * e.at(t)).sum::<f64>() + v[k.len()],
-            Expr::Atan(v) => v[4] + v[0] * (v[1] * (v[2] * t + v[3]).cos()).atan(),
+            Expr::Atan(v) => v[4] + v[0] * (v[1] * (v[2] * t + v[3]).dcos()).datan(),
         }
     }
     /// `code nvals vals[nvals] nkids node[nkids]` at p[*i]
@@ -135,7 +136,7 @@ impl PCurve {
         let mut o = [0.0; 2];
         match self {
             PCurve::Line { o, d } => return [o[0] + t * d[0], o[1] + t * d[1]],
-            PCurve::Circle { c, r, s } => { let a = t / (r * s); return [c[0] + r * a.cos(), c[1] + r * a.sin()]; }
+            PCurve::Circle { c, r, s } => { let a = t / (r * s); return [c[0] + r * a.dcos(), c[1] + r * a.dsin()]; }
             PCurve::Hermite(h) => h.eval(t, &mut o),
             PCurve::Bspline(b) => b.eval(t, &mut o),
             PCurve::Expr(u, v) => return [u.at(t), v.at(t)],
@@ -196,7 +197,7 @@ impl Surf for CgmPlane {
 impl Surf for CgmCyl {
     fn ev(&self, u: f64, v: f64) -> D2 {
         let a = u / self.su;
-        let (s, c) = a.sin_cos();
+        let (s, c) = a.dsin_cos();
         let k = self.r / self.su;
         D2 { p: lin(self.o, &[(self.x, self.r * c), (self.y, self.r * s), (self.z, v)]), u: lin(ZERO, &[(self.x, -k * s), (self.y, k * c)]), v: self.z, uu: lin(ZERO, &[(self.x, -k * c / self.su), (self.y, -k * s / self.su)]), uv: ZERO, vv: ZERO }
     }
@@ -209,7 +210,7 @@ impl Surf for CgmCyl {
 impl Surf for CgmSphere {
     fn ev(&self, u: f64, v: f64) -> D2 {
         let (a, b) = (u / self.k, v / self.k);
-        let ((sa, ca), (sb, cb)) = (a.sin_cos(), b.sin_cos());
+        let ((sa, ca), (sb, cb)) = (a.dsin_cos(), b.dsin_cos());
         let rim = lin(ZERO, &[(self.a, ca), (self.b, sa)]);
         let rim_a = lin(ZERO, &[(self.a, -sa), (self.b, ca)]);
         let k2 = 1.0 / (self.k * self.k);
@@ -229,8 +230,8 @@ impl Surf for CgmSphere {
 impl Surf for CgmCone {
     fn ev(&self, u: f64, v: f64) -> D2 {
         let t = u / self.su;
-        let (st, ct) = t.sin_cos();
-        let (sa, ca) = self.a.sin_cos();
+        let (st, ct) = t.dsin_cos();
+        let (sa, ca) = self.a.dsin_cos();
         let dir = lin(ZERO, &[(self.x, ct), (self.y, st)]);
         let w = self.r0 + v * ca;
         let dir_t = lin(ZERO, &[(self.x, -st), (self.y, ct)]);
@@ -242,7 +243,7 @@ impl Surf for CgmCone {
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
     /// rho = r0 + v cos a, z = v sin a: the cone rho = r0 + t z with t = cot a; a cylinder where cos a = 0
     fn kind(&self) -> SurfKind<'_> {
-        let (sa, ca) = self.a.sin_cos();
+        let (sa, ca) = self.a.dsin_cos();
         if !(sa > 0.0 && self.su > 0.0) { return SurfKind::Opaque; }
         if ca.abs() < 1e-12 { return if self.r0 > 0.0 { SurfKind::Cylinder { o: self.o, x: self.x, y: self.y, z: self.z, r: self.r0 } } else { SurfKind::Opaque }; }
         let t = ca / sa;
@@ -252,7 +253,7 @@ impl Surf for CgmCone {
 impl Surf for CgmTorus {
     fn ev(&self, u: f64, v: f64) -> D2 {
         let (a, b) = (u / self.su, v / self.sv);
-        let ((sa, ca), (sb, cb)) = (a.sin_cos(), b.sin_cos());
+        let ((sa, ca), (sb, cb)) = (a.dsin_cos(), b.dsin_cos());
         let dir = lin(ZERO, &[(self.x, ca), (self.y, sa)]);
         let w = self.big + self.r * cb;
         let dir_a = lin(ZERO, &[(self.x, -sa), (self.y, ca)]);
@@ -286,7 +287,7 @@ impl Surf for CgmRevolution {
         diff(|u, v| {
             let w = sub(self.c.at(u), self.o);
             let (x, y, z) = (dot(w, self.x), dot(w, self.y), dot(w, self.z));
-            let (s, c) = (v / self.k).sin_cos();
+            let (s, c) = (v / self.k).dsin_cos();
             lin(self.o, &[(self.x, x * c - y * s), (self.y, x * s + y * c), (self.z, z)])
         }, u, v)
     }
@@ -307,12 +308,12 @@ impl CgmFillet {
         let mut s = [0.0; 10];
         self.h.eval(u, &mut s);
         let (p1, p2, c, th) = (v3(&s, 0), v3(&s, 3), v3(&s, 6), s[9]);
-        if th.sin().abs() <= 1e-9 { return None; }
+        if th.dsin().abs() <= 1e-9 { return None; }
         let k = th / (self.v1 - self.v0);
         let f = k * (v - self.v0);
-        let st = th.sin();
+        let st = th.dsin();
         let (a, b) = (sub(p1, c), sub(p2, c));
-        Some((mulv(lin(ZERO, &[(a, -(th - f).cos()), (b, f.cos())]), k / st), mulv(lin(ZERO, &[(a, -(th - f).sin()), (b, -f.sin())]), k * k / st)))
+        Some((mulv(lin(ZERO, &[(a, -(th - f).dcos()), (b, f.dcos())]), k / st), mulv(lin(ZERO, &[(a, -(th - f).dsin()), (b, -f.dsin())]), k * k / st)))
     }
 }
 impl Surf for CgmFillet {
@@ -324,7 +325,7 @@ impl Surf for CgmFillet {
             let f = th * (v - self.v0) / (self.v1 - self.v0);
             // sin(th - f) / sin th and sin f / sin th; their limits (th - f) / th and f / th where the arc closes up
             // (th -> 0 at a fillet's collapsed end: 0 / 0 otherwise)
-            let (w1, w2) = if th.sin().abs() > 1e-9 { ((th - f).sin() / th.sin(), f.sin() / th.sin()) } else { let s = (v - self.v0) / (self.v1 - self.v0); (1.0 - s, s) };
+            let (w1, w2) = if th.dsin().abs() > 1e-9 { ((th - f).dsin() / th.dsin(), f.dsin() / th.dsin()) } else { let s = (v - self.v0) / (self.v1 - self.v0); (1.0 - s, s) };
             lin(c, &[(sub(p1, c), w1), (sub(p2, c), w2)])
         }, u, v);
         if let Some((dv, dvv)) = self.dv(u, v) { e.v = dv; e.vv = dvv; }
@@ -418,7 +419,7 @@ impl Surf for CgmBent {
             addv(n, [m[0], self.r * phi, 0.0])
         };
         let b = |w: V| m3(&self.b, w);
-        D2 { p: lin3(&self.b, [rho, self.r * y.atan2(x), q[2]]), u: b(d1(qu)), v: b(d1(qv)), uu: b(d2(qu, qu, quu)), uv: b(d2(qu, qv, quv)), vv: b(d2(qv, qv, qvv)) }
+        D2 { p: lin3(&self.b, [rho, self.r * y.datan2(x), q[2]]), u: b(d1(qu)), v: b(d1(qv)), uu: b(d2(qu, qu, quu)), uv: b(d2(qu, qv, quv)), vv: b(d2(qv, qv, qvv)) }
     }
     fn dom(&self) -> [f64; 4] { self.base.dom() }
     fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
@@ -708,7 +709,7 @@ mod tests {
         // rational: weights of a quarter circle
         let w = std::f64::consts::FRAC_1_SQRT_2;
         let q = pcurve(4, &[2.0, 6.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 3.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, w, 1.0]).unwrap();
-        for t in [0.0, 0.3, 0.8, 1.0] { let p = q.uv(t); assert!((p[0].hypot(p[1]) - 1.0).abs() < 1e-12); }
+        for t in [0.0, 0.3, 0.8, 1.0] { let p = q.uv(t); assert!((p[0].dhypot(p[1]) - 1.0).abs() < 1e-12); }
     }
 
     #[test]
@@ -720,7 +721,7 @@ mod tests {
             3.0, 0.0, 2.0, 2.0, 4.0, 0.5, 1.0, 2.0, 4.0, 0.0, 7.0, 5.0, 1.0, 2.0, 1.0, 0.1, -2.0, 0.0];
         let c = pcurve(5, &p).unwrap();
         let t: f64 = 0.37;
-        let v = 3.0 * ((0.5 * (1.0 - 2.0 * t).cos() + 4.0) / ((2.0 * (t + 0.1).cos()).atan() - 2.0)) + 7.0;
+        let v = 3.0 * ((0.5 * (1.0 - 2.0 * t).dcos() + 4.0) / ((2.0 * (t + 0.1).dcos()).datan() - 2.0)) + 7.0;
         let got = c.uv(t);
         assert!((got[0] - (1.0 + 2.0 * t + 3.0 * t * t)).abs() < 1e-12 && (got[1] - v).abs() < 1e-12, "{got:?}");
         assert!(pcurve(5, &p[..p.len() - 1]).is_err());
@@ -733,15 +734,15 @@ mod tests {
         let (o, k) = ([1.0, 1.0, 0.0], 3.0);
         let rev = CgmRevolution { o, x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], k, c: m.curve3(&[2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 1.0]).unwrap().0 };
         let e = rev.ev(0.5, 1.2);
-        assert!(close(e.p, [1.0 + 2.0 * (0.4f64).cos(), 1.0 + 2.0 * (0.4f64).sin(), 0.5]), "{:?}", e.p);
-        assert!(norm(sub(e.v, [-2.0 * (0.4f64).sin() / k, 2.0 * (0.4f64).cos() / k, 0.0])) < 1e-6);
+        assert!(close(e.p, [1.0 + 2.0 * (0.4f64).dcos(), 1.0 + 2.0 * (0.4f64).dsin(), 0.5]), "{:?}", e.p);
+        assert!(norm(sub(e.v, [-2.0 * (0.4f64).dsin() / k, 2.0 * (0.4f64).dcos() / k, 0.0])) < 1e-6);
         // ruled between two constant curves: A = 0, B = (1, 2, 3)
         let h = |vals: &[f64], dim: usize| Hermite { k: vec![0.0, 1.0], dim, p: [vals, vals].concat(), d1: vec![0.0; 2 * dim], d2: Some(vec![0.0; 2 * dim]) };
         let r = CgmRuled { h: h(&[0.0, 0.0, 0.0, 1.0, 2.0, 3.0], 6) };
         assert!(close(r.ev(0.3, 2.0).p, [2.0, 4.0, 6.0]));
         // fillet: quarter arc from p1 = (1,0,0) to p2 = (0,1,0) about c = 0; v0 = 0, v1 = 1
         let f = CgmFillet { h: h(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, std::f64::consts::FRAC_PI_2], 10), v0: 0.0, v1: 1.0 };
-        for v in [0.0, 0.25, 1.0] { let a = std::f64::consts::FRAC_PI_2 * v; assert!(close(f.ev(0.5, v).p, [a.cos(), a.sin(), 0.0])); }
+        for v in [0.0, 0.25, 1.0] { let a = std::f64::consts::FRAC_PI_2 * v; assert!(close(f.ev(0.5, v).p, [a.dcos(), a.dsin(), 0.0])); }
         // 3D B-spline profile (a straight degree-1 segment) extruded along z
         let (c, n) = m.curve3(&[3.0, 1.0, 4.0, 0.0, 0.0, 1.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0]).unwrap();
         assert_eq!(n, 15);
@@ -779,7 +780,7 @@ mod tests {
         let c = pcurve(5, &p).unwrap();
         for t in [0.0, 0.7, 2.0, 4.5, 6.0] {
             let q = c.uv(t);
-            assert!((q[0] - 1.0 - 2.0 * t.cos()).abs() < 1e-12 && (q[1] - 1.0 - 3.0 * t.sin()).abs() < 1e-12, "t {t}: {q:?}");
+            assert!((q[0] - 1.0 - 2.0 * t.dcos()).abs() < 1e-12 && (q[1] - 1.0 - 3.0 * t.dsin()).abs() < 1e-12, "t {t}: {q:?}");
         }
     }
 
@@ -864,10 +865,10 @@ mod tests {
         for v in [-1.23, -0.4, 0.3, 1.0, 1.7] {
             let e = f.ev(2.0, v);
             let a = th * v;
-            assert!(close(e.p, [a.cos(), a.sin(), 0.0]), "v {v}: {:?}", e.p);
+            assert!(close(e.p, [a.dcos(), a.dsin(), 0.0]), "v {v}: {:?}", e.p);
             let k = th;
-            assert!(norm(sub(e.v, [-k * a.sin(), k * a.cos(), 0.0])) < 1e-12, "v {v}: {:?}", e.v);
-            assert!(norm(sub(e.vv, [-k * k * a.cos(), -k * k * a.sin(), 0.0])) < 1e-12, "v {v}: {:?}", e.vv);
+            assert!(norm(sub(e.v, [-k * a.dsin(), k * a.dcos(), 0.0])) < 1e-12, "v {v}: {:?}", e.v);
+            assert!(norm(sub(e.vv, [-k * k * a.dcos(), -k * k * a.dsin(), 0.0])) < 1e-12, "v {v}: {:?}", e.vv);
         }
     }
 
@@ -887,7 +888,7 @@ mod tests {
         assert!(matches!(t.kind(), SurfKind::TorusScaled { su, sv, .. } if su == 2.0 && sv == 0.7));
         let (u, v) = (0.9, 0.4);
         let (a, b) = (u / 2.0, v / 0.7);
-        assert!(close(t.ev(u, v).p, [(5.0 + 1.5 * b.cos()) * a.cos(), (5.0 + 1.5 * b.cos()) * a.sin(), 1.5 * b.sin()]));
+        assert!(close(t.ev(u, v).p, [(5.0 + 1.5 * b.dcos()) * a.dcos(), (5.0 + 1.5 * b.dcos()) * a.dsin(), 1.5 * b.dsin()]));
         assert!(m.surface_from(4, &sc[..15]).is_err());
     }
 
@@ -922,7 +923,7 @@ mod tests {
         // A: (u, v) -> (u, 3, v) through its origin; B: x -> z, y -> x, z -> y, then moved
         let s = m.surface_from(14, &pk(1.0, id, [0.0, 3.0, 0.0], [id[2], id[0], id[1]], [1.0, 2.0, 3.0], 11.0)).unwrap();
         for (u, v) in [(0.0, 0.0), (4.0, 1.0), (-4.0, -2.0)] {
-            let (rho, phi) = (f64::hypot(u, 3.0), f64::atan2(3.0, u));
+            let (rho, phi) = (u.dhypot(3.0), 3.0f64.datan2(u));
             assert!(close(s.ev(u, v).p, [1.0 + 11.0 * phi, 2.0 + v, 3.0 + rho]), "{:?}", s.ev(u, v).p);
         }
         let ok = pk(1.0, id, [0.0; 3], id, [0.0; 3], 11.0);

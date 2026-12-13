@@ -7,6 +7,7 @@
 //! deviation; nothing is approximated without an entry there. Floats are the shortest text that reads back to the
 //! same bits, entity numbers follow the order of first use: the bytes depend on the body only, not on the number
 //! of workers.
+use kcore::dmath::Det;
 use crate::convert::{conic_axes, euclid, polyline_spline};
 use crate::fit::{fit_curve, fit_surface, Losses};
 use crate::geom::*;
@@ -156,7 +157,7 @@ impl W<'_> {
                 (self.t.geo(Ent::Plane(ax)), false)
             }
             SurfKind::Cylinder { o, x, y, z, r } => { let (ax, f) = frame(self, o, x, y, z); let r = self.t.r(r); (self.t.geo(Ent::Cylinder(ax, r)), f) }
-            SurfKind::Cone { apex, x, y, z, t } => { let (ax, f) = frame(self, apex, x, y, z); let a = self.t.r(t.abs().atan()); (self.t.geo(Ent::Cone(ax, a)), f) }
+            SurfKind::Cone { apex, x, y, z, t } => { let (ax, f) = frame(self, apex, x, y, z); let a = self.t.r(t.abs().datan()); (self.t.geo(Ent::Cone(ax, a)), f) }
             SurfKind::Sphere { c, x, y, z, r } => { let (ax, f) = frame(self, c, x, y, z); let r = self.t.r(r); (self.t.geo(Ent::Sphere(ax, r)), f) }
             SurfKind::Torus { c, x, y, z, big, r } => { let (ax, f) = frame(self, c, x, y, z); let (big, r) = (self.t.r(big), self.t.r(r)); (self.t.geo(Ent::Torus(ax, big, r)), f) }
             SurfKind::Bezier(z) => {

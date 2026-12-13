@@ -1,6 +1,7 @@
 //! Faces in parameter space. A face's loops become UV polylines in a normalized frame `uv' = (±u, v)` where
 //! the sign makes the face's outer loops counter-clockwise (face normal = surface normal when `sense`).
 //! Periodic directions are unwrapped continuously along each loop; points are tested on every periodic sheet.
+use kcore::dmath::Det;
 use crate::exact::orient2d;
 use crate::geom::*;
 use crate::nurbs::{tess, Crv};
@@ -17,7 +18,7 @@ pub const TOPO_REL: f64 = 1e-3;
 pub fn topo_sag(c: &dyn Crv, t0: f64, t1: f64) -> f64 {
     let mut bb = [f64::MAX, f64::MIN, f64::MAX, f64::MIN, f64::MAX, f64::MIN];
     for i in 0..9 { let p = c.point(t0 + (t1 - t0) * i as f64 / 8.0); for k in 0..3 { bb[2 * k] = bb[2 * k].min(p[k]); bb[2 * k + 1] = bb[2 * k + 1].max(p[k]); } }
-    (TOPO_REL * ((bb[1] - bb[0]).hypot(bb[3] - bb[2]).hypot(bb[5] - bb[4]))).max(SAG)
+    (TOPO_REL * ((bb[1] - bb[0]).dhypot(bb[3] - bb[2]).dhypot(bb[5] - bb[4]))).max(SAG)
 }
 
 pub type P2 = [f64; 2];
@@ -254,7 +255,7 @@ impl Trim {
             }
         }
         t.poly = t.loops.iter().map(|l| Self::ring(l)).collect();
-        for it in t.loops.iter().flatten() { for (w, q) in it.uv.windows(2).zip(it.p.windows(2)) { let l = norm(sub(q[1], q[0])); if l > 0.0 { t.uv_scale = t.uv_scale.max((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / l); } } }
+        for it in t.loops.iter().flatten() { for (w, q) in it.uv.windows(2).zip(it.p.windows(2)) { let l = norm(sub(q[1], q[0])); if l > 0.0 { t.uv_scale = t.uv_scale.max((w[1][0] - w[0][0]).dhypot(w[1][1] - w[0][1]) / l); } } }
         for q in t.poly.iter().flatten() { t.bb = [t.bb[0].min(q[0]), t.bb[1].max(q[0]), t.bb[2].min(q[1]), t.bb[3].max(q[1])]; }
         t.ix = t.poly.iter().zip(&t.loops).map(|(p, l)| LoopIx { pbb: box_of(p.iter()), ibb: box_of(l.iter().flat_map(|it| it.uv.iter())), ..Default::default() }).collect();
         t
@@ -323,7 +324,7 @@ impl Trim {
     /// distance from q (this sheet) to the boundary: loops nearest by box first; in each, cells searched in growing
     /// rings until no unvisited cell can be nearer
     fn dist_here(&self, q: P2, best: f64) -> f64 {
-        let gap = |b: [f64; 4]| { let g = |lo: f64, hi: f64, x: f64| x - hi.min(x).max(lo); g(b[0], b[1], q[0]).hypot(g(b[2], b[3], q[1])) };
+        let gap = |b: [f64; 4]| { let g = |lo: f64, hi: f64, x: f64| x - hi.min(x).max(lo); g(b[0], b[1], q[0]).dhypot(g(b[2], b[3], q[1])) };
         let mut order: Vec<(f64, usize)> = (0..self.poly.len()).map(|k| (gap(self.ix[k].pbb), k)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut best = best;
@@ -363,7 +364,7 @@ impl Trim {
         let m = uv.len() / 2;
         let mid = if uv.len() % 2 == 0 { [(uv[m - 1][0] + uv[m][0]) / 2.0, (uv[m - 1][1] + uv[m][1]) / 2.0] } else { uv[m] };
         let sh = self.shift_into(mid).or_else(|| self.shifts().into_iter().min_by(|a, b| {
-            let d = |s: &P2| self.poly.iter().flatten().map(|p| (p[0] - mid[0] - s[0]).hypot(p[1] - mid[1] - s[1])).fold(f64::MAX, f64::min);
+            let d = |s: &P2| self.poly.iter().flatten().map(|p| (p[0] - mid[0] - s[0]).dhypot(p[1] - mid[1] - s[1])).fold(f64::MAX, f64::min);
             d(a).total_cmp(&d(b))
         })).unwrap_or([0.0, 0.0]);
         for q in uv.iter_mut() { q[0] += sh[0]; q[1] += sh[1]; }

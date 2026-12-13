@@ -1,4 +1,5 @@
 //! Primitive solids as exact B-rep bodies (one closed shell each).
+use kcore::dmath::Det;
 use crate::geom::*;
 use crate::nurbs::{ConicC, ExtrS, LineC};
 use crate::topo::*;
@@ -188,9 +189,9 @@ impl Seg { fn end(&self) -> [f64; 2] { match *self { Seg::Line { end } | Seg::Ar
 #[derive(Clone, Debug)]
 pub struct Ring { pub start: [f64; 2], pub segs: Vec<Seg> }
 type P2 = [f64; 2];
-fn d2(a: P2, b: P2) -> f64 { (a[0] - b[0]).hypot(a[1] - b[1]) }
+fn d2(a: P2, b: P2) -> f64 { (a[0] - b[0]).dhypot(a[1] - b[1]) }
 /// counter-clockwise angle from direction a to direction b (3D, about the unit normal n)
-fn ccw_angle(a: V, b: V, n: V) -> f64 { dot(n, cross(a, b)).atan2(dot(a, b)).rem_euclid(2.0 * PI) }
+fn ccw_angle(a: V, b: V, n: V) -> f64 { dot(n, cross(a, b)).datan2(dot(a, b)).rem_euclid(2.0 * PI) }
 impl Ring {
     /// closed polygon through the points (in order)
     pub fn polygon(pts: &[P2]) -> Ring { Ring { start: pts[0], segs: (1..=pts.len()).map(|i| Seg::Line { end: pts[i % pts.len()] }).collect() } }
@@ -209,7 +210,7 @@ impl Ring {
     /// sweep angle of an arc segment from p to q
     fn sweep(p: P2, q: P2, c: P2, ccw: bool, full: bool) -> f64 {
         if full { return 2.0 * PI; }
-        let (a, b) = ((p[1] - c[1]).atan2(p[0] - c[0]), (q[1] - c[1]).atan2(q[0] - c[0]));
+        let (a, b) = ((p[1] - c[1]).datan2(p[0] - c[0]), (q[1] - c[1]).datan2(q[0] - c[0]));
         (if ccw { b - a } else { a - b }).rem_euclid(2.0 * PI)
     }
     /// polyline through the loop with arcs sampled finely (validation and orientation only)
@@ -223,8 +224,8 @@ impl Ring {
                 let (p, r) = (vs[i], d2(vs[i], center));
                 let sw = Self::sweep(p, end, center, ccw, n == 1);
                 let k = (sw / (PI / 64.0)).ceil() as usize;
-                let a0 = (p[1] - center[1]).atan2(p[0] - center[0]);
-                for j in 1..k { let a = a0 + if ccw { 1.0 } else { -1.0 } * sw * j as f64 / k as f64; out.push([center[0] + r * a.cos(), center[1] + r * a.sin()]); }
+                let a0 = (p[1] - center[1]).datan2(p[0] - center[0]);
+                for j in 1..k { let a = a0 + if ccw { 1.0 } else { -1.0 } * sw * j as f64 / k as f64; out.push([center[0] + r * a.dcos(), center[1] + r * a.dsin()]); }
             }
         }
         out
@@ -287,7 +288,7 @@ impl Xf {
     fn translate(t: V) -> Xf { Xf { r: WORLD, t } }
     /// right-handed rotation by `a` about the axis through o with unit direction k
     fn rotation(o: V, k: V, a: f64) -> Xf {
-        let (s, c) = a.sin_cos();
+        let (s, c) = a.dsin_cos();
         let m = 1.0 - c;
         let r = [[c + k[0] * k[0] * m, k[0] * k[1] * m - k[2] * s, k[0] * k[2] * m + k[1] * s],
                  [k[1] * k[0] * m + k[2] * s, c + k[1] * k[1] * m, k[1] * k[2] * m - k[0] * s],
@@ -469,7 +470,7 @@ pub fn revolve(p: &Profile, axis_o: V, axis_d: V, angle: f64) -> Result<Body, Ma
     let circ: Vec<Vec<Option<Id<Edge>>>> = (0..m).map(|j| (0..n).map(|i| {
         if axis_v[i] { return None; }
         let (r, h) = hr(segs[i].p);
-        let (s, c) = ang[j].sin_cos();
+        let (s, c) = ang[j].dsin_cos();
         Some(arc(&mut b, addv(axis_o, mulv(za, h)), addv(mulv(xa, c), mulv(ya, s)), addv(mulv(xa, -s), mulv(ya, c)), r, [w[j][i], w[j + 1][i]], ang[j + 1] - ang[j]))
     }).collect()).collect();
     let ext = 1.6 * reach(p, axis_o).max(1e-9);

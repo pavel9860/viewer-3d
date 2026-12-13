@@ -2,6 +2,7 @@
 //! that split the region into y-monotone pieces (holes need no bridges), each piece is triangulated with a stack.
 //! Orientation decisions use exact predicates; the vertex order is total (y down, then x, then index), so
 //! horizontal edges and repeated points are handled by the same rules.
+use kcore::dmath::Det;
 use crate::exact::orient2d;
 use crate::trim::P2;
 use std::cmp::Ordering;
@@ -74,7 +75,7 @@ fn cancel_slits(rings: &[Vec<P2>], force: bool) -> (Vec<Vec<(P2, (usize, usize))
             cyc.push((a, cur));
             // next: among the unused outgoing segments at b, the one making the smallest clockwise turn from the way back
             let next = out_at.get(&key(b)).into_iter().flatten().copied().filter(|c| !used.contains(c) || *c == s).min_by(|&x, &y| {
-                let ang = |c: (usize, usize)| { let (p, q) = seg(c.0, c.1); let back = [a[0] - b[0], a[1] - b[1]]; let d = [q[0] - p[0], q[1] - p[1]]; let t = (back[0] * d[1] - back[1] * d[0]).atan2(back[0] * d[0] + back[1] * d[1]); if t <= 0.0 { t + std::f64::consts::TAU } else { t } };
+                let ang = |c: (usize, usize)| { let (p, q) = seg(c.0, c.1); let back = [a[0] - b[0], a[1] - b[1]]; let d = [q[0] - p[0], q[1] - p[1]]; let t = (back[0] * d[1] - back[1] * d[0]).datan2(back[0] * d[0] + back[1] * d[1]); if t <= 0.0 { t + std::f64::consts::TAU } else { t } };
                 ang(x).total_cmp(&ang(y))
             });
             match next { Some(n) if n != s => cur = n, _ => break }

@@ -5,6 +5,7 @@
 //! Hermite curve (kind 3) refined until its sampled distance from the edge is within the tolerance, and that distance
 //! is in the loss list. A face on any other surface, or with an edge that has neither a curve nor two vertices, is not
 //! written: it goes to the IR's skipped records and the loss list names it.
+use kcore::dmath::Det;
 use crate::cgm::Hermite;
 use crate::cgm_quad::{near, quad, Quad};
 use crate::step_write::window;
@@ -75,19 +76,19 @@ fn plane_circle(q: &Quad, uv: &[[f64; 2]], exact: f64, tol: f64) -> Option<Pc> {
     let (p, m, e) = (uv[0], uv[uv.len() / 2], uv[uv.len() - 1]);
     let (ax, ay, bx, by) = (m[0] - p[0], m[1] - p[1], e[0] - p[0], e[1] - p[1]);
     let det = 2.0 * (ax * by - ay * bx);
-    if det.abs() < 1e-14 * (ax.hypot(ay) * bx.hypot(by)).max(1e-300) { return None; }
+    if det.abs() < 1e-14 * (ax.dhypot(ay) * bx.dhypot(by)).max(1e-300) { return None; }
     let (sa, sb) = (ax * ax + ay * ay, bx * bx + by * by);
     let c = [p[0] + (by * sa - ay * sb) / det, p[1] + (ax * sb - bx * sa) / det];
-    let r = (p[0] - c[0]).hypot(p[1] - c[1]);
+    let r = (p[0] - c[0]).dhypot(p[1] - c[1]);
     // the angle grows along the samples, without jumps
-    let mut ang = vec![(p[1] - c[1]).atan2(p[0] - c[0])];
-    for w in &uv[1..] { let t = (w[1] - c[1]).atan2(w[0] - c[0]); ang.push(near(t, *ang.last().unwrap(), TAU)); }
+    let mut ang = vec![(p[1] - c[1]).datan2(p[0] - c[0])];
+    for w in &uv[1..] { let t = (w[1] - c[1]).datan2(w[0] - c[0]); ang.push(near(t, *ang.last().unwrap(), TAU)); }
     let sweep = ang[ang.len() - 1] - ang[0];
     if sweep == 0.0 { return None; }
     let monotone = ang.windows(2).all(|w| (w[1] - w[0]) * sweep >= 0.0);
     let s = sweep.signum();
-    let at = |k: usize| [c[0] + r * ang[k].cos(), c[1] + r * ang[k].sin()];
-    let off = (0..uv.len()).map(|k| { let (x, y) = (at(k), uv[k]); (x[0] - y[0]).hypot(x[1] - y[1]) }).fold(0.0, f64::max);
+    let at = |k: usize| [c[0] + r * ang[k].dcos(), c[1] + r * ang[k].dsin()];
+    let off = (0..uv.len()).map(|k| { let (x, y) = (at(k), uv[k]); (x[0] - y[0]).dhypot(x[1] - y[1]) }).fold(0.0, f64::max);
     // the plane's UV is scaled by |a|: the distance in space
     let dev = off * dot(a, a).sqrt();
     (monotone && dev <= tol).then(|| Pc { kind: 2, p: vec![c[0], c[1], r, s], t: [ang[0] * r * s, ang[ang.len() - 1] * r * s], fit_dev: (dev > exact).then_some(dev), off: 0.0 })
@@ -451,7 +452,7 @@ mod tests {
         let line = |u: f64, up: bool| Pc { kind: 1, p: if up { vec![u, -hp, 0.0, 2.0 * hp] } else { vec![u, hp, 0.0, -2.0 * hp] }, t: [0.0, 1.0], fit_dev: None, off: 0.0 };
         let m = 120;
         let mut pcs: Vec<Pc> = (0..m).map(|i| line(i as f64 * 0.05, i % 2 == 0)).collect();
-        let t = std::time::Instant::now();
+        let t = crate::clock::Instant::now();
         align_loop(&q, &mut pcs, &vec![true; m], true);
         assert!(t.elapsed().as_secs_f64() < 5.0);
         // every run moved by at most two periods

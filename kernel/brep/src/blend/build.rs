@@ -1,4 +1,5 @@
 //! Edges, end curves and faces of the rebuilt body.
+use kcore::dmath::Det;
 use super::*;
 use std::f64::consts::PI;
 
@@ -38,7 +39,7 @@ impl<'a> Ctx<'a> {
         let (w0, w1) = (sub(self.pos(c0), o), sub(self.pos(c1), o));
         let x = unit(w0);
         let y = unit(sub(w1, mulv(x, dot(w1, x))));
-        let theta = dot(x, unit(w1)).clamp(-1.0, 1.0).acos();
+        let theta = dot(x, unit(w1)).clamp(-1.0, 1.0).dacos();
         Ok(self.new_edge(i, Arc::new(ConicC { c: o, x, y, a: norm(w0), b: norm(w0) }), [c0, c1], [0.0, theta]))
     }
 

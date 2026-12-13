@@ -1,6 +1,7 @@
 //! What a writer cannot state exactly is fitted by a C1 cubic spline (Hermite data from the source's own first
 //! derivatives, intervals bisected where the measured gap exceeds the tolerance) and the gap is reported; a loss
 //! list names every such case.
+use kcore::dmath::Det;
 use crate::convert::{hermite_cps, hermite_knots};
 use crate::geom::*;
 use crate::nurbs::{BspC, BspS, Crv};
@@ -103,8 +104,8 @@ mod tests {
     struct Wave;
     impl Surf for Wave {
         fn ev(&self, u: f64, v: f64) -> D2 {
-            D2 { p: [u, v, (2.0 * u).sin() * v.cos()], u: [1.0, 0.0, 2.0 * (2.0 * u).cos() * v.cos()], v: [0.0, 1.0, -(2.0 * u).sin() * v.sin()],
-                 uu: [0.0; 3], uv: [0.0, 0.0, -2.0 * (2.0 * u).cos() * v.sin()], vv: [0.0; 3] }
+            D2 { p: [u, v, (2.0 * u).dsin() * v.dcos()], u: [1.0, 0.0, 2.0 * (2.0 * u).dcos() * v.dcos()], v: [0.0, 1.0, -(2.0 * u).dsin() * v.dsin()],
+                 uu: [0.0; 3], uv: [0.0, 0.0, -2.0 * (2.0 * u).dcos() * v.dsin()], vv: [0.0; 3] }
         }
         fn dom(&self) -> [f64; 4] { [0.0, 3.0, 0.0, 2.0] }
         fn uv_of(&self, p: V) -> [f64; 2] { [p[0], p[1]] }
@@ -112,7 +113,7 @@ mod tests {
     }
     struct Helix;
     impl Crv for Helix {
-        fn ev(&self, t: f64) -> (V, V, V) { ([t.cos(), t.sin(), 0.3 * t], [-t.sin(), t.cos(), 0.3], [-t.cos(), -t.sin(), 0.0]) }
+        fn ev(&self, t: f64) -> (V, V, V) { ([t.dcos(), t.dsin(), 0.3 * t], [-t.dsin(), t.dcos(), 0.3], [-t.dcos(), -t.dsin(), 0.0]) }
         fn range(&self) -> (f64, f64) { (0.0, 9.0) }
         fn kind(&self) -> CrvKind<'_> { CrvKind::Opaque }
     }

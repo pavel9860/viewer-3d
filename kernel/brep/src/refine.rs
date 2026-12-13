@@ -10,6 +10,7 @@
 //! the face); refining by bisection alone keeps the shapes it starts from, and multiplied needles (a sphere at chord
 //! 1e-3 of its radius / 1e4: 768k triangles for ~36k needed). Chordal checks alone also accept needles whose vertices
 //! lie on the surface but whose planes cut across it (Schwarz's lantern); Delaunay in the metric excludes them.
+use kcore::dmath::Det;
 use crate::geom::*;
 use crate::trim::P2;
 use crate::fxhash::{FxMap, FxSet};
@@ -341,7 +342,7 @@ mod tests {
     fn thin_cylinder_strip_has_no_lantern() {
         let r = 40.0;
         let ev = |q: P2| {
-            let (s, c) = (q[0] / r).sin_cos();
+            let (s, c) = (q[0] / r).dsin_cos();
             D2 { p: [q[1], r * c, r * s], u: [0.0, -s, c], v: [1.0, 0.0, 0.0], uu: [0.0, -c / r, -s / r], uv: [0.0; 3], vv: [0.0; 3] }
         };
         let (u0, u1, n) = (std::f64::consts::PI * r, 2.0 * std::f64::consts::PI * r, 32);
@@ -376,8 +377,8 @@ mod tests {
     fn a_facet_turned_over_by_the_curvature_of_a_ring_is_split() {
         let (rr, r) = (10.0, 1.5);
         let ev = |q: P2| {
-            let (sa, ca) = q[0].sin_cos();
-            let (sb, cb) = q[1].sin_cos();
+            let (sa, ca) = q[0].dsin_cos();
+            let (sb, cb) = q[1].dsin_cos();
             let w = rr + r * cb;
             D2 { p: [w * ca, w * sa, r * sb], u: [-w * sa, w * ca, 0.0], v: [-r * sb * ca, -r * sb * sa, r * cb],
                  uu: [-w * ca, -w * sa, 0.0], uv: [r * sb * sa, -r * sb * ca, 0.0], vv: [-r * cb * ca, -r * cb * sa, -r * sb] }

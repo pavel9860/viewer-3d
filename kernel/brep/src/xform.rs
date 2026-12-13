@@ -3,6 +3,7 @@
 //! The result shares nothing mutable with the input: vertices are moved, every edge curve and face surface is
 //! wrapped in a placement over the shared original (`MovedC`, `Moved`), topology, tolerances and provenance are
 //! kept. Reflections are rejected (they would reverse every face's orientation).
+use kcore::dmath::Det;
 use crate::geom::*;
 use crate::nurbs::{Crv, MovedC};
 use crate::topo::Body;
@@ -14,7 +15,7 @@ pub enum XformError { NotRotation(String) }
 /// rows of the rotation about unit axis `a` by `angle` (right-handed)
 pub fn axis_angle(a: V, angle: f64) -> [V; 3] {
     let a = unit(a);
-    let (s, c) = angle.sin_cos();
+    let (s, c) = angle.dsin_cos();
     let k = 1.0 - c;
     [[c + a[0] * a[0] * k, a[0] * a[1] * k - a[2] * s, a[0] * a[2] * k + a[1] * s],
      [a[1] * a[0] * k + a[2] * s, c + a[1] * a[1] * k, a[1] * a[2] * k - a[0] * s],

@@ -1,4 +1,5 @@
 //! Exact-surface integrals (enclosed volume, area) over faces triangulated in parameter space.
+use kcore::dmath::Det;
 use crate::geom::*;
 use crate::topo::*;
 use crate::trim::{Trim, P2};
@@ -53,7 +54,7 @@ fn integral_trim(b: &Body, f: Id<Face>) -> Trim {
     for &(e, _) in loops.iter().flatten() {
         for v in b.edges.get(e).v { let p = b.vertices.get(v).p; for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); } }
     }
-    let size = (0..3).map(|k| (hi[k] - lo[k]).max(0.0)).fold(0.0f64, |a, x| a.hypot(x));
+    let size = (0..3).map(|k| (hi[k] - lo[k]).max(0.0)).fold(0.0f64, |a, x| a.dhypot(x));
     let fc = b.faces.get(f);
     let sag = if size > 0.0 { 1e-4 * size } else { crate::trim::SAG };
     Trim::with_edge_sag(b, fc.surface.as_ref(), fc.sense, &loops, &|_| sag)
@@ -106,7 +107,7 @@ fn integral(b: &Body, faces: &[Id<Face>], trims: Vec<Trim>, g: Integrand, unsign
         let area_uv = ((t.bb[1] - t.bb[0]) * (t.bb[3] - t.bb[2])).abs().max(1e-300);
         let jmax = t.loops.iter().flatten().flat_map(|it| it.uv.iter()).map(|&q| { let r = t.raw(q); darea(&s.ev(r[0], r[1])) }).fold(0.0, f64::max);
         let pts: Vec<V> = t.loops.iter().flatten().flat_map(|it| it.p.iter().copied()).collect();
-        let ext = (0..3).map(|k| { let (lo, hi) = pts.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[k]), h.max(p[k]))); (hi - lo).max(0.0) }).fold(0.0f64, |a, x| a.hypot(x));
+        let ext = (0..3).map(|k| { let (lo, hi) = pts.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[k]), h.max(p[k]))); (hi - lo).max(0.0) }).fold(0.0f64, |a, x| a.dhypot(x));
         let floor = (jmax * area_uv * ext).max(1e-300);
         // the accuracy the face's data supports: its edges lie on its surface only within the B-rep tolerances
         // (STEP faces: edge curves a few 1e-6 off), so the boundary integrand carries that much noise; integrating

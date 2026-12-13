@@ -4,6 +4,7 @@
 //! surfaces to kind 5, extrusions to 12, revolutions to 9 (profile curves as lines or B-splines, a conic as its
 //! rational spline); a surface without closed form is fitted by a B-spline (kind 5) and the deviation is a loss.
 //! Those not given by formula are inverted by Newton steps from the previous point of a curve.
+use kcore::dmath::Det;
 use crate::cgm::Model;
 use crate::convert::{conic_arc, euclid, polyline_spline};
 use crate::fit::{fit_curve, fit_surface, Losses};
@@ -65,7 +66,7 @@ impl Quad {
     pub fn plane(&self) -> Option<(V, V)> { if let Inv::Plane { a, b, .. } = self.inv { Some((a, b)) } else { None } }
     /// (u, v) of a point of the surface; None where the coordinate is free (a pole, an apex, the torus axis)
     fn inverse(&self, p: V) -> [Option<f64>; 2] {
-        let ang = |w: V, x: V, y: V| { let (a, b) = (dot(w, x), dot(w, y)); (b.atan2(a), a.hypot(b)) };
+        let ang = |w: V, x: V, y: V| { let (a, b) = (dot(w, x), dot(w, y)); (b.datan2(a), a.dhypot(b)) };
         let (u, v) = match &self.inv {
             Inv::Plane { o, a, b } => {
                 let (w, aa, ab, bb) = (sub(p, *o), dot(*a, *a), dot(*a, *b), dot(*b, *b));
@@ -83,12 +84,12 @@ impl Quad {
             Inv::Sphere { o, x, y, z, k } => {
                 let w = sub(p, *o);
                 let (a, rho) = ang(w, *x, *y);
-                ((rho > 1e-7 * norm(w)).then_some(k * a), k * dot(w, *z).atan2(rho))
+                ((rho > 1e-7 * norm(w)).then_some(k * a), k * dot(w, *z).datan2(rho))
             }
             Inv::Torus { o, x, y, z, big, r, su, sv } => {
                 let w = sub(p, *o);
                 let (a, rho) = ang(w, *x, *y);
-                ((rho > 1e-7 * (big + r)).then_some(su * a), sv * dot(w, *z).atan2(rho - big))
+                ((rho > 1e-7 * (big + r)).then_some(su * a), sv * dot(w, *z).datan2(rho - big))
             }
             Inv::Generic => { let w = self.middle(self.global(p)); let f = self.free(w); return [(!f[0]).then_some(w[0]), (!f[1]).then_some(w[1])]; }
         };
@@ -165,9 +166,9 @@ impl Quad {
                 let at = |k: usize| [self.p[k], self.p[k + 1], self.p[k + 2]];
                 let (o, x, y, z) = (at(0), at(3), at(6), at(9));
                 let (w, q) = (sub(c, o), sub(p, o));
-                let (a0, a1) = ((dot(w, y)).atan2(dot(w, x)), (dot(q, y)).atan2(dot(q, x)));
-                let (r0, r1) = ((dot(w, x)).hypot(dot(w, y)), (dot(q, x)).hypot(dot(q, y)));
-                ([t, a1 - a0], (r0 - r1).hypot(dot(w, z) - dot(q, z)))
+                let (a0, a1) = ((dot(w, y)).datan2(dot(w, x)), (dot(q, y)).datan2(dot(q, x)));
+                let (r0, r1) = ((dot(w, x)).dhypot(dot(w, y)), (dot(q, x)).dhypot(dot(q, y)));
+                ([t, a1 - a0], (r0 - r1).dhypot(dot(w, z) - dot(q, z)))
             }
         };
         const N: usize = 128;
@@ -345,8 +346,8 @@ pub fn quad(s: &dyn Surf, rg: &Rigid, win: Option<[f64; 4]>, tol: f64, losses: &
             // the IR cone grows with its axis: a cone whose radius falls along z has its axis reversed
             let (o, x, y, z) = frame(apex, x, y, z);
             let z = if t < 0.0 { mulv(z, -1.0) } else { z };
-            let a = 1.0f64.atan2(t.abs());
-            Quad::new(6, cat(&[&o, &x, &y, &z, &[a, 0.0, 1.0]]), Inv::Cone { o, x, y, z, su: 1.0, sa: a.sin(), ca: a.cos() })
+            let a = 1.0f64.datan2(t.abs());
+            Quad::new(6, cat(&[&o, &x, &y, &z, &[a, 0.0, 1.0]]), Inv::Cone { o, x, y, z, su: 1.0, sa: a.dsin(), ca: a.dcos() })
         }
         SurfKind::Sphere { c, x, y, z, r } => {
             let (o, x, y, z) = frame(c, x, y, z);
