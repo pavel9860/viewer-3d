@@ -1238,13 +1238,21 @@ const std::vector<std::pair<std::string, Handler>>& handlers() {
          }},
         {"unreferenced-polylines", [](Ctx& c, std::string&) {
              std::set<std::uint32_t> used;  // reached from the root, as the encoder counts them (a node nothing links to is not)
-             for (std::uint32_t id : reachable_nodes(c.src)) used.insert(c.src.nodes[id].polylines.begin(), c.src.nodes[id].polylines.end());
-             const bool r = used.size() < c.src.polylines.size();
+             for (std::uint32_t id : reachable_nodes(c.s)) used.insert(c.s.nodes[id].polylines.begin(), c.s.nodes[id].polylines.end());
+             const bool r = used.size() < c.s.polylines.size();
              if (c.is("gltf") || c.is("3mf") || c.is("dxf") || c.is("3dxml")) {  // only the polylines reached from the root remain
-                 const std::vector<std::uint32_t> reach = reachable_nodes(c.src);
-                 for (std::uint32_t id = 0; id < c.s.nodes.size() && id < c.src.nodes.size(); ++id)
+                 const std::vector<std::uint32_t> reach = reachable_nodes(c.s);
+                 for (std::uint32_t id = 0; id < c.s.nodes.size(); ++id)
                      if (std::find(reach.begin(), reach.end(), id) == reach.end()) c.s.nodes[id].polylines.clear();
-                 map_polylines(c.s, [](const Polyline& p) { return std::vector<Polyline>{p}; });
+                 std::map<std::uint32_t, std::uint32_t> at;  // kept polylines in order of first use; one used by several nodes stays one
+                 std::vector<Polyline> kept;
+                 for (Node& n : c.s.nodes)
+                     for (std::uint32_t& li : n.polylines) {
+                         const auto it = at.emplace(li, std::uint32_t(kept.size()));
+                         if (it.second) kept.push_back(c.s.polylines[li]);
+                         li = it.first->second;
+                     }
+                 c.s.polylines = std::move(kept);
              }
              return r;
          }},
