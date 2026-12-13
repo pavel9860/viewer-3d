@@ -128,6 +128,8 @@ endif()
 
 # --- WebAssembly module ------------------------------------------------------------------------
 if(EMSCRIPTEN)
+  # the library throws and catches inside itself (speculative parsing, DecodeError handling): without this those catches never run in WASM
+  target_compile_options(cadcore PRIVATE -fexceptions)
   add_executable(cadcore_wasm wasm/bindings.cpp)
   target_link_libraries(cadcore_wasm PRIVATE cadcore)
   target_link_options(cadcore_wasm PRIVATE

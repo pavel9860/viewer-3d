@@ -449,6 +449,11 @@ Scene decode(ByteView d, const DecodeOptions& options) {
         const auto base = std::uint32_t(scene.meshes.size());
         for (auto& m : p->scene.meshes) scene.meshes.push_back(std::move(m));
         for (std::uint32_t i = base; i < scene.meshes.size(); ++i) scene.nodes[p->node].meshes.push_back(i);
+        for (auto& b : p->scene.brep_parts) {
+            b.node = p->node;
+            b.warning = p->path + ": " + b.warning;
+            scene.brep_parts.push_back(std::move(b));
+        }
         for (const auto& w : p->scene.warnings) scene.warnings.push_back(p->path + ": " + w);
         for (const auto& n : p->scene.notes) scene.notes.push_back(p->path + ": " + n);
     }

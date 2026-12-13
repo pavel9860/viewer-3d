@@ -4,3 +4,4 @@ pub mod cgm_mesh;
 pub mod cgm_quad;
 pub mod cgm_write;
 pub mod hash;
+pub mod view;

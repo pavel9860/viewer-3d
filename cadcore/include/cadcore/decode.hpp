@@ -52,6 +52,7 @@ struct DecodeOptions {
     ResourceLoader load_resource;      // may be empty: external references then raise MissingResource warnings
     ResourceLister list_resources;     // used to find linked CATIA documents when locate_document is empty
     DocumentLocator locate_document;   // optional, preferred over scanning list_resources
+    bool exact_brep = false;           // CATIA parts without stored tessellation: also decode the exact B-rep (Scene::brep_parts)
 };
 
 struct FormatInfo {

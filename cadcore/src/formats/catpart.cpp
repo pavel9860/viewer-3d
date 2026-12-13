@@ -25,6 +25,7 @@
 
 #include "core/parallel.hpp"
 #include "formats/catia/cgm.hpp"
+#include "formats/catia/cgm_model.hpp"
 #include "formats/catia/data.hpp"
 #include "formats/registry.hpp"
 
@@ -538,7 +539,32 @@ Scene decode(ByteView d, const DecodeOptions& options) {
         else ++without_faces;
     }
     if (without_faces) scene.warnings.push_back(std::to_string(without_faces) + " point lists without a face list");
-    if (scene.meshes.empty()) scene.warnings.push_back(exact_brep_only(d));
+    if (scene.meshes.empty()) {
+        scene.warnings.push_back(exact_brep_only(d));
+        if (options.exact_brep) {
+            // the exact geometry for the caller to mesh; a part whose B-rep cannot be read keeps the warning alone
+            const char* stage = "locate";
+            try {
+                namespace cgm = formats::catia::cgm;
+                const auto stream_found = cgm::locate_stream(d);
+                if (stream_found.data) {
+                    stage = "frame";
+                    const cgm::Stream st = cgm::frame(ByteView(stream_found.data->data(), stream_found.data->size()));
+                    std::vector<std::vector<std::uint32_t>> shown;
+                    stage = "see_body_lists";
+                    try { shown = cgm::see_body_lists(d); } catch (const DecodeError&) {}
+                    stage = "decode";
+                    BrepPart p;
+                    p.warning = scene.warnings.back();
+                    const cgm::Ir ir = cgm::decode(st, shown);
+                    stage = "serialize";
+                    p.ir = cgm::serialize(ir);
+                    scene.brep_parts.push_back(std::move(p));
+                }
+            } catch (const std::exception& e) { scene.warnings.push_back(std::string("exact B-rep not readable (") + stage + "): " + e.what()); }
+            catch (...) { scene.warnings.push_back(std::string("exact B-rep not readable (") + stage + ")"); }
+        }
+    }
     return scene;
 }
 

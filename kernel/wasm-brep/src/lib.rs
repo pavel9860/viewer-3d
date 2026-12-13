@@ -75,6 +75,29 @@ pub unsafe extern "C" fn step_view_mesh(p: *const u8, n: usize) -> usize {
         Err(e) => { *RESULT.lock().unwrap() = e; 0 }
     }
 }
+/// CGM IR bytes -> the viewer's geometry for a part without stored tessellation (`cgmir::view::geometry`); returns the length of the
+/// block at `mesh_ptr` (0 on failure, message in the result buffer): u32 vertices, u32 triangles, u32 faces, f32 positions, u32
+/// triangle indices, u32 triangles per face.
+///
+/// # Safety
+/// `p` must point at `n` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cgm_view_geometry(p: *const u8, n: usize) -> usize {
+    let raw = unsafe { std::slice::from_raw_parts(p, n) };
+    match cgmir::view::geometry(raw, brep::par::WORKERS) {
+        Ok(g) => {
+            let mut b = Vec::with_capacity(12 + 4 * (g.pos.len() + g.tri.len() + g.face_tris.len()));
+            for x in [g.pos.len() / 3, g.tri.len() / 3, g.face_tris.len()] { b.extend((x as u32).to_le_bytes()); }
+            for x in &g.pos { b.extend(x.to_le_bytes()); }
+            for x in g.tri.iter().chain(&g.face_tris) { b.extend(x.to_le_bytes()); }
+            let l = b.len();
+            *MESH.lock().unwrap() = b;
+            *RESULT.lock().unwrap() = format!("{} faces, {} failed", g.face_tris.len(), g.failed);
+            l
+        }
+        Err(e) => { *RESULT.lock().unwrap() = e; 0 }
+    }
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn mesh_ptr() -> *const u8 { MESH.lock().unwrap().as_ptr() }
 #[unsafe(no_mangle)]

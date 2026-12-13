@@ -155,5 +155,29 @@ const evs = w => ({
   const txt = w.document.getElementById('stat').textContent;
   check(/edges/.test(txt) && !/loading/.test(txt), 'the status line reports the edges after loading: ' + txt);
 }
+// ---- parts shown from their exact B-rep (no stored tessellation): a CATPart and a CATProduct that has one
+// (meshes/brep/: git-ignored local files, see files.json; the block is skipped when they are absent)
+{
+  const list = await fetch('meshes/brep/files.json').then(r => (r.ok ? r.json() : null)).catch(() => null);
+  if (!list) console.log('skipped: no meshes/brep/files.json');
+  else {
+    const w = await load('preview.html'), A = w.__app, msg = () => w.document.getElementById('msg').textContent;
+    const file = async (dir, n) => new w.File([await (await fetch(`meshes/brep/${dir}${encodeURIComponent(n)}`)).blob()], n);
+    await A.openItems([{ file: await file('', list.part), rel: list.part }]);
+    for (let i = 0; i < 200 && w.__first.name !== list.part; i++) await sleep(50);
+    check(w.__first.name === list.part && w.__first.triangles > 0, `a B-rep-only CATPart displays (${w.__first.triangles} triangles): ` + msg());
+    check(!A.S.warnings.some(x => /exact B-rep only/.test(x)), 'its loss warning is gone');
+    check(A.S.brepIr && A.S.brepIr.length === 1 && A.S.brepIr[0].length > 0, 'its exact B-rep (CGM IR) is kept in the page');
+    const pd = list.product, items = await Promise.all(pd.files.map(async n => ({ file: await file('product/', n), rel: 'P/' + n })));
+    A.openItems(items);   // several products in the folder: the page asks which to open
+    for (let i = 0; i < 100 && ![...w.document.querySelectorAll('button.pick')].length; i++) await sleep(50);
+    const pick = [...w.document.querySelectorAll('button.pick')].find(b => b.textContent.endsWith(pd.main));
+    if (pick) pick.click();
+    for (let i = 0; i < 600 && w.__first.name !== pd.main; i++) await sleep(50);
+    check(w.__first.name === pd.main && w.__first.triangles > 0, `a CATProduct with a B-rep-only part displays (${w.__first.triangles} triangles): ` + msg());
+    check(A.S.brepIr && A.S.brepIr.length >= 1, 'the product keeps the IR of its B-rep part');
+    check(!A.S.warnings.some(x => /exact B-rep only/.test(x)), 'the product has no B-rep loss warning left: ' + A.S.warnings.slice(0, 2).join(' | '));
+  }
+}
 document.getElementById('out').textContent = fails.length ? 'FAILED\n' + fails.join('\n') : 'ALL PASS';
 </script>

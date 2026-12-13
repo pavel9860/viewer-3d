@@ -83,6 +83,30 @@ void Scene::make_flat_root(const std::string& name) {
     nodes.push_back(std::move(root));
 }
 
+void Scene::attach_brep_mesh(std::size_t i, std::vector<float> positions, std::vector<std::uint32_t> indices, const std::vector<std::uint32_t>& face_triangles) {
+    BrepPart& b = brep_parts.at(i);
+    if (indices.empty()) {   // meshed to nothing: the loss stays, said exactly
+        const auto w = std::find(warnings.begin(), warnings.end(), brep_parts.at(i).warning);
+        if (w != warnings.end()) *w += " (the exact B-rep gave no triangles)";
+        return;
+    }
+    Mesh m;
+    m.name = "exact B-rep";
+    m.positions = std::move(positions);
+    m.indices = std::move(indices);
+    m.kind = BodyKind::Solid;
+    std::uint32_t first = 0;
+    for (std::uint32_t n : face_triangles) { m.groups.push_back({first, n, m.color}); first += n; }
+    if (nodes.empty()) make_flat_root();
+    const std::uint32_t mi = std::uint32_t(meshes.size());
+    meshes.push_back(std::move(m));
+    nodes.at(b.node == kNoNode ? 0 : b.node).meshes.push_back(mi);
+    const auto w = std::find(warnings.begin(), warnings.end(), b.warning);
+    if (w != warnings.end()) warnings.erase(w);
+    b.ir.clear();
+    b.ir.shrink_to_fit();
+}
+
 const std::vector<const Decoder*>& decoders() {
     static const std::vector<const Decoder*> all = formats::all_decoders();
     return all;

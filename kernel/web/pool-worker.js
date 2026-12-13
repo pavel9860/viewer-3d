@@ -101,6 +101,29 @@ function viewStep(bytes) {
     return { mesh, info };
   });
 }
+// The parts the scene shows from their exact B-rep (no stored tessellation): meshed here by kbrep (cgmir), the triangles go back
+// into the scene, the IR bytes are kept for the page (picking and measuring later). Returns [{ ir, ms, triangles, failed }].
+function meshBreps(s) {
+  const out = [];
+  for (let i = 0, n = s.brepCount(); i < n; i++) {
+    const ir = s.brepIr(i).slice(), t0 = performance.now(), x = kbrep();
+    const r = withBytes(x, ir, (p, len) => {
+      const l = x.cgm_view_geometry(p, len);
+      const info = new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.result_ptr(), x.result_len()).slice());
+      if (!l) return { error: info };
+      const b = new Uint8Array(x.memory.buffer, x.mesh_ptr(), l).slice();
+      x.mesh_free();
+      return { b, info };
+    });
+    if (r.error) { out.push({ ir, ms: performance.now() - t0, triangles: 0, error: r.error }); continue; }
+    const dv = new DataView(r.b.buffer), nv = dv.getUint32(0, true), nt = dv.getUint32(4, true), nf = dv.getUint32(8, true);
+    const pos = new Float32Array(r.b.buffer.slice(12, 12 + 12 * nv)), tri = new Uint32Array(r.b.buffer.slice(12 + 12 * nv, 12 + 12 * nv + 12 * nt));
+    const faces = new Uint32Array(r.b.buffer.slice(12 + 12 * nv + 12 * nt, 12 + 12 * nv + 12 * nt + 4 * nf));
+    s.attachBrep(i, pos, tri, faces);
+    out.push({ ir, ms: performance.now() - t0, triangles: nt, info: r.info });
+  }
+  return out;
+}
 async function job(kind, p) {
   if (kind === 'view-step') { const r = viewStep(p.bytes); if (r.error) throw new Error(r.error); return { result: r, transfer: [r.mesh.buffer] }; }
   if (kind === 'step-mesh') return brepJob('step_mesh_hash', p.bytes);
@@ -112,7 +135,12 @@ async function job(kind, p) {
     const set = p.entries ? resolvers(p.entries, p.main) : null;
     const bytes = set ? set.read(set.byPath.get(norm(p.main))) : p.bytes;
     const s = cad.decode(bytes, set ? p.main.split('/').pop() : p.name, set?.resolver ?? null, null, set?.locator ?? null);
-    if (kind === 'view-decode') { const mesh = s.viewMesh(); const info = { format: s.format(), warnings: s.warnings() }; s.delete(); return { result: { mesh, info }, transfer: [mesh.buffer] }; }
+    if (kind === 'view-decode') {
+      const brep = meshBreps(s);
+      const mesh = s.viewMesh(), info = { format: s.format(), warnings: s.warnings(), brepMs: brep.map((b) => b.ms), brepTriangles: brep.map((b) => b.triangles) };
+      s.delete();
+      return { result: { mesh, info, brep: brep.map((b) => b.ir) }, transfer: [mesh.buffer, ...brep.map((b) => b.ir.buffer)] };
+    }
     const r = { format: s.format(), hash: s.hash(), warnings: s.warnings(), meshes: s.meshCount(), nodes: s.nodeCount(), triangles: placedTriangles(s) };
     s.delete();
     return r;

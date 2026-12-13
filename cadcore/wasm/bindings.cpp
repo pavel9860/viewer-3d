@@ -16,6 +16,13 @@ using namespace cadcore;
 
 namespace {
 
+// a JS typed array of T copied into a vector
+template <class T> std::vector<T> vec(const val& a) {
+    std::vector<T> v(a["length"].as<size_t>());
+    val(emscripten::typed_memory_view(v.size(), v.data())).call<void>("set", a);
+    return v;
+}
+
 template <class T> val view(const std::vector<T>& v) {
     return val(emscripten::typed_memory_view(v.size(), v.data()));
 }
@@ -75,6 +82,13 @@ public:
         a.call<void>("set", val(emscripten::typed_memory_view(v.bytes.size(), v.bytes.data())));
         return a;
     }
+    // Parts shown from their exact B-rep: how many are waiting for triangles, the IR of one (a Uint8Array to mesh with
+    // kernel/cgmir), and its triangles once meshed (positions, indices, triangles per face).
+    unsigned brepCount() const { return unsigned(s_->brep_parts.size()); }
+    val brepIr(unsigned i) const { return view(s_->brep_parts.at(i).ir); }
+    void attachBrep(unsigned i, const val& pos, const val& tri, const val& faces) {
+        s_->attach_brep_mesh(i, vec<float>(pos), vec<std::uint32_t>(tri), vec<std::uint32_t>(faces));
+    }
     val nodeProperties(unsigned i) const {
         val a = val::array();
         for (const auto& [k, v] : s_->nodes.at(i).properties) {
@@ -107,6 +121,7 @@ std::vector<std::uint8_t> bytes_of(const val& u8) {
 SceneHandle decode_js(const val& bytes, const std::string& filename, const val& resolver, const val& lister, const val& locator) {
     DecodeOptions o;
     o.threads = 1;
+    o.exact_brep = true;   // parts without stored tessellation hand their B-rep to the page (Scene::brep_parts)
     if (resolver.typeOf().as<std::string>() == "function")
         o.load_resource = [resolver](std::string_view path) -> std::optional<Resource> {
             val r = resolver(std::string(path));
@@ -158,6 +173,7 @@ EMSCRIPTEN_BINDINGS(cadcore) {
         .function("polylinePoints", &SceneHandle::polylinePoints).function("polylineColor", &SceneHandle::polylineColor)
         .function("nodeName", &SceneHandle::nodeName).function("nodeTransform", &SceneHandle::nodeTransform)
         .function("nodeMeshes", &SceneHandle::nodeMeshes).function("nodePolylines", &SceneHandle::nodePolylines)
+        .function("brepCount", &SceneHandle::brepCount).function("brepIr", &SceneHandle::brepIr).function("attachBrep", &SceneHandle::attachBrep)
         .function("viewMesh", &SceneHandle::viewMesh).function("nodeChildren", &SceneHandle::nodeChildren).function("nodeProperties", &SceneHandle::nodeProperties);
     emscripten::function("decode", &decode_js);
     emscripten::function("documentId", &document_id_js);

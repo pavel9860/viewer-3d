@@ -72,6 +72,16 @@ struct Node {
     std::vector<std::pair<std::string, std::string>> properties;
 };
 
+// A part with no stored tessellation whose exact B-rep was decoded (DecodeOptions::exact_brep): the CGM IR (cadcore/brep.hpp
+// serialization), to be meshed by the caller (the viewer meshes it with kernel/cgmir) and given back through
+// Scene::attach_brep_mesh. `node` is the node the triangles belong to (kNoNode: the scene's root, flat formats).
+constexpr std::uint32_t kNoNode = 0xffffffffu;
+struct BrepPart {
+    std::uint32_t node = kNoNode;
+    std::string warning;                // the loss warning this part causes while it is not meshed
+    std::vector<std::uint8_t> ir;
+};
+
 struct Scene {
     std::string format;                 // decoder name, e.g. "stl-binary"
     std::vector<Mesh> meshes;
@@ -80,11 +90,15 @@ struct Scene {
     double unit_to_mm = 1.0;            // multiply coordinates by this to get millimetres
     std::vector<std::string> warnings;  // content that could not be shown (a loss): always user-visible
     std::vector<std::string> notes;     // informational, no geometry lost (e.g. unsupported material extension)
+    std::vector<BrepPart> brep_parts;   // parts shown from their exact B-rep once meshed (see BrepPart)
 
     std::size_t triangle_count() const;
     std::size_t vertex_count() const;
     // Root node referencing every mesh/polyline, for flat formats.
     void make_flat_root(const std::string& name = "root");
+    // The triangles of brep_parts[i]: positions (xyz), indices (3 per triangle) and the number of triangles of each face in
+    // order (one FaceGroup per face). Adds a mesh to the part's node and drops the part's loss warning.
+    void attach_brep_mesh(std::size_t i, std::vector<float> positions, std::vector<std::uint32_t> indices, const std::vector<std::uint32_t>& face_triangles);
 };
 
 }  // namespace cadcore

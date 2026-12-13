@@ -250,7 +250,8 @@ async function openOne(main, items) {
       const root = main.rel.includes('/') ? main.rel.slice(0, main.rel.lastIndexOf('/') + 1) : '';
       r = await pool().run('view-decode', { main: main.rel, entries: items.filter(i => i.rel.startsWith(root)).map(i => ({ path: i.rel, file: i.file })) });
     }
-    const note = typeof r.info === 'string' ? r.info : `${r.info.format}${r.info.warnings.length ? ', ' + r.info.warnings.length + ' warnings' : ''}`;
+    const note = typeof r.info === 'string' ? r.info : `${r.info.format}${r.info.brepMs && r.info.brepMs.length ? ', ' + r.info.brepMs.length + ' part' + (r.info.brepMs.length > 1 ? 's' : '') + ' from the exact B-rep' : ''}${r.info.warnings.length ? ', ' + r.info.warnings.length + ' warnings' : ''}`;
+    S.brepIr = r.brep || [];   // the exact B-rep (CGM IR) of the parts shown from it, kept for picking and measuring
     openBuffer(r.mesh.buffer, main.file.name, `converted in ${((performance.now() - t) / 1000).toFixed(1)} s (${note})`);
   } catch (e) { failure('Cannot open ' + main.file.name, e.message || String(e)); }
   finally { busyOpening = false; }
