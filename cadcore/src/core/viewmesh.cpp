@@ -60,7 +60,13 @@ ViewMesh view_mesh(Scene s) {
         const Matrix4 world = multiply(parent, n.transform);
         const int id = bake(n, world);
         out += "{\"name\":"; json_str(out, n.name);
-        out += ",\"inst\":" + std::to_string(id) + ",\"kids\":[";
+        out += ",\"inst\":" + std::to_string(id);
+        if (!n.properties.empty()) {
+            out += ",\"props\":[";
+            for (std::size_t k = 0; k < n.properties.size(); ++k) { if (k) out += ','; out += '['; json_str(out, n.properties[k].first); out += ','; json_str(out, n.properties[k].second); out += ']'; }
+            out += ']';
+        }
+        out += ",\"kids\":[";
         for (std::size_t k = 0; k < n.children.size(); ++k) { if (k) out += ','; walk(n.children[k], world, out, depth + 1); }
         out += "]}";
     };

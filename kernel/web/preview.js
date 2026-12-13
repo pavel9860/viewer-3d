@@ -7,6 +7,7 @@ import { createGlRenderer } from './gl.js';
 import * as N from './nav.js';
 import { icon } from './icons.js';
 import { Pool } from './pool.js';
+import { normalizeTree } from './scene.js';
 
 let workers;
 const pool = () => (workers ??= new Pool({ kbrepUrl: new URL('./kbrep.wasm', import.meta.url), cadcoreUrl: new URL('./cadcore.js', import.meta.url) }));
@@ -145,7 +146,8 @@ function openBuffer(buf, name, info = '') {
   S.model = m; S.name = name;
   const s = R.load(m);
   // the instance tree: the file's, or the whole mesh as one body
-  const tree = m.tree || { warnings: [], nodes: { name: base(name), inst: 0, kids: [] }, instances: [{ name: base(name), tri: [0, m.nt], edge: [0, m.edges ? m.edges.ne : 0], face: [0, 0] }] };
+  let tree;
+  try { tree = normalizeTree(m.tree, base(name), m.nt, m.edges ? m.edges.ne : 0); } catch (e) { return failure('Cannot open ' + name, e.message); }
   S.inst = tree.instances;
   R.setScene(S.inst);
   S.hidden = null; S.selected = new Uint8Array(S.inst.length);

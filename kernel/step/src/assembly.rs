@@ -633,19 +633,19 @@ fn json_str(o: &mut String, s: &str) {
 /// edge: [first, count], face: [first, count]}]}: products, then the occurrences below them, each leaf instance with
 /// its triangle, edge and face ranges of the placed mesh (`ranges`, one per instance).
 fn tree_json(st: &Structure, ranges: &[[usize; 6]]) -> String {
-    struct N { name: String, inst: Option<usize>, kids: Vec<usize> }
-    let mut nodes = vec![N { name: "Model".into(), inst: None, kids: vec![] }];
+    struct N { name: String, inst: Option<usize>, kids: Vec<usize>, product: Option<String> }
+    let mut nodes = vec![N { name: "Model".into(), inst: None, kids: vec![], product: None }];
     let mut at: HashMap<(usize, u32), usize> = HashMap::new();
     let pname = |n: u32| st.names.get(&n).cloned().unwrap_or_else(|| if n == u32::MAX { "unplaced faces".into() } else { format!("#{n}") });
     let mut inst_names = vec![];
     for (k, i) in st.instances.iter().enumerate() {
         // the root product, then one level per occurrence
-        let mut cur = *at.entry((0, i.root)).or_insert_with(|| { nodes.push(N { name: pname(i.root), inst: None, kids: vec![] }); nodes.len() - 1 });
+        let mut cur = *at.entry((0, i.root)).or_insert_with(|| { nodes.push(N { name: pname(i.root), inst: None, kids: vec![], product: Some(pname(i.root)) }); nodes.len() - 1 });
         if !nodes[0].kids.contains(&cur) { nodes[0].kids.push(cur); }
         for &o in &i.path {
             let next = match at.get(&(cur, o)) { Some(&x) => x, None => {
                 let label = st.labels.get(&o).cloned().unwrap_or_else(|| format!("#{o}"));
-                nodes.push(N { name: label, inst: None, kids: vec![] });
+                nodes.push(N { name: label, inst: None, kids: vec![], product: None });
                 let x = nodes.len() - 1;
                 nodes[cur].kids.push(x);
                 at.insert((cur, o), x);
@@ -655,17 +655,19 @@ fn tree_json(st: &Structure, ranges: &[[usize; 6]]) -> String {
         }
         nodes[cur].inst = Some(k);
         // a leaf occurrence reads "label (product)"
-        if !i.path.is_empty() { nodes[cur].name = format!("{} ({})", nodes[cur].name, pname(i.node)); }
+        if !i.path.is_empty() { nodes[cur].name = format!("{} ({})", nodes[cur].name, pname(i.node)); nodes[cur].product = Some(pname(i.node)); }
         inst_names.push(nodes[cur].name.clone());
     }
     fn emit(n: usize, nodes: &[N], o: &mut String) {
         o.push_str("{\"name\":");
         json_str(o, &nodes[n].name);
-        o.push_str(&format!(",\"inst\":{},\"kids\":[", nodes[n].inst.map_or(-1, |x| x as i64)));
+        o.push_str(&format!(",\"inst\":{}", nodes[n].inst.map_or(-1, |x| x as i64)));
+        if let Some(p) = &nodes[n].product { o.push_str(",\"props\":[[\"Product id\","); json_str(o, p); o.push_str("]]"); }
+        o.push_str(",\"kids\":[");
         for (k, &c) in nodes[n].kids.iter().enumerate() { if k > 0 { o.push(','); } emit(c, nodes, o); }
         o.push_str("]}");
     }
-    let mut o = String::from("{\"format\":\"step-assembly\",\"warnings\":[");
+    let mut o = String::from("{\"format\":\"step-assembly\",\"unit_to_mm\":1,\"warnings\":[");
     for (k, n) in st.notes.iter().enumerate() { if k > 0 { o.push(','); } json_str(&mut o, n); }
     o.push_str("],\"nodes\":");
     emit(0, &nodes, &mut o);
