@@ -1,0 +1,29 @@
+<!doctype html><meta charset="utf-8"><title>files test</title>
+<style>body{font:13px monospace} #drop{border:2px dashed #888;padding:24px;margin:8px 0}</style>
+<div id="drop">drop a folder (or files) here, or <button id="pick">pick a folder</button><input id="inp" type="file" webkitdirectory hidden></div>
+<pre id="o"></pre>
+<script type="module">
+// Folder access check: File objects (as a drop gives them) are decoded in the pool's workers, linked CATParts resolved
+// from the folder by path and by document id. Self-test with web/fixtures/gimbal (git-ignored); the drop zone opens any folder.
+import { Pool } from './pool.js';
+import { fromDrop, pickFolder, pickMain } from './files.js';
+const o = document.getElementById('o'); const log = (s) => (o.textContent += s + '\n');
+const pool = new Pool({ cadcoreUrl: new URL('./cadcore.js', location) });
+async function open(entries) {
+  const main = pickMain(entries);
+  const t0 = performance.now();
+  const r = await pool.run('decode', { main, entries });
+  log(`${main}: ${r.triangles} triangles, ${r.meshes} meshes, ${r.nodes} nodes, ${r.warnings.length} warnings, ${(performance.now() - t0).toFixed(0)} ms`);
+  r.warnings.forEach((w) => log('  warning: ' + w));
+  return r;
+}
+document.getElementById('drop').ondragover = (e) => e.preventDefault();
+document.getElementById('drop').ondrop = async (e) => { e.preventDefault(); await open(await fromDrop(e.dataTransfer)); };
+document.getElementById('pick').onclick = async () => open(await pickFolder(document.getElementById('inp')));
+try {
+  const names = ['brazo 1.CATPart', 'brazo 2.CATPart', 'brazo 3.CATPart', 'gimbal.CATProduct', 'gopro3.CATPart', 'raspicam.CATPart', 'suspension frame down.CATPart'];
+  const entries = await Promise.all(names.map(async (n) => ({ path: 'Gimbal/' + n, file: new File([await (await fetch('fixtures/gimbal/' + encodeURIComponent(n))).blob()], n) })));
+  const r = await open(entries);
+  log(r.triangles === 43586 && r.warnings.length === 1 ? 'ALL PASS (native: 43586 triangles, 1 warning)' : 'FAIL');
+} catch (e) { log('ERROR ' + e.stack); }
+</script>
