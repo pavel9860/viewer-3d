@@ -193,20 +193,24 @@ export function openFile(buffer) {
     const o = HEADER + ENTRY * i, tag = String.fromCharCode(...new Uint8Array(buffer, o, 4)), part = u32(o + 4), level = u32(o + 8), at = u32(o + 12), len = u32(o + 16);
     if (at + len > buffer.byteLength) throw new Error(`damaged KINS v2 file (section ${tag} outside the file)`);
     if (tag === 'PBOX' && part < f.np) f.box[part] = [[f64(at), f64(at + 8), f64(at + 16)], [f64(at + 24), f64(at + 32), f64(at + 40)]];
-    else if (tag === 'CHNK' && part < f.np && level < f.nl) f.chunk[level][part] = { at, len, nv: u32(o + 20), nt: u32(o + 24), err: f32(at) };
-    else if (tag === 'EDGE' && part < f.np) f.edges[part] = { at, len };
+    else if (tag === 'CHNK' && part < f.np && level < f.nl) f.chunk[level][part] = { at, len, nv: u32(o + 20), nt: u32(o + 24), err: f32(at), normals: u32(at + 8) > 0 };
+    else if (tag === 'EDGE' && part < f.np) f.edges[part] = { at, len, ne: u32(at + 4) };
     else if (tag === 'INST') f.inst = { at, len };
     else if (tag === 'TREE') f.tree = { at, len };
     else if (tag === 'COLR') f.colr = { at, len };
   }
   for (let p = 0; p < f.np; p++) if (!f.box[p]) throw new Error('damaged KINS v2 file (part without a box)');
   for (const lv of f.chunk) if (lv.some(c => !c)) throw new Error('damaged KINS v2 file (missing chunk)');
+  // what has been decoded so far (the streaming test reads it): `decoded` counts the full-mesh chunks and the edges (`total` of them),
+  // `coarse` the coarser levels' chunks
+  f.stats = { total: f.np + f.edges.filter(Boolean).length, decoded: 0, coarse: 0, log: [] };
   return f;
 }
 
 /** one chunk of the file, decoded now: { nv, nt, err, P, T, F, NC } (NC null without normals); the part's box applies */
 export function readChunk(buffer, f, part, level) {
   const c = f.chunk[level][part], src = new Uint8Array(buffer, c.at, c.len);
+  f.stats[level ? 'coarse' : 'decoded']++; f.stats.log.push({ t: performance.now(), part, level });
   let r;
   if (decoder) {
     const mark = decoder.top, at = putBytes(decoder, src);
@@ -219,6 +223,7 @@ export function readChunk(buffer, f, part, level) {
 /** a part's edges, decoded now: { np, ne, P, E } (E: six words per edge) */
 export function readEdges(buffer, f, part) {
   const e = f.edges[part], src = new Uint8Array(buffer, e.at, e.len);
+  f.stats.decoded++; f.stats.log.push({ t: performance.now(), part, level: -1 });
   if (decoder) {
     const mark = decoder.top, at = putBytes(decoder, src);
     try { return decodeEdgesWasm(decoder, at, e.len, f.box[part], f.qbits); } finally { decoder.top = mark; }

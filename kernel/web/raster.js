@@ -31,24 +31,32 @@ function prepareFlat(buffer, f) {
   const level = k => {
     const ch = f.chunk[k][0], L = readChunk(buffer, f, 0, k);
     const m = build(L, c, s);
-    if (L.NC) m.NC = L.NC;
+    m.NC = L.NC || null;
     return Object.assign(m, { err: ch.err * s, chord: f.chord * s });
   };
-  const m = level(0);
+  const box = { lo: f.lo.map((x, k) => (x - c[k]) * s), hi: f.hi.map((x, k) => (x - c[k]) * s) };
+  // every level, the mesh first, is a table entry whose columns are decoded and built when first read
+  const entry = k => {
+    const ch = f.chunk[k][0], l = { nv: ch.nv, nt: ch.nt, err: ch.err * s, chord: f.chord * s, lo: box.lo, hi: box.hi };
+    lazyBaked(l, () => level(k), ['anyClosed']);
+    return l;
+  };
+  const m = entry(0);
   m.levels = [m];
+  for (let k = 1; k < f.nl; k++) m.levels.push(entry(k));
   const tree = readTree(buffer, f);
   if (tree) m.tree = tree;
-  if (f.edges[0]) {
-    const e = readEdges(buffer, f, 0);
-    for (let i = 0; i < e.np; i++) for (let k = 0; k < 3; k++) e.P[3 * i + k] = (e.P[3 * i + k] - c[k]) * s;
-    m.edges = e;
-  }
-  // the coarser levels: their size is known now, their columns are decoded when first read
-  for (let k = 1; k < f.nl; k++) {
-    const ch = f.chunk[k][0], l = { nv: ch.nv, nt: ch.nt, err: ch.err * s, chord: f.chord * s, lo: m.lo, hi: m.hi };
-    lazyBaked(l, () => level(k), ['anyClosed']);
-    m.levels.push(l);
-  }
+  m.stats = f.stats; m.normals = f.chunk[0][0].normals; m.edgeCount = f.edges[0] ? f.edges[0].ne : 0;
+  let ed;
+  Object.defineProperty(m, 'edges', { configurable: true, enumerable: true, get() {
+    if (ed === undefined && f.edges[0]) {
+      ed = readEdges(buffer, f, 0);
+      for (let i = 0; i < ed.np; i++) for (let k = 0; k < 3; k++) ed.P[3 * i + k] = (ed.P[3 * i + k] - c[k]) * s;
+    }
+    return ed || undefined;
+  } });
+  // what a viewer decodes after the first frame, one chunk per step: the full mesh, then the edges
+  m.pending = [() => m.P, () => m.edges];
   return m;
 }
 
@@ -98,6 +106,10 @@ function prepareInstanced(buffer, f) {
   const m = level(0);
   m.scene = scene; m.err = 0; m.levels = [m];
   if (tree) m.tree = tree;
+  m.stats = f.stats; m.normals = f.chunk[0][0].normals; m.edgeCount = 0;
+  for (let i = 0; i < ni; i++) m.edgeCount += f.edges[inst.part[i]] ? f.edges[inst.part[i]].ne : 0;
+  // after the first frame: the used parts' full meshes and edges, the largest first, one chunk per step
+  m.pending = [...new Set(inst.part)].sort((x, y) => f.chunk[0][y].nt - f.chunk[0][x].nt).flatMap(p => [() => parts[p].levels[0].P, () => parts[p].edges]);
   // the B-rep edges of the placed model (the same polylines for every level), built when read
   let ed;
   Object.defineProperty(m, 'edges', { configurable: true, enumerable: true, get() { return ed || (parts.some(p => p.edges) ? (ed = expandEdges(scene)) : undefined); } });
@@ -111,7 +123,7 @@ function lazyBaked(o, make, more = []) {
   let done = null;
   const materialize = () => {
     if (!done) done = make();
-    for (const k of keys) Object.defineProperty(o, k, Object.getOwnPropertyDescriptor(done, k));
+    for (const k of keys) Object.defineProperty(o, k, Object.getOwnPropertyDescriptor(done, k) || { value: null, writable: true, configurable: true, enumerable: true });
   };
   for (const k of keys) {
     Object.defineProperty(o, k, { configurable: true, enumerable: true, get() { materialize(); return o[k]; }, set(v) { materialize(); o[k] = v; } });

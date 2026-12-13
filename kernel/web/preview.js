@@ -95,7 +95,7 @@ function frame() {
   const st = STYLES[S.style], o = st.o || { edges: S.custom.edges, smooth: S.custom.smooth, fill: S.custom.fill };
   // hidden or highlighted instances are ranges of the full mesh; while the view moves otherwise the coarsest level within a pixel
   const ranged = S.hidden || (S.selected && S.selected.some(x => x));
-  const level = S.busy && !ranged ? Math.min(pickLevel(S.model, g, h, 1), R.levelCount() - 1) : 0;
+  const level = (S.busy || S.refining) && !ranged ? Math.min(pickLevel(S.model, g, h, 1), R.levelCount() - 1) : 0;
   R.drawView(g, { ...o, faces: $('faces').checked, level, hidden: S.hidden, selected: S.selected });
   if (S.compass) drawCompass($('compass'), true);
   if (S.triad) drawCompass($('triad'), false);
@@ -138,6 +138,30 @@ $('compass').onclick = e => {
   if (t && t.d < 18) setView(['right', 'back', 'top'][t.k]);
 };
 
+/**
+ * The rest of the file after the first frame (which drew the coarsest level a pixel allows): the full mesh and the edges, one chunk
+ * per step, steps in slices of a few milliseconds so input is handled in between. When all is decoded the edges are uploaded and the
+ * full mesh is drawn; `window.__stream` records the times for the tests.
+ */
+function streamRest(m, statText) {
+  const steps = [...m.pending], t0 = performance.now();
+  const st = window.__stream = { first: t0, done: null, steps: steps.length, decodedAtFirstFrame: m.stats.decoded, slices: 0, longest: 0 };
+  let i = 0;
+  const slice = () => {
+    if (S.model !== m) return;
+    const s0 = performance.now();
+    do steps[i++](); while (i < steps.length && performance.now() - s0 < 8);
+    st.slices++; st.longest = Math.max(st.longest, performance.now() - s0);
+    if (i < steps.length) return setTimeout(slice, 0);
+    const k = R.loadEdges();
+    if (S.hidden) R.setHidden(S.hidden);
+    S.refining = false; st.done = performance.now(); st.decodedAtDone = m.stats.decoded;
+    $('stat').textContent = statText(k);
+    redraw();
+  };
+  setTimeout(slice, 0);
+}
+
 // ---- the model ----------------------------------------------------------------------------------------------------
 const base = n => n.split('/').pop();
 function openBuffer(buf, name, info = '') {
@@ -146,11 +170,11 @@ function openBuffer(buf, name, info = '') {
   try { m = prepare(buf, { lazy: true }); } catch (e) { return failure('Cannot open ' + name, 'not a display file the viewer understands (' + e.message + ')'); }
   t.push(performance.now());
   if (!m.nt) return failure('Cannot open ' + name, 'the file holds no triangles: nothing to show', m.tree && m.tree.warnings && m.tree.warnings.length ? m.tree.warnings.join('\n') : '');
-  S.model = m; S.name = name;
+  S.model = m; S.name = name; S.refining = true;
   const s = R.load(m);
   // the instance tree: the file's, or the whole mesh as one body
   let tree;
-  try { tree = normalizeTree(m.tree, base(name), m.nt, m.edges ? m.edges.ne : 0); } catch (e) { return failure('Cannot open ' + name, e.message); }
+  try { tree = normalizeTree(m.tree, base(name), m.nt, m.edgeCount); } catch (e) { return failure('Cannot open ' + name, e.message); }
   S.inst = tree.instances;
   R.setScene(S.inst);
   S.hidden = null; S.selected = new Uint8Array(S.inst.length);
@@ -163,10 +187,11 @@ function openBuffer(buf, name, info = '') {
   frame();
   const px = new Uint8Array(4); R.gl.readPixels(0, 0, 1, 1, R.gl.RGBA, R.gl.UNSIGNED_BYTE, px); // the GPU has finished the first frame
   t.push(performance.now());
-  const k = s.edges;
-  $('stat').textContent = `${m.nt} triangles, ${S.inst.length} instance${S.inst.length === 1 ? '' : 's'}${k ? `, ${k.sharp + k.boundary + k.smooth} edges` : ', no edges in the file'}${s.normals ? '' : ', flat shading'} | ${(t[3] - t[0]).toFixed(0)} ms to first frame`;
+  const statText = k => `${m.nt} triangles, ${S.inst.length} instance${S.inst.length === 1 ? '' : 's'}${k ? `, ${k.kinds.sharp + k.kinds.boundary + k.kinds.smooth} edges` : m.edgeCount ? ', edges loading' : ', no edges in the file'}${s.normals ? '' : ', flat shading'} | ${(t[3] - t[0]).toFixed(0)} ms to first frame`;
+  $('stat').textContent = statText(null);
+  streamRest(m, statText);
   msg(info ? `${base(name)}: ${info}` : `${base(name)} opened`);
-  window.__first = { name, parse: t[1] - t[0], tree: t[2] - t[1], draw: t[3] - t[2], sincePageStart: t[3] - T0, triangles: m.nt };
+  window.__first = { name, decodedAtFirstFrame: m.stats.decoded, chunks: m.stats.total, parse: t[1] - t[0], tree: t[2] - t[1], draw: t[3] - t[2], sincePageStart: t[3] - T0, triangles: m.nt };
   const warn = (tree.warnings || []).filter(Boolean);
   if (warn.length) {
     msg(`${base(name)}: ${warn.length} note${warn.length > 1 ? 's' : ''} while reading (File > Notes)`, true);

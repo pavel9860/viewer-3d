@@ -142,5 +142,18 @@ const evs = w => ({
   leaf.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }));
   check([...d.querySelectorAll('.popup .it')].map(i => i.textContent).includes('Hide'), 'right-click on a tree row offers Hide');
 }
+// ---- streaming: the first frame comes before every chunk is decoded, then the rest follows in slices without blocking input
+{
+  const w = await load('preview.html?url=meshes/assembly.kin2'), A = w.__app;
+  const F = w.__first, st = () => w.__stream;
+  check(F.decodedAtFirstFrame < F.chunks, `the first frame is drawn with ${F.decodedAtFirstFrame} of ${F.chunks} chunks decoded`);
+  for (let i = 0; i < 400 && !(st() && st().done); i++) await sleep(50);
+  check(st() && st().done, 'every chunk is decoded in the end');
+  check(st().decodedAtDone === F.chunks, `all ${F.chunks} chunks decoded when streaming ends (${st().decodedAtDone})`);
+  check(st().done > st().first && st().slices > 1, `the rest is decoded in ${st().slices} slices after the first frame (longest ${st().longest.toFixed(1)} ms)`);
+  check(!A.S.refining, 'the full mesh is drawn once everything has loaded');
+  const txt = w.document.getElementById('stat').textContent;
+  check(/edges/.test(txt) && !/loading/.test(txt), 'the status line reports the edges after loading: ' + txt);
+}
 document.getElementById('out').textContent = fails.length ? 'FAILED\n' + fails.join('\n') : 'ALL PASS';
 </script>

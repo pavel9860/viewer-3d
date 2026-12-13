@@ -111,14 +111,19 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     return { vao, nt, vertices: n, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, closed, bufs, smooth: !!NC };
   }
 
-  /** the full mesh and the edges (the first frame needs nothing else) */
+  /** the mesh to draw: nothing is decoded or built until a frame draws a level */
   function load(m) {
     if (mesh) for (const b of [...mesh.levels.filter(Boolean).flatMap(l => l.bufs), ...(mesh.edges ? mesh.edges.bufs : [])]) gl.deleteBuffer(b);
-    const full = buildMesh(m), bufs = [];
-    const edges = m.edges ? loadEdges(m.edges, bufs) : null;
-    if (edges) edges.bufs = bufs;
-    mesh = { levels: [full], edges, source: m };
-    return { vertices: full.vertices, edges: edges ? edges.kinds : null, edgePoints: edges ? edges.points : 0, normals: full.smooth };
+    mesh = { levels: [], edges: null, source: m };
+    return { normals: !!m.normals };
+  }
+
+  /** the edges of the loaded mesh (decoded when read): { kinds, points } or null when the file has none */
+  function loadMeshEdges() {
+    if (!mesh || mesh.edges || !mesh.source.edges) return mesh && mesh.edges ? { kinds: mesh.edges.kinds, points: mesh.edges.points } : null;
+    const bufs = [], edges = loadEdges(mesh.source.edges, bufs);
+    edges.bufs = bufs; mesh.edges = edges; mesh.edgeKey = '';
+    return { kinds: edges.kinds, points: edges.points };
   }
 
   /** the detail levels (m.levels): a coarser level is decoded and built the first time a frame draws it */
@@ -206,5 +211,5 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     const cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist);
     drawView({ r: rot.length === 9 ? rot : cam.r, t: cam.t, tanHalf: cam.tanHalf }, opts);
   }
-  return { gl, load, levelCount, draw, drawView, setScene, setHidden };
+  return { gl, load, loadEdges: loadMeshEdges, levelCount, draw, drawView, setScene, setHidden };
 }
