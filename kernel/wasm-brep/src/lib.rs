@@ -44,7 +44,7 @@ pub unsafe extern "C" fn step_mesh_hash(p: *const u8, n: usize) -> u64 {
     }
 }
 
-/// Entry of a helper thread: the host starts a worker on the shared memory and calls this; it serves `brep::par` jobs forever.
+/// Entry of a helper job: a host worker on the shared memory calls this; it runs queued `brep::par` jobs until none is left.
 #[unsafe(no_mangle)]
 pub extern "C" fn par_helper_main() { brep::par::helper_main() }
 

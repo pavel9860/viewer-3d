@@ -21,32 +21,31 @@ fn pool() -> &'static Pool {
     static P: OnceLock<&'static Pool> = OnceLock::new();
     P.get_or_init(|| {
         let p: &'static Pool = Box::leak(Box::new(Pool { q: Mutex::new(VecDeque::new()), cv: Condvar::new() }));
-        for _ in 0..MAX_HELPERS { spawn_helper(p); }
+        #[cfg(not(target_arch = "wasm32"))]
+        for _ in 0..MAX_HELPERS {
+            std::thread::spawn(move || loop {
+                let job = { let mut q = p.q.lock().unwrap(); loop { if let Some(j) = q.pop_front() { break j; } q = p.cv.wait(q).unwrap(); } };
+                job();
+            });
+        }
         p
     })
 }
 
-fn helper_loop(p: &'static Pool) -> ! {
-    loop {
-        let job = { let mut q = p.q.lock().unwrap(); loop { if let Some(j) = q.pop_front() { break j; } q = p.cv.wait(q).unwrap(); } };
-        job();
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn spawn_helper(p: &'static Pool) { std::thread::spawn(move || helper_loop(p)); }
-
-// wasm32: the host (a JS worker on the same shared memory) starts a thread that calls `helper_main`; the caller works
-// meanwhile, so a helper that starts late only delays the speedup
+// wasm32 has no threads of its own: after queueing jobs the caller asks the host (one JS pool shared with decoding and
+// rendering) for `n` helpers; each runs `helper_main`, which drains the queue and returns, so no worker stays occupied
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
-unsafe extern "C" { fn host_spawn_helper(); }
-#[cfg(target_arch = "wasm32")]
-fn spawn_helper(_: &'static Pool) { unsafe { host_spawn_helper() } }
+unsafe extern "C" { fn host_request_helpers(n: u32); }
 
-/// entry of a helper thread started by the wasm32 host: never returns
+/// run queued jobs until the queue is empty (called by a host worker)
 #[cfg(target_arch = "wasm32")]
-pub fn helper_main() -> ! { helper_loop(pool()) }
+pub fn helper_main() {
+    loop {
+        let job = pool().q.lock().unwrap().pop_front();
+        match job { Some(j) => j(), None => return }
+    }
+}
 
 /// helpers that registered while the call is open; the call closes it before the borrowed closure goes away
 struct Gate { open: bool, active: usize, failed: bool }
@@ -86,6 +85,8 @@ pub fn map<T: Send>(n: usize, workers: usize, f: impl Fn(usize) -> T + Sync) -> 
         }
     }
     pool().cv.notify_all();
+    #[cfg(target_arch = "wasm32")]
+    unsafe { host_request_helpers(helpers as u32) }
     // a panic here must not unwind past the gate: helpers may still be running `work`
     let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&work));
     let mut g = sh.gate.lock().unwrap();

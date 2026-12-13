@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>pool test</title><pre id="o"></pre>
+<script type="module">
+// Browser check of the shared pool: STEP meshing, CGM meshing and a decode submitted together to one pool of 4 workers.
+// Needs web/fixtures/ (git-ignored): a.stp b.stp a.cgmir a.bin (+ a.name), and cadcore.js/.wasm copied from cadcore/build-wasm.
+import { Pool } from './pool.js';
+const o = document.getElementById('o'); const log = (s) => (o.textContent += s + '\n');
+const get = async (n) => new Uint8Array(await (await fetch('fixtures/' + n)).arrayBuffer());
+try {
+  const pool = new Pool({ kbrepUrl: new URL('./kbrep.wasm', location), cadcoreUrl: new URL('./cadcore.js', location) });
+  const name = (await (await fetch('fixtures/a.name')).text()).trim();
+  const [a, b, c, d] = await Promise.all(['a.stp', 'b.stp', 'a.cgmir', 'a.bin'].map(get));
+  const t0 = performance.now();
+  const r = await Promise.all([pool.run('step-mesh', { bytes: a }), pool.run('step-mesh', { bytes: b }), pool.run('cgm-mesh', { bytes: c }), pool.run('decode', { bytes: d, name })]);
+  log(`crossOriginIsolated=${self.crossOriginIsolated} ${(performance.now() - t0).toFixed(0)} ms`);
+  r.forEach((x) => log(JSON.stringify(x)));
+  log(JSON.stringify(pool.stats));
+  const ok = r.every((x) => x.hash) && pool.stats.created <= 4 && pool.stats.maxBusy <= 4;
+  log(ok ? 'ALL PASS' : 'FAIL');
+} catch (e) { log('ERROR ' + e.stack); }
+</script>
