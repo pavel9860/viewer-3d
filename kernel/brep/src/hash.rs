@@ -34,3 +34,24 @@ pub fn body_hash(b: &Body, diag: f64, unsupported: &std::collections::HashMap<St
     h.0
 }
 
+
+/// hash of a tessellated mesh: positions, triangles, face ids, corner normals and edge polylines (bit patterns)
+pub fn mesh_hash(m: &crate::tess::Mesh) -> u64 {
+    let mut h = H(0xcbf29ce484222325);
+    h.u(m.pos.len() as u64); m.pos.iter().for_each(|p| p.iter().for_each(|&x| h.f(x)));
+    h.u(m.tri.len() as u64); m.tri.iter().for_each(|t| t.iter().for_each(|&i| h.u(i as u64)));
+    m.face.iter().for_each(|&f| h.u(f as u64));
+    m.nrm.iter().for_each(|c| c.iter().for_each(|n| n.iter().for_each(|&x| h.u(x.to_bits() as u64))));
+    for e in &m.edges { h.u(e.id as u64); h.u(e.kind as u64); e.faces.iter().for_each(|&f| h.u(f as u64)); e.pts.iter().for_each(|p| p.iter().for_each(|&x| h.f(x))); }
+    h.0
+}
+
+/// import, sew, tessellate every face at chord 1e-3 of the diagonal: (mesh hash, triangle count), `None` when the import fails
+pub fn step_mesh_hash(raw: &[u8], workers: usize) -> Option<(u64, usize)> {
+    let mut im = crate::step::from_bytes(raw, workers).ok()?;
+    let tol = im.body.tol;
+    crate::sew::sew(&mut im.body, tol);
+    let faces: Vec<_> = im.body.shells.iter().flat_map(|(_, s)| s.faces.iter().copied()).collect();
+    let (m, _) = crate::tess::tessellate(&im.body, &faces, &crate::tess::Opts::default(), workers);
+    Some((mesh_hash(&m), m.tri.len()))
+}

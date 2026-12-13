@@ -29,7 +29,9 @@ fn main() {
     let reps: usize = args.iter().position(|a| a == "--time").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
     let workers: usize = args.iter().position(|a| a == "--workers").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(4);
     let files: Vec<String> = if args[1].ends_with(".tsv") { std::fs::read_to_string(&args[1]).unwrap().lines().filter(|l| !l.is_empty()).map(|l| l.rsplit('\t').next().unwrap().to_string()).collect() } else { vec![args[1].clone()] };
+    let mesh_mode = args.iter().any(|a| a == "--mesh");
     for f in &files {
+        if mesh_mode { if let Some((h, t)) = brep::hash::step_mesh_hash(&std::fs::read(f).unwrap(), workers) { println!("{h:016x} {t} triangles {}", f.rsplit('/').next().unwrap()); } continue; }
         let mut best = f64::MAX;
         for _ in 0..reps.max(1) {
             let t = Instant::now();

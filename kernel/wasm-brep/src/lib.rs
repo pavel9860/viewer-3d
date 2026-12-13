@@ -30,3 +30,16 @@ pub unsafe extern "C" fn step_hash(p: *const u8, n: usize) -> u64 {
 pub extern "C" fn result_ptr() -> *const u8 { RESULT.lock().unwrap().as_ptr() }
 #[unsafe(no_mangle)]
 pub extern "C" fn result_len() -> usize { RESULT.lock().unwrap().len() }
+
+/// Import, sew and tessellate (`brep::hash::step_mesh_hash`); returns the mesh hash, 0 on failure. The triangle count is left in the result buffer.
+///
+/// # Safety
+/// `p` must point at `n` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn step_mesh_hash(p: *const u8, n: usize) -> u64 {
+    let raw = unsafe { std::slice::from_raw_parts(p, n) };
+    match brep::hash::step_mesh_hash(raw, 1) {
+        Some((h, t)) => { *RESULT.lock().unwrap() = format!("{t} triangles"); h }
+        None => { *RESULT.lock().unwrap() = "import failed".into(); 0 }
+    }
+}
