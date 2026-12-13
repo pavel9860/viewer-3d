@@ -2,7 +2,7 @@
 // render + copy-out + putImageData while the view rotates. Every frame is a full frame (no incremental redraw).
 import { prepare, camera, createLodRenderer, setPresent } from './raster.js';
 const q = new URLSearchParams(location.search);
-const W = +(q.get('w') || 3840), H = +(q.get('h') || 2160), frames = +(q.get('frames') || 120), threads = +(q.get('threads') || 4);
+const W = +(q.get('w') || 3840), H = +(q.get('h') || 2160), frames = +(q.get('frames') || 120), threads = +(q.get('threads') || 4), warmup = +(q.get('warmup') || 10);
 const names = (q.get('m') || 'small.kin2,bracket.kin2,assembly.kin2,board.kin2').split(',');
 const opts = { edges: q.get('edges') !== '0', faces: q.get('faces') !== '0' };
 if (q.has('level')) opts.level = +q.get('level');
@@ -46,7 +46,7 @@ for (const name of names) {
   const img = present === 'image' ? new ImageData(W, H) : null;
   const tot = [], rnd = [], cpy = [], put = [], phase = {};
   let lvl = 0, nt = 0;
-  for (let i = -10; i < frames; i++) {
+  for (let i = -warmup; i < frames; i++) {
     // turn about both axes; the distance fits the model (diagonal 2) in the view
     const cam = camera([0.5 * Math.sin(i * 0.05), i * 0.04], [0, 0], 2.6);
     const t0 = performance.now();
@@ -72,6 +72,8 @@ for (const name of names) {
     if (i >= 0) { tot.push(t3 - t0); rnd.push(t1 - t0); cpy.push(t2 - t1); put.push(t3 - t2); for (const k in fr.phases || {}) (phase[k] ||= []).push(fr.phases[k]); }
     if (i % 10 === 0) await new Promise(r => setTimeout(r, 0));
   }
+  // series=1: every measured frame's times (ms), for the run-to-run statistics of tools/cpu_bench_runs.py
+  if (q.has('series')) log('SERIES\t' + name + '\t' + JSON.stringify({ total: tot, render: rnd, copy: cpy, put }, (k, v) => typeof v === 'number' ? +v.toFixed(2) : v));
   log(`${name.padEnd(14)} ${String(m.levels[0].nt).padStart(7)} tris (level ${lvl}: ${nt}) total ${stat(tot)} | render ${stat(rnd)} | copy ${stat(cpy)} | putImageData ${stat(put)}` + Object.entries(phase).map(([k, v]) => ` | ${k} ${pct(v, 0.5).toFixed(2)}`).join(''));
 }
 await fetch('/result', { method: 'POST', body: lines.join('\n') }).catch(() => {});

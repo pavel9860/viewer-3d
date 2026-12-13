@@ -66,3 +66,54 @@ Plan and current open items: ../PLAN.md. Kept here as the measurement record.
   meshes changed by the CGM rounds (`renders/cgm-faces`, `renders/cgm-edges`, `renders/cgm-leftovers`, git-ignored). Edge
   detail levels were rejected (2026-12-09).
 - What decoding and encoding still need from the kernel: `DECODING_NEEDS.md`.
+
+
+## T3.1 CPU renderer reference benchmark (2026-12-14)
+
+Reference for T3.2-T3.6. Host: Intel(R) Core(TM) i7-8850H CPU @ 2.60GHz, 12 logical cores, Google Chrome 159.0.8154.58 headless, kernel 7.3.0-15-generic, `powersave` governor. 4 render threads pinned to CPUs 2-9 (`taskset`), canvas 3840x2160 opaque, edges and faces on, 30 warm-up frames discarded then 600 measured per scene, 6 fresh browsers per scene (at most 4 scenes per browser: a browser holding all 15 renderers stalled). A run starts only with fewer than 1.5 busy cores over the last 5 s and a package temperature below 65 C, and is discarded if other programs used 1.5 cores or more during it. Recorded runs: busy cores before 0.42-0.71, other programs during 0.27-0.41 cores, package 58-60 C. The 1-minute load average is 9-11 in every recorded run, from the benchmark itself (4 workers plus the browser), so it is recorded but cannot be the gate; the instantaneous busy cores are.
+
+Reproduce: `kernel/tools/cpu_bench_runs.py --runs 6 --out results.json` (phases: `--profile`; one scene: `--meshes NAME.kin2`). Scenes are named by triangle count (full mesh, drawn level). No 208k scene exists in the corpus.
+
+Frame ms, median over 6 runs (min-max, spread = (max-min)/median). Total = render + copy-out + putImageData. Each run's statistic is the median of its 600 frames; "p25" uses the lower quartile of the frames, which noise only inflates.
+
+| scene | total, median | total, p25 | render, median | copy-out | putImageData |
+|---|---|---|---|---|---|
+| 1,388,874 (level 1: 99,072) | 51.7 (49.7-52.1, 4.6 %) | 44.7 (41.8-45.5, 8.4 %) | 43.9 (41.4-44.3, 6.6 %) | 4.4 | 2.8 |
+| 144,054 (level 2: 40,990) | 39.4 (38.5-40.5, 5.0 %) | 33.1 (32.6-33.8, 3.6 %) | 30.9 (29.6-31.4, 5.7 %) | 5.1 | 2.9 |
+| 66,376 (level 1: 31,810) | 22.6 (22.0-22.8, 3.5 %) | 20.1 (19.6-20.4, 4.0 %) | 14.0 (13.4-14.2, 5.9 %) | 4.7 | 2.9 |
+| 12,784 (level 1: 6,622) | 22.6 (22.3-23.4, 5.0 %) | 20.2 (20.0-20.6, 3.0 %) | 15.1 (15.0-15.7, 4.4 %) | 4.3 | 2.7 |
+| 7,858 (level 2: 5,060) | 15.1 (14.8-15.2, 2.7 %) | 12.6 (12.5-12.8, 2.2 %) | 5.4 (5.3-5.6, 4.1 %) | 5.2 | 3.2 |
+| 4,074 (level 2: 2,542) | 20.5 (20.0-20.8, 3.7 %) | 18.0 (17.6-18.3, 3.7 %) | 12.0 (11.7-12.2, 4.6 %) | 4.9 | 2.9 |
+| 4,678 (level 2: 2,338) | 29.4 (27.7-30.4, 9.2 %) | 25.1 (23.8-25.5, 6.6 %) | 21.3 (19.8-21.8, 9.5 %) | 4.9 | 2.9 |
+| 6,150 (level 1: 1,812) | 16.2 (15.9-16.8, 5.6 %) | 14.0 (13.8-14.6, 5.9 %) | 7.0 (6.5-7.3, 12.4 %) | 5.1 | 3.0 |
+| 2,992 (level 2: 1,784) | 21.5 (21.0-22.6, 7.4 %) | 18.8 (18.5-19.4, 4.7 %) | 13.1 (12.8-13.4, 5.0 %) | 4.8 | 2.9 |
+| 2,554 (level 1: 1,168) | 16.6 (16.3-16.8, 3.0 %) | 14.4 (14.1-14.5, 2.6 %) | 7.7 (7.4-7.8, 5.6 %) | 4.9 | 3.0 |
+| 1,158 (level 2: 664) | 21.3 (21.2-22.6, 6.4 %) | 18.6 (18.2-19.8, 8.2 %) | 12.3 (12.1-13.5, 11.3 %) | 5.0 | 3.0 |
+| 910 (level 2: 574) | 16.6 (16.4-16.8, 2.5 %) | 14.4 (14.1-14.8, 4.9 %) | 7.3 (7.2-7.4, 3.3 %) | 4.9 | 3.0 |
+| 860 (level 1: 564) | 20.5 (20.4-21.6, 6.0 %) | 18.5 (18.0-19.2, 6.5 %) | 11.9 (11.5-12.2, 5.6 %) | 4.9 | 3.0 |
+| 744 (level 1: 440) | 17.1 (16.8-17.8, 5.7 %) | 14.9 (14.7-15.3, 4.1 %) | 8.2 (7.8-8.4, 7.7 %) | 5.0 | 3.1 |
+| 648 (level 1: 250) | 19.5 (19.0-19.7, 3.2 %) | 17.0 (16.6-17.2, 3.0 %) | 10.8 (10.3-11.0, 6.0 %) | 4.9 | 3.1 |
+
+Spread: 7 of 15 scenes are below 5 % on the total median, the worst is 9.2 %; the criterion is NOT met everywhere. Causes found: (1) thread scheduling and the desktop's other processes (a camera recorder, compositor and a second browser run all the time; unpinned, spreads were 5-10 %, pinning to 8 CPUs gave 1-4 % in a short test); (2) thermal state: runs that started at 94-97 C package temperature were 20-50 % slower, which is why runs now wait below 65 C; (3) per-frame jitter of 11-44 ms around a 19 ms median (a slow frame about every fourth) with frequency scaling under `powersave`, so a 600-frame median still moves 2-3 % between browsers; (4) first-frame warm-up is removed by the 30 discarded frames. Over four earlier cool runs (not in the table) the spread was at most 5.3 %; a machine with a fixed-frequency governor and no desktop would likely reach the target, which was not possible here. Compare a change against the spread of its scene, not against 5 %.
+
+Single-thread phase profile (ms, median of 5 runs, 100 frames; the edges figure is full draw minus draw without edges, so it is the noisiest, 1-36 % spread):
+
+| scene | bin | triangle setup | shade | edges |
+|---|---|---|---|---|
+| 1,388,874 (level 1: 99,072) | 16.9 | 40.8 | 15.4 | 21.1 |
+| 144,054 (level 2: 40,990) | 10.1 | 25.0 | 9.8 | 11.9 |
+| 66,376 (level 1: 31,810) | 2.8 | 14.1 | 12.0 | 0.0 |
+| 12,784 (level 1: 6,622) | 1.6 | 19.1 | 11.4 | 3.3 |
+| 7,858 (level 2: 5,060) | 0.4 | 4.9 | 4.3 | 0.0 |
+| 4,074 (level 2: 2,542) | 0.3 | 10.2 | 17.9 | 0.0 |
+| 4,678 (level 2: 2,338) | 0.6 | 19.9 | 30.4 | 1.2 |
+| 6,150 (level 1: 1,812) | 0.2 | 6.2 | 7.6 | 0.0 |
+| 2,992 (level 2: 1,784) | 0.2 | 10.2 | 22.9 | 0.0 |
+| 2,554 (level 1: 1,168) | 0.1 | 6.6 | 9.9 | 0.0 |
+| 1,158 (level 2: 664) | 0.1 | 9.4 | 22.5 | 0.0 |
+| 910 (level 2: 574) | 0.1 | 5.9 | 9.2 | 0.0 |
+| 860 (level 1: 564) | 0.1 | 8.3 | 18.2 | 0.0 |
+| 744 (level 1: 440) | 0.1 | 7.0 | 14.8 | 0.0 |
+| 648 (level 1: 250) | 0.0 | 8.2 | 22.0 | 0.0 |
+
+Small scenes at 4K are dominated by triangle setup plus shade and by the fixed copy-out (4.3-5.3 ms) and putImageData (2.7-3.2 ms), not by triangle count.
