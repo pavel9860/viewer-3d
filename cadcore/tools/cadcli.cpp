@@ -37,6 +37,7 @@
 #include "cadcore/decode.hpp"
 #include "cadcore/encode.hpp"
 #include "cadcore/stats.hpp"
+#include "cadcore/viewmesh.hpp"
 #include "encode/catpart/cgm_from_ir.hpp"
 #include "encode/catpart/ir_compare.hpp"
 #include "encode/catpart/mfbrp.hpp"
@@ -258,21 +259,8 @@ static int cmd_triangles(int argc, char** argv) {
     return 0;
 }
 
-// ---- viewmesh: the web viewer's mesh file with the instance tree ---------------------------------------------------
-static void json_str(std::string& o, const std::string& s) {
-    o += '"';
-    for (unsigned char c : s) {
-        if (c == '"' || c == '\\') { o += '\\'; o += char(c); }
-        else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); o += b; }
-        else o += char(c);
-    }
-    o += '"';
-}
-
-// cadcli viewmesh FILE OUT.mesh: the world triangles of every mesh instance (positions f32, one face id per source face
-// group, or per instance without groups), the first block of the viewer's mesh file (brep/src/mesh_file.rs), then a "TREE"
-// section holding JSON: {"nodes": {name, kids, inst}, "instances": [{name, tri: [first, count], face: [first, count]}],
-// "warnings": [...], "format": ...}. Linked files (CATProduct -> CATPart) are read from the directory of FILE.
+// ---- viewmesh ---------------------------------------------------------------------------------------------------
+// cadcli viewmesh FILE OUT.mesh: view_mesh() of the decoded file. Linked files (CATProduct -> CATPart) are read from the directory of FILE.
 static int cmd_viewmesh(int argc, char** argv) {
     if (argc < 4) return 2;
     const fs::path p = argv[2];
@@ -281,67 +269,11 @@ static int cmd_viewmesh(int argc, char** argv) {
     Scene s;
     try { s = decode(ByteView(bytes.data(), bytes.size()), p.filename().string(), options_for(p)); }
     catch (const std::exception& e) { std::fprintf(stderr, "decode failed: %s\n", e.what()); return 1; }
-    std::vector<float> pos;
-    std::vector<std::uint32_t> tri, face;
-    std::string inst = "[", nodes;
-    std::uint32_t next_face = 0, n_inst = 0;
-    auto bake = [&](const Node& n, const Matrix4& world) -> int {
-        std::uint32_t t0 = std::uint32_t(tri.size() / 3), f0 = next_face;
-        const bool flip = mirrors(world);
-        for (auto mi : n.meshes) {
-            const Mesh& m = s.meshes.at(mi);
-            if (m.topology != Topology::Triangles) continue;
-            const std::uint32_t v0 = std::uint32_t(pos.size() / 3);
-            for (std::size_t v = 0; v < m.vertex_count(); ++v) {
-                const auto w = apply(world, &m.positions[v * 3]);
-                pos.insert(pos.end(), {float(w[0]), float(w[1]), float(w[2])});
-            }
-            // one id per source face group; triangles outside any group share the mesh's id
-            std::vector<std::uint32_t> gid(m.triangle_count(), 0);
-            std::uint32_t ng = 1;
-            for (const auto& g : m.groups) { for (std::uint32_t t = g.first; t < g.first + g.count && t < gid.size(); ++t) gid[t] = ng; ++ng; }
-            for (std::size_t t = 0; t < m.triangle_count(); ++t) {
-                const std::uint32_t* ix = &m.indices[t * 3];
-                tri.insert(tri.end(), {v0 + ix[0], v0 + ix[flip ? 2 : 1], v0 + ix[flip ? 1 : 2]});
-                face.push_back(f0 + gid[t]);
-            }
-            next_face += ng;
-        }
-        const std::uint32_t nt = std::uint32_t(tri.size() / 3) - t0;
-        if (nt == 0) return -1;
-        if (n_inst) inst += ',';
-        inst += "{\"name\":"; json_str(inst, n.name);
-        inst += ",\"tri\":[" + std::to_string(t0) + "," + std::to_string(nt) + "],\"face\":[" + std::to_string(f0) + "," + std::to_string(next_face - f0) + "]}";
-        return int(n_inst++);
-    };
-    // the tree with the world transforms composed on the way down
-    std::function<void(std::uint32_t, const Matrix4&, std::string&, int)> walk = [&](std::uint32_t ni, const Matrix4& parent, std::string& out, int depth) {
-        if (depth > 512) throw std::runtime_error("scene tree deeper than 512");
-        const Node& n = s.nodes.at(ni);
-        const Matrix4 world = multiply(parent, n.transform);
-        const int id = bake(n, world);
-        out += "{\"name\":"; json_str(out, n.name);
-        out += ",\"inst\":" + std::to_string(id) + ",\"kids\":[";
-        for (std::size_t k = 0; k < n.children.size(); ++k) { if (k) out += ','; walk(n.children[k], world, out, depth + 1); }
-        out += "]}";
-    };
-    try {
-        if (s.nodes.empty()) s.make_flat_root("root");
-        walk(0, kIdentity, nodes, 0);
-    } catch (const std::exception& e) { std::fprintf(stderr, "scene error: %s\n", e.what()); return 1; }
-    inst += ']';
-    std::string tree = "{\"format\":"; json_str(tree, s.format);
-    tree += ",\"unit_to_mm\":" + std::to_string(s.unit_to_mm) + ",\"warnings\":[";
-    for (std::size_t i = 0; i < s.warnings.size(); ++i) { if (i) tree += ','; json_str(tree, s.warnings[i]); }
-    tree += "],\"nodes\":" + nodes + ",\"instances\":" + inst + "}";
+    ViewMesh v;
+    try { v = view_mesh(std::move(s)); } catch (const std::exception& e) { std::fprintf(stderr, "scene error: %s\n", e.what()); return 1; }
     std::ofstream o(argv[3], std::ios::binary);
-    auto u32 = [&](std::uint32_t v) { o.write(reinterpret_cast<const char*>(&v), 4); };
-    u32(std::uint32_t(pos.size() / 3)); u32(std::uint32_t(tri.size() / 3));
-    o.write(reinterpret_cast<const char*>(pos.data()), std::streamsize(pos.size() * 4));
-    o.write(reinterpret_cast<const char*>(tri.data()), std::streamsize(tri.size() * 4));
-    o.write(reinterpret_cast<const char*>(face.data()), std::streamsize(face.size() * 4));
-    o.write("TREE", 4); u32(std::uint32_t(tree.size())); o.write(tree.data(), std::streamsize(tree.size()));
-    std::printf("{\"triangles\":%zu,\"instances\":%u,\"warnings\":%zu}\n", tri.size() / 3, n_inst, s.warnings.size());
+    o.write(reinterpret_cast<const char*>(v.bytes.data()), std::streamsize(v.bytes.size()));
+    std::printf("{\"triangles\":%zu,\"instances\":%zu,\"warnings\":%zu}\n", v.triangles, v.instances, v.warnings);
     return o ? 0 : 1;
 }
 

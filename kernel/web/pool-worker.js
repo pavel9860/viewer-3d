@@ -4,16 +4,19 @@ const STACK = 2 << 20;
 let port, kx, cad, cfg;
 async function setup() {
   if (typeof self !== 'undefined' && typeof self.postMessage === 'function' && typeof process === 'undefined') {
-    port = { post: (m) => self.postMessage(m), on: (fn) => (self.onmessage = (e) => fn(e.data)) };
+    port = { post: (m, t) => self.postMessage(m, t || []), on: (fn) => (self.onmessage = (e) => fn(e.data)) };
   } else {
     const { parentPort } = await import('node:worker_threads');
-    port = { post: (m) => parentPort.postMessage(m), on: (fn) => parentPort.on('message', fn) };
+    port = { post: (m, t) => parentPort.postMessage(m, t), on: (fn) => parentPort.on('message', fn) };
   }
   port.on(async (m) => {
     try {
       if (m.type === 'init') { cfg = m; port.post({ type: 'ready' }); }
       else if (m.type === 'help') { kbrep().par_helper_main(); port.post({ type: 'done' }); }
-      else if (m.type === 'job') port.post({ type: 'done', result: await job(m.kind, m.payload) });
+      else if (m.type === 'job') {
+        const r = await job(m.kind, m.payload);
+        if (r && r.transfer) port.post({ type: 'done', result: r.result }, r.transfer); else port.post({ type: 'done', result: r });
+      }
     } catch (e) { port.post({ type: 'done', error: String(e?.message ?? e) }); }
   });
 }
@@ -87,16 +90,29 @@ function placedTriangles(s) {
   };
   return count(0);
 }
+function viewStep(bytes) {
+  const x = kbrep();
+  return withBytes(x, bytes, (p, n) => {
+    const len = x.step_view_mesh(p, n);
+    const info = new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.result_ptr(), x.result_len()).slice());
+    if (!len) return { error: info };
+    const mesh = new Uint8Array(x.memory.buffer, x.mesh_ptr(), len).slice();
+    x.mesh_free();
+    return { mesh, info };
+  });
+}
 async function job(kind, p) {
+  if (kind === 'view-step') { const r = viewStep(p.bytes); if (r.error) throw new Error(r.error); return { result: r, transfer: [r.mesh.buffer] }; }
   if (kind === 'step-mesh') return brepJob('step_mesh_hash', p.bytes);
   if (kind === 'step-hash') return brepJob('step_hash', p.bytes);
   if (kind === 'cgm-mesh') return brepJob('cgm_mesh_hash', p.bytes);
-  if (kind === 'decode') {
+  if (kind === 'decode' || kind === 'view-decode') {
     cad ??= await (await import(cfg.cadcoreUrl)).default();
     // a folder: {main: path, entries: [{path, file}]} (files read here, synchronously); a single file: {bytes, name}
     const set = p.entries ? resolvers(p.entries, p.main) : null;
     const bytes = set ? set.read(set.byPath.get(norm(p.main))) : p.bytes;
     const s = cad.decode(bytes, set ? p.main.split('/').pop() : p.name, set?.resolver ?? null, null, set?.locator ?? null);
+    if (kind === 'view-decode') { const mesh = s.viewMesh(); const info = { format: s.format(), warnings: s.warnings() }; s.delete(); return { result: { mesh, info }, transfer: [mesh.buffer] }; }
     const r = { format: s.format(), hash: s.hash(), warnings: s.warnings(), meshes: s.meshCount(), nodes: s.nodeCount(), triangles: placedTriangles(s) };
     s.delete();
     return r;

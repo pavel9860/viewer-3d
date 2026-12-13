@@ -3,6 +3,7 @@
 use std::sync::Mutex;
 
 static RESULT: Mutex<String> = Mutex::new(String::new());
+static MESH: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 #[unsafe(no_mangle)]
 pub extern "C" fn alloc(n: usize) -> *mut u8 { let mut v = Vec::<u8>::with_capacity(n); let p = v.as_mut_ptr(); std::mem::forget(v); p }
@@ -60,3 +61,21 @@ pub unsafe extern "C" fn cgm_mesh_hash(p: *const u8, n: usize) -> u64 {
         None => { *RESULT.lock().unwrap() = "ir failed".into(); 0 }
     }
 }
+
+/// STEP -> the viewer's mesh file (`brep::viewmesh::from_step`); returns its length (0 on failure, message in the result buffer),
+/// the bytes are at `mesh_ptr`. One-line note in the result buffer.
+///
+/// # Safety
+/// `p` must point at `n` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn step_view_mesh(p: *const u8, n: usize) -> usize {
+    let raw = unsafe { std::slice::from_raw_parts(p, n) };
+    match brep::viewmesh::from_step(raw, 1e-3, brep::tess::Opts::default().edge_ratio, brep::par::WORKERS) {
+        Ok((b, note)) => { let l = b.len(); *MESH.lock().unwrap() = b; *RESULT.lock().unwrap() = note; l }
+        Err(e) => { *RESULT.lock().unwrap() = e; 0 }
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn mesh_ptr() -> *const u8 { MESH.lock().unwrap().as_ptr() }
+#[unsafe(no_mangle)]
+pub extern "C" fn mesh_free() { *MESH.lock().unwrap() = Vec::new(); }

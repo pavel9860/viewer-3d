@@ -9,6 +9,7 @@
 #include "cadcore/catia.hpp"
 #include "cadcore/decode.hpp"
 #include "cadcore/stats.hpp"
+#include "cadcore/viewmesh.hpp"
 
 using emscripten::val;
 using namespace cadcore;
@@ -67,6 +68,13 @@ public:
     val nodeMeshes(unsigned i) const { return view(s_->nodes.at(i).meshes); }
     val nodePolylines(unsigned i) const { return view(s_->nodes.at(i).polylines); }
     val nodeChildren(unsigned i) const { return view(s_->nodes.at(i).children); }
+    // The viewer's mesh file (cadcore/viewmesh.hpp) as a copy in a JS Uint8Array.
+    val viewMesh() const {
+        const ViewMesh v = view_mesh(*s_);
+        val a = val::global("Uint8Array").new_(v.bytes.size());
+        a.call<void>("set", val(emscripten::typed_memory_view(v.bytes.size(), v.bytes.data())));
+        return a;
+    }
     val nodeProperties(unsigned i) const {
         val a = val::array();
         for (const auto& [k, v] : s_->nodes.at(i).properties) {
@@ -150,7 +158,7 @@ EMSCRIPTEN_BINDINGS(cadcore) {
         .function("polylinePoints", &SceneHandle::polylinePoints).function("polylineColor", &SceneHandle::polylineColor)
         .function("nodeName", &SceneHandle::nodeName).function("nodeTransform", &SceneHandle::nodeTransform)
         .function("nodeMeshes", &SceneHandle::nodeMeshes).function("nodePolylines", &SceneHandle::nodePolylines)
-        .function("nodeChildren", &SceneHandle::nodeChildren).function("nodeProperties", &SceneHandle::nodeProperties);
+        .function("viewMesh", &SceneHandle::viewMesh).function("nodeChildren", &SceneHandle::nodeChildren).function("nodeProperties", &SceneHandle::nodeProperties);
     emscripten::function("decode", &decode_js);
     emscripten::function("documentId", &document_id_js);
 }

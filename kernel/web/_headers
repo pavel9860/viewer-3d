@@ -1,0 +1,4 @@
+# Netlify / Cloudflare Pages style: the headers the page needs (SharedArrayBuffer for the worker pool). Other hosts: send the same two.
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp

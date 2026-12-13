@@ -1,10 +1,15 @@
 // Mesh preview with a CAD-application layout (menu bar, specification tree, view toolbar, compass, axis triad, status bar)
-// and CATIA V5 style mouse navigation (nav.js) on the WebGL 2 renderer (gl.js). Files that are not a .mesh go to the
-// local converter (serve.py): STEP through the kernel, everything else cadcore decodes through cadcli.
+// and CATIA V5 style mouse navigation (nav.js) on the WebGL 2 renderer (gl.js). Files that are not a .mesh are converted in
+// the page by the shared worker pool (pool.js): STEP by the kernel (kbrep.wasm), everything else decoded by cadcore (cadcore.wasm).
+// Nothing leaves the machine; any static server with the cross-origin isolation headers serves the page.
 import { prepare, pickLevel } from './raster.js';
 import { createGlRenderer } from './gl.js';
 import * as N from './nav.js';
 import { icon } from './icons.js';
+import { Pool } from './pool.js';
+
+let workers;
+const pool = () => (workers ??= new Pool({ kbrepUrl: new URL('./kbrep.wasm', import.meta.url), cadcoreUrl: new URL('./cadcore.js', import.meta.url) }));
 
 const T0 = performance.now(); // ms since the navigation started
 const Q = new URLSearchParams(location.search);
@@ -205,43 +210,20 @@ async function openOne(main, items) {
   busyOpening = true;
   try {
     if (/\.mesh$/i.test(main.file.name)) return openBuffer(await main.file.arrayBuffer(), main.file.name);
-    const sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
-    // the folder structure is kept: linked files resolve relative to the main file
-    const root = main.rel.includes('/') ? main.rel.slice(0, main.rel.lastIndexOf('/') + 1) : '';
-    const send = items.filter(i => i.rel.startsWith(root) && i.file.size < 400e6);
-    let done = 0;
-    const queue = [...send];
-    const worker = async () => { for (let i = queue.shift(); i; i = queue.shift()) {
-      const r = await fetch(`/upload?session=${sid}&name=${encodeURIComponent(i.rel)}`, { method: 'PUT', body: i.file });
-      if (!r.ok) throw new Error(`upload of ${i.file.name} failed (${r.status})`);
-      msg(`Uploading ${++done}/${send.length} ...`);
-    } };
-    msg(`Reading ${main.file.name} ...`);
-    await Promise.all([worker(), worker(), worker(), worker()]);
-    await convert(`session=${sid}&main=${encodeURIComponent(main.rel)}`, main.file.name);
+    const t = performance.now();
+    msg(`Converting ${main.file.name} ...`);
+    let r;
+    if (/\.(stp|step|p21)$/i.test(main.file.name)) r = await pool().run('view-step', { bytes: new Uint8Array(await main.file.arrayBuffer()) });
+    else {
+      // the folder structure is kept: linked files resolve relative to the main file, in the worker, from the File objects
+      const root = main.rel.includes('/') ? main.rel.slice(0, main.rel.lastIndexOf('/') + 1) : '';
+      r = await pool().run('view-decode', { main: main.rel, entries: items.filter(i => i.rel.startsWith(root)).map(i => ({ path: i.rel, file: i.file })) });
+    }
+    const note = typeof r.info === 'string' ? r.info : `${r.info.format}${r.info.warnings.length ? ', ' + r.info.warnings.length + ' warnings' : ''}`;
+    openBuffer(r.mesh.buffer, main.file.name, `converted in ${((performance.now() - t) / 1000).toFixed(1)} s (${note})`);
   } catch (e) { failure('Cannot open ' + main.file.name, e.message || String(e)); }
   finally { busyOpening = false; }
 }
-async function convert(query, name) {
-  msg(`Converting ${name} ...`);
-  const t = performance.now();
-  let r;
-  try { r = await fetch('/convert?' + query); } catch (e) { return failure('Cannot open ' + name, 'the converter is not reachable: start web/serve.py (' + e.message + ')'); }
-  if (!r.ok) {
-    let j = {}; try { j = await r.json(); } catch (_) { /* not JSON: a plain static server */ }
-    return failure('Cannot open ' + name, j.error || `the converter answered ${r.status}${r.status === 404 ? ' (web/serve.py is needed for formats other than .mesh)' : ''}`, j.detail);
-  }
-  const buf = await r.arrayBuffer();
-  let note = '';
-  try { const j = JSON.parse(r.headers.get('X-Convert-Info') || ''); note = `${j.triangles} triangles, ${j.instances} instances`; } catch (_) { note = (r.headers.get('X-Convert-Info') || '').slice(0, 160); }
-  openBuffer(buf, name, `converted in ${((performance.now() - t) / 1000).toFixed(1)} s${note ? ' (' + note + ')' : ''}`);
-}
-const openPath = () => {
-  const b = el('div'); b.append(el('div', '', 'Path of a file on this machine (linked parts are read from its folder):'));
-  const i = el('input'); i.style.cssText = 'width:100%;margin-top:6px;font:inherit;padding:3px'; i.placeholder = '/path/to/model.CATProduct'; b.append(i);
-  dialog('Open path', b, [['Open', () => { if (i.value.trim()) convert('path=' + encodeURIComponent(i.value.trim()), base(i.value.trim())).catch(e => failure('Cannot open', e.message)); }], ['Cancel']]);
-  setTimeout(() => i.focus(), 0);
-};
 const pickFiles = async e => { const f = [...e.target.files]; e.target.value = ''; openItems(f.map(file => ({ file, rel: file.webkitRelativePath || file.name }))); };
 $('pickfiles').onchange = pickFiles; $('pickdir').onchange = pickFiles;
 async function gather(entry, prefix, out) {
@@ -376,7 +358,7 @@ const noModel = () => !S.model;
 const MENUS = {
   Start: [{ label: 'Viewer', checked: true }, { sep: 1 }, { label: 'Mechanical Design', disabled: true }, { label: 'Shape', disabled: true }, { label: 'Analysis & Simulation', disabled: true }],
   File: [
-    { label: 'Open...', key: 'Ctrl+O', act: () => $('pickfiles').click() }, { label: 'Open folder...', act: () => $('pickdir').click() }, { label: 'Open path on this machine...', act: openPath },
+    { label: 'Open...', key: 'Ctrl+O', act: () => $('pickfiles').click() }, { label: 'Open folder...', act: () => $('pickdir').click() },
     { sep: 1 }, { label: 'Notes while reading...', disabled: () => !S.warnings || !S.warnings.length, act: notes }, { label: 'Save picture (PNG)', disabled: noModel, act: shot },
   ],
   Edit: [
@@ -526,4 +508,3 @@ if (!R) failure('WebGL 2', 'this browser has no WebGL 2: the viewer cannot draw'
 window.__app = { S, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
 window.__view = () => S.view; // for tests
 if (Q.get('url')) { const t = performance.now(); fetch(Q.get('url')).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); window.__fetch = performance.now() - t; return openBuffer(await r.arrayBuffer(), Q.get('url')); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }
-else if (Q.get('path')) convert('path=' + encodeURIComponent(Q.get('path')), base(Q.get('path'))).catch(e => failure('Cannot open', e.message));

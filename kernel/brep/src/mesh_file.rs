@@ -62,6 +62,14 @@ pub fn write(dir: &str, name: &str, m: &crate::tess::Mesh, lods: Option<(f64, &[
 
 /// `write` with the face colours (the "COLR" section) when given
 pub fn write_with(dir: &str, name: &str, m: &crate::tess::Mesh, lods: Option<(f64, &[Level])>, scale: f64, tree: Option<&str>, colors: Option<&[u32]>) -> std::io::Result<()> {
+    let b = bytes_with(m, lods, scale, tree, colors);
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(format!("{dir}/{name}"), b)?;
+    register(dir, name)
+}
+
+/// the file's bytes (what `write_with` stores)
+pub fn bytes_with(m: &crate::tess::Mesh, lods: Option<(f64, &[Level])>, scale: f64, tree: Option<&str>, colors: Option<&[u32]>) -> Vec<u8> {
     let mut b: Vec<u8> = vec![];
     block(&mut b, &m.pos, &m.tri, &m.face, scale);
     if let Some((chord, lv)) = lods {
@@ -87,9 +95,7 @@ pub fn write_with(dir: &str, name: &str, m: &crate::tess::Mesh, lods: Option<(f6
         for x in c { p.extend(x.to_le_bytes()); }
         section(&mut b, b"COLR", &p);
     }
-    std::fs::create_dir_all(dir)?;
-    std::fs::write(format!("{dir}/{name}"), b)?;
-    register(dir, name)
+    b
 }
 
 /// add NAME to DIR/index.json (sorted, once)

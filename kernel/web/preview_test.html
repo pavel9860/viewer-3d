@@ -97,6 +97,20 @@ const evs = w => ({
   try { await w.__app.openItems([{ file: new w.File([buf], 'again.mesh'), rel: 'again.mesh' }]); } catch (e) { fails.push('openItems threw ' + e.message); }
   for (let i = 0; i < 100 && w.__first.name !== 'again.mesh'; i++) await sleep(50);
   check(w.__first.name === 'again.mesh', 'opening a .mesh file through openItems: ' + w.document.getElementById('msg').textContent);
+  // conversions in the page (fixtures/: a.stp, gimbal/ — see pool_test.html): STEP by kbrep, a CATProduct folder by cadcore
+  const stp = await (await fetch('fixtures/a.stp')).arrayBuffer();
+  await w.__app.openItems([{ file: new w.File([stp], 'a.stp'), rel: 'a.stp' }]);
+  for (let i = 0; i < 200 && w.__first.name !== 'a.stp'; i++) await sleep(50);
+  check(w.__first.name === 'a.stp', 'a STEP file is converted in the page and opened: ' + w.document.getElementById('msg').textContent);
+  const gnames = ['brazo 1.CATPart', 'brazo 2.CATPart', 'brazo 3.CATPart', 'gimbal.CATProduct', 'gopro3.CATPart', 'raspicam.CATPart', 'suspension frame down.CATPart'];
+  const gitems = await Promise.all(gnames.map(async n => ({ file: new w.File([await (await fetch('fixtures/gimbal/' + encodeURIComponent(n))).blob()], n), rel: 'Gimbal/' + n })));
+  await w.__app.openItems(gitems);
+  for (let i = 0; i < 200 && w.__first.name !== 'gimbal.CATProduct'; i++) await sleep(50);
+  check(w.__first.name === 'gimbal.CATProduct' && d.querySelectorAll('#tree .row').length >= 5, 'a CATProduct folder is decoded in the page, its parts linked: ' + w.document.getElementById('msg').textContent);
+  await w.__app.openItems([{ file: new w.File(['not a step file'], 'bad.stp'), rel: 'bad.stp' }]);
+  await sleep(500);
+  check(d.querySelector('#modal.on .dlg.err'), 'a STEP file that cannot be read gives an error dialog');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
 }
 
 // ---- the specification tree on an assembly
