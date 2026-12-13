@@ -31,6 +31,7 @@ fn main() {
     let files: Vec<String> = if args[1].ends_with(".tsv") { std::fs::read_to_string(&args[1]).unwrap().lines().filter(|l| !l.is_empty()).map(|l| l.rsplit('\t').next().unwrap().to_string()).collect() } else { vec![args[1].clone()] };
     let mesh_mode = args.iter().any(|a| a == "--mesh");
     for f in &files {
+        if args.iter().any(|a| a == "--cgm") { if let Some((h, t)) = brep::hash::cgm_mesh_hash(&std::fs::read(f).unwrap(), workers) { println!("{h:016x} {t} triangles {}", f.rsplit('/').next().unwrap()); } continue; }
         if mesh_mode { if let Some((h, t)) = brep::hash::step_mesh_hash(&std::fs::read(f).unwrap(), workers) { println!("{h:016x} {t} triangles {}", f.rsplit('/').next().unwrap()); } continue; }
         let mut best = f64::MAX;
         for _ in 0..reps.max(1) {

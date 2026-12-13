@@ -47,3 +47,16 @@ pub unsafe extern "C" fn step_mesh_hash(p: *const u8, n: usize) -> u64 {
 /// Entry of a helper thread: the host starts a worker on the shared memory and calls this; it serves `brep::par` jobs forever.
 #[unsafe(no_mangle)]
 pub extern "C" fn par_helper_main() { brep::par::helper_main() }
+
+/// CGM IR bytes (from `cadcli cgm`) -> mesh hash (`brep::hash::cgm_mesh_hash`), 0 on failure; triangle count in the result buffer.
+///
+/// # Safety
+/// `p` must point at `n` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cgm_mesh_hash(p: *const u8, n: usize) -> u64 {
+    let raw = unsafe { std::slice::from_raw_parts(p, n) };
+    match brep::hash::cgm_mesh_hash(raw, brep::par::WORKERS) {
+        Some((h, t)) => { *RESULT.lock().unwrap() = format!("{t} triangles"); h }
+        None => { *RESULT.lock().unwrap() = "ir failed".into(); 0 }
+    }
+}
