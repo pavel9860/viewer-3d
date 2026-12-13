@@ -1,4 +1,5 @@
 //! Vectors, the parametric surface interface and the analytic surfaces of the kernel.
+use std::sync::Arc;
 use kcore::dmath::Det;
 use std::f64::consts::PI;
 
@@ -388,3 +389,34 @@ pub fn uv_from(s: &dyn Surf, p: V, guess: Option<[f64; 2]>, tol: f64) -> [f64; 2
     s.uv_of(p)
 }
 pub fn dist(s: &dyn Surf, p: V) -> f64 { s.implicit(p).unwrap_or_else(|| { let uv = s.uv_of(p); norm(sub(s.ev(uv[0], uv[1]).p, p)) }) }
+
+pub fn diff(f: impl Fn(f64, f64) -> V, u: f64, v: f64) -> D2 {
+    let (hu, hv) = (1e-5 * (1.0 + u.abs()), 1e-5 * (1.0 + v.abs()));
+    let p = f(u, v);
+    let (pu, mu, pv, mv) = (f(u + hu, v), f(u - hu, v), f(u, v + hv), f(u, v - hv));
+    let (pp, pm, mp, mm) = (f(u + hu, v + hv), f(u + hu, v - hv), f(u - hu, v + hv), f(u - hu, v - hv));
+    let second = |a: V, b: V, h: f64| mulv(sub(addv(a, b), mulv(p, 2.0)), 1.0 / (h * h));
+    D2 { p, u: mulv(sub(pu, mu), 0.5 / hu), v: mulv(sub(pv, mv), 0.5 / hv), uu: second(pu, mu, hu), uv: mulv(sub(addv(pp, mm), addv(pm, mp)), 0.25 / (hu * hv)), vv: second(pv, mv, hv) }
+}
+
+/// p = base(u, v) + d unit(Su x Sv)
+pub struct CgmOffset { pub base: Arc<dyn Surf>, pub d: f64 }
+impl Surf for CgmOffset {
+    fn ev(&self, u: f64, v: f64) -> D2 {
+        // where the base surface is singular (a collapsed edge, a pole) Su x Sv vanishes: its normal is the limit from inside
+        let d = self.base.dom();
+        let toward = [0.5 * (d[0] + d[1]), 0.5 * (d[2] + d[3])];
+        let base = |q: [f64; 2]| self.base.ev(q[0], q[1]);
+        let at = |u: f64, v: f64| {
+            let e = base([u, v]);
+            let n = crate::mesh_attr::surface_normal(&base, [u, v], toward).unwrap_or([f64::NAN; 3]);
+            addv(e.p, mulv(n, self.d))
+        };
+        diff(at, u, v)
+    }
+    fn dom(&self) -> [f64; 4] { self.base.dom() }
+    fn periods(&self) -> [f64; 2] { self.base.periods() }
+    fn uv_of(&self, p: V) -> [f64; 2] { uv_newton(self, p) }
+    fn kind(&self) -> SurfKind<'_> { SurfKind::Opaque }
+}
+

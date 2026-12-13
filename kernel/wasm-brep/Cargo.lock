@@ -10,12 +10,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "cgmir"
+version = "0.1.0"
+dependencies = [
+ "brep",
+ "kcore",
+]
+
+[[package]]
 name = "kbrep"
 version = "0.1.0"
 dependencies = [
  "brep",
+ "cgmir",
+ "step",
 ]
 
 [[package]]
 name = "kcore"
 version = "0.1.0"
+
+[[package]]
+name = "meshio"
+version = "0.1.0"
+dependencies = [
+ "brep",
+ "kcore",
+]
+
+[[package]]
+name = "step"
+version = "0.1.0"
+dependencies = [
+ "brep",
+ "kcore",
+ "meshio",
+]

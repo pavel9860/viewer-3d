@@ -1,0 +1,15 @@
+[package]
+name = "meshio"
+version = "0.1.0"
+edition.workspace = true
+description = "Viewer mesh files (KINS) written from brep meshes"
+
+[dependencies]
+brep = { path = "../brep" }
+kcore = { path = "../kcore" }
+
+[dev-dependencies]
+testkit = { path = "../testkit" }
+
+[lints]
+workspace = true

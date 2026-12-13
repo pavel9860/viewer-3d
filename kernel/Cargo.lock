@@ -11,17 +11,59 @@ dependencies = [
 ]
 
 [[package]]
-name = "fk"
+name = "cgmir"
 version = "0.1.0"
 dependencies = [
  "brep",
  "kcore",
+ "testkit",
+]
+
+[[package]]
+name = "cli"
+version = "0.1.0"
+dependencies = [
+ "brep",
+ "cgmir",
+ "kcore",
+ "meshio",
+ "step",
+]
+
+[[package]]
+name = "fk"
+version = "0.1.0"
+dependencies = [
+ "brep",
+ "cgmir",
+ "kcore",
+ "meshio",
+ "step",
 ]
 
 [[package]]
 name = "kcore"
 version = "0.1.0"
 dependencies = [
+ "testkit",
+]
+
+[[package]]
+name = "meshio"
+version = "0.1.0"
+dependencies = [
+ "brep",
+ "kcore",
+ "testkit",
+]
+
+[[package]]
+name = "step"
+version = "0.1.0"
+dependencies = [
+ "brep",
+ "kcore",
+ "meshio",
  "testkit",
 ]
 

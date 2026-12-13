@@ -150,3 +150,20 @@ impl Dsu {
         if a != b { self.0[a.max(b) as usize] = a.min(b); }
     }
 }
+
+/// parameter window of a face's surface from its boundary: the surface's own domain when that is small, else the
+/// box of the boundary points' parameters (5 % wider)
+pub fn window(b: &Body, f: Id<Face>) -> Option<[f64; 4]> {
+    let fc = b.faces.get(f);
+    let d = fc.surface.dom();
+    if d.iter().all(|x| x.abs() < 1e6) { return Some(d); }
+    let mut bb = [f64::MAX, f64::MIN, f64::MAX, f64::MIN];
+    for ce in b.face_coedges(f) {
+        let ed = b.edges.get(ce.edge);
+        let pts = ed.curve.as_ref().map_or_else(|| ed.v.map(|v| b.vertices.get(v).p).to_vec(), |c| (0..=8).map(|k| c.point(ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 8.0)).collect());
+        for p in pts { let q = fc.surface.uv_of(p); bb = [bb[0].min(q[0]), bb[1].max(q[0]), bb[2].min(q[1]), bb[3].max(q[1])]; }
+    }
+    if !bb.iter().all(|x| x.is_finite()) { return None; }
+    let (pu, pv) = (0.05 * (bb[1] - bb[0]) + 1e-9, 0.05 * (bb[3] - bb[2]) + 1e-9);
+    Some([bb[0] - pu, bb[1] + pu, bb[2] - pv, bb[3] + pv])
+}

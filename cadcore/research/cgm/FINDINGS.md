@@ -18,7 +18,7 @@ Next: finish 192/193 grammar, remaining surfaces/pcurves, then C++ module + cadc
 ## Status 2026-11-23 (second pass)
 Implemented: cadcore `src/formats/catia/cgm.{hpp,cpp}` (location, framing varint+compact),
 `cgm_model.{hpp,cpp}` (varint-dialect decode to the flat IR; grammar in its header), `cadcli cgm`;
-kernel `brep/src/cgm.rs`, `cgm_mesh.rs`, bin `cgm`. Check: `research/cgm/compare_tess.py`.
+kernel `cgmir/src/cgm.rs`, `cgm_mesh.rs`, bin `cgm` (`cli/src/bin/cgm.rs`). Check: `research/cgm/compare_tess.py`.
 Facts established (corpus-verified):
 - Edge-curve maps (191/192/193): all 71,407 parse exactly; maps nest.
 - Cylinder/sphere/torus/circle parameters are arc lengths; the trailing "offset" double is only a

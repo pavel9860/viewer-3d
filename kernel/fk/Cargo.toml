@@ -7,6 +7,9 @@ description = "Pure functional modelling layer: text language, op graph, memoise
 [dependencies]
 kcore = { path = "../kcore" }
 brep = { path = "../brep" }
+step = { path = "../step" }
+meshio = { path = "../meshio" }
+cgmir = { path = "../cgmir" }
 
 [lints]
 workspace = true

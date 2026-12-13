@@ -99,6 +99,7 @@ fn build(s: &dyn Surf, us: &[f64], vs: &[f64]) -> BspS {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kcore::dmath::Det;
     use crate::nurbs::CrvKind;
     struct Wave;
     impl Surf for Wave {

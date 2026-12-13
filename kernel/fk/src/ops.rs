@@ -196,7 +196,7 @@ fn op_import(a: &Args) -> R {
     let path = a.str(0)?;
     let raw = std::fs::read(path).or_else(|e| fail("E_IO", format!("cannot read `{path}`: {e}")))?;
     let part = a.str(1)?;
-    match brep::step::from_bytes_part(&raw, a.workers, brep::step::Units::Model, (!part.is_empty()).then_some(part)) {
+    match step::from_bytes_part(&raw, a.workers, step::Units::Model, (!part.is_empty()).then_some(part)) {
         Ok(i) => Ok(Value::Solid(Arc::new(i.body))),
         Err(e) => fail("E_IMPORT", format!("cannot import `{path}`: {e}")),
     }

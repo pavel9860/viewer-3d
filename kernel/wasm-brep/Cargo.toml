@@ -8,6 +8,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 brep = { path = "../brep" }
+step = { path = "../step" }
+cgmir = { path = "../cgmir" }
 
 [profile.release]
 opt-level = 3

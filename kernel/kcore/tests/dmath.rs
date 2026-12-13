@@ -15,3 +15,19 @@ fn matches_std_within_a_few_ulps() {
     println!("worst ulps {worst:?}");
     assert!(worst.iter().all(|&w| w < 8.0), "{worst:?}");
 }
+
+#[test]
+fn atan_of_tan_round_trip_rate() {
+    let mut r = kcore::Rng(11);
+    let (mut own, mut std_, mut own_fixed) = (0, 0, 0);
+    for _ in 0..100_000 {
+        let a = (r.f() * 0.5 + 0.5) * 1.5;
+        let t = tan(a);
+        let t2 = a.tan();
+        if atan(t) != a { own += 1; }
+        if t2.atan() != a { std_ += 1; }
+        // second round: write(read(write)) stable?
+        let a2 = atan(t); let t3 = tan(a2); if atan(t3) != a2 { own_fixed += 1; }
+    }
+    println!("atan(tan(a)) != a: dmath {own}, std {std_}; second round unstable {own_fixed} of 100000");
+}

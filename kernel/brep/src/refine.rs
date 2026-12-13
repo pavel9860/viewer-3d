@@ -334,6 +334,7 @@ pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kcore::dmath::Det;
     /// a thin half-cylinder strip (radius 40, height 5, u = arc length) sampled along its rims, ear-clipped (a fan onto
     /// the rows) and refined: the facets must lie along the surface (area and normals), not across it (Schwarz's
     /// lantern: before the complete flips this strip meshed to 1.3x its area with facets 66x their UV area)

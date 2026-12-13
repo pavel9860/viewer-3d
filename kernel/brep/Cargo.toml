@@ -2,7 +2,7 @@
 name = "brep"
 version = "0.1.0"
 edition.workspace = true
-description = "B-rep kernel core: geometry, topology, import, validation"
+description = "B-rep kernel core: geometry, topology, operations, tessellation"
 
 [dependencies]
 kcore = { path = "../kcore" }

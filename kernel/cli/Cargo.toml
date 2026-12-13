@@ -1,0 +1,23 @@
+[package]
+name = "cli"
+version = "0.1.0"
+edition.workspace = true
+description = "brep and cgm command-line tools and examples"
+
+[dependencies]
+brep = { path = "../brep" }
+step = { path = "../step" }
+cgmir = { path = "../cgmir" }
+meshio = { path = "../meshio" }
+kcore = { path = "../kcore" }
+
+[[bin]]
+name = "brep"
+path = "src/bin/brep.rs"
+
+[[bin]]
+name = "cgm"
+path = "src/bin/cgm.rs"
+
+[lints]
+workspace = true

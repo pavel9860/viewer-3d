@@ -9,17 +9,17 @@ import { LOOK, SMOOTH_EDGES } from './look.js';
 // runs on the calling thread.
 
 /**
- * parse a `brep mesh --out` file (format in brep/src/mesh_file.rs; an instanced file: brep/src/inst_file.rs), scaled so the full mesh's box has diagonal 2 and
+ * parse a `brep mesh --out` file (format in meshio/src/mesh_file.rs; an instanced file: meshio/src/inst_file.rs), scaled so the full mesh's box has diagonal 2 and
  * centre 0. Returns the mesh with `chord` and `levels`: the mesh itself (err 0), then each coarser level with `err`,
  * its measured deviation from the mesh; lengths in the same scaled units. Optional sections after the levels (format
- * in brep/src/mesh_file.rs) give `NC` on every level (Int16Array, snorm x3 per triangle corner: the exact outward
+ * in meshio/src/mesh_file.rs) give `NC` on every level (Int16Array, snorm x3 per triangle corner: the exact outward
  * surface normals) and `m.edges` (`P` Float32Array of scaled points, `E` Uint32Array with six words per edge: first
  * point, point count, kind (0 sharp, 1 smooth, 2 boundary), face a, face b (0xFFFFFFFF none), B-rep edge id), absent
  * when the file has none.
  */
 export function prepare(buffer, { lazy = false } = {}) {
   const dv = new DataView(buffer);
-  // an instanced file (brep/src/inst_file.rs) starts with its tag; a mesh file with a vertex count that cannot be this
+  // an instanced file (meshio/src/inst_file.rs) starts with its tag; a mesh file with a vertex count that cannot be this
   if (buffer.byteLength >= 8 && dv.getUint32(0, true) === 0x534e494b) return prepareInstanced(buffer);
   const block = off => {
     const nv = dv.getUint32(off, true), nt = dv.getUint32(off + 4, true), p = off + 8;
@@ -73,7 +73,7 @@ export function prepare(buffer, { lazy = false } = {}) {
 }
 
 /**
- * parse an instanced mesh file (`KINS`, format in brep/src/inst_file.rs): each distinct part once with its detail levels and edges,
+ * parse an instanced mesh file (`KINS`, format in meshio/src/inst_file.rs): each distinct part once with its detail levels and edges,
  * and the instances. Returns the same kind of mesh object as `prepare` (scaled so the placed model's box has diagonal 2 and
  * centre 0), whose triangle, vertex and edge columns are built from the instances only when something reads them (the WebGL
  * viewer, picking): `m.scene` holds the parts for the CPU renderer, which draws from them without building the placed mesh.

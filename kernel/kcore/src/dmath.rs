@@ -11,6 +11,15 @@ pub fn sin_cos(x: f64) -> (f64, f64) {
     (own_sin(x), crate::own_cos(x))
 }
 
+/// tan: sin / cos, then one Newton step on atan(t) = x (first order: t += (x - atan t)(1 + t^2)), so that atan(tan x) == x
+/// for nearly every x (the quotient alone is off by 1-2 ulp and breaks write-read-write stability of STEP cones)
+pub fn tan(x: f64) -> f64 {
+    let (s, c) = sin_cos(x);
+    let t = s / c;
+    if !t.is_finite() || t.abs() > 1e8 { return t; }
+    t + (x - atan(t)) * (1.0 + t * t)
+}
+
 pub fn atan(x: f64) -> f64 {
     const HI: [f64; 4] = [4.636_476_090_008_061e-1, 7.853_981_633_974_483e-1, 9.827_937_232_473_290e-1, 1.570_796_326_794_896_6];
     const LO: [f64; 4] = [2.269_877_745_296_168_7e-17, 3.061_616_997_868_383e-17, 1.390_331_103_123_099_8e-17, 6.123_233_995_736_766e-17];
@@ -112,7 +121,7 @@ impl Det for f64 {
     fn dsin(self) -> f64 { sin_cos(self).0 }
     fn dcos(self) -> f64 { sin_cos(self).1 }
     fn dsin_cos(self) -> (f64, f64) { sin_cos(self) }
-    fn dtan(self) -> f64 { let (s, c) = sin_cos(self); s / c }
+    fn dtan(self) -> f64 { tan(self) }
     fn datan(self) -> f64 { atan(self) }
     fn datan2(self, x: f64) -> f64 { atan2(self, x) }
     fn dasin(self) -> f64 { asin(self) }

@@ -1,5 +1,5 @@
 [workspace]
-members = ["kcore", "brep", "fk", "testkit"]
+members = ["kcore", "brep", "meshio", "step", "cgmir", "cli", "fk", "testkit"]
 exclude = ["wasm", "wasm-brep"]
 resolver = "3"
 
