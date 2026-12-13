@@ -33,8 +33,8 @@ out float t; void main() { vec2 q = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2
 const BGFS = `#version 300 es
 precision highp float; in float t; uniform vec3 top, bottom; out vec4 o; void main() { o = vec4(mix(bottom, top, t), 1.0); }`;
 
-export function createGlRenderer(cv, { desynchronized = false } = {}) {
-  const gl = cv.getContext('webgl2', { antialias: true, powerPreference: 'high-performance', desynchronized });
+export function createGlRenderer(cv, { desynchronized = false, antialias = true } = {}) {
+  const gl = cv.getContext('webgl2', { antialias, powerPreference: 'high-performance', desynchronized });
   if (!gl) return null;
   const sh = (t, src) => { const x = gl.createShader(t); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(x); return x; };
   const prog = gl.createProgram();

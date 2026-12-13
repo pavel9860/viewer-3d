@@ -20,7 +20,9 @@ const Q = new URLSearchParams(location.search);
 const $ = id => document.getElementById(id);
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
 const cv = $('c');
-const R = createGlRenderer(cv, { desynchronized: Q.has('desync') });
+const R = createGlRenderer(cv, { desynchronized: Q.has('desync'), antialias: Q.get('aa') !== '0' });
+// ?size=WxH (measurement): the canvas keeps that CSS size whatever the window, so the drawing buffer is that big (4K on a small window)
+if (/^\d+x\d+$/.test(Q.get('size') || '')) { const [sw, sh] = Q.get('size').split('x'); cv.style.width = sw + 'px'; cv.style.height = sh + 'px'; }
 
 // render styles (CATIA's View > Render Style)
 const STYLES = {
@@ -89,6 +91,7 @@ onmousedown = e => { if (popup && !popup.contains(e.target) && !e.target.closest
 function frame() {
   S.dirty = false;
   if (!S.model) return;
+  const pf = S.prof, tA = pf && performance.now();
   const w = Math.round(cv.clientWidth * devicePixelRatio), h = Math.round(cv.clientHeight * devicePixelRatio);
   if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
   const g = N.toGl(S.view);
@@ -96,9 +99,12 @@ function frame() {
   // hidden or highlighted instances are ranges of the full mesh; while the view moves otherwise the coarsest level within a pixel
   const ranged = S.hidden || (S.selected && S.selected.some(x => x));
   const level = (S.busy || S.refining) && !ranged ? Math.min(pickLevel(S.model, g, h, 1), R.levelCount() - 1) : 0;
+  const tB = pf && performance.now();
   R.drawView(g, { ...o, faces: $('faces').checked, level, hidden: S.hidden, selected: S.selected });
+  const tC = pf && performance.now();
   if (S.compass) drawCompass($('compass'), true);
   if (S.triad) drawCompass($('triad'), false);
+  if (pf) { pf.pre.push(tB - tA); pf.submit.push(tC - tB); pf.extra.push(performance.now() - tC); }
 }
 const redraw = () => { if (!S.dirty) { S.dirty = true; requestAnimationFrame(frame); } };
 /** the view changed by interaction: draw coarse now, the full mesh once it stops */
@@ -520,13 +526,31 @@ $('leftrot').onchange = () => { mouse.leftRotates = !S.tool && $('leftrot').chec
 // ---- measurement: ?bench=1 -> 120 frames of a turning view, synchronised by a pixel read --------------------------------
 async function bench() {
   const px = new Uint8Array(4), gl = R.gl, raf = () => new Promise(r => requestAnimationFrame(r));
-  const turn = async (n, lod) => { const w = []; for (let i = 0; i < n; i++) {
-    const a = performance.now(); S.view = N.rotate(S.view, 0, 0.02); S.busy = lod ? 1 : 0; frame(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); w.push(performance.now() - a); await raf(); }
-    S.busy = 0; return w; };
-  const pct = (a, p) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(p * a.length))];
+  const tq = gl.getExtension('EXT_disjoint_timer_query_webgl2'), gpu = [], pending = [];
+  const harvest = () => { while (pending.length && gl.getQueryParameter(pending[0], gl.QUERY_RESULT_AVAILABLE)) { const x = pending.shift(); if (!gl.getParameter(tq.GPU_DISJOINT_EXT)) gpu.push(gl.getQueryParameter(x, gl.QUERY_RESULT) / 1e6); } };
+  // per frame: JS before the draw (`pre`), the draw calls' submission (`submit`), the compass and triad (`extra`), the wait for the GPU
+  // (`sync`, a 1-pixel readback), the GPU's own time (timer query), the frame in total and the requestAnimationFrame gap
+  const turn = async (n, lod) => {
+    const prof = S.prof = { pre: [], submit: [], extra: [] }, sync = [], tot = [], gap = [];
+    let last = performance.now();
+    for (let i = 0; i < n; i++) {
+      const a = performance.now(); S.view = N.rotate(S.view, 0, 0.02); S.busy = lod ? 1 : 0;
+      const x = tq && gl.createQuery(); if (tq) gl.beginQuery(tq.TIME_ELAPSED_EXT, x);
+      frame();
+      if (tq) { gl.endQuery(tq.TIME_ELAPSED_EXT); pending.push(x); }
+      const b = performance.now(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const c = performance.now();
+      sync.push(c - b); tot.push(c - a); if (tq) harvest();
+      await raf(); const t = performance.now(); gap.push(t - last); last = t;
+    }
+    for (let i = 0; i < 30 && pending.length; i++) { await raf(); harvest(); }
+    S.prof = null; S.busy = 0;
+    const st = v => { const s = [...v].sort((p, q) => p - q), at = f => s[Math.min(s.length - 1, Math.floor(f * s.length))]; return { median: +at(0.5).toFixed(2), p95: +at(0.95).toFixed(2), max: +s[s.length - 1].toFixed(2) }; };
+    return { total: st(tot), pre: st(prof.pre), submit: st(prof.submit), extra: st(prof.extra), sync: st(sync), gpu: gpu.length ? st(gpu.splice(0)) : null, rafGap: st(gap) };
+  };
   await turn(10, false);
   const full = await turn(120, false), lod = await turn(120, true);
-  const out = { first: window.__first, fetchMs: window.__fetch, levels: window.__levels, fullMeshFrameMs: { median: pct(full, 0.5), p95: pct(full, 0.95), max: Math.max(...full) }, levelFrameMs: { median: pct(lod, 0.5), p95: pct(lod, 0.95), max: Math.max(...lod) }, renderer: (e => e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : '?')(gl.getExtension('WEBGL_debug_renderer_info')), canvas: `${cv.width}x${cv.height}` };
+  const out = { first: window.__first, fetchMs: window.__fetch, levels: window.__levels, full, level: lod, renderer: (e => e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : '?')(gl.getExtension('WEBGL_debug_renderer_info')), canvas: `${cv.width}x${cv.height}`, aa: Q.get('aa') !== '0', style: S.style, edges: R.loadEdges() };
+  window.__bench = out;
   $('stat').textContent = JSON.stringify(out);
   fetch('/result', { method: 'POST', body: JSON.stringify(out) }).catch(() => {});
 }
