@@ -2,8 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 const [wasm, ...files] = process.argv.slice(2);
-const { instance } = await WebAssembly.instantiate(readFileSync(wasm), {});
-const x = instance.exports;
+import { load } from './host.mjs';
+const x = load(wasm);
 let bad = 0;
 for (const f of files) {
   const raw = readFileSync(f);

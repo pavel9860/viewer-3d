@@ -10,7 +10,6 @@
 //! the face); refining by bisection alone keeps the shapes it starts from, and multiplied needles (a sphere at chord
 //! 1e-3 of its radius / 1e4: 768k triangles for ~36k needed). Chordal checks alone also accept needles whose vertices
 //! lie on the surface but whose planes cut across it (Schwarz's lantern); Delaunay in the metric excludes them.
-use kcore::dmath::Det;
 use crate::geom::*;
 use crate::trim::P2;
 use crate::fxhash::{FxMap, FxSet};

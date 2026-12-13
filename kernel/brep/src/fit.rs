@@ -1,7 +1,6 @@
 //! What a writer cannot state exactly is fitted by a C1 cubic spline (Hermite data from the source's own first
 //! derivatives, intervals bisected where the measured gap exceeds the tolerance) and the gap is reported; a loss
 //! list names every such case.
-use kcore::dmath::Det;
 use crate::convert::{hermite_cps, hermite_knots};
 use crate::geom::*;
 use crate::nurbs::{BspC, BspS, Crv};

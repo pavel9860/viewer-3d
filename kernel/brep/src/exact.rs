@@ -1,7 +1,6 @@
 //! Robust orientation predicates: floating-point filter, then Shewchuk-style staged evaluation
 //! (exact products of rounded differences, first-order tail correction) and an allocation-free exact
 //! fallback on fixed stack expansions (in-circle: on growable expansions). Signs are always exact.
-use kcore::dmath::Det;
 
 const EPS: f64 = 1.1102230246251565e-16; // 2^-53
 

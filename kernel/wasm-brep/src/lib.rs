@@ -20,7 +20,7 @@ pub unsafe extern "C" fn dealloc(p: *mut u8, n: usize) { drop(unsafe { Vec::from
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn step_hash(p: *const u8, n: usize) -> u64 {
     let raw = unsafe { std::slice::from_raw_parts(p, n) };
-    match brep::step::from_bytes(raw, 1) {
+    match brep::step::from_bytes(raw, brep::par::WORKERS) {
         Ok(im) => { *RESULT.lock().unwrap() = im.body.stats().to_string(); brep::hash::body_hash(&im.body, im.diag, &im.unsupported) }
         Err(e) => { *RESULT.lock().unwrap() = e.to_string(); 0 }
     }
@@ -38,8 +38,12 @@ pub extern "C" fn result_len() -> usize { RESULT.lock().unwrap().len() }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn step_mesh_hash(p: *const u8, n: usize) -> u64 {
     let raw = unsafe { std::slice::from_raw_parts(p, n) };
-    match brep::hash::step_mesh_hash(raw, 1) {
+    match brep::hash::step_mesh_hash(raw, brep::par::WORKERS) {
         Some((h, t)) => { *RESULT.lock().unwrap() = format!("{t} triangles"); h }
         None => { *RESULT.lock().unwrap() = "import failed".into(); 0 }
     }
 }
+
+/// Entry of a helper thread: the host starts a worker on the shared memory and calls this; it serves `brep::par` jobs forever.
+#[unsafe(no_mangle)]
+pub extern "C" fn par_helper_main() { brep::par::helper_main() }

@@ -21,24 +21,37 @@ fn pool() -> &'static Pool {
     static P: OnceLock<&'static Pool> = OnceLock::new();
     P.get_or_init(|| {
         let p: &'static Pool = Box::leak(Box::new(Pool { q: Mutex::new(VecDeque::new()), cv: Condvar::new() }));
-        for _ in 0..MAX_HELPERS {
-            std::thread::spawn(move || loop {
-                let job = { let mut q = p.q.lock().unwrap(); loop { if let Some(j) = q.pop_front() { break j; } q = p.cv.wait(q).unwrap(); } };
-                job();
-            });
-        }
+        for _ in 0..MAX_HELPERS { spawn_helper(p); }
         p
     })
 }
+
+fn helper_loop(p: &'static Pool) -> ! {
+    loop {
+        let job = { let mut q = p.q.lock().unwrap(); loop { if let Some(j) = q.pop_front() { break j; } q = p.cv.wait(q).unwrap(); } };
+        job();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_helper(p: &'static Pool) { std::thread::spawn(move || helper_loop(p)); }
+
+// wasm32: the host (a JS worker on the same shared memory) starts a thread that calls `helper_main`; the caller works
+// meanwhile, so a helper that starts late only delays the speedup
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
+unsafe extern "C" { fn host_spawn_helper(); }
+#[cfg(target_arch = "wasm32")]
+fn spawn_helper(_: &'static Pool) { unsafe { host_spawn_helper() } }
+
+/// entry of a helper thread started by the wasm32 host: never returns
+#[cfg(target_arch = "wasm32")]
+pub fn helper_main() -> ! { helper_loop(pool()) }
 
 /// helpers that registered while the call is open; the call closes it before the borrowed closure goes away
 struct Gate { open: bool, active: usize, failed: bool }
 struct Shared { gate: Mutex<Gate>, idle: Condvar }
 
-#[cfg(target_arch = "wasm32")]
-pub fn map<T: Send>(n: usize, _workers: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> { (0..n).map(f).collect() }
-
-#[cfg(not(target_arch = "wasm32"))]
 pub fn map<T: Send>(n: usize, workers: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let helpers = workers.clamp(1, n.max(1)).min(MAX_HELPERS + 1) - 1;
     if helpers == 0 { return (0..n).map(f).collect(); }
