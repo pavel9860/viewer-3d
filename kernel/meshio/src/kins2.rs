@@ -217,34 +217,40 @@ pub const ENTRY: usize = 32;
 pub fn bytes(s: &Scene) -> Vec<u8> {
     let nl = s.errs.len();
     assert!(nl >= 1 && s.parts.iter().all(|p| p.levels.len() == nl), "every part needs the same levels");
-    struct E { tag: &'static [u8; 4], part: u32, level: u32, a: u32, b: u32, data: Vec<u8> }
+    struct E { tag: &'static [u8; 4], part: u32, level: u32, a: u32, b: u32, data: Vec<u8>, alias: Option<usize> }
     let mut es: Vec<E> = vec![];
     let boxes: Vec<Box3> = s.parts.iter().map(part_box).collect();
     for (i, bx) in boxes.iter().enumerate() {
         let mut d = vec![];
         for x in bx.0.iter().chain(&bx.1) { d.extend(x.to_le_bytes()); }
-        es.push(E { tag: b"PBOX", part: i as u32, level: 0, a: 0, b: 0, data: d });
+        es.push(E { tag: b"PBOX", part: i as u32, level: 0, a: 0, b: 0, data: d, alias: None });
     }
     for l in 0..nl {
         for (i, p) in s.parts.iter().enumerate() {
+            // a level without triangles (the part has some) is the full mesh again: its table entry points at level 0's chunk
+            if l > 0 && p.levels[l].tri.is_empty() && !p.levels[0].tri.is_empty() {
+                let at = es.iter().position(|e| e.tag == b"CHNK" && e.part == i as u32 && e.level == 0).unwrap();
+                es.push(E { tag: b"CHNK", part: i as u32, level: l as u32, a: es[at].a, b: es[at].b, data: vec![], alias: Some(at) });
+                continue;
+            }
             let (d, nv, nt) = chunk(&p.levels[l], &boxes[i], s.errs[l]);
-            es.push(E { tag: b"CHNK", part: i as u32, level: l as u32, a: nv as u32, b: nt as u32, data: d });
+            es.push(E { tag: b"CHNK", part: i as u32, level: l as u32, a: nv as u32, b: nt as u32, data: d, alias: None });
         }
     }
     for (i, p) in s.parts.iter().enumerate() {
-        if !p.edges.is_empty() { es.push(E { tag: b"EDGE", part: i as u32, level: 0, a: 0, b: 0, data: edges_bytes(&p.edges, &boxes[i]) }); }
+        if !p.edges.is_empty() { es.push(E { tag: b"EDGE", part: i as u32, level: 0, a: 0, b: 0, data: edges_bytes(&p.edges, &boxes[i]), alias: None }); }
     }
     let mut d = vec![];
     for i in &s.insts {
         u32s(&mut d, &[i.part, i.face0]);
         for x in i.m.iter().flatten().chain(&i.t) { d.extend(x.to_le_bytes()); }
     }
-    es.push(E { tag: b"INST", part: 0, level: 0, a: 0, b: 0, data: d });
-    if !s.tree.is_empty() { es.push(E { tag: b"TREE", part: 0, level: 0, a: 0, b: 0, data: s.tree.as_bytes().to_vec() }); }
+    es.push(E { tag: b"INST", part: 0, level: 0, a: 0, b: 0, data: d, alias: None });
+    if !s.tree.is_empty() { es.push(E { tag: b"TREE", part: 0, level: 0, a: 0, b: 0, data: s.tree.as_bytes().to_vec(), alias: None }); }
     if s.colors.iter().any(|&x| x != 0) {
         let mut d: Vec<u8> = (s.colors.len() as u32).to_le_bytes().to_vec();
         for x in &s.colors { d.extend(x.to_le_bytes()); }
-        es.push(E { tag: b"COLR", part: 0, level: 0, a: 0, b: 0, data: d });
+        es.push(E { tag: b"COLR", part: 0, level: 0, a: 0, b: 0, data: d, alias: None });
     }
     let base = HEADER + ENTRY * es.len();
     let mut b: Vec<u8> = b"KIN2".to_vec();
@@ -254,10 +260,13 @@ pub fn bytes(s: &Scene) -> Vec<u8> {
     for x in lo.iter().chain(&hi) { b.extend(x.to_le_bytes()); }
     u32s(&mut b, &[es.len() as u32, base as u32]);
     let mut off = base;
+    let mut at: Vec<(usize, usize)> = Vec::with_capacity(es.len());   // (offset, length) of each entry's bytes
     for e in &es {
+        let (o, l) = match e.alias { Some(t) => at[t], None => (off, e.data.len()) };
         b.extend(e.tag);
-        u32s(&mut b, &[e.part, e.level, off as u32, e.data.len() as u32, e.a, e.b, 0]);
-        off += (e.data.len() + 3) & !3;
+        u32s(&mut b, &[e.part, e.level, o as u32, l as u32, e.a, e.b, 0]);
+        at.push((o, l));
+        if e.alias.is_none() { off += (e.data.len() + 3) & !3; }
     }
     for e in &es {
         b.extend(&e.data);

@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <string>
+#include <type_traits>
 
 #include "cadcore/catia.hpp"
 #include "cadcore/decode.hpp"
@@ -88,6 +89,31 @@ public:
     val brepIr(unsigned i) const { return view(s_->brep_parts.at(i).ir); }
     void attachBrep(unsigned i, const val& pos, const val& tri, const val& faces) {
         s_->attach_brep_mesh(i, vec<float>(pos), vec<std::uint32_t>(tri), vec<std::uint32_t>(faces));
+    }
+    // The scene as the pieces `cgmir::view::merge` writes together (cadcore/viewmesh.hpp): { pos, tri, face, faces, tree,
+    // breps: [{ index, world: Float64Array(16), warning }] }. The IR of a part is read with brepIr(index).
+    val viewParts() const {
+        ViewParts p = view_parts(*s_);
+        val o = val::object();
+        const auto copy = [](const auto& v) {
+            using T = typename std::decay_t<decltype(v)>::value_type;
+            val a = val::global(std::is_same_v<T, float> ? "Float32Array" : "Uint32Array").new_(v.size());
+            if (!v.empty()) a.call<void>("set", val(emscripten::typed_memory_view(v.size(), v.data())));
+            return a;
+        };
+        o.set("pos", copy(p.pos)); o.set("tri", copy(p.tri)); o.set("face", copy(p.face));
+        o.set("faces", p.faces); o.set("tree", p.tree);
+        val bs = val::array();
+        for (const auto& b : p.breps) {
+            val e = val::object();
+            e.set("index", unsigned(b.brep));
+            val w = val::global("Float64Array").new_(16);
+            w.call<void>("set", val(emscripten::typed_memory_view(16, b.world.data())));
+            e.set("world", w); e.set("warning", b.warning);
+            bs.call<void>("push", e);
+        }
+        o.set("breps", bs);
+        return o;
     }
     val nodeProperties(unsigned i) const {
         val a = val::array();
@@ -174,7 +200,7 @@ EMSCRIPTEN_BINDINGS(cadcore) {
         .function("nodeName", &SceneHandle::nodeName).function("nodeTransform", &SceneHandle::nodeTransform)
         .function("nodeMeshes", &SceneHandle::nodeMeshes).function("nodePolylines", &SceneHandle::nodePolylines)
         .function("brepCount", &SceneHandle::brepCount).function("brepIr", &SceneHandle::brepIr).function("attachBrep", &SceneHandle::attachBrep)
-        .function("viewMesh", &SceneHandle::viewMesh).function("nodeChildren", &SceneHandle::nodeChildren).function("nodeProperties", &SceneHandle::nodeProperties);
+        .function("viewMesh", &SceneHandle::viewMesh).function("viewParts", &SceneHandle::viewParts).function("nodeChildren", &SceneHandle::nodeChildren).function("nodeProperties", &SceneHandle::nodeProperties);
     emscripten::function("decode", &decode_js);
     emscripten::function("documentId", &document_id_js);
 }

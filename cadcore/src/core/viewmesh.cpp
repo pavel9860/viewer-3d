@@ -22,12 +22,33 @@ static void json_str(std::string& o, const std::string& s) {
     o += '"';
 }
 
-ViewMesh view_mesh(Scene s) {
-    std::vector<float> pos;
-    std::vector<std::uint32_t> tri, face;
+// The baked triangles, the tree and the instance table of a scene. With `split`, a part waiting for its exact B-rep meshing
+// (Scene::brep_parts with an IR) gets an instance of its own whose ranges are tokens (see ViewParts) instead of triangles, and its
+// loss warning is left to the merge.
+static ViewParts assemble(Scene s, bool split) {
+    ViewParts vp;
+    std::vector<float>& pos = vp.pos;
+    std::vector<std::uint32_t>& tri = vp.tri;
+    std::vector<std::uint32_t>& face = vp.face;
     std::string inst = "[", nodes;
     std::uint32_t next_face = 0, n_inst = 0;
-    auto bake = [&](const Node& n, const Matrix4& world) -> int {
+    if (s.nodes.empty()) s.make_flat_root("root");
+    // the nodes that wait for a B-rep
+    std::vector<std::vector<std::size_t>> waiting(s.nodes.size());
+    std::vector<std::string> kept_warnings;
+    if (split) {
+        std::vector<std::string> drop;
+        for (std::size_t i = 0; i < s.brep_parts.size(); ++i) {
+            if (s.brep_parts[i].ir.empty()) continue;
+            waiting.at(s.brep_parts[i].node == kNoNode ? 0 : s.brep_parts[i].node).push_back(i);
+            drop.push_back(s.brep_parts[i].warning);
+        }
+        for (const auto& w : s.warnings) {
+            const auto d = std::find(drop.begin(), drop.end(), w);
+            if (d != drop.end()) drop.erase(d); else kept_warnings.push_back(w);
+        }
+    } else kept_warnings = s.warnings;
+    auto bake = [&](const Node& n, const Matrix4& world, std::uint32_t node_index) -> int {
         std::uint32_t t0 = std::uint32_t(tri.size() / 3), f0 = next_face;
         const bool flip = mirrors(world);
         for (auto mi : n.meshes) {
@@ -50,7 +71,18 @@ ViewMesh view_mesh(Scene s) {
             next_face += ng;
         }
         const std::uint32_t nt = std::uint32_t(tri.size() / 3) - t0;
-        if (nt == 0) return -1;
+        // B-rep parts of this node: an instance each, the ranges filled in by the merge
+        int brep_id = -1;
+        for (std::size_t bi : waiting.at(node_index)) {
+            const std::size_t k = vp.breps.size();
+            if (n_inst) inst += ',';
+            inst += "{\"name\":"; json_str(inst, n.name);
+            inst += ",\"tri\":[@T" + std::to_string(k) + "@,@N" + std::to_string(k) + "@],\"face\":[@F" + std::to_string(k) + "@,@M" + std::to_string(k) + "@]}";
+            vp.breps.push_back({bi, world, s.brep_parts[bi].warning});
+            if (brep_id < 0) brep_id = int(n_inst);
+            ++n_inst;
+        }
+        if (nt == 0) return brep_id;
         if (n_inst) inst += ',';
         inst += "{\"name\":"; json_str(inst, n.name);
         inst += ",\"tri\":[" + std::to_string(t0) + "," + std::to_string(nt) + "],\"face\":[" + std::to_string(f0) + "," + std::to_string(next_face - f0) + "]}";
@@ -61,7 +93,7 @@ ViewMesh view_mesh(Scene s) {
         if (depth > 512) throw std::runtime_error("scene tree deeper than 512");
         const Node& n = s.nodes.at(ni);
         const Matrix4 world = multiply(parent, n.transform);
-        const int id = bake(n, world);
+        const int id = bake(n, world, ni);
         out += "{\"name\":"; json_str(out, n.name);
         out += ",\"inst\":" + std::to_string(id);
         if (!n.properties.empty()) {
@@ -73,20 +105,30 @@ ViewMesh view_mesh(Scene s) {
         for (std::size_t k = 0; k < n.children.size(); ++k) { if (k) out += ','; walk(n.children[k], world, out, depth + 1); }
         out += "]}";
     };
-    if (s.nodes.empty()) s.make_flat_root("root");
     walk(0, kIdentity, nodes, 0);
     inst += ']';
     std::string tree = "{\"format\":"; json_str(tree, s.format);
     tree += ",\"unit_to_mm\":" + std::to_string(s.unit_to_mm) + ",\"warnings\":[";
-    for (std::size_t i = 0; i < s.warnings.size(); ++i) { if (i) tree += ','; json_str(tree, s.warnings[i]); }
+    for (std::size_t i = 0; i < kept_warnings.size(); ++i) { if (i) tree += ','; json_str(tree, kept_warnings[i]); }
+    if (split && !vp.breps.empty()) tree += kept_warnings.empty() ? "@WARN0@" : "@WARN@";
     tree += "],\"nodes\":" + nodes + ",\"instances\":" + inst + "}";
+    vp.tree = std::move(tree);
+    vp.instances = n_inst;
+    vp.warnings = kept_warnings.size();
+    vp.faces = 0;
+    for (std::uint32_t f : face) vp.faces = std::max(vp.faces, f + 1);
+    return vp;
+}
+
+ViewParts view_parts(Scene scene) { return assemble(std::move(scene), true); }
+
+ViewMesh view_mesh(Scene scene) {
+    ViewParts p = assemble(std::move(scene), false);
     ViewMesh r;
     KinsPart part;
-    part.pos = std::move(pos); part.tri = std::move(tri); part.face = std::move(face);
-    r.triangles = part.tri.size() / 3; r.instances = n_inst; r.warnings = s.warnings.size();
-    std::uint32_t faces = 0;
-    for (std::uint32_t f : part.face) faces = std::max(faces, f + 1);
-    r.bytes = kins2_bytes(part, tree, faces);
+    part.pos = std::move(p.pos); part.tri = std::move(p.tri); part.face = std::move(p.face);
+    r.triangles = part.tri.size() / 3; r.instances = p.instances; r.warnings = p.warnings;
+    r.bytes = kins2_bytes(part, p.tree, p.faces);
     return r;
 }
 

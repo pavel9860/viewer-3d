@@ -101,28 +101,49 @@ function viewStep(bytes) {
     return { mesh, info };
   });
 }
-// The parts the scene shows from their exact B-rep (no stored tessellation): meshed here by kbrep (cgmir), the triangles go back
-// into the scene, the IR bytes are kept for the page (picking and measuring later). Returns [{ ir, ms, triangles, failed }].
-function meshBreps(s) {
-  const out = [];
-  for (let i = 0, n = s.brepCount(); i < n; i++) {
-    const ir = s.brepIr(i).slice(), t0 = performance.now(), x = kbrep();
-    const r = withBytes(x, ir, (p, len) => {
-      const l = x.cgm_view_geometry(p, len);
-      const info = new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.result_ptr(), x.result_len()).slice());
-      if (!l) return { error: info };
-      const b = new Uint8Array(x.memory.buffer, x.mesh_ptr(), l).slice();
-      x.mesh_free();
-      return { b, info };
-    });
-    if (r.error) { out.push({ ir, ms: performance.now() - t0, triangles: 0, error: r.error }); continue; }
-    const dv = new DataView(r.b.buffer), nv = dv.getUint32(0, true), nt = dv.getUint32(4, true), nf = dv.getUint32(8, true);
-    const pos = new Float32Array(r.b.buffer.slice(12, 12 + 12 * nv)), tri = new Uint32Array(r.b.buffer.slice(12 + 12 * nv, 12 + 12 * nv + 12 * nt));
-    const faces = new Uint32Array(r.b.buffer.slice(12 + 12 * nv + 12 * nt, 12 + 12 * nv + 12 * nt + 4 * nf));
-    s.attachBrep(i, pos, tri, faces);
-    out.push({ ir, ms: performance.now() - t0, triangles: nt, info: r.info });
-  }
-  return out;
+// A scene with parts shown from their exact B-rep (no stored tessellation): the stored triangles and those parts go to kbrep
+// together (`view_merge`, cgmir::view::merge), which meshes each part with levels, normals and edges and writes the one display file. The
+// IR bytes are kept for the page (picking and measuring later). `levels`: the coarser detail levels of the parts (0: none).
+// Returns { mesh, brep: [IR], ms, counts } or null when no part waits.
+function mergeBreps(s, levels) {
+  if (!s.brepCount()) return null;
+  const vp = s.viewParts();
+  if (!vp.breps.length) return null;
+  const enc = new TextEncoder(), tree = enc.encode(vp.tree);
+  const irs = vp.breps.map((b) => s.brepIr(b.index).slice()), warn = vp.breps.map((b) => enc.encode(b.warning));
+  const pad8 = (n) => Math.ceil(n / 8) * 8;
+  const nv = vp.pos.length / 3, nt = vp.tri.length / 3;
+  let size = 32 + 12 * nv + 16 * nt;
+  size = size + pad8(tree.length);
+  for (let i = 0; i < irs.length; i++) size += pad8(136 + irs[i].length + warn[i].length);
+  const blob = new Uint8Array(size), dv = new DataView(blob.buffer);
+  [levels, nt ? 1 : 0, nv, nt, vp.faces, irs.length, tree.length, 0].forEach((v, i) => dv.setUint32(4 * i, v, true));
+  let o = 32;
+  blob.set(new Uint8Array(vp.pos.buffer, vp.pos.byteOffset, 12 * nv), o); o += 12 * nv;
+  blob.set(new Uint8Array(vp.tri.buffer, vp.tri.byteOffset, 12 * nt), o); o += 12 * nt;
+  blob.set(new Uint8Array(vp.face.buffer, vp.face.byteOffset, 4 * nt), o); o += 4 * nt;
+  blob.set(tree, o); o += pad8(tree.length);
+  vp.breps.forEach((b, i) => {
+    blob.set(new Uint8Array(b.world.buffer, b.world.byteOffset, 128), o);
+    dv.setUint32(o + 128, irs[i].length, true); dv.setUint32(o + 132, warn[i].length, true);
+    blob.set(irs[i], o + 136); blob.set(warn[i], o + 136 + irs[i].length);
+    o += pad8(136 + irs[i].length + warn[i].length);
+  });
+  const t0 = performance.now(), x = kbrep();
+  const r = withBytes(x, blob, (p, len) => {
+    const l = x.view_merge(p, len);
+    const info = new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.result_ptr(), x.result_len()).slice());
+    if (!l) return { error: info };
+    const b = new Uint8Array(x.memory.buffer, x.mesh_ptr(), l).slice();
+    x.mesh_free();
+    return { b, info };
+  });
+  if (r.error) throw new Error('exact B-rep merge failed: ' + r.error);
+  const d = new DataView(r.b.buffer), n = d.getUint32(0, true);
+  const counts = [...Array(n).keys()].map((i) => [d.getUint32(4 + 8 * i, true), d.getUint32(8 + 8 * i, true)]);
+  // the loss warnings of the parts that are shown now are gone from the tree: from the list too
+  const shown = vp.breps.filter((b, i) => counts[i][0] > 0).map((b) => b.warning);
+  return { mesh: r.b.slice(4 + 8 * n), brep: irs, ms: performance.now() - t0, counts, shown };
 }
 async function job(kind, p) {
   if (kind === 'view-step') { const r = viewStep(p.bytes); if (r.error) throw new Error(r.error); return { result: r, transfer: [r.mesh.buffer] }; }
@@ -136,10 +157,12 @@ async function job(kind, p) {
     const bytes = set ? set.read(set.byPath.get(norm(p.main))) : p.bytes;
     const s = cad.decode(bytes, set ? p.main.split('/').pop() : p.name, set?.resolver ?? null, null, set?.locator ?? null);
     if (kind === 'view-decode') {
-      const brep = meshBreps(s);
-      const mesh = s.viewMesh(), info = { format: s.format(), warnings: s.warnings(), brepMs: brep.map((b) => b.ms), brepTriangles: brep.map((b) => b.triangles) };
+      const merged = mergeBreps(s, p.levels ?? 10);
+      const mesh = merged ? merged.mesh : s.viewMesh();
+      const left = (w) => { const shown = merged ? [...merged.shown] : []; return w.filter((x) => { const i = shown.indexOf(x); if (i < 0) return true; shown.splice(i, 1); return false; }); };
+      const info = { format: s.format(), warnings: left(s.warnings()), brepMs: merged ? [merged.ms] : [], brepTriangles: merged ? merged.counts.map((c) => c[0]) : [], brepParts: merged ? merged.counts.length : 0 };
       s.delete();
-      return { result: { mesh, info, brep: brep.map((b) => b.ir) }, transfer: [mesh.buffer, ...brep.map((b) => b.ir.buffer)] };
+      return { result: { mesh, info, brep: merged ? merged.brep : [] }, transfer: [mesh.buffer, ...(merged ? merged.brep.map((b) => b.buffer) : [])] };
     }
     const r = { format: s.format(), hash: s.hash(), warnings: s.warnings(), meshes: s.meshCount(), nodes: s.nodeCount(), triangles: placedTriangles(s) };
     s.delete();

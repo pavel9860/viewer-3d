@@ -98,6 +98,49 @@ pub unsafe extern "C" fn cgm_view_geometry(p: *const u8, n: usize) -> usize {
         Err(e) => { *RESULT.lock().unwrap() = e; 0 }
     }
 }
+/// A scene with parts shown from their exact B-rep -> its display file (`cgmir::view::merge`). Input block (little endian): u32 levels,
+/// u32 has_stored, u32 vertices, u32 triangles, u32 stored faces, u32 B-rep parts, u32 tree length, u32 0; f32 positions, u32 triangle
+/// indices, u32 face ids (the stored part); the tree text padded to 8 bytes; per B-rep part f64 world[16], u32 IR length, u32
+/// warning length, the IR and the warning padded to 8 bytes. Returns the length of the block at `mesh_ptr` (0 on failure, message in
+/// the result buffer): u32 B-rep parts, per part u32 triangles and u32 faces, then the display file.
+///
+/// # Safety
+/// `p` must point at `n` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn view_merge(p: *const u8, n: usize) -> usize {
+    let raw = unsafe { std::slice::from_raw_parts(p, n) };
+    let fail = |m: &str| { *RESULT.lock().unwrap() = m.to_string(); 0usize };
+    let u = |o: usize| raw.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+    let (Some(levels), Some(has), Some(nv), Some(nt), Some(faces), Some(nb), Some(tl)) = (u(0), u(4), u(8), u(12), u(16), u(20), u(24)) else { return fail("short block") };
+    let (nv, nt, nb, tl) = (nv as usize, nt as usize, nb as usize, tl as usize);
+    let mut o = 32;
+    let f32s = |o: usize, k: usize| -> Option<Vec<f32>> { (0..k).map(|i| u(o + 4 * i).map(f32::from_bits)).collect() };
+    let u32s = |o: usize, k: usize| -> Option<Vec<u32>> { (0..k).map(|i| u(o + 4 * i)).collect() };
+    let (Some(pos), Some(tri), Some(face)) = (f32s(o, 3 * nv), u32s(o + 12 * nv, 3 * nt), u32s(o + 12 * nv + 12 * nt, nt)) else { return fail("short block (stored part)") };
+    o += 12 * nv + 16 * nt;
+    let Some(tree) = raw.get(o..o + tl).map(|t| String::from_utf8_lossy(t).into_owned()) else { return fail("short block (tree)") };
+    o += tl.div_ceil(8) * 8;
+    let mut breps = vec![];
+    for _ in 0..nb {
+        let Some(wb) = raw.get(o..o + 128) else { return fail("short block (matrix)") };
+        let world: [f64; 16] = std::array::from_fn(|i| f64::from_le_bytes(wb[8 * i..8 * i + 8].try_into().unwrap()));
+        let (Some(il), Some(wl)) = (u(o + 128), u(o + 132)) else { return fail("short block (lengths)") };
+        let (il, wl) = (il as usize, wl as usize);
+        let (Some(ir), Some(w)) = (raw.get(o + 136..o + 136 + il), raw.get(o + 136 + il..o + 136 + il + wl)) else { return fail("short block (IR)") };
+        breps.push(cgmir::view::Brep { ir: ir.to_vec(), world, warning: String::from_utf8_lossy(w).into_owned() });
+        o += (136 + il + wl).div_ceil(8) * 8;
+    }
+    let stored = (has != 0).then_some(cgmir::view::Stored { pos, tri, face, faces });
+    let m = cgmir::view::merge(stored, &breps, &tree, levels as usize, brep::par::WORKERS);
+    let mut b = Vec::with_capacity(4 + 8 * nb + m.bytes.len());
+    b.extend((nb as u32).to_le_bytes());
+    for (t, f) in &m.counts { b.extend(t.to_le_bytes()); b.extend(f.to_le_bytes()); }
+    b.extend(&m.bytes);
+    let l = b.len();
+    *MESH.lock().unwrap() = b;
+    *RESULT.lock().unwrap() = format!("{} B-rep parts, {} bytes", nb, m.bytes.len());
+    l
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn mesh_ptr() -> *const u8 { MESH.lock().unwrap().as_ptr() }
 #[unsafe(no_mangle)]

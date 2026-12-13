@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "cadcore/scene.hpp"
@@ -18,5 +19,22 @@ struct ViewMesh {
 };
 
 ViewMesh view_mesh(Scene scene);
+
+// The pieces of a display file whose parts come from two sources: the baked triangles of the parts the scene stores (a part at the
+// identity) and the parts waiting for the meshing of their exact B-rep (Scene::brep_parts), which the page meshes with kernel/cgmir and
+// writes together (cgmir::view::merge). The tree is view_mesh's, with tokens where the merge puts numbers: `@T{k}@ @N{k}@ @F{k}@
+// @M{k}@` the first triangle, triangle count, first face and face count of B-rep part k, and `@WARN@` / `@WARN0@` at the end of the
+// warnings (the loss warnings of the B-rep parts that fail to mesh; `@WARN0@` when no other warning precedes).
+struct ViewParts {
+    std::vector<float> pos;
+    std::vector<std::uint32_t> tri, face;
+    std::uint32_t faces = 0;
+    std::string tree;
+    struct Placed { std::size_t brep; Matrix4 world; std::string warning; };
+    std::vector<Placed> breps;   // in the order of the tokens' k
+    std::size_t instances = 0, warnings = 0;
+};
+
+ViewParts view_parts(Scene scene);
 
 }  // namespace cadcore

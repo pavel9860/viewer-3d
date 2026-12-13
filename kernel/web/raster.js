@@ -20,7 +20,10 @@ import { openFile, readChunk, readEdges, readInstances, readTree } from './kins2
  * Throws an Error for anything that is not a KINS v2 file (damaged or unknown files included).
  */
 export function prepare(buffer) {
-  const f = openFile(buffer), inst = f.ni === 1 && f.np === 1 ? readInstances(buffer, f) : null;
+  const f = openFile(buffer);
+  // nothing to show: a viewer reports the tree's warnings
+  if (!f.np) return { nv: 0, nt: 0, levels: [], tree: readTree(buffer, f), edgeCount: 0, normals: false, stats: f.stats, pending: [], chord: 0, err: 0 };
+  const inst = f.ni === 1 && f.np === 1 ? readInstances(buffer, f) : null;
   const identity = inst && inst.face0[0] === 0 && inst.part[0] === 0 && [1, 0, 0, 0, 1, 0, 0, 0, 1].every((x, k) => inst.M[k] === x) && inst.t.every(x => x === 0);
   return identity ? prepareFlat(buffer, f) : prepareInstanced(buffer, f);
 }
@@ -46,7 +49,7 @@ function prepareFlat(buffer, f) {
   for (let k = 1; k < f.nl; k++) m.levels.push(entry(k));
   const tree = readTree(buffer, f);
   if (tree) m.tree = tree;
-  m.stats = f.stats; m.normals = f.chunk[0][0].normals; m.edgeCount = f.edges[0] ? f.edges[0].ne : 0;
+  m.stats = f.stats; m.normals = f.chunk[0].some(c => c.normals); m.edgeCount = f.edges[0] ? f.edges[0].ne : 0;
   let ed;
   Object.defineProperty(m, 'edges', { configurable: true, enumerable: true, get() {
     if (ed === undefined && f.edges[0]) {
@@ -68,7 +71,8 @@ function prepareFlat(buffer, f) {
 function prepareInstanced(buffer, f) {
   const np = f.np, ni = f.ni, nl = f.nl, nfaces = f.nfaces, chord = f.chord, lo = f.lo, hi = f.hi;
   const c = [0, 1, 2].map(k => (lo[k] + hi[k]) / 2), s = 2 / (Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1);
-  const errs = f.chunk.map(lv => lv[0].err * s);
+  // the error of a level is the largest of its parts' (a part with no levels of its own shares level 0's chunk, error 0)
+  const errs = f.chunk.map(lv => Math.max(...lv.map(c => c.err)) * s);
   const tree = readTree(buffer, f);
   if (!f.inst) throw new Error('instanced file without instances');
   const inst = readInstances(buffer, f);
@@ -106,7 +110,7 @@ function prepareInstanced(buffer, f) {
   const m = level(0);
   m.scene = scene; m.err = 0; m.levels = [m];
   if (tree) m.tree = tree;
-  m.stats = f.stats; m.normals = f.chunk[0][0].normals; m.edgeCount = 0;
+  m.stats = f.stats; m.normals = f.chunk[0].some(c => c.normals); m.edgeCount = 0;
   for (let i = 0; i < ni; i++) m.edgeCount += f.edges[inst.part[i]] ? f.edges[inst.part[i]].ne : 0;
   // after the first frame: the used parts' full meshes and edges, the largest first, one chunk per step
   m.pending = [...new Set(inst.part)].sort((x, y) => f.chunk[0][y].nt - f.chunk[0][x].nt).flatMap(p => [() => parts[p].levels[0].P, () => parts[p].edges]);
@@ -130,12 +134,27 @@ function lazyBaked(o, make, more = []) {
   }
 }
 
+/** a normal per triangle corner (snorm i16 x3) from the triangle's own plane, for a part that has none */
+function flatCornerNormals(L) {
+  const NC = new Int16Array(9 * L.nt), P = L.P, T = L.T;
+  for (let t = 0; t < L.nt; t++) {
+    const a = 3 * T[3 * t], b = 3 * T[3 * t + 1], c = 3 * T[3 * t + 2];
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    let x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+    const l = Math.hypot(x, y, z) || 1;
+    x = Math.round(x / l * 32767); y = Math.round(y / l * 32767); z = Math.round(z / l * 32767);
+    for (let k = 0; k < 3; k++) { NC[9 * t + 3 * k] = x; NC[9 * t + 3 * k + 1] = y; NC[9 * t + 3 * k + 2] = z; }
+  }
+  return NC;
+}
+
 /** the placed mesh of detail level `k` as the baked file has it: positions rounded to f32, corner normals rotated and quantized again */
 function expandLevel(sc, k) {
   const { parts, inst, ni } = sc;
   let nv = 0, nt = 0;
   for (let i = 0; i < ni; i++) { const L = parts[inst.part[i]].levels[k]; nv += L.nv; nt += L.nt; }
-  const hasNC = parts.every(p => p.levels[k].NC);
+  // a file with normals on some parts only (stored triangles next to B-rep parts): the others get their triangles' normals
+  const hasNC = parts.some(p => p.levels[k].NC);
   const P = new Float32Array(3 * nv), T = new Uint32Array(3 * nt), F = new Uint32Array(nt), NC = hasNC ? new Int16Array(9 * nt) : null;
   let v0 = 0, t0 = 0;
   for (let i = 0; i < ni; i++) {
@@ -147,8 +166,9 @@ function expandLevel(sc, k) {
     for (let j = 0; j < 3 * L.nt; j++) T[3 * t0 + j] = L.T[j] + v0;
     for (let j = 0; j < L.nt; j++) F[t0 + j] = L.F[j] + inst.face0[i];
     if (NC) {
+      const src = L.NC || flatCornerNormals(L);
       for (let j = 0; j < 3 * L.nt * 3; j += 3) {
-        const n = [L.NC[j] / 32767, L.NC[j + 1] / 32767, L.NC[j + 2] / 32767];
+        const n = [src[j] / 32767, src[j + 1] / 32767, src[j + 2] / 32767];
         const r = [0, 1, 2].map(a => (M[o + 3 * a] * n[0] + M[o + 3 * a + 1] * n[1] + M[o + 3 * a + 2] * n[2]) / sc_), l = Math.hypot(...r) || 1;
         for (let a = 0; a < 3; a++) NC[9 * t0 + j + a] = Math.round(Math.max(-1, Math.min(1, r[a] / l)) * 32767);
       }

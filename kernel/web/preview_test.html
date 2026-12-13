@@ -168,6 +168,10 @@ const evs = w => ({
     check(w.__first.name === list.part && w.__first.triangles > 0, `a B-rep-only CATPart displays (${w.__first.triangles} triangles): ` + msg());
     check(!A.S.warnings.some(x => /exact B-rep only/.test(x)), 'its loss warning is gone');
     check(A.S.brepIr && A.S.brepIr.length === 1 && A.S.brepIr[0].length > 0, 'its exact B-rep (CGM IR) is kept in the page');
+    const M0 = A.S.model;
+    check(M0.normals === true, 'the B-rep part has smooth normals');
+    check(M0.edgeCount > 0 && M0.edges && M0.edges.ne === M0.edgeCount, `and its B-rep edges (${M0.edgeCount})`);
+    check(M0.levels.length > 1 && M0.levels[M0.levels.length - 1].nt <= M0.nt, `and detail levels (${M0.levels.length})`);
     const pd = list.product, items = await Promise.all(pd.files.map(async n => ({ file: await file('product/', n), rel: 'P/' + n })));
     A.openItems(items);   // several products in the folder: the page asks which to open
     for (let i = 0; i < 100 && ![...w.document.querySelectorAll('button.pick')].length; i++) await sleep(50);
@@ -176,6 +180,10 @@ const evs = w => ({
     for (let i = 0; i < 600 && w.__first.name !== pd.main; i++) await sleep(50);
     check(w.__first.name === pd.main && w.__first.triangles > 0, `a CATProduct with a B-rep-only part displays (${w.__first.triangles} triangles): ` + msg());
     check(A.S.brepIr && A.S.brepIr.length >= 1, 'the product keeps the IR of its B-rep part');
+    const M1 = A.S.model;
+    check(M1.normals === true && M1.edgeCount > 0, `the product's B-rep part has normals and edges (${M1.edgeCount})`);
+    check(A.S.inst.every(i => i.tri[0] + i.tri[1] <= M1.nt), 'every instance range of the tree lies inside the mesh');
+    check(A.S.inst.some(i => i.tri[1] > 0), 'the B-rep part has a triangle range in the tree');
     check(!A.S.warnings.some(x => /exact B-rep only/.test(x)), 'the product has no B-rep loss warning left: ' + A.S.warnings.slice(0, 2).join(' | '));
   }
 }

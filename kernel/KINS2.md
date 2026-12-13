@@ -70,3 +70,12 @@ by an edge-FIFO coder if the measurement shows a gain (the codec id is part of t
 JS only reads KIN2 (`kernel/web/raster.js prepare`, with the codec in a new `kernel/web/kins2.js`). The decoded part
 columns are Float32 positions (placed into the part box), Int16 corner normals expanded from vertex normals, until T2.4.
 No `.mesh`/KINS v1 reader or writer remains in the product. The files are written with the extension `.kin2`. A local corpus of old files is converted by the test-only reader `meshio/tests/legacy_v1.rs` (example `v1_to_v2`), which `kins2_vs_v1.rs` compares against. Shared C++/Rust vectors: `kernel/testdata/kins2/NAME.in` and `NAME.kin2` (`meshio/tests/kins2_vectors.rs`, `cadcore/tests/test_kins2.cpp`); the C++ writer covers one part, one level, no normals or edges.
+
+## Mixed files (stored triangles next to B-rep parts)
+A scene whose parts come from two sources is written in one file by `cgmir::view::merge` (kbrep): the triangles cadcore stores form
+part 0 at the identity (levels from `brep::simplify`, no normals; the reader gives such a part its triangles' own normals when other
+parts have normals), and each part shown from its exact B-rep is a part of its own with levels, per-vertex normals and edges, placed
+by its node's matrix (a mirror or non-uniform scale is baked into the part). The error of a level is one number per file: the
+largest over the parts, in world units. Instance ranges in the tree follow the placement order (stored part first).
+A part below `cgmir::view::LEVEL_MIN_TRIANGLES` (1000) has no levels of its own: the table entries of its coarser levels point at the
+bytes of its level-0 chunk (an entry may share another's offset), so a file with many small parts stays small.
