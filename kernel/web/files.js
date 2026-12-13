@@ -41,8 +41,25 @@ export async function fromDirectoryHandle(handle, prefix = '') {
 
 /** open a folder with the best API available: the picker where it exists, else the caller's <input webkitdirectory> */
 export async function pickFolder(input) {
-  if (self.showDirectoryPicker) return fromDirectoryHandle(await self.showDirectoryPicker());
-  return new Promise((res) => { input.onchange = () => res(fromFileList(input.files)); input.click(); });
+  if (self.showDirectoryPicker) {
+    try { return await fromDirectoryHandle(await self.showDirectoryPicker()); }
+    catch (e) { if (e?.name === 'AbortError') return null; throw e; }  // the user closed the picker
+  }
+  return new Promise((res) => {
+    input.onchange = () => res(input.files.length ? fromFileList(input.files) : null);
+    input.oncancel = () => res(null);
+    input.value = '';
+    input.click();
+  });
+}
+
+/** wire a drop zone, a button and a hidden <input webkitdirectory> to `onEntries(entries)`; errors go to `onError` */
+export function mountOpen({ drop, button, input, onEntries, onError = console.error, onHover = () => {} }) {
+  const run = async (f) => { try { const e = await f(); if (e?.length) await onEntries(e); } catch (err) { onError(err); } };
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); onHover(true); });
+  drop.addEventListener('dragleave', () => onHover(false));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); onHover(false); run(() => fromDrop(e.dataTransfer)); });
+  button.addEventListener('click', () => run(() => pickFolder(input)));
 }
 
 /** the main file of a set: the single CATProduct/assembly if there is one, else the largest recognised file */

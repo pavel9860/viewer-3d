@@ -1,0 +1,120 @@
+<!doctype html><meta charset="utf-8"><title>files UI test</title>
+<style>body{font:13px monospace} #drop{border:2px dashed #888;padding:24px;margin:8px 0} #drop.hot{background:#cfe}</style>
+<div id="drop">drop zone <button id="pick">pick a folder</button><input id="inp" type="file" webkitdirectory hidden></div>
+<pre id="o"></pre>
+<script type="module">
+// UI tests of every way a user hands files to the viewer, driven through the real handlers (genuine DOM events with
+// DataTransfer/File objects; a real FileSystemDirectoryHandle from the origin-private file system; the OS picker dialog
+// itself cannot be automated, so showDirectoryPicker is stubbed to return that handle).
+// Needs web/fixtures/gimbal (git-ignored) and cadcore.js/.wasm next to this page.
+import { Pool } from './pool.js';
+import { fromDrop, fromFileList, fromDirectoryHandle, pickFolder, pickMain, mountOpen } from './files.js';
+const out = document.getElementById('o'); const log = (s) => (out.textContent += s + '\n');
+const names = ['brazo 1.CATPart', 'brazo 2.CATPart', 'brazo 3.CATPart', 'gimbal.CATProduct', 'gopro3.CATPart', 'raspicam.CATPart', 'suspension frame down.CATPart'];
+const blobs = await Promise.all(names.map(async (n) => [n, await (await fetch('fixtures/gimbal/' + encodeURIComponent(n))).blob()]));
+const mk = (rel) => blobs.map(([n, b]) => { const f = new File([b], n); if (rel) Object.defineProperty(f, 'webkitRelativePath', { value: rel + n }); return f; });
+const pool = new Pool({ cadcoreUrl: new URL('./cadcore.js', location) });
+const WANT = { triangles: 43586, warnings: 1 };
+const drop = document.getElementById('drop'), input = document.getElementById('inp'), button = document.getElementById('pick');
+let opened = [], errors = [], hover = [];
+mountOpen({ drop, button, input, onEntries: async (e) => { opened.push(e); }, onError: (e) => errors.push(e), onHover: (h) => { hover.push(h); drop.classList.toggle('hot', h); } });
+const settle = () => new Promise((r) => setTimeout(r, 150));
+const fire = (el, type, dt) => { const ev = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }); el.dispatchEvent(ev); return ev; };
+const dtOf = (files) => { const dt = new DataTransfer(); files.forEach((f) => dt.items.add(f)); return dt; };
+const decodes = async (entries) => { const r = await pool.run('decode', { main: pickMain(entries), entries }); return r.triangles === WANT.triangles && r.warnings.length === WANT.warnings; };
+// a directory entry as the browser's drop gives it (webkitGetAsEntry): files, subfolders, readEntries in batches
+const fileEntry = (f) => ({ isFile: true, isDirectory: false, name: f.name, file: (ok) => ok(f) });
+const dirEntry = (name, kids, batch = 2) => ({ isFile: false, isDirectory: true, name, createReader() { let i = 0; return { readEntries: (ok) => { const b = kids.slice(i, i + batch); i += batch; ok(b); } }; } });
+const dtWithEntries = (entries) => ({ items: entries.map((e) => ({ webkitGetAsEntry: () => e })), files: [] });
+
+const tests = [];
+const test = (name, fn) => tests.push([name, fn]);
+
+test('drop: real drop event with several files fills entries and highlights the zone', async () => {
+  opened = []; hover = [];
+  const f = mk();
+  fire(drop, 'dragover', dtOf(f)); const ev = fire(drop, 'drop', dtOf(f)); await settle();
+  return ev.defaultPrevented && hover[0] === true && hover.at(-1) === false && opened.length === 1 && opened[0].length === 7 && await decodes(opened[0]);
+});
+test('drop: dragleave clears the highlight', async () => { hover = []; fire(drop, 'dragover', dtOf([])); fire(drop, 'dragleave', dtOf([])); await settle(); return hover.join() === 'true,false' && !drop.classList.contains('hot'); });
+test('drop: nested folder in 2-entry batches keeps every file and its path', async () => {
+  const f = mk(); const tree = dirEntry('Gimbal', [dirEntry('parts', f.filter((x) => x.name.endsWith('CATPart')).map(fileEntry)), fileEntry(f.find((x) => x.name.endsWith('CATProduct')))], 2);
+  const e = await fromDrop(dtWithEntries([tree]));
+  const c = [e.length === 7, e.some((x) => x.path === 'Gimbal/gimbal.CATProduct'), e.some((x) => x.path === 'Gimbal/parts/brazo 1.CATPart'), await decodes(e)];
+  if (!c.every(Boolean)) throw new Error('clauses ' + c.join());
+  return true;
+});
+test('drop: browser without entry support falls back to dt.files', async () => { const e = await fromDrop({ items: [{}], files: mk() }); return e.length === 7 && e[0].path === 'brazo 1.CATPart'; });
+test('drop: empty drop does nothing', async () => { opened = []; errors = []; fire(drop, 'drop', dtOf([])); await settle(); return opened.length === 0 && errors.length === 0; });
+test('drop: a failing entry reports through onError, not silently', async () => {
+  errors = []; opened = [];
+  const bad = { isFile: true, isDirectory: false, name: 'x.stl', file: (ok, fail) => fail(new Error('denied')) };
+  const dt = dtWithEntries([bad]); const ev = new DragEvent('drop', { bubbles: true, cancelable: true }); Object.defineProperty(ev, 'dataTransfer', { value: dt });
+  drop.dispatchEvent(ev); await settle(); return errors.length === 1 && /denied/.test(errors[0].message) && opened.length === 0;
+});
+test('folder input: change event with webkitRelativePath files (top folder kept in paths)', async () => {
+  const e = fromFileList(dtOf(mk('Gimbal/')).files);
+  return e.length === 7 && e[0].path.startsWith('Gimbal/') && await decodes(e);
+});
+test('folder input fallback: button click opens the input, a change delivers the folder', async () => {
+  const saved = self.showDirectoryPicker; self.showDirectoryPicker = undefined; opened = [];
+  let clicked = 0; input.addEventListener('click', (ev) => { clicked++; ev.preventDefault(); }, { once: true });
+  button.click();
+  Object.defineProperty(input, 'files', { value: dtOf(mk('Gimbal/')).files, configurable: true }); input.dispatchEvent(new Event('change'));
+  await settle(); self.showDirectoryPicker = saved; delete input.files;
+  return clicked === 1 && opened.length === 1 && opened[0].length === 7;
+});
+test('folder input fallback: closing the dialog (cancel) opens nothing', async () => {
+  const saved = self.showDirectoryPicker; self.showDirectoryPicker = undefined; opened = []; errors = [];
+  input.addEventListener('click', (ev) => ev.preventDefault(), { once: true });
+  button.click(); input.dispatchEvent(new Event('cancel')); await settle(); self.showDirectoryPicker = saved;
+  return opened.length === 0 && errors.length === 0;
+});
+let handle;
+test('File System Access: a real directory handle (origin-private FS) with a subfolder', async () => {
+  const root = await navigator.storage.getDirectory(); await root.removeEntry('gimbal', { recursive: true }).catch(() => {});
+  handle = await root.getDirectoryHandle('gimbal', { create: true }); const sub = await handle.getDirectoryHandle('parts', { create: true });
+  for (const f of mk()) { const d = f.name.endsWith('CATPart') ? sub : handle; const w = await (await d.getFileHandle(f.name, { create: true })).createWritable(); await w.write(f); await w.close(); }
+  const e = await fromDirectoryHandle(handle);
+  return e.length === 7 && e.some((x) => x.path === 'parts/gopro3.CATPart') && e.every((x) => x.file.size > 0) && await decodes(e);
+});
+test('File System Access: button click uses the picker and opens the chosen folder', async () => {
+  const saved = self.showDirectoryPicker; self.showDirectoryPicker = async () => handle; opened = [];
+  button.click(); await settle(); await settle(); self.showDirectoryPicker = saved; return opened.length === 1 && opened[0].length === 7;
+});
+test('File System Access: cancelling the picker (AbortError) opens nothing and is not an error', async () => {
+  const saved = self.showDirectoryPicker; self.showDirectoryPicker = async () => { throw new DOMException('closed', 'AbortError'); }; opened = []; errors = [];
+  button.click(); await settle(); self.showDirectoryPicker = saved; return opened.length === 0 && errors.length === 0;
+});
+test('File System Access: permission denied is reported', async () => {
+  const saved = self.showDirectoryPicker; self.showDirectoryPicker = async () => { throw new DOMException('no', 'NotAllowedError'); }; opened = []; errors = [];
+  button.click(); await settle(); self.showDirectoryPicker = saved; return errors.length === 1 && errors[0].name === 'NotAllowedError';
+});
+test('pickMain: one product wins; several products or none -> largest recognised file; nothing -> undefined', () => {
+  const E = (p, size) => ({ path: p, file: { size } });
+  return pickMain([E('a.CATPart', 9), E('b.CATProduct', 1)]) === 'b.CATProduct' && pickMain([E('a.stl', 5), E('b.obj', 9), E('c.txt', 99)]) === 'b.obj'
+    && pickMain([E('a.CATProduct', 1), E('b.CATProduct', 2)]) === 'b.CATProduct' && pickMain([E('n.txt', 1)]) === undefined && pickMain([]) === undefined;
+});
+test('paths: backslashes and ./ are normalised', async () => { const e = fromFileList([Object.assign(new File([''], 'x.stl'), {})].map((f) => Object.defineProperty(f, 'webkitRelativePath', { value: '.\\dir\\x.stl' }))); return e[0].path === 'dir/x.stl'; });
+test('decode: a folder missing a linked part decodes with a warning, not an error', async () => {
+  const e = fromFileList(dtOf(mk('G/').filter((f) => f.name !== 'brazo 3.CATPart')).files); const r = await pool.run('decode', { main: pickMain(e), entries: e });
+  return r.warnings.length === 2 && r.triangles < WANT.triangles;
+});
+test('decode: a corrupt file is rejected with a message the page can show', async () => {
+  try { await pool.run('decode', { main: 'x.stl', entries: [{ path: 'x.stl', file: new File([new Uint8Array([1, 2, 3])], 'x.stl') }] }); return false; } catch (e) { return /./.test(e.message); }
+});
+test('decode: the same folder opened twice gives the same result (no state kept between opens)', async () => { const e = fromFileList(dtOf(mk('G/')).files); const a = await pool.run('decode', { main: pickMain(e), entries: e }); const b = await pool.run('decode', { main: pickMain(e), entries: e }); return a.hash === b.hash; });
+test('decode: 3 folders opened at once share the 4 workers', async () => {
+  const e = fromFileList(dtOf(mk('G/')).files); const r = await Promise.all([1, 2, 3].map(() => pool.run('decode', { main: pickMain(e), entries: e })));
+  return r.every((x) => x.triangles === WANT.triangles) && pool.stats.created <= 4 && pool.stats.maxBusy <= 4;
+});
+
+let fails = 0;
+for (const [name, fn] of tests) {
+  let ok = false, err = '';
+  try { ok = await fn(); } catch (e) { err = ' ' + (e.stack || e); }
+  if (!ok) fails++;
+  log(`${ok ? 'ok  ' : 'FAIL'} ${name}${err}`);
+}
+log(fails ? `FAILED ${fails} of ${tests.length}` : `ALL PASS (${tests.length})`);
+</script>
