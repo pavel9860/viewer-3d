@@ -4,6 +4,7 @@
 
 pub mod dmath;
 pub mod instance;
+pub mod kins2;
 pub mod raster;
 pub mod simd;
 

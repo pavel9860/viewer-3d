@@ -1,4 +1,5 @@
 import { LOOK, SMOOTH_EDGES } from './look.js';
+import { openFile, readChunk, readEdges, readInstances, readTree } from './kins2.js';
 
 // CPU renderer for kernel meshes (used when WebGL is unavailable, and as the tested reference path).
 //
@@ -9,128 +10,73 @@ import { LOOK, SMOOTH_EDGES } from './look.js';
 // runs on the calling thread.
 
 /**
- * parse a `brep mesh --out` file (format in meshio/src/mesh_file.rs; an instanced file: meshio/src/inst_file.rs), scaled so the full mesh's box has diagonal 2 and
- * centre 0. Returns the mesh with `chord` and `levels`: the mesh itself (err 0), then each coarser level with `err`,
- * its measured deviation from the mesh; lengths in the same scaled units. Optional sections after the levels (format
- * in meshio/src/mesh_file.rs) give `NC` on every level (Int16Array, snorm x3 per triangle corner: the exact outward
- * surface normals) and `m.edges` (`P` Float32Array of scaled points, `E` Uint32Array with six words per edge: first
- * point, point count, kind (0 sharp, 1 smooth, 2 boundary), face a, face b (0xFFFFFFFF none), B-rep edge id), absent
- * when the file has none.
+ * open a display file (KINS v2, format in kernel/KINS2.md): the header and the section table are read at once, the chunks (a part
+ * at a detail level) are decoded when something reads them, so a first frame decodes only what it draws. Returns the mesh scaled
+ * so the placed model's box has diagonal 2 and centre 0, with `levels` (the mesh itself, err 0, then each coarser level with `err`,
+ * its deviation from the mesh; lengths in the same units), `chord`, `tree` and `edges` (`P` Float32Array of scaled points, `E`
+ * Uint32Array with six words per edge: first point, point count, kind (0 sharp, 1 smooth, 2 boundary), face a, face b
+ * (0xFFFFFFFF none), B-rep edge id), `NC` on every level when the file has normals (Int16Array, snorm x3 per triangle corner).
+ * A file with one part placed once at the identity is a single mesh; otherwise the mesh is instanced (see `prepareInstanced`).
+ * Throws an Error for anything that is not a KINS v2 file (damaged or unknown files included).
  */
-export function prepare(buffer, { lazy = false } = {}) {
-  const dv = new DataView(buffer);
-  // an instanced file (meshio/src/inst_file.rs) starts with its tag; a mesh file with a vertex count that cannot be this
-  if (buffer.byteLength >= 8 && dv.getUint32(0, true) === 0x534e494b) return prepareInstanced(buffer);
-  const block = off => {
-    const nv = dv.getUint32(off, true), nt = dv.getUint32(off + 4, true), p = off + 8;
-    return { nv, nt, P: new Float32Array(buffer.slice(p, p + nv * 12)), T: new Uint32Array(buffer.slice(p + nv * 12, p + nv * 12 + nt * 12)), F: new Uint32Array(buffer.slice(p + nv * 12 + nt * 12, p + nv * 12 + nt * 16)), end: p + nv * 12 + nt * 16 };
+export function prepare(buffer) {
+  const f = openFile(buffer), inst = f.ni === 1 && f.np === 1 ? readInstances(buffer, f) : null;
+  const identity = inst && inst.face0[0] === 0 && inst.part[0] === 0 && [1, 0, 0, 0, 1, 0, 0, 0, 1].every((x, k) => inst.M[k] === x) && inst.t.every(x => x === 0);
+  return identity ? prepareFlat(buffer, f) : prepareInstanced(buffer, f);
+}
+
+/** a one-part file: the mesh and its levels, each decoded on first read */
+function prepareFlat(buffer, f) {
+  const c = [0, 1, 2].map(k => (f.lo[k] + f.hi[k]) / 2), s = 2 / (Math.hypot(f.hi[0] - f.lo[0], f.hi[1] - f.lo[1], f.hi[2] - f.lo[2]) || 1);
+  const level = k => {
+    const ch = f.chunk[k][0], L = readChunk(buffer, f, 0, k);
+    const m = build(L, c, s);
+    if (L.NC) m.NC = L.NC;
+    return Object.assign(m, { err: ch.err * s, chord: f.chord * s });
   };
-  const b0 = block(0);
-  const [lo, hi] = bbox(b0.P, b0.nv);
-  const c = [0, 1, 2].map(k => (lo[k] + hi[k]) / 2), s = 2 / (Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1);
-  const m = build(b0, c, s);
-  m.err = 0; m.levels = [m];
-  // the levels' blocks (offset, error); built at once, or by `m.buildLevels()` when `lazy` (the first frame needs only the mesh)
-  const lv = [];
-  let off = b0.end;
-  if (off + 12 <= buffer.byteLength && String.fromCharCode(...new Uint8Array(buffer, off, 4)) === 'LODS') {
-    m.chord = dv.getFloat32(off + 4, true) * s;
-    const n = dv.getUint32(off + 8, true);
-    off += 12;
-    for (let i = 0; i < n; i++) {
-      lv.push({ err: dv.getFloat32(off, true) * s, at: off + 4 });
-      off += 4 + 8 + dv.getUint32(off + 4, true) * 12 + dv.getUint32(off + 8, true) * 16;
-    }
+  const m = level(0);
+  m.levels = [m];
+  const tree = readTree(buffer, f);
+  if (tree) m.tree = tree;
+  if (f.edges[0]) {
+    const e = readEdges(buffer, f, 0);
+    for (let i = 0; i < e.np; i++) for (let k = 0; k < 3; k++) e.P[3 * i + k] = (e.P[3 * i + k] - c[k]) * s;
+    m.edges = e;
   }
-  // sections: tag, byte length, payload; NC of the mesh and each level are consecutive in NRML
-  let nrm = -1;
-  while (off + 8 <= buffer.byteLength) {
-    const tag = String.fromCharCode(...new Uint8Array(buffer, off, 4)), len = dv.getUint32(off + 4, true), p = off + 8;
-    if (tag === 'NRML') nrm = p;
-    else if (tag === 'TREE') m.tree = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, p, len)));
-    else if (tag === 'EDGE') {
-      const np = dv.getUint32(p, true), ne = dv.getUint32(p + 4, true), q = p + 8 + np * 12;
-      const P = new Float32Array(buffer.slice(p + 8, q));
-      for (let i = 0; i < np; i++) for (let k = 0; k < 3; k++) P[3 * i + k] = (P[3 * i + k] - c[k]) * s;
-      m.edges = { np, ne, P, E: new Uint32Array(buffer.slice(q, q + ne * 24)) };
-    }
-    off = p + len;
+  // the coarser levels: their size is known now, their columns are decoded when first read
+  for (let k = 1; k < f.nl; k++) {
+    const ch = f.chunk[k][0], l = { nv: ch.nv, nt: ch.nt, err: ch.err * s, chord: f.chord * s, lo: m.lo, hi: m.hi };
+    lazyBaked(l, () => level(k), ['anyClosed']);
+    m.levels.push(l);
   }
-  if (nrm >= 0) m.NC = new Int16Array(buffer.slice(nrm, nrm + m.nt * 18));
-  let built = false;
-  m.buildLevels = () => {
-    if (built) return;
-    built = true;
-    let q = nrm + m.nt * 18;
-    for (const { err, at } of lv) {
-      const l = Object.assign(build(block(at), c, s), { err, chord: m.chord });
-      if (nrm >= 0) { l.NC = new Int16Array(buffer.slice(q, q + l.nt * 18)); q += l.nt * 18; }
-      m.levels.push(l);
-    }
-  };
-  if (!lazy) m.buildLevels();
   return m;
 }
 
 /**
- * parse an instanced mesh file (`KINS`, format in meshio/src/inst_file.rs): each distinct part once with its detail levels and edges,
- * and the instances. Returns the same kind of mesh object as `prepare` (scaled so the placed model's box has diagonal 2 and
- * centre 0), whose triangle, vertex and edge columns are built from the instances only when something reads them (the WebGL
+ * an instanced file: each distinct part once with its detail levels and edges, and the instances. Returns the same kind of mesh object
+ * as `prepareFlat`, whose triangle, vertex and edge columns are built from the instances only when something reads them (the WebGL
  * viewer, picking): `m.scene` holds the parts for the CPU renderer, which draws from them without building the placed mesh.
  */
-function prepareInstanced(buffer) {
-  const dv = new DataView(buffer), u32 = o => dv.getUint32(o, true), f32 = o => dv.getFloat32(o, true), f64 = o => dv.getFloat64(o, true);
-  if (u32(4) !== 1) throw new Error(`unsupported instanced file version ${u32(4)}`);
-  const np = u32(8), ni = u32(12), nl = u32(16), nfaces = u32(20), chord = f32(24);
-  const lo = [f64(28), f64(36), f64(44)], hi = [f64(52), f64(60), f64(68)];
+function prepareInstanced(buffer, f) {
+  const np = f.np, ni = f.ni, nl = f.nl, nfaces = f.nfaces, chord = f.chord, lo = f.lo, hi = f.hi;
   const c = [0, 1, 2].map(k => (lo[k] + hi[k]) / 2), s = 2 / (Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1);
-  // the blocks of every level and part, then the sections
-  let off = 76;
-  const errs = [], blocks = [];
-  for (let l = 0; l < nl; l++) {
-    errs.push(f32(off) * s); off += 4;
-    blocks.push([...Array(np).keys()].map(() => {
-      const nv = u32(off), nt = u32(off + 4), at = off + 8;
-      off = at + nv * 12 + nt * 16;
-      return { nv, nt, at };
-    }));
-  }
-  let instAt = -1, nrm = -1, edgeAt = -1, tree;
-  while (off + 8 <= buffer.byteLength) {
-    const tag = String.fromCharCode(...new Uint8Array(buffer, off, 4)), len = u32(off + 4), p = off + 8;
-    if (tag === 'INST') instAt = p;
-    else if (tag === 'NRML') nrm = p;
-    else if (tag === 'EDGE') edgeAt = p;
-    else if (tag === 'TREE') tree = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, p, len)));
-    off = p + len;
-  }
-  if (instAt < 0) throw new Error('instanced file without instances');
-  const inst = { part: new Uint32Array(ni), face0: new Uint32Array(ni), M: new Float64Array(9 * ni), t: new Float64Array(3 * ni), scale: new Float64Array(ni) };
-  for (let i = 0; i < ni; i++) {
-    const o = instAt + 104 * i;
-    inst.part[i] = u32(o); inst.face0[i] = u32(o + 4);
-    for (let k = 0; k < 9; k++) inst.M[9 * i + k] = f64(o + 8 + 8 * k);
-    for (let k = 0; k < 3; k++) inst.t[3 * i + k] = f64(o + 80 + 8 * k);
-    inst.scale[i] = Math.hypot(inst.M[9 * i], inst.M[9 * i + 3], inst.M[9 * i + 6]);
-    if (inst.part[i] >= np) throw new Error(`instance ${i} places part ${inst.part[i]} of ${np}`);
-  }
-  // the parts' columns per level (corner normals: levels one after the other, each its parts)
-  const parts = [...Array(np).keys()].map(() => ({ levels: [], edges: null }));
-  let q = nrm;
-  for (let l = 0; l < nl; l++) for (let p = 0; p < np; p++) {
-    const { nv, nt, at } = blocks[l][p];
-    const L = { nv, nt, P: new Float32Array(buffer.slice(at, at + nv * 12)), T: new Uint32Array(buffer.slice(at + nv * 12, at + nv * 12 + nt * 12)), F: new Uint32Array(buffer.slice(at + nv * 12 + nt * 12, at + nv * 12 + nt * 16)) };
-    if (nrm >= 0) { L.NC = new Int16Array(buffer.slice(q, q + nt * 18)); q += nt * 18; }
-    parts[p].levels.push(L);
-  }
-  if (edgeAt >= 0) {
-    let o = edgeAt;
-    for (const part of parts) {
-      const npt = u32(o), ne = u32(o + 4), e = o + 8 + npt * 12;
-      part.edges = { np: npt, ne, P: new Float32Array(buffer.slice(o + 8, e)), E: new Uint32Array(buffer.slice(e, e + ne * 24)) };
-      o = e + ne * 24;
+  const errs = f.chunk.map(lv => lv[0].err * s);
+  const tree = readTree(buffer, f);
+  if (!f.inst) throw new Error('instanced file without instances');
+  const inst = readInstances(buffer, f);
+  // the parts' columns per level and the edges, each decoded when first read
+  const parts = [...Array(np).keys()].map(p => {
+    const part = { levels: [], edges: null };
+    for (let l = 0; l < nl; l++) {
+      const ch = f.chunk[l][p], L = { nv: ch.nv, nt: ch.nt };
+      let got = null;
+      const get = () => got || (got = readChunk(buffer, f, p, l));
+      for (const key of ['P', 'T', 'F', 'NC']) lazy(L, key, () => get()[key]);
+      part.levels.push(L);
     }
-  }
+    lazy(part, 'edges', () => (f.edges[p] ? readEdges(buffer, f, p) : null));
+    return part;
+  });
   // the geometry of a part at a level (positions as they are, normals, closed shells), kept once
   const cache = new Map();
   const built = (k, p) => {
@@ -156,20 +102,18 @@ function prepareInstanced(buffer) {
   let ed;
   Object.defineProperty(m, 'edges', { configurable: true, enumerable: true, get() { return ed || (parts.some(p => p.edges) ? (ed = expandEdges(scene)) : undefined); } });
   for (let k = 1; k < nl; k++) { const l = level(k); l.edges = undefined; Object.defineProperty(l, 'edges', { get: () => m.edges }); m.levels.push(l); }
-  m.buildLevels = () => {};
   return m;
 }
 
 /** define the placed columns of `o` (the fields `build` returns, and `NC`) as getters that build them from `make()` when first read */
-function lazyBaked(o, make) {
-  const keys = ['V', 'T', 'F', 'N', 'C', 'closed', 'triClosed', 'anyClosed', 'NC'];
+function lazyBaked(o, make, more = []) {
+  const keys = ['P', 'org', 'sc', 'V', 'T', 'F', 'N', 'C', 'closed', 'triClosed', 'NC', ...more];
   let done = null;
   const materialize = () => {
     if (!done) done = make();
-    for (const k of keys) if (k !== 'anyClosed') Object.defineProperty(o, k, { value: done[k], writable: true, configurable: true, enumerable: true });
+    for (const k of keys) Object.defineProperty(o, k, Object.getOwnPropertyDescriptor(done, k));
   };
   for (const k of keys) {
-    if (k === 'anyClosed') continue;
     Object.defineProperty(o, k, { configurable: true, enumerable: true, get() { materialize(); return o[k]; }, set(v) { materialize(); o[k] = v; } });
   }
 }
@@ -230,41 +174,99 @@ function expandEdges(sc) {
   return { np, ne, P, E };
 }
 
+/** a prepared mesh object from decoded columns `{ nv, nt, P, T, F }` (KINS v2: kins2.js), scaled as `prepare` scales a file's mesh */
+export function meshFromColumns(L) {
+  const [lo, hi] = bbox(L.P, L.nv), c = [0, 1, 2].map(k => (lo[k] + hi[k]) / 2), s = 2 / (Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1);
+  const m = build(L, c, s);
+  m.err = 0; m.levels = [m];
+  if (L.NC) m.NC = L.NC;
+  return m;
+}
+
 function bbox(P, n) {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { const x = P[3 * i + k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
   return [lo, hi];
 }
 
-function build({ nv, nt, P, T, F }, c, s, colours = true) {
+/** define `k` of `o` as a value made by `make()` when first read (or set); the getter works on whichever object it is copied to */
+function lazy(o, k, make) {
+  Object.defineProperty(o, k, { configurable: true, enumerable: true, get() { const v = make(); Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); return v; }, set(v) { Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); } });
+}
+
+/** the page's scaled positions, (P - c) * s in f64 (the renderers read the file's f32 P and apply c, s themselves; this is for picking and tests) */
+function scaledV(P, nv, c, s) {
   const V = new Float64Array(nv * 3);
   for (let i = 0; i < nv; i++) for (let k = 0; k < 3; k++) V[3 * i + k] = (P[3 * i + k] - c[k]) * s;
-  // world normals and face colours per triangle
-  const N = new Float64Array(nt * 3), C = colours ? new Float32Array(nt * 3) : null;
+  return V;
+}
+
+/** unit triangle normals of the scaled positions (f64) */
+function triNormals(P, T, nv, nt, c, s) {
+  const V = scaledV(P, nv, c, s), N = new Float64Array(nt * 3);
   for (let t = 0; t < nt; t++) {
     const a = 3 * T[3 * t], b = 3 * T[3 * t + 1], d = 3 * T[3 * t + 2];
     const ux = V[b] - V[a], uy = V[b + 1] - V[a + 1], uz = V[b + 2] - V[a + 2], wx = V[d] - V[a], wy = V[d + 1] - V[a + 1], wz = V[d + 2] - V[a + 2];
     const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx, l = Math.hypot(nx, ny, nz) || 1;
     N[3 * t] = nx / l; N[3 * t + 1] = ny / l; N[3 * t + 2] = nz / l;
-    if (colours) C.set(hue(F[t]), 3 * t);
   }
-  // closed shells (every directed edge has its reverse, within the shell): back faces of their triangles can be skipped
+  return N;
+}
+
+/** the base colour of every triangle, from its face id */
+function triColours(F, nt) {
+  const C = new Float32Array(nt * 3), pal = new Map();
+  for (let t = 0; t < nt; t++) { let h = pal.get(F[t]); if (!h) pal.set(F[t], h = hue(F[t])); C.set(h, 3 * t); }
+  return C;
+}
+
+/**
+ * closed shells (every directed edge has its reverse, within the shell): back faces of their triangles can be skipped.
+ * Directed edges live in an open-addressing table (a slot keeps its key when its edge is matched, so a later copy of the same
+ * edge reuses it); matched edges join their triangles in a union-find, a directed edge seen twice or left unmatched marks its
+ * triangles open, and a shell is closed when none of its triangles is.
+ */
+export function closedShells(T, nv, nt) {
   const parent = new Int32Array(nt);
   for (let t = 0; t < nt; t++) parent[t] = t;
   const find = t => { while (parent[t] !== t) { parent[t] = parent[parent[t]]; t = parent[t]; } return t; };
-  const dir = new Map(), bad = new Uint8Array(nt);
+  let cap = 16;
+  while (cap < 6 * nt) cap <<= 1;
+  const mask = cap - 1, ka = new Int32Array(cap).fill(-1), kb = new Int32Array(cap), val = new Int32Array(cap).fill(-1), bad = new Uint8Array(nt);
+  // the slot of the directed edge a -> b: its own, or the free slot it would take
+  const slot = (a, b) => { let i = (Math.imul(a, 0x9e3779b1) ^ Math.imul(b, 0x85ebca6b)) >>> 0 & mask; while (ka[i] >= 0 && (ka[i] !== a || kb[i] !== b)) i = i + 1 & mask; return i; };
   for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
-    const a = T[3 * t + k], b = T[3 * t + (k + 1) % 3], key = a * nv + b, rev = b * nv + a, o = dir.get(rev);
-    if (o !== undefined) { dir.delete(rev); parent[find(t)] = find(o); }
-    else if (dir.has(key)) { bad[t] = 1; bad[dir.get(key)] = 1; } else dir.set(key, t);
+    const a = T[3 * t + k], b = T[3 * t + (k + 1) % 3], r = slot(b, a);
+    if (ka[r] >= 0 && val[r] >= 0) { parent[find(t)] = find(val[r]); val[r] = -1; continue; }
+    const i = slot(a, b);
+    if (ka[i] >= 0 && val[i] >= 0) { bad[t] = 1; bad[val[i]] = 1; } else { ka[i] = a; kb[i] = b; val[i] = t; }
   }
-  for (const t of dir.values()) bad[t] = 1;
+  for (let i = 0; i < cap; i++) if (val[i] >= 0) bad[val[i]] = 1;
   const openRoot = new Uint8Array(nt), triClosed = new Uint8Array(nt);
   for (let t = 0; t < nt; t++) if (bad[t]) openRoot[find(t)] = 1;
   let allClosed = true;
   for (let t = 0; t < nt; t++) { triClosed[t] = openRoot[find(t)] ? 0 : 1; if (!triClosed[t]) allClosed = false; }
-  const [lo, hi] = bbox(V, nv);
-  return { nv, nt, V, T, F, N, C, closed: allClosed, triClosed, anyClosed: triClosed.some(x => x), lo, hi };
+  return { closed: allClosed, triClosed, anyClosed: triClosed.some(x => x) };
+}
+
+/**
+ * A mesh from the file's columns: `P` (f32 xyz as stored), `T`, `F`, and the origin `org` and scale `sc` that put it in the page's
+ * units (the renderers apply them to P themselves). Everything derived is made when first read: `V` (the scaled positions, f64),
+ * `N` (triangle normals), `C` (face colours), and the closed-shell flags (`closed`, `triClosed`, `anyClosed`).
+ */
+function build({ nv, nt, P, T, F }, c, s, colours = true) {
+  // the scale is positive and rounding is monotone, so the box of the scaled positions is the scaled box of P
+  const [plo, phi] = bbox(P, nv);
+  const o = { nv, nt, P, T, F, org: c, sc: s, lo: plo.map((x, k) => (x - c[k]) * s), hi: phi.map((x, k) => (x - c[k]) * s) };
+  lazy(o, 'V', () => scaledV(P, nv, c, s));
+  lazy(o, 'N', () => triNormals(P, T, nv, nt, c, s));
+  if (colours) lazy(o, 'C', () => triColours(F, nt)); else o.C = null;
+  let sh = null;
+  const shells = () => sh || (sh = closedShells(T, nv, nt));
+  lazy(o, 'closed', () => shells().closed);
+  lazy(o, 'triClosed', () => shells().triClosed);
+  lazy(o, 'anyClosed', () => shells().anyClosed);
+  return o;
 }
 
 /**
@@ -341,6 +343,8 @@ const workerSrc = `
   };`;
 
 let shared = null; // { mod, mem, X, workers, ctl, top }
+/** bytes of the renderer's WASM heap in use (the heap is not freed: a diagnostic for memory per triangle) */
+export const heapBytes = () => (shared ? shared.top : 0);
 // Stripes for presenting from the threads: one canvas per thread, stacked top to bottom, each w x h/threads. Call
 // before the first renderer is made; frames then come out on the canvases (thread i copies and puts stripe i, in
 // parallel), and `render` returns after all stripes are put.
@@ -371,6 +375,13 @@ function alloc(rt, bytes) {
 }
 const u8 = rt => new Uint8Array(rt.mem.buffer), u32 = rt => new Uint32Array(rt.mem.buffer);
 const put = (rt, arr) => { const p = alloc(rt, arr.byteLength); u8(rt).set(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength), p); return p; };
+/** f32 positions in the module's memory with their origin and scale (f64 org[3], sc) in the 32 bytes before them: the address of the positions */
+const putPos = (rt, P, org, sc) => {
+  const p = alloc(rt, 32 + P.byteLength);
+  new Float64Array(rt.mem.buffer, p, 4).set([org[0], org[1], org[2], sc]);
+  new Uint8Array(rt.mem.buffer).set(new Uint8Array(P.buffer, P.byteOffset, P.byteLength), p + 32);
+  return p + 32;
+};
 const pack = c => Math.round(c[0] * 255) | Math.round(c[1] * 255) << 8 | Math.round(c[2] * 255) << 16;
 
 /**
@@ -398,12 +409,12 @@ function edgeColours(rt, o, faces) {
 
 /**
  * triangles in the culling-friendly draw order and vertices by first use (the per-frame vertex cache is then read nearly
- * sequentially) for a mesh `{ nv, nt, V, T, F, N, C, NC, triClosed }` (`C`, `NC` optional); returns the reordered columns and
+ * sequentially) for a mesh `{ nv, nt, P, org, sc, T, F, N, C, NC, triClosed }` (`C`, `NC` optional); returns the reordered columns and
  * `perm` / `vperm` (new -> old triangle / vertex index). The input is not changed.
  */
 function reorder(rt, m) {
   const X = rt.X, { nv, nt } = m;
-  const pv0 = put(rt, m.V), pt0 = put(rt, m.T), pf0 = put(rt, m.F), pk = alloc(rt, 16 * nt), pp = alloc(rt, 4 * nt);
+  const pv0 = putPos(rt, m.P, m.org, m.sc), pt0 = put(rt, m.T), pf0 = put(rt, m.F), pk = alloc(rt, 16 * nt), pp = alloc(rt, 4 * nt);
   const bad = X.raster_validate(pt0, nv, nt) >>> 0;
   if (bad !== 0xffffffff) throw new Error(`mesh: triangle vertex ${bad} is not below the vertex count ${nv}`);
   X.raster_order(pv0, pt0, pf0, nv, nt, pk, pp);
@@ -417,16 +428,16 @@ function reorder(rt, m) {
   }
   const ptn = put(rt, T), pnew = alloc(rt, 4 * nv), pold = alloc(rt, 4 * nv);
   X.raster_renumber(ptn, nv, nt, pnew, pold);
-  const old = new Uint32Array(rt.mem.buffer, pold, nv), V = new Float64Array(3 * nv);
-  for (let i = 0; i < nv; i++) for (let j = 0; j < 3; j++) V[3 * i + j] = m.V[3 * old[i] + j];
+  const old = new Uint32Array(rt.mem.buffer, pold, nv), P = new Float32Array(3 * nv);
+  for (let i = 0; i < nv; i++) for (let j = 0; j < 3; j++) P[3 * i + j] = m.P[3 * old[i] + j];
   T.set(new Uint32Array(rt.mem.buffer, ptn, 3 * nt));
-  return { T, F, N, C, V, NC, triClosed: TC, perm, vperm: old.slice() };
+  return { T, F, N, C, P, NC, triClosed: TC, perm, vperm: old.slice() };
 }
 
 /**
  * a renderer for one mesh: `await createRenderer(m)`, then `await r.render(cam, w, h, opts)`.
  * Reorders m in place: triangles (T, N, C, F, NC) into the culling-friendly draw order (m.perm: new -> old index) and
- * vertices (V) by first use (m.vperm: new -> old index). `edges`: the mesh's B-rep edges as loaded by `loadEdges`
+ * vertices (P, and V when read) by first use (m.vperm: new -> old index). `edges`: the mesh's B-rep edges as loaded by `loadEdges`
  * (shared between detail levels), or null.
  *
  * opts: `edges` draw the B-rep edges, `smooth` tangent edges ('hidden' | 'half' | 'full'), `faces` per-face colours
@@ -438,9 +449,15 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
   const nw = Math.max(1, Math.min(nthreads, rt.workers.length + 1));
   const X = rt.X, { nv, nt } = m;
   const VTX = X.raster_sizes(0), CLB = X.raster_sizes(2), CL = X.raster_sizes(3), RPT = X.raster_sizes(4);
-  if (!m.perm) Object.assign(m, reorder(rt, m));
-  const pv = put(rt, m.V);
+  if (!m.perm) {
+    Object.assign(m, reorder(rt, m));
+    lazy(m, 'V', () => scaledV(m.P, m.nv, m.org, m.sc));   // the positions were renumbered: the f64 copy is made again from them when read
+  }
+  const pv = putPos(rt, m.P, m.org, m.sc);
   const pt = put(rt, m.T), pn = put(rt, m.N), pc = put(rt, m.C), pnc = m.NC ? put(rt, m.NC) : 0;
+  // the module holds the triangle normals and colours now: the page's copies are made again from the positions if something reads them
+  lazy(m, 'N', () => triNormals(m.P, m.T, m.nv, m.nt, m.org, m.sc));
+  lazy(m, 'C', () => triColours(m.F, m.nt));
   const plain = new Float32Array(3 * nt);
   for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) plain[3 * t + k] = LOOK.part[k] / 255;
   const pcPlain = put(rt, plain);
@@ -640,8 +657,8 @@ export async function createInstRenderer(m, k, nthreads = 4) {
   const info = sc.parts.map((p, pi) => {
     const L = p.levels[k], g = sc.built(k, pi);
     anyClosed ||= g.anyClosed;
-    const r = reorder(rt, { nv: L.nv, nt: L.nt, V: g.V, T: L.T, F: L.F, N: g.N, C: null, NC: L.NC || null, triClosed: g.triClosed });
-    const pv = put(rt, r.V), pt = put(rt, r.T), pn = put(rt, r.N), pf = put(rt, r.F), pnc = r.NC ? put(rt, r.NC) : 0;
+    const r = reorder(rt, { nv: L.nv, nt: L.nt, P: g.P, org: g.org, sc: g.sc, T: L.T, F: L.F, N: g.N, C: null, NC: L.NC || null, triClosed: g.triClosed });
+    const pv = putPos(rt, r.P, g.org, g.sc), pt = put(rt, r.T), pn = put(rt, r.N), pf = put(rt, r.F), pnc = r.NC ? put(rt, r.NC) : 0;
     const pcl = alloc(rt, CLB * Math.ceil(L.nt / CL));
     X.raster_part_clusters(pv, pt, pn, pnc, L.nv, L.nt, put(rt, r.triClosed), pcl);
     // the part's edges (points in the part's own coordinates; each edge's first face for the palette)

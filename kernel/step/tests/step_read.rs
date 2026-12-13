@@ -294,7 +294,7 @@ fn polylines_trimmed_curves_and_intersection_curves_are_edge_curves() {
 }
 
 #[test]
-fn the_mesh_file_carries_colours_and_added_triangles() {
+fn the_display_file_carries_colours_and_added_triangles() {
     use brep::tess::Mesh;
     let mut f = File::new();
     let ctx = mm_file(&mut f);
@@ -307,19 +307,17 @@ fn the_mesh_file_carries_colours_and_added_triangles() {
     step::tessellated::append(&mut m.pos, &mut m.tri, &mut m.face, Some(&mut m.nrm), 4, &loose);
     assert_eq!((m.pos.len(), m.tri.len(), m.face.clone(), m.nrm.len()), (3, 1, vec![4], 1));
     assert!(m.nrm[0][0][2] > 0.999);
-    let dir = std::env::temp_dir().join(format!("step_read_colr_{}", std::process::id()));
     let colors = [0u32, 0, 0, 0, 0xFF0000FF];
-    meshio::mesh_file::write_with(dir.to_str().unwrap(), "c.mesh", &m, None, 1.0, None, Some(&colors)).unwrap();
-    let b = std::fs::read(dir.join("c.mesh")).unwrap();
-    let at = b.windows(4).position(|w| w == b"COLR").expect("COLR section");
-    let len = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
-    assert_eq!(len, 4 + 4 * colors.len());
-    assert_eq!(u32::from_le_bytes(b[at + 8..at + 12].try_into().unwrap()), 5);
-    assert_eq!(u32::from_le_bytes(b[at + 12 + 16..at + 12 + 20].try_into().unwrap()), 0xFF0000FF);
+    let file = |c: &[u32]| meshio::kins2::bytes(&meshio::kins2::Scene::flat(&m, 1.0, vec![], 1.0, None, c));
+    let b = file(&colors);
+    let t = meshio::kins2::table(&b).unwrap();
+    let e = t.iter().find(|e| &e.tag == b"COLR").expect("COLR section");
+    assert_eq!(e.len, 4 + 4 * colors.len());
+    assert_eq!(u32::from_le_bytes(b[e.at..e.at + 4].try_into().unwrap()), 5);
+    assert_eq!(u32::from_le_bytes(b[e.at + 4 + 16..e.at + 4 + 20].try_into().unwrap()), 0xFF0000FF);
+    assert_eq!(meshio::kins2::read(&b).unwrap().colors, colors);
     // no colour at all: the section is left out
-    meshio::mesh_file::write_with(dir.to_str().unwrap(), "d.mesh", &m, None, 1.0, None, Some(&[0, 0])).unwrap();
-    assert!(!std::fs::read(dir.join("d.mesh")).unwrap().windows(4).any(|w| w == b"COLR"));
-    std::fs::remove_dir_all(dir).unwrap();
+    assert!(!meshio::kins2::table(&file(&[0, 0])).unwrap().iter().any(|e| &e.tag == b"COLR"));
 }
 
 #[test]

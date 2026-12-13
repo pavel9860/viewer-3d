@@ -100,6 +100,7 @@ Each task: what, then **done when**. Phases run in order; tasks inside a phase a
   (own codec in cadcore), chunk table per part and level, edges and face ids per part, stable source ids (D6). Measure size
   and decode time against KINS v1 on the corpus before switching. **Done when** v2 is smaller and decodes faster on the
   corpus, frames equal v1 within the declared quantization, and `.mesh` readers and writers are removed (both languages).
+  Status (stage C): v2 is written by both languages (`.kin2`), read on demand per chunk; `.mesh` readers/writers removed; v2 is 0.32x of v1 in size, normals within 1.02 deg, positions within box diagonal/131070; open time is NOT faster than v1 (flat +10-60 %, first frame of KINS 1.0: 38 vs 8 ms), so the 'decodes faster' clause and the pixel-level frame comparison await the user (U3 constants provisional).
 - T2.4 Renderer reads f32 (no `Float64Array` widening). **Done when** memory per triangle in the page drops and frame hashes
   are equal or the difference is declared and accepted.
 - T2.5 Streaming: show the tree and coarse levels first, refine per chunk. **Done when** the first frame of the largest

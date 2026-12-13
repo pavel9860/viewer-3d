@@ -6,7 +6,7 @@
 //                                  files under */invalid/* or *MUSTFAIL* are expected to fail
 //   cadcli compare A B TOL         match world triangles (or points) of A and B within TOL
 //   cadcli triangles FILE          print world triangles, one per line
-//   cadcli viewmesh FILE OUT.mesh  the viewer's mesh file with the instance tree (web/preview.html opens it)
+//   cadcli viewmesh FILE OUT.kin2  the viewer's display file (KINS v2) with the instance tree (web/preview.html opens it)
 //   cadcli ply FILE OUT.ply        write the assembled world-space triangles with face colours
 //   cadcli dxfcheck FILE...        decoded bounding box against AutoCAD's stored extents
 //   cadcli svg FILE OUT.svg [PX]   top view (x right, y up) of triangles, polylines and points, for review
@@ -260,7 +260,7 @@ static int cmd_triangles(int argc, char** argv) {
 }
 
 // ---- viewmesh ---------------------------------------------------------------------------------------------------
-// cadcli viewmesh FILE OUT.mesh: view_mesh() of the decoded file. Linked files (CATProduct -> CATPart) are read from the directory of FILE.
+// cadcli viewmesh FILE OUT.kin2: view_mesh() of the decoded file. Linked files (CATProduct -> CATPart) are read from the directory of FILE.
 static int cmd_viewmesh(int argc, char** argv) {
     if (argc < 4) return 2;
     const fs::path p = argv[2];

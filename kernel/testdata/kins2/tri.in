@@ -1,0 +1,5 @@
+p 0 0 0
+p 1 0 0
+p 0 2.5 0
+t 0 1 2 7
+tree {"format":"v","nodes":{"name":"a","inst":0,"kids":[]},"instances":[{"name":"a","tri":[0,1],"face":[7,1]}]}

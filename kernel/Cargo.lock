@@ -45,6 +45,7 @@ dependencies = [
 name = "kcore"
 version = "0.1.0"
 dependencies = [
+ "meshio",
  "testkit",
 ]
 

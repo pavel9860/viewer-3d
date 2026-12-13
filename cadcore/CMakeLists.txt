@@ -18,6 +18,7 @@ add_library(cadcore STATIC
   src/core/core.cpp
   src/core/stats.cpp
   src/core/viewmesh.cpp
+  src/core/kins2.cpp
   src/core/compare.cpp
   src/core/scene_compare.cpp
   src/core/text.cpp

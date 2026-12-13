@@ -1,3 +1,2 @@
-//! The viewer's mesh files (KINS) written from brep meshes.
-pub mod inst_file;
-pub mod mesh_file;
+//! The viewer's display file (KINS v2) written from brep meshes.
+pub mod kins2;

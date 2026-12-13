@@ -1,4 +1,4 @@
-//! native timing of kcore::raster on a `brep mesh --out` file (baked, or instanced with `--instanced`): raster_bench FILE.mesh [W H]
+//! native timing of kcore::raster on a `brep mesh --out` file (baked, or instanced with `--instanced`): raster_bench FILE.kin2 [W H]
 //! Reports (HASHES=file: frame hashes of 6 views, compared when the file exists; FLAT=1: flat shading; FULL=N with PROF=file: one pass with stage switches N per repetition; REPS=n repetitions), per phase (bin triangles, bin edges, tile setup with background fill, triangles, shading, edges), the mean over 6 views of the fastest of 9
 //! repetitions (robust to a busy machine), on one thread.
 use kcore::raster::*;
@@ -46,30 +46,16 @@ mod prof {
     }
 }
 
-/// the file's blocks: vertex/triangle/face columns of the mesh (level 0) and of each detail level, with each level's error
-struct Block { v: Vec<f64>, t: Vec<u32>, face: Vec<u32>, err: f64, nrm_at: usize }
+/// the file's blocks: vertex/triangle/face columns of the mesh (level 0) and of each detail level, with each level's error and
+/// corner normals (empty without)
+struct Block { v: Vec<f64>, t: Vec<u32>, face: Vec<u32>, err: f64, nc: Vec<i16> }
 
-fn read_blocks(b: &[u8]) -> (Vec<Block>, usize, f64, f64) {
-    let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
-    let f = |o: usize| f32::from_le_bytes(b[o..o + 4].try_into().unwrap());
-    let blk = |o: usize, err: f64| {
-        let (nv, nt) = (u(o) as usize, u(o + 4) as usize);
-        let p = o + 8;
-        let v = (0..3 * nv).map(|i| f(p + 4 * i) as f64).collect();
-        let t = (0..3 * nt).map(|i| u(p + 12 * nv + 4 * i)).collect();
-        let face = (0..nt).map(|i| u(p + 12 * nv + 12 * nt + 4 * i)).collect();
-        (Block { v, t, face, err, nrm_at: 0 }, p + 12 * nv + 16 * nt)
-    };
-    let (b0, mut off) = blk(0, 0.0);
-    let mut out = vec![b0];
-    if off + 12 <= b.len() && &b[off..off + 4] == b"LODS" {
-        let nl = u(off + 8) as usize;
-        off += 12;
-        for _ in 0..nl { let (l, e) = blk(off + 4, f(off) as f64); out.push(l); off = e; }
-    }
-    (out, off, 0.0, 0.0)
+/// part `p` of a KINS v2 file at every level (decoded), and the whole decoded file
+fn read_blocks(d: &meshio::kins2::DecodedFile, p: usize) -> Vec<Block> {
+    d.chunks[p].iter().map(|c| Block {
+        v: c.pos.iter().map(|&x| x as f64).collect(), t: c.tri.clone(), face: c.face.clone(), err: c.err as f64, nc: c.nrm.clone().unwrap_or_default(),
+    }).collect()
 }
-
 
 /// CPU time of this thread in seconds (immune to the other processes sharing the cores, unlike wall time)
 fn cpu() -> f64 {
@@ -154,7 +140,8 @@ impl Work for Baked<'_> {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let b = std::fs::read(&a[1]).expect("mesh file");
+    let b = std::fs::read(&a[1]).expect("display file (KINS v2)");
+    let dec = meshio::kins2::read(&b).expect("not a KINS v2 file");
     let (w, h): (u32, u32) = (a.get(2).map_or(800, |s| s.parse().unwrap()), a.get(3).map_or(600, |s| s.parse().unwrap()));
     let f_px = (h as f64 / 2.0) / 0.4f64.tan();
     let nthreads: usize = std::env::var("THREADS").ok().and_then(|x| x.parse().ok()).unwrap_or(4);
@@ -171,18 +158,18 @@ fn main() {
     let level_env = std::env::var("LEVEL").ok().map(|l| l.parse::<usize>().unwrap());
     // the scene: a KINS file as instances (EXPAND=1: placed into one mesh first, the same scene through the baked path), or a
     // baked mesh file
-    let (mut flat, kins): (Option<Flat>, Option<kins::Kins>) = if kins::is_kins(&b) {
-        let k = kins::load(&b, f_px, level_env);
+    let (mut flat, kins): (Option<Flat>, Option<kins::Kins>) = if !kins::is_flat(&dec) {
+        let k = kins::load(&dec, f_px, level_env);
         if std::env::var("EXPAND").is_ok() { (Some(k.expand()), None) } else { (None, Some(k)) }
     } else { (None, None) };
-    if flat.is_none() && kins.is_none() { flat = Some(load_baked(&b, f_px, level_env)); }
+    if flat.is_none() && kins.is_none() { flat = Some(load_baked(&dec, f_px, level_env)); }
     let mode = std::env::var("MODE").unwrap_or_else(|_| "both".into());
     let views = [(0.0f64, 0.0f64), (0.6, -0.5), (-0.6, 0.5), (1.2, 0.8), (0.3, 1.7), (-0.9, -1.1)];
     // the baked pieces borrow from `flat`
     let (m, cls, es);
     let (baked, scene);
     let work: &dyn Work = if let Some(fl) = &flat {
-        m = Mesh { v: &fl.v, t: &fl.t, n: &fl.n, c: &fl.c, nc: &fl.nc };
+        m = Mesh { v32: &[], org: [0.0; 3], sc: 1.0, v: &fl.v, t: &fl.t, n: &fl.n, c: &fl.c, nc: &fl.nc };
         let mut c = vec![Cluster::default(); fl.nt.div_ceil(CL)];
         clusters(&m, &[], &mut c);
         cls = c;
@@ -294,9 +281,8 @@ pub struct Flat { pub nv: usize, pub nt: usize, pub v: Vec<f64>, pub t: Vec<u32>
 
 /// the baked file's detail level (the coarsest whose error projected at the nearest point of the model stays within a pixel:
 /// model scaled to diagonal 2 at distance 2.5, so the nearest point is about 1.5 away) as a `Flat`
-fn load_baked(b: &[u8], f_px: f64, level_env: Option<usize>) -> Flat {
-    let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
-    let (mut blocks, mut off, _, _) = read_blocks(b);
+fn load_baked(d: &meshio::kins2::DecodedFile, f_px: f64, level_env: Option<usize>) -> Flat {
+    let blocks = read_blocks(d, 0);
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
     for i in 0..blocks[0].v.len() / 3 { for k in 0..3 { lo[k] = lo[k].min(blocks[0].v[3 * i + k]); hi[k] = hi[k].max(blocks[0].v[3 * i + k]); } }
     let s = 2.0 / ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
@@ -304,26 +290,16 @@ fn load_baked(b: &[u8], f_px: f64, level_env: Option<usize>) -> Flat {
         Some(l) => l.min(blocks.len() - 1),
         None => (1..blocks.len()).filter(|&i| blocks[i].err * s * f_px / 1.5 <= 1.0).last().unwrap_or(0),
     };
-    // sections
-    let (mut nrm_at, mut ep, mut ee): (Option<usize>, Vec<f32>, Vec<u32>) = (None, vec![], vec![]);
+    let (mut ep, mut ee): (Vec<f32>, Vec<u32>) = (vec![], vec![]);
     let mut ef: Vec<[u32; 3]> = vec![];
-    while off + 8 <= b.len() {
-        let (tag, len) = (&b[off..off + 4], u(off + 4) as usize);
-        if tag == b"NRML" { nrm_at = Some(off + 8); }
-        if tag == b"EDGE" {
-            let (np, ne) = (u(off + 8) as usize, u(off + 12) as usize);
-            ep = (0..3 * np).map(|i| f32::from_le_bytes(b[off + 16 + 4 * i..off + 20 + 4 * i].try_into().unwrap())).collect();
-            for k in 0..3 * np { ep[k] = ((ep[k] as f64 - (lo[k % 3] + hi[k % 3]) / 2.0) * s) as f32; }
-            let q = off + 16 + 12 * np;
-            for e in 0..ne { ef.push([u(q + 24 * e + 12), u(q + 24 * e + 16), u(q + 24 * e + 20)]); ee.extend([u(q + 24 * e), u(q + 24 * e + 4), u(q + 24 * e + 8), 0x00d2_d2ff, 0, 0, 0, 0]); }
-        }
-        off += 8 + len;
+    if let Some((pts, e)) = &d.edges[0] {
+        ep = pts.clone();
+        for k in 0..ep.len() { ep[k] = ((ep[k] as f64 - (lo[k % 3] + hi[k % 3]) / 2.0) * s) as f32; }
+        for w in e.chunks(6) { ef.push([w[3], w[4], w[5]]); ee.extend([w[0], w[1], w[2], 0x00d2_d2ff, 0, 0, 0, 0]); }
     }
     edge_bounds(&ep, &mut ee);
     // NOBOUNDS=1: every edge's sphere covers everything (no edge is rejected from its sphere), to measure the rejection
     if std::env::var("NOBOUNDS").is_ok() { for w in ee.chunks_mut(EW) { w[7] = 1e30f32.to_bits(); } }
-    let mut at = nrm_at;
-    for bl in blocks.iter_mut() { if let Some(x) = at { bl.nrm_at = x; at = Some(x + 18 * bl.t.len() / 3); } }
     let bl = &blocks[level];
     let (nv, nt) = (bl.v.len() / 3, bl.t.len() / 3);
     let v: Vec<f64> = (0..3 * nv).map(|i| (bl.v[i] - (lo[i % 3] + hi[i % 3]) / 2.0) * s).collect();
@@ -335,11 +311,7 @@ fn load_baked(b: &[u8], f_px: f64, level_env: Option<usize>) -> Flat {
     let v: Vec<f64> = (0..3 * nv).map(|i| v[3 * vold[i / 3] as usize + i % 3]).collect();
     let n = normals(&v, &t);
     // FLAT=1: no corner normals, flat shading
-    let nc: Vec<i16> = if nrm_at.is_some() && std::env::var("FLAT").is_err() {
-        let q = bl.nrm_at;
-        let raw: Vec<i16> = (0..9 * nt).map(|i| i16::from_le_bytes(b[q + 2 * i..q + 2 * i + 2].try_into().unwrap())).collect();
-        (0..9 * nt).map(|i| raw[9 * perm[i / 9] as usize + i % 9]).collect()
-    } else { vec![] };
+    let nc: Vec<i16> = if !bl.nc.is_empty() && std::env::var("FLAT").is_err() { (0..9 * nt).map(|i| bl.nc[9 * perm[i / 9] as usize + i % 9]).collect() } else { vec![] };
     let tf: Vec<u32> = (0..nt).map(|k| bl.face[perm[k] as usize]).collect();
     Flat { nv, nt, v, t, n, c: vec![0.7f32; 3 * nt], nc, ep, ee, ef, tf, level, levels: blocks.len() - 1 }
 }

@@ -502,9 +502,9 @@ fn placed_levels(st: &Structure, parts: &[Body], meshes: &[(Mesh, usize)], extra
     out
 }
 
-/// An assembly's placed mesh kept as instances (`inst_file`): each distinct part once with its levels and edges, the instances as
+/// An assembly's placed mesh kept as instances (`kins2`): each distinct part once with its levels and edges, the instances as
 /// placements. A mirrored instance is a part of its own (reflected in x, so its placement keeps a positive determinant).
-pub struct Instanced { pub scene: meshio::inst_file::Scene, pub diag: f64, pub structure: Structure, /** distinct parts, mirrored uses counted apart */ pub parts: usize }
+pub struct Instanced { pub scene: meshio::kins2::Scene, pub diag: f64, pub structure: Structure, /** distinct parts, mirrored uses counted apart */ pub parts: usize }
 
 /// `placed_mesh` as instances; None when the file has no assembly structure; an error when an instance's transform is not a
 /// rotation times a uniform scale (a viewer's instance transform; `placed_mesh` bakes any transform).
@@ -523,7 +523,7 @@ fn similarity(m: &[V; 3]) -> Option<f64> {
 }
 
 /// reflect a part block in x (and reverse its winding: the same surface seen from the same side)
-fn reflect(l: &mut meshio::inst_file::PartLevel) {
+fn reflect(l: &mut meshio::kins2::PartLevel) {
     for p in &mut l.pos { p[0] = -p[0]; }
     for t in &mut l.tri { t.swap(1, 2); }
     for c in &mut l.nrm {
@@ -533,7 +533,7 @@ fn reflect(l: &mut meshio::inst_file::PartLevel) {
 }
 
 fn instance_scene(p: Parts) -> R<Instanced> {
-    use meshio::inst_file::{Part, PartLevel, Placement, Scene};
+    use meshio::kins2::{Part, PartLevel, Placement, Scene};
     let Parts { st, im, parts, meshes, extras, index, chord, diag, off, workers } = p;
     let per = part_levels(&parts, &meshes, chord, diag, workers);
     // the distinct (part, mirrored) variants in order of first use, the placements, the tree's ranges and the face colours

@@ -89,7 +89,7 @@ fn main() -> ExitCode {
                 let v = run.eval.arg(arg);
                 let fk::value::Value::Solid(b) = &*v else { continue };
                 k += 1;
-                let name = format!("{stem}-{k}.mesh");
+                let name = format!("{stem}-{k}.kin2");
                 if let Err(e) = write_mesh(b, chord, &dir, &name) { eprintln!("cannot write {dir}/{name}: {e}"); return ExitCode::from(2); }
                 println!("{dir}/{name}");
             }
@@ -99,11 +99,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// DIR/NAME for the viewer (`meshio::mesh_file`, the mesh without detail levels)
+/// DIR/NAME for the viewer (`meshio::kins2`, the mesh without detail levels)
 fn write_mesh(b: &brep::topo::Body, chord: f64, dir: &str, name: &str) -> std::io::Result<()> {
     let faces: Vec<_> = b.shell_faces().collect();
     let (m, _) = brep::tess::tessellate(b, &faces, &brep::tess::Opts { chord, ..Default::default() }, brep::par::WORKERS);
-    meshio::mesh_file::write(dir, name, &m, None, 1.0, None)
+    meshio::kins2::write(dir, name, &meshio::kins2::Scene::flat(&m, chord, vec![], 1.0, None, &[]))
 }
 
 /// One line per binding, then diagnostics and stats.

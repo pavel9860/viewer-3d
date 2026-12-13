@@ -1,5 +1,5 @@
 // Mesh preview with a CAD-application layout (menu bar, specification tree, view toolbar, compass, axis triad, status bar)
-// and CATIA V5 style mouse navigation (nav.js) on the WebGL 2 renderer (gl.js). Files that are not a .mesh are converted in
+// and CATIA V5 style mouse navigation (nav.js) on the WebGL 2 renderer (gl.js). Files that are not a display file (.kin2) are converted in
 // the page by the shared worker pool (pool.js): STEP by the kernel (kbrep.wasm), everything else decoded by cadcore (cadcore.wasm).
 // Nothing leaves the machine; any static server with the cross-origin isolation headers serves the page.
 import { prepare, pickLevel } from './raster.js';
@@ -7,11 +7,14 @@ import { createGlRenderer } from './gl.js';
 import * as N from './nav.js';
 import { icon } from './icons.js';
 import { Pool } from './pool.js';
+import { initDecoder } from './kins2.js';
 import { normalizeTree } from './scene.js';
 
 let workers;
 const pool = () => (workers ??= new Pool({ kbrepUrl: new URL('./kbrep.wasm', import.meta.url), cadcoreUrl: new URL('./cadcore.js', import.meta.url) }));
 
+// the display file's chunks are decoded by k.wasm once it is loaded (the JS reference decodes meanwhile)
+const decoderReady = initDecoder().catch(() => {});
 const T0 = performance.now(); // ms since the navigation started
 const Q = new URLSearchParams(location.search);
 const $ = id => document.getElementById(id);
@@ -140,7 +143,7 @@ const base = n => n.split('/').pop();
 function openBuffer(buf, name, info = '') {
   const t = [performance.now()];
   let m;
-  try { m = prepare(buf, { lazy: true }); } catch (e) { return failure('Cannot open ' + name, 'not a mesh file the viewer understands (' + e.message + ')'); }
+  try { m = prepare(buf, { lazy: true }); } catch (e) { return failure('Cannot open ' + name, 'not a display file the viewer understands (' + e.message + ')'); }
   t.push(performance.now());
   if (!m.nt) return failure('Cannot open ' + name, 'the file holds no triangles: nothing to show', m.tree && m.tree.warnings && m.tree.warnings.length ? m.tree.warnings.join('\n') : '');
   S.model = m; S.name = name;
@@ -173,7 +176,7 @@ function openBuffer(buf, name, info = '') {
   if (Q.has('hide')) setHiddenOf([+Q.get('hide')], true);
   if (Q.has('sel')) select(Q.get('sel').split(',').map(Number), false);
   if (Q.has('menu')) { const b = [...document.querySelectorAll('#menubar > div')].find(x => x.textContent === Q.get('menu')); if (b) b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }
-  setTimeout(() => { m.buildLevels(); R.loadLevels(); window.__levels = R.levelCount(); if (Q.has('bench')) bench(); }, 0);
+  setTimeout(() => { window.__levels = R.levelCount(); if (Q.has('bench')) bench(); }, 0);
 }
 function notes() {
   if (!S.warnings || !S.warnings.length) return dialog('Notes', 'The file was read without notes.');
@@ -183,8 +186,8 @@ function notes() {
 }
 
 // ---- opening files ------------------------------------------------------------------------------------------------
-const OPENABLE = /\.(catproduct|catpart|cgr|stp|step|p21|stl|obj|ply|off|3mf|3dxml|glb|gltf|dxf|igs|iges|mesh|catdrawing|model|session)$/i;
-const PRODUCTISH = /\.(catproduct|3dxml|stp|step|p21|mesh)$/i;
+const OPENABLE = /\.(catproduct|catpart|cgr|stp|step|p21|stl|obj|ply|off|3mf|3dxml|glb|gltf|dxf|igs|iges|kin2|catdrawing|model|session)$/i;
+const PRODUCTISH = /\.(catproduct|3dxml|stp|step|p21|kin2)$/i;
 let busyOpening = false;
 /** `items`: [{ file: File, rel: path inside the dropped folder or the name }] */
 async function openItems(items) {
@@ -211,7 +214,8 @@ async function openItems(items) {
 async function openOne(main, items) {
   busyOpening = true;
   try {
-    if (/\.mesh$/i.test(main.file.name)) return openBuffer(await main.file.arrayBuffer(), main.file.name);
+    await decoderReady;
+    if (/\.kin2$/i.test(main.file.name)) return openBuffer(await main.file.arrayBuffer(), main.file.name);
     const t = performance.now();
     msg(`Converting ${main.file.name} ...`);
     let r;
@@ -378,7 +382,7 @@ const MENUS = {
   Insert: [{ label: 'Nothing to insert: this is a viewer', disabled: true }],
   Tools: [{ label: 'Options...', act: optionsDialog }, { label: 'Customize View...', disabled: noModel, act: () => setStyle('custom') }, { label: 'Save picture (PNG)', disabled: noModel, act: shot }],
   Window: [{ label: () => S.name ? base(S.name) : '(no document)', checked: true, disabled: true }],
-  Help: [{ label: 'Mouse controls and keys', act: helpMouse }, { label: 'About', act: () => dialog('About', 'Mesh preview: a viewer for the kernel\'s mesh files and for the files cadcore decodes.<br>Own code; the look follows the common CAD viewing conventions.') }],
+  Help: [{ label: 'Mouse controls and keys', act: helpMouse }, { label: 'About', act: () => dialog('About', 'Mesh preview: a viewer for the kernel\'s display files and for the files cadcore decodes.<br>Own code; the look follows the common CAD viewing conventions.') }],
 };
 function buildMenubar() {
   const bar = $('menubar');
@@ -509,4 +513,4 @@ if (STYLES[Q.get('mode')]) S.style = Q.get('mode');
 if (!R) failure('WebGL 2', 'this browser has no WebGL 2: the viewer cannot draw');
 window.__app = { S, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
 window.__view = () => S.view; // for tests
-if (Q.get('url')) { const t = performance.now(); fetch(Q.get('url')).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); window.__fetch = performance.now() - t; return openBuffer(await r.arrayBuffer(), Q.get('url')); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }
+if (Q.get('url')) { const t = performance.now(); decoderReady.then(() => fetch(Q.get('url'))).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); window.__fetch = performance.now() - t; return openBuffer(await r.arrayBuffer(), Q.get('url')); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }

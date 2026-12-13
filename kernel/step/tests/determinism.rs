@@ -176,38 +176,41 @@ fn bodies_are_copy_on_write() {
     assert!((h.join().unwrap() - exact_va(&b).0).abs() < 1e-12);
 }
 
-/// the mesh file of one triangle, byte for byte: block, NRML, EDGE, TREE; positions scaled by `scale`
+/// the display file of one triangle (normals, an edge, a tree): header, table and section sizes exactly, the whole file by its hash
 #[test]
-fn mesh_file_layout_is_exact() {
+fn display_file_layout_is_exact() {
     use brep::mesh_attr::{EdgeKind, MeshEdge};
+    use meshio::kins2::{self, Scene};
     let m = Mesh {
         pos: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]], tri: vec![[0, 1, 2]], face: vec![7],
         nrm: vec![[[0.0, 0.0, 1.0]; 3]],
         edges: vec![MeshEdge { id: 9, kind: EdgeKind::Boundary, faces: [0, u32::MAX], pts: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]] }],
     };
-    let dir = std::env::temp_dir().join(format!("kernel_mesh_file_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kernel_display_file_{}", std::process::id()));
     let d = dir.to_str().unwrap();
-    meshio::mesh_file::write(d, "b.mesh", &m, None, 10.0, Some("{\"t\":1}")).unwrap();
-    meshio::mesh_file::write(d, "a.mesh", &m, None, 1.0, None).unwrap();
-    meshio::mesh_file::write(d, "b.mesh", &m, None, 10.0, Some("{\"t\":1}")).unwrap();
-    let f = std::fs::read(dir.join("b.mesh")).unwrap();
+    let scene = || Scene::flat(&m, 0.5, vec![], 10.0, Some("{\"t\":1}"), &[]);
+    kins2::write(d, "b.kin2", &scene()).unwrap();
+    kins2::write(d, "a.kin2", &scene()).unwrap();
+    kins2::write(d, "b.kin2", &scene()).unwrap();
+    let f = std::fs::read(dir.join("b.kin2")).unwrap();
     let idx = std::fs::read_to_string(dir.join("index.json")).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(idx, "[\"a.mesh\",\"b.mesh\"]", "sorted, no duplicates");
-    let mut want: Vec<u8> = vec![];
-    let u = |w: &mut Vec<u8>, xs: &[u32]| for x in xs { w.extend(x.to_le_bytes()); };
-    let fl = |w: &mut Vec<u8>, xs: &[f32]| for x in xs { w.extend(x.to_le_bytes()); };
-    u(&mut want, &[3, 1]);
-    fl(&mut want, &[0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 20.0, 0.0]);
-    u(&mut want, &[0, 1, 2, 7]);
-    want.extend(b"NRML"); u(&mut want, &[18]);
-    for _ in 0..3 { for x in [0i16, 0, 32767] { want.extend(x.to_le_bytes()); } }
-    want.extend(b"EDGE"); u(&mut want, &[8 + 24 + 24]);
-    u(&mut want, &[2, 1]);
-    fl(&mut want, &[0.0, 0.0, 0.0, 10.0, 0.0, 0.0]);
-    u(&mut want, &[0, 2, 2, 0, u32::MAX, 9]);
-    want.extend(b"TREE"); u(&mut want, &[7]); want.extend(b"{\"t\":1}");
-    assert_eq!(f, want);
+    assert_eq!(idx, "[\"a.kin2\",\"b.kin2\"]", "sorted, no duplicates");
+    let u = |o: usize| u32::from_le_bytes(f[o..o + 4].try_into().unwrap());
+    let fl = |o: usize| f64::from_le_bytes(f[o..o + 8].try_into().unwrap());
+    // KIN2, version, parts, instances, levels, faces (the triangle's face 7 needs 8), quantization bits
+    assert_eq!((&f[..4], u(4), u(8), u(12), u(16), u(20), u(24), u(28)), (&b"KIN2"[..], 2, 1, 1, 1, 8, 16, 12));
+    assert_eq!(f32::from_le_bytes(f[32..36].try_into().unwrap()), 5.0, "the chord is scaled with the lengths");
+    assert_eq!(([fl(36), fl(44), fl(52)], [fl(60), fl(68), fl(76)]), ([0.0; 3], [10.0, 20.0, 0.0]));
+    let t = kins2::table(&f).unwrap();
+    let tags: Vec<&[u8; 4]> = t.iter().map(|e| &e.tag).collect();
+    assert_eq!(tags, [b"PBOX", b"CHNK", b"EDGE", b"INST", b"TREE"]);
+    assert_eq!((t[0].len, t[3].len, t[4].len), (48, 104, 7));
+    assert_eq!((t[1].a, t[1].b), (3, 1), "three vertices (one normal class), one triangle");
+    assert_eq!(&f[t[4].at..t[4].at + 7], b"{\"t\":1}");
+    assert_eq!(t.last().map(|e| (e.at + e.len + 3) & !3), Some(f.len()));
+    let fnv = f.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    assert_eq!(fnv, 1754476509070466751, "golden hash of the file");
 }
 
 #[test]

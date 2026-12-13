@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dev-dependencies]
 testkit = { path = "../testkit" }
+meshio = { path = "../meshio" }
 
 [lints]
 workspace = true

@@ -4,14 +4,14 @@
 <style>html, body { margin: 0; height: 100%; overflow: hidden; background: #000 } iframe { border: 0; width: 100%; height: 100% }</style>
 <iframe id="f"></iframe>
 <script type="module">
-// Frame-time benchmark of a viewer page: ?page=mesh.html&m=a.mesh,b.mesh&frames=120&wire=0 (wire=0: edges off; smooth=hidden|half|full: tangent edges; sync=0: no readback, so the interval is the pipelined frame time, which shows the headroom when
+// Frame-time benchmark of a viewer page: ?page=mesh.html&m=a.kin2,b.kin2&frames=120&wire=0 (wire=0: edges off; smooth=hidden|half|full: tangent edges; sync=0: no readback, so the interval is the pipelined frame time, which shows the headroom when
 // Chrome runs with --disable-gpu-vsync --disable-frame-rate-limit).
 // Loads each mesh in the page, then forces a redraw per frame (a zero wheel event) while the view turns, and measures
 // (1) CPU+GPU time per frame, synchronised by a 1-pixel readPixels (gl.finish does not wait under ANGLE), (2) the presented frame interval through requestAnimationFrame.
 // The canvas backing store is set to the screen's physical size (4K on a 4K panel). The log is POSTed to /result.
 const q = new URLSearchParams(location.search);
 const page = q.get('page') || 'mesh.html', frames = +(q.get('frames') || 120);
-const meshes = (q.get('m') || 'small.mesh,assembly.mesh,large.mesh').split(',');
+const meshes = (q.get('m') || 'small.kin2,assembly.kin2,large.kin2').split(',');
 const f = document.getElementById('f'), lines = [];
 const log = s => { lines.push(s); console.log(s); };
 const raf = () => new Promise(r => requestAnimationFrame(r));

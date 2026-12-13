@@ -31,7 +31,7 @@ file(GLOB FUNCTIONAL_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test_*.
 add_executable(cadcore_tests test_main.cpp ${FUNCTIONAL_TESTS})
 target_include_directories(cadcore_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(cadcore_tests PRIVATE cadcore_testkit)
-target_compile_definitions(cadcore_tests PRIVATE CADCORE_TEST_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/out")
+target_compile_definitions(cadcore_tests PRIVATE CADCORE_TEST_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/out" KINS2_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../kernel/testdata/kins2")
 target_compile_options(cadcore_tests PRIVATE ${CADCORE_WARNINGS})
 
 # Speed / complexity (separate: timing-based, run on a quiet machine).

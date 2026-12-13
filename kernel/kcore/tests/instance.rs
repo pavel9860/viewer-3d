@@ -112,7 +112,7 @@ fn bake(parts: &[PartData], insts: &[Inst], pal: &[u32], quant: bool) -> Baked {
 
 fn render_baked(b: &Baked, cam: Cam, nch: usize) -> Out {
     let (nv, nt) = (b.v.len() / 3, b.t.len() / 3);
-    let m = Mesh { v: &b.v, t: &b.t, n: &b.n, c: &b.c, nc: &b.nc };
+    let m = Mesh { v32: &[], org: [0.0; 3], sc: 1.0, v: &b.v, t: &b.t, n: &b.n, c: &b.c, nc: &b.nc };
     let mut words: Vec<u32> = b.ew.chunks(4).flat_map(|w| [w[0], w[1], w[2], w[3], 0, 0, 0, 0]).collect();
     edge_bounds(&b.ep, &mut words);
     let es = Edges { p: &b.ep, e: &words };
@@ -165,7 +165,7 @@ fn render_scene(parts: &[PartData], insts: &[Inst], pal: &[u32], cam: Cam, nch: 
     let mut cls: Vec<Vec<Cluster>> = vec![];
     let mut edge_words: Vec<Vec<u32>> = vec![];
     for p in parts {
-        let m = Mesh { v: &p.v, t: &p.t, n: &p.n, c: &[], nc: &p.nc };
+        let m = Mesh { v32: &[], org: [0.0; 3], sc: 1.0, v: &p.v, t: &p.t, n: &p.n, c: &[], nc: &p.nc };
         let mut cl = vec![Cluster::default(); (p.t.len() / 3).div_ceil(CL)];
         clusters(&m, &[], &mut cl);
         cls.push(cl);
@@ -173,7 +173,7 @@ fn render_scene(parts: &[PartData], insts: &[Inst], pal: &[u32], cam: Cam, nch: 
     }
     let ps: Vec<Part> = parts.iter().enumerate().scan(0usize, |off, (k, p)| {
         let part = Part {
-            mesh: Mesh { v: &p.v, t: &p.t, n: &p.n, c: &[], nc: &p.nc },
+            mesh: Mesh { v32: &[], org: [0.0; 3], sc: 1.0, v: &p.v, t: &p.t, n: &p.n, c: &[], nc: &p.nc },
             face: &p.face,
             cl: &cls[k],
             bound: part_bound(&p.v, &p.ep),

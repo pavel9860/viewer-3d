@@ -1,5 +1,5 @@
 //! Instanced scenes for the CPU renderer: each distinct part's mesh is stored once and placed by per-instance transforms
-//! (the mesh file's "KINS" format, `brep::inst_file`), instead of baking every instance into one triangle column.
+//! (the KINS v2 display file, `meshio::kins2`), instead of baking every instance into one triangle column.
 //!
 //! An instance places a part by `world = m p + t`, where `m` is a rotation times the uniform scale `s` (no reflection:
 //! the writer stores a mirrored instance as its own part). Binning composes the instance with the camera (`compose`), so
@@ -39,16 +39,19 @@ pub struct Part<'a> {
 }
 
 /// the sphere around a part's vertices and edge points, as a cluster that is never culled by its normals
-pub fn part_bound(v: &[f64], ep: &[f32]) -> Cluster {
+pub fn part_bound(v: &[f64], ep: &[f32]) -> Cluster { part_bound_by(v.len() / 3, |i| [v[3 * i], v[3 * i + 1], v[3 * i + 2]], ep) }
+/// `part_bound` of a mesh whichever column holds its positions
+pub fn part_bound_mesh(m: &Mesh, ep: &[f32]) -> Cluster { part_bound_by(m.nv(), |i| m.pos(i), ep) }
+fn part_bound_by(nv: usize, pos: impl Fn(usize) -> [f64; 3], ep: &[f32]) -> Cluster {
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
     let mut grow = |p: [f64; 3]| for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); };
-    for q in v.chunks_exact(3) { grow([q[0], q[1], q[2]]); }
+    for i in 0..nv { grow(pos(i)); }
     for q in ep.chunks_exact(3) { grow([q[0] as f64, q[1] as f64, q[2] as f64]); }
     if lo[0] > hi[0] { return Cluster { cos: -1.0, sin: 1.0, ..Cluster::default() }; }
     let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
     let mut r2: f64 = 0.0;
     let mut far = |p: [f64; 3]| { let d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]]; r2 = r2.max(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); };
-    for q in v.chunks_exact(3) { far([q[0], q[1], q[2]]); }
+    for i in 0..nv { far(pos(i)); }
     for q in ep.chunks_exact(3) { far([q[0] as f64, q[1] as f64, q[2] as f64]); }
     Cluster { c, rad: crate::own_sqrt(r2) * (1.0 + 1e-9) + 1e-12, cos: -1.0, sin: 1.0, ..Cluster::default() }
 }
@@ -108,7 +111,7 @@ pub fn bin_scene(parts: &[Part], insts: &[Inst], mine: &[u32], caches: &mut [Vtx
                 let (c, vw) = compose(cam, inst, 0);
                 if visible(&c, &vw, &eye, kx, ky, &part.bound, false).is_none() { continue; }
             }
-            let nv = part.mesh.v.len() / 3;
+            let nv = part.mesh.nv();
             let cache = &mut caches[part.cache..part.cache + nv + 1];
             // a fresh stamp for this visit (zero marks an entry never computed: wrapping clears the cache)
             let mut epoch = cache[nv].stamp.wrapping_add(1);

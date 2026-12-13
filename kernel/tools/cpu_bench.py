@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run web/cpu_bench.html in headless Chrome against web/serve.py and print the result.
 
-  tools/cpu_bench.py [QUERY]      QUERY as in cpu_bench.html, e.g. "m=assembly.mesh&frames=60&edges=1"
+  tools/cpu_bench.py [QUERY]      QUERY as in cpu_bench.html, e.g. "m=assembly.kin2&frames=60&edges=1"
 
 The meshes are read from web/meshes/. Chrome is `$CHROME` or the first of google-chrome, chromium found on PATH. The
 page posts its log to the server (web/results/); this script waits for it (at most $TIMEOUT s, default 600).

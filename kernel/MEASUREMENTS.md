@@ -25,7 +25,7 @@ Plan and current open items: ../PLAN.md. Kept here as the measurement record.
   not shown reached; it needs a quiet machine to measure. Remaining largest costs (profile of the 99k scene): triangle fill `small`
   about 20 percent of the frame (per-row span arithmetic, per-triangle f64 setup), edge pixels about 17, binning about 27, flat/smooth
   light4 about 9 (no cheaper rsqrt: user decision), the memory-bound background and copy-out.
-  Instancing: `brep mesh --instanced` writes a KINS file (format: `meshio/src/inst_file.rs`: every part once per detail level,
+  Instancing: `brep mesh --instanced` writes a KINS v2 file (format: `KINS2.md`, `meshio/src/kins2.rs`: every part once per detail level,
   per-instance rotation x uniform scale + translation, edges per part, tree, colours); instances outside the view are culled by
   their part's bounding sphere and instances of one part share its vertex cache (`kcore::instance`, `raster.js`
   `createInstRenderer`). Assembly with 43 instances of 19 parts: 86 MB baked, 12.7 MB instanced. Frames match the baked path

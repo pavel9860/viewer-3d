@@ -8,9 +8,9 @@
 // End-to-end test of the preview page: CATIA mouse gestures (synthetic mouse events on the canvas), menus, toolbar,
 // specification tree (select, hide, swap), error messages, and opening a file through the page's own entry point.
 // google-chrome --headless=new --dump-dom http://localhost:PORT/preview_test.html  -> "ALL PASS" or the failures
-// (meshes/part.mesh: any single part; meshes/assembly.mesh: an assembly of more than 30 instances, made with
+// (meshes/part.kin2: any single part; meshes/assembly.kin2: an assembly of more than 30 instances, made with
 //  `brep mesh FILE.stp --instanced --out web/meshes`; both are git-ignored local files, usually symlinks. A flat baked file as
-//  assembly.mesh makes the tree checks fail.)
+//  assembly.kin2 makes the tree checks fail.)
 const f = document.getElementById('f'), fails = [];
 const check = (c, m) => { if (!c) fails.push(m); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -27,7 +27,7 @@ const evs = w => ({
 
 // ---- gestures on a single part (one instance)
 {
-  const w = await load('preview.html?url=meshes/part.mesh'), d = w.document, cv = d.getElementById('c'), { ev } = evs(w);
+  const w = await load('preview.html?url=meshes/part.kin2'), d = w.document, cv = d.getElementById('c'), { ev } = evs(w);
   const rc = cv.getBoundingClientRect(), cx = rc.left + rc.width / 2, cy = rc.top + rc.height / 2;
   const V = () => structuredClone(w.__view());
   let v0 = V();
@@ -86,17 +86,17 @@ const evs = w => ({
   w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
   check(!d.querySelector('#modal.on') && d.getElementById('wheel'), 'the options stay in the page when the dialog closes');
   // errors are shown, never silent
-  w.__app.openBuffer(new ArrayBuffer(10), 'garbage.mesh');
+  w.__app.openBuffer(new ArrayBuffer(10), 'garbage.kin2');
   check(d.querySelector('#modal.on .dlg.err') && d.getElementById('status').classList.contains('err'), 'a file that is not a mesh gives an error dialog and a status message');
   w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
   w.__app.openItems([{ file: new w.File(['x'], 'notes.txt'), rel: 'notes.txt' }]);
   check(d.querySelector('#modal.on .dlg.err'), 'an unsupported file type gives an error dialog');
   w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
-  // opening a .mesh through the page's entry point
-  const buf = await (await fetch('meshes/part.mesh')).arrayBuffer();
-  try { await w.__app.openItems([{ file: new w.File([buf], 'again.mesh'), rel: 'again.mesh' }]); } catch (e) { fails.push('openItems threw ' + e.message); }
-  for (let i = 0; i < 100 && w.__first.name !== 'again.mesh'; i++) await sleep(50);
-  check(w.__first.name === 'again.mesh', 'opening a .mesh file through openItems: ' + w.document.getElementById('msg').textContent);
+  // opening a .kin2 through the page's entry point
+  const buf = await (await fetch('meshes/part.kin2')).arrayBuffer();
+  try { await w.__app.openItems([{ file: new w.File([buf], 'again.kin2'), rel: 'again.kin2' }]); } catch (e) { fails.push('openItems threw ' + e.message); }
+  for (let i = 0; i < 100 && w.__first.name !== 'again.kin2'; i++) await sleep(50);
+  check(w.__first.name === 'again.kin2', 'opening a .kin2 file through openItems: ' + w.document.getElementById('msg').textContent);
   // conversions in the page (fixtures/: a.stp, gimbal/ — see pool_test.html): STEP by kbrep, a CATProduct folder by cadcore
   const stp = await (await fetch('fixtures/a.stp')).arrayBuffer();
   await w.__app.openItems([{ file: new w.File([stp], 'a.stp'), rel: 'a.stp' }]);
@@ -115,7 +115,7 @@ const evs = w => ({
 
 // ---- the specification tree on an assembly
 {
-  const w = await load('preview.html?url=meshes/assembly.mesh'), d = w.document, A = w.__app;
+  const w = await load('preview.html?url=meshes/assembly.kin2'), d = w.document, A = w.__app;
   const rows = () => [...d.querySelectorAll('#tree .row')];
   check(rows().length > 10, 'the tree lists the product and its instances');
   const n = A.S.inst.length;

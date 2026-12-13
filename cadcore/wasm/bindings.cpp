@@ -68,7 +68,7 @@ public:
     val nodeMeshes(unsigned i) const { return view(s_->nodes.at(i).meshes); }
     val nodePolylines(unsigned i) const { return view(s_->nodes.at(i).polylines); }
     val nodeChildren(unsigned i) const { return view(s_->nodes.at(i).children); }
-    // The viewer's mesh file (cadcore/viewmesh.hpp) as a copy in a JS Uint8Array.
+    // The viewer's display file (cadcore/viewmesh.hpp, KINS v2) as a copy in a JS Uint8Array.
     val viewMesh() const {
         const ViewMesh v = view_mesh(*s_);
         val a = val::global("Uint8Array").new_(v.bytes.size());

@@ -1,8 +1,8 @@
-//! The viewer's mesh file from a STEP file in memory: import, sew, tessellate, assemblies placed, detail levels with exact
+//! The viewer's display file (KINS v2) from a STEP file in memory: import, sew, tessellate, assemblies placed, detail levels with exact
 //! corner normals, colours (what `brep mesh --out` writes). Used by the page (WASM) and checked byte for byte against the CLI.
 use brep::topo::*;
 use brep::{mesh_attr, simplify, tess};
-use meshio::{mesh_file};
+use meshio::kins2;
 use crate::{step};
 
 /// (mesh file bytes, one-line note)
@@ -49,7 +49,7 @@ pub fn from_step(raw: &[u8], chord: f64, edge_ratio: f64, workers: usize) -> Res
         for (l, n) in lv.iter_mut().zip(ln.iter_mut()) { crate::tessellated::append(&mut l.pos, &mut l.tri, &mut l.tag, Some(n), base, &loose); }
         colors.extend(loose.iter().map(|t| im.styles.leaf.get(&t.id).copied().unwrap_or(0)));
     }
-    let levels: Vec<mesh_file::Level> = lv.iter().zip(&ln).map(|(l, n)| mesh_file::Level { err: l.err, pos: &l.pos, tri: &l.tri, face: &l.tag, nrm: n }).collect();
-    let bytes = mesh_file::bytes_with(&all, Some((chord, &levels)), diag, tree.as_deref(), Some(&colors));
+    let levels = lv.iter().zip(&ln).map(|(l, n)| kins2::level_of(l, n)).collect();
+    let bytes = kins2::bytes(&kins2::Scene::flat(&all, chord, levels, diag, tree.as_deref(), &colors));
     Ok((bytes, format!("{} faces, {} triangles{}{}", b.faces.len(), all.tri.len(), if note.is_empty() { "" } else { " | " }, note)))
 }

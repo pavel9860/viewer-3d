@@ -85,7 +85,8 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
 
   /** one triangle set as a vertex array: split by face, with colours and the file's normals */
   function buildMesh(m) {
-    const { nt, V, T, F, C, NC, closed } = m;
+    const { nt, P: P0, org, sc, T, F, NC, closed } = m;
+    const pal = new Map(), colour = f => { let h = pal.get(f); if (!h) pal.set(f, h = hue(f).map(Math.fround)); return h; };
     // split vertices by face: key (vertex, face) -> new index; the first corner's normal stands for the vertex
     const map = new Map(), P = [], col = [], nrm = [], tri = new Uint32Array(nt * 3);
     for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
@@ -93,7 +94,7 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
       let i = map.get(key);
       if (i === undefined) {
         i = P.length / 3; map.set(key, i);
-        P.push(V[3 * v], V[3 * v + 1], V[3 * v + 2]); col.push(C[3 * t], C[3 * t + 1], C[3 * t + 2]);
+        P.push((P0[3 * v] - org[0]) * sc, (P0[3 * v + 1] - org[1]) * sc, (P0[3 * v + 2] - org[2]) * sc); col.push(...colour(F[t]));
         if (NC) nrm.push(NC[9 * t + 3 * k], NC[9 * t + 3 * k + 1], NC[9 * t + 3 * k + 2], 0);
       }
       tri[3 * t + k] = i;
@@ -112,7 +113,7 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
 
   /** the full mesh and the edges (the first frame needs nothing else) */
   function load(m) {
-    if (mesh) for (const b of [...mesh.levels.flatMap(l => l.bufs), ...(mesh.edges ? mesh.edges.bufs : [])]) gl.deleteBuffer(b);
+    if (mesh) for (const b of [...mesh.levels.filter(Boolean).flatMap(l => l.bufs), ...(mesh.edges ? mesh.edges.bufs : [])]) gl.deleteBuffer(b);
     const full = buildMesh(m), bufs = [];
     const edges = m.edges ? loadEdges(m.edges, bufs) : null;
     if (edges) edges.bufs = bufs;
@@ -120,12 +121,12 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     return { vertices: full.vertices, edges: edges ? edges.kinds : null, edgePoints: edges ? edges.points : 0, normals: full.smooth };
   }
 
-  /** the coarser levels (m.levels[1..]), built on demand: call after the first frame */
-  function loadLevels() {
-    if (!mesh) return;
-    for (let i = mesh.levels.length; i < mesh.source.levels.length; i++) mesh.levels.push(buildMesh(mesh.source.levels[i]));
-  }
-  const levelCount = () => (mesh ? mesh.levels.length : 0);
+  /** the detail levels (m.levels): a coarser level is decoded and built the first time a frame draws it */
+  const levelCount = () => (mesh ? mesh.source.levels.length : 0);
+  const levelOf = k => {
+    k = Math.min(k, levelCount() - 1);
+    return mesh.levels[k] || (mesh.levels[k] = buildMesh(mesh.source.levels[k]));
+  };
 
   /**
    * The instances of the loaded mesh: `inst[i]` = { tri: [first, count], edge: [first, count] } ranges of the triangle
@@ -152,7 +153,7 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
    */
   function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0, hidden = null, selected = null } = {}) {
     if (!mesh) return;
-    const me = mesh.levels[Math.min(level, mesh.levels.length - 1)];
+    const me = levelOf(level);
     const w = cv.width, h = cv.height, r = view.r, t = view.t, tanHalf = view.tanHalf || Math.tan(0.4);
     const mv = new Float32Array([r[0], r[3], r[6], 0, r[1], r[4], r[7], 0, r[2], r[5], r[8], 0, t[0], t[1], t[2], 1]);
     const d0 = -t[2], f = 1 / tanHalf, a = w / h, fr = d0 + 1.1, nr = Math.max(d0 - 1.1, fr * 1e-4);
@@ -205,5 +206,5 @@ export function createGlRenderer(cv, { desynchronized = false } = {}) {
     const cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist);
     drawView({ r: rot.length === 9 ? rot : cam.r, t: cam.t, tanHalf: cam.tanHalf }, opts);
   }
-  return { gl, load, loadLevels, levelCount, draw, drawView, setScene, setHidden };
+  return { gl, load, levelCount, draw, drawView, setScene, setHidden };
 }

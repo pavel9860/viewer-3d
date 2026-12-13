@@ -77,11 +77,26 @@ impl Default for Look {
 /// the mesh, normalized: positions, triangles, unit normals and base colours per triangle, and optionally the exact
 /// surface normals at the triangle corners (`nc`: snorm 16-bit, 9 per triangle; empty: flat shading)
 pub struct Mesh<'a> {
+    /// positions as f64 (tests, native tools); empty when `v32` holds them
     pub v: &'a [f64],
+    /// positions as the file stores them (f32 xyz): the vertex is `(v32 - org) * sc` in f64, exactly the page's scaled coordinate
+    pub v32: &'a [f32],
+    pub org: [f64; 3],
+    pub sc: f64,
     pub t: &'a [u32],
     pub n: &'a [f64],
     pub c: &'a [f32],
     pub nc: &'a [i16],
+}
+
+impl Mesh<'_> {
+    /// vertex `i` as f64 (the same value whichever column holds the positions)
+    #[inline(always)]
+    pub fn pos(&self, i: usize) -> [f64; 3] {
+        if self.v32.is_empty() { [self.v[3 * i], self.v[3 * i + 1], self.v[3 * i + 2]] }
+        else { let o = &self.org; [(self.v32[3 * i] as f64 - o[0]) * self.sc, (self.v32[3 * i + 1] as f64 - o[1]) * self.sc, (self.v32[3 * i + 2] as f64 - o[2]) * self.sc] }
+    }
+    pub fn nv(&self) -> usize { if self.v32.is_empty() { self.v.len() / 3 } else { self.v32.len() / 3 } }
 }
 
 /// B-rep edge polylines: points (x, y, z f32 triples) and `EW` words per edge: first point, point count, kind (0 sharp,
@@ -220,7 +235,7 @@ pub const RECS_PER_TRI: usize = 2;
 #[inline(always)]
 fn cam_pos(m: &Mesh, cam: &Cam, i: usize) -> (f64, f64, f64) {
     let (r, t) = (&cam.r, &cam.t);
-    let (x, y, z) = (m.v[3 * i], m.v[3 * i + 1], m.v[3 * i + 2]);
+    let [x, y, z] = m.pos(i);
     (r[0] * x + r[1] * y + r[2] * z + t[0], r[3] * x + r[4] * y + r[5] * z + t[1], -(r[6] * x + r[7] * y + r[8] * z + t[2]))
 }
 
@@ -248,10 +263,19 @@ fn vertex(m: &Mesh, cam: &Cam, c: &mut [Vtx], i: usize) -> Vtx {
 /// cluster of `CL` consecutive triangles is compact with a narrow normal cone. Fills `perm` (new -> old index);
 /// `keys` is scratch of the same length.
 pub fn order(v: &[f64], t: &[u32], face: &[u32], keys: &mut [u128], perm: &mut [u32]) {
+    order_by(v.len() / 3, |i| [v[3 * i], v[3 * i + 1], v[3 * i + 2]], t, face, keys, perm)
+}
+/// `order` for positions stored as f32 with an origin and scale (`Mesh::pos`)
+pub fn order32(v: &[f32], org: [f64; 3], sc: f64, t: &[u32], face: &[u32], keys: &mut [u128], perm: &mut [u32]) {
+    let m = Mesh { v: &[], v32: v, org, sc, t: &[], n: &[], c: &[], nc: &[] };
+    order_by(v.len() / 3, |i| m.pos(i), t, face, keys, perm)
+}
+fn order_by(nv: usize, pos: impl Fn(usize) -> [f64; 3], t: &[u32], face: &[u32], keys: &mut [u128], perm: &mut [u32]) {
     let nt = t.len() / 3;
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for i in 0..v.len() / 3 {
-        for q in 0..3 { lo[q] = lo[q].min(v[3 * i + q]); hi[q] = hi[q].max(v[3 * i + q]); }
+    for i in 0..nv {
+        let p = pos(i);
+        for q in 0..3 { lo[q] = lo[q].min(p[q]); hi[q] = hi[q].max(p[q]); }
     }
     let spread = |x: u64| {
         // 10 bits -> every third bit
@@ -264,7 +288,7 @@ pub fn order(v: &[f64], t: &[u32], face: &[u32], keys: &mut [u128], perm: &mut [
     for k in 0..nt {
         let mut q = [0u64; 3];
         for (d, qd) in q.iter_mut().enumerate() {
-            let c = (v[3 * t[3 * k] as usize + d] + v[3 * t[3 * k + 1] as usize + d] + v[3 * t[3 * k + 2] as usize + d]) / 3.0;
+            let c = (pos(t[3 * k] as usize)[d] + pos(t[3 * k + 1] as usize)[d] + pos(t[3 * k + 2] as usize)[d]) / 3.0;
             let u = if hi[d] > lo[d] { (c - lo[d]) / (hi[d] - lo[d]) } else { 0.0 };
             *qd = ((u * 1023.0) as u64).min(1023);
         }
@@ -311,8 +335,8 @@ pub fn clusters(m: &Mesh, closed: &[u8], out: &mut [Cluster]) {
         let (mut lo, mut hi, mut ax) = ([f64::MAX; 3], [f64::MIN; 3], [0.0; 3]);
         for t in t0..t1 {
             for j in 0..3 {
-                let v = 3 * m.t[3 * t + j] as usize;
-                for q in 0..3 { lo[q] = lo[q].min(m.v[v + q]); hi[q] = hi[q].max(m.v[v + q]); }
+                let p = m.pos(m.t[3 * t + j] as usize);
+                for q in 0..3 { lo[q] = lo[q].min(p[q]); hi[q] = hi[q].max(p[q]); }
             }
             for q in 0..3 { ax[q] += m.n[3 * t + q]; }
         }
@@ -320,8 +344,8 @@ pub fn clusters(m: &Mesh, closed: &[u8], out: &mut [Cluster]) {
         let mut r2: f64 = 0.0;
         for t in t0..t1 {
             for j in 0..3 {
-                let v = 3 * m.t[3 * t + j] as usize;
-                let (dx, dy, dz) = (m.v[v] - c[0], m.v[v + 1] - c[1], m.v[v + 2] - c[2]);
+                let p = m.pos(m.t[3 * t + j] as usize);
+                let (dx, dy, dz) = (p[0] - c[0], p[1] - c[1], p[2] - c[2]);
                 r2 = r2.max(dx * dx + dy * dy + dz * dz);
             }
         }

@@ -10,7 +10,7 @@ brep/      the kernel (no dependencies)
              provenance, tolerances), trim (faces in UV), tri (UV triangulation), make (primitives, sweeps), classify (point in body),
              boolean/ (union, intersection, difference: contact solvers, face-pair events, weld, arrangement, pass, rules),
              blend (fillets), sew, check (topology + geometry validator), mesh (exact volume and area), tess, refine, simplify,
-             mesh_attr, mesh_file (levels, normals, edges, colours), p21 + step + units + style + tessellated + report (STEP import: units,
+             mesh_attr, kins2 (the KINS v2 display file: levels, normals, edges, colours), p21 + step + units + style + tessellated + report (STEP import: units,
              colours, AP242 triangles, unused-entity report), assembly, step_write + step_ent (STEP AP242/AP214 writer), convert + fit
              (exact forms and spline fits for the writers), roundtrip, cgm + cgm_mesh (CATIA CGM IR to B-rep), cgm_write + cgm_quad (B-rep to IR),
              par (the one thread pool, `par::WORKERS` = 4), fxhash (the one fast hasher), face_cache, xform
@@ -30,7 +30,7 @@ Examples (`cargo run --release --example NAME -p PACKAGE`), in brep: `body_hash`
 boolean results: the check that a refactor changes no bit), `bench_bool`, `bench_tess`, `ssi_cases` (hand-made SSI cases, and
 `stress [N]` against analytic truth), `pred_bench` (exact predicates against the exact fallback), `step_edges` (every edge of
 CATIA STEP exports against the exact intersection of its two surfaces), `diag` (one subcommand per probe of a CGM IR or a STEP face);
-in kcore: `raster_bench FILE.mesh` (per-phase renderer timing) and `arch_bench` (thread scaling, determinism reference for
+in kcore: `raster_bench FILE.kin2` (per-phase renderer timing) and `arch_bench` (thread scaling, determinism reference for
 web/index.html, transfer, hashing, naming, instancing; `arch_bench real DIR` packs parts for the browser test).
 
 ```bash
@@ -39,7 +39,7 @@ cargo test --release -j4
 ./target/release/brep check LIST.tsv          # import + validate STEP files listed in a local TSV (last column = path)
 ./target/release/brep bool FILE.stp 1         # A-B, A^B, AuB of the largest closed shell with a cylinder: validator + volume identities
 ./target/release/brep mesh LIST.tsv --out web/meshes     # meshes for mesh.html / render_test.html / bench.html
-./target/release/cgm IR.cgmir --out DIR       # CATIA CGM exact B-rep (IR from `cadcli cgm PART IR`): DIR/NAME.mesh, JSON line with face failures
+./target/release/cgm IR.cgmir --out DIR       # CATIA CGM exact B-rep (IR from `cadcli cgm PART IR`): DIR/NAME.kin2, JSON line with face failures
 ./target/release/examples/ssi_cases stress 60 # 600 random SSI trials
 python3 -I tools/export_parts.py ...          # see the script; then wasm/build.sh && cp DATA/parts.* web/
 BREP_DEBUG=sew,tess ./target/release/brep mesh FILE.stp   # diagnostics: 1/all or topics (check, bool, time, mesh, tess, sew, ...); BREP_FACE=ID prints one face's details

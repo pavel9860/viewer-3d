@@ -3,7 +3,7 @@
 import { prepare, camera, createLodRenderer, setPresent } from './raster.js';
 const q = new URLSearchParams(location.search);
 const W = +(q.get('w') || 3840), H = +(q.get('h') || 2160), frames = +(q.get('frames') || 120), threads = +(q.get('threads') || 4);
-const names = (q.get('m') || 'small.mesh,bracket.mesh,assembly.mesh,board.mesh').split(',');
+const names = (q.get('m') || 'small.kin2,bracket.kin2,assembly.kin2,board.kin2').split(',');
 const opts = { edges: q.get('edges') !== '0', faces: q.get('faces') !== '0' };
 if (q.has('level')) opts.level = +q.get('level');
 if (q.has('smooth')) opts.smooth = q.get('smooth');

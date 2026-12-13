@@ -54,7 +54,7 @@ fn render_with(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], 
 fn render_caps(v: &[f64], t: &[u32], n: &[f64], nc: &[i16], ed: Option<(&[f32], &[u32])>, cam: Cam, nch: usize, grow: bool) -> Out {
     let (nv, nt) = (v.len() / 3, t.len() / 3);
     let c = vec![0.6f32; 3 * nt];
-    let m = Mesh { v, t, n, c: &c, nc };
+    let m = Mesh { v32: &[], org: [0.0; 3], sc: 1.0, v, t, n, c: &c, nc };
     // the tests give four words per edge; the bounding spheres are added here
     let mut words: Vec<u32> = ed.map_or(&[][..], |e| e.1).chunks(4).flat_map(|w| [w[0], w[1], w[2], w[3], 0, 0, 0, 0]).collect();
     edge_bounds(ed.map_or(&[], |e| e.0), &mut words);

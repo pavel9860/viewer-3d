@@ -15,9 +15,9 @@
 //!       a second write; read and write times
 //!   brep mesh FILE.stp|LIST.tsv [CHORD] [--out DIR] [--instanced]
 //!       sew open shells, tessellate (chord relative to the model diagonal, default 1e-3; edges at 0.1 x chord, or
-//!       --edge-ratio R x chord); --out writes DIR/<name>.mesh (triangles, detail levels, corner normals, edge
-//!       polylines: format in meshio::mesh_file) and DIR/index.json for the web viewer; --instanced writes an assembly with
-//!       repeated parts as a KINS file (each part once, instances placed: meshio::inst_file)
+//!       --edge-ratio R x chord); --out writes DIR/<name>.kin2 (triangles, detail levels, corner normals, edge
+//!       polylines: format in meshio::kins2) and DIR/index.json for the web viewer; --instanced writes an assembly with
+//!       repeated parts as a KINS file (each part once, instances placed: meshio::kins2)
 use brep::boolean::{boolean, Op};
 use brep::geom::*;
 use brep::topo::*;
@@ -273,8 +273,8 @@ fn mesh_file(f: &str, chord: f64, edge_ratio: f64, out: Option<&str>, instanced:
     let mut lods = String::new();
     if let (Some(dir), Some(p)) = (out, &scene) {
         let t1 = Instant::now();
-        let name = format!("{}.mesh", base(f).trim_end_matches(".stp"));
-        meshio::inst_file::write(dir, &name, &p.scene).unwrap();
+        let name = format!("{}.kin2", base(f).trim_end_matches(".stp"));
+        meshio::kins2::write(dir, &name, &p.scene).unwrap();
         lods = format!(" | KINS file: {} levels ({}) in {:.0} ms", p.scene.errs.len(), p.scene.errs.iter().map(|e| format!("{e:.1e}")).collect::<Vec<_>>().join(" "), ms(t1));
     } else if let Some(dir) = out {
         let t1 = Instant::now();
@@ -333,11 +333,11 @@ fn mesh_defects(b: &Body, faces: &[Id<Face>], m: &brep::tess::Mesh) {
     if !open.is_empty() { eprintln!("  open edges by face (STEP id: count): {open:?}"); }
 }
 
-/// DIR/NAME.mesh for the viewer (`meshio::mesh_file`), with the detail levels
+/// DIR/NAME.kin2 for the viewer (`meshio::kins2`), with the detail levels
 fn write_mesh(dir: &str, name: &str, m: &brep::tess::Mesh, err: f64, lv: &[brep::simplify::Level], ln: &[Vec<brep::mesh_attr::Corner>], scale: f64, tree: Option<&str>, colors: &[u32]) {
-    let levels: Vec<meshio::mesh_file::Level> = lv.iter().zip(ln).map(|(l, n)| meshio::mesh_file::Level { err: l.err, pos: &l.pos, tri: &l.tri, face: &l.tag, nrm: n }).collect();
-    let file = format!("{}.mesh", name.trim_end_matches(".stp"));
-    meshio::mesh_file::write_with(dir, &file, m, Some((err, &levels)), scale, tree, Some(colors)).unwrap();
+    let levels = lv.iter().zip(ln).map(|(l, n)| meshio::kins2::level_of(l, n)).collect();
+    let file = format!("{}.kin2", name.trim_end_matches(".stp"));
+    meshio::kins2::write(dir, &file, &meshio::kins2::Scene::flat(m, err, levels, scale, tree, colors)).unwrap();
 }
 
 /// product structure of a file; with a ground-truth table, the placements compared

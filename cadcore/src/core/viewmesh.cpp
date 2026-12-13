@@ -1,6 +1,9 @@
-// The web viewer's mesh file with the instance tree (see viewmesh.hpp).
+// The web viewer's display file (KINS v2, see kins2.hpp) with the instance tree (see viewmesh.hpp).
 #include "cadcore/viewmesh.hpp"
 
+#include "cadcore/kins2.hpp"
+
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <stdexcept>
@@ -78,12 +81,12 @@ ViewMesh view_mesh(Scene s) {
     for (std::size_t i = 0; i < s.warnings.size(); ++i) { if (i) tree += ','; json_str(tree, s.warnings[i]); }
     tree += "],\"nodes\":" + nodes + ",\"instances\":" + inst + "}";
     ViewMesh r;
-    auto u32 = [&](std::uint32_t v) { const auto* p = reinterpret_cast<const std::uint8_t*>(&v); r.bytes.insert(r.bytes.end(), p, p + 4); };
-    auto raw = [&](const void* p, std::size_t n) { const auto* q = static_cast<const std::uint8_t*>(p); r.bytes.insert(r.bytes.end(), q, q + n); };
-    u32(std::uint32_t(pos.size() / 3)); u32(std::uint32_t(tri.size() / 3));
-    raw(pos.data(), pos.size() * 4); raw(tri.data(), tri.size() * 4); raw(face.data(), face.size() * 4);
-    raw("TREE", 4); u32(std::uint32_t(tree.size())); raw(tree.data(), tree.size());
-    r.triangles = tri.size() / 3; r.instances = n_inst; r.warnings = s.warnings.size();
+    KinsPart part;
+    part.pos = std::move(pos); part.tri = std::move(tri); part.face = std::move(face);
+    r.triangles = part.tri.size() / 3; r.instances = n_inst; r.warnings = s.warnings.size();
+    std::uint32_t faces = 0;
+    for (std::uint32_t f : part.face) faces = std::max(faces, f + 1);
+    r.bytes = kins2_bytes(part, tree, faces);
     return r;
 }
 

@@ -163,40 +163,36 @@ fn level_normals_come_from_the_same_face() {
 
 #[test]
 fn file_sections_are_skippable_and_consistent() {
+    use meshio::kins2::{self, Scene};
     let b = cylinder([0.0; 3], 0.5, 2.0, X, Y, Z);
     let m = mesh(&b, 1e-4);
     let lv = brep::simplify::levels(&m.pos, &m.tri, &m.face, &[1e-3], 2);
     let ln: Vec<_> = lv.iter().map(|l| transfer_normals(&m, &l.pos, &l.tri, &l.tag, 2)).collect();
-    let levels: Vec<meshio::mesh_file::Level> = lv.iter().zip(&ln).map(|(l, n)| meshio::mesh_file::Level { err: l.err, pos: &l.pos, tri: &l.tri, face: &l.tag, nrm: n }).collect();
+    let levels = lv.iter().zip(&ln).map(|(l, n)| kins2::level_of(l, n)).collect();
     let dir = std::env::temp_dir().join(format!("mesh_attr_{}", std::process::id()));
     let dir = dir.to_str().unwrap();
-    meshio::mesh_file::write(dir, "c.mesh", &m, Some((1e-4, &levels)), 2.0, None).unwrap();
-    let f = std::fs::read(format!("{dir}/c.mesh")).unwrap();
+    kins2::write(dir, "c.kin2", &Scene::flat(&m, 1e-4, levels, 2.0, None, &[])).unwrap();
+    let f = std::fs::read(format!("{dir}/c.kin2")).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
-    let u32at = |o: usize| u32::from_le_bytes(f[o..o + 4].try_into().unwrap()) as usize;
-    let block = |o: usize| o + 8 + u32at(o) * 12 + u32at(o + 4) * 16;
-    // LODS: tag, chord, count, then (err, block) per level
-    let mut o = block(0);
-    assert_eq!(&f[o..o + 4], b"LODS");
-    let n = u32at(o + 8);
-    o += 12;
-    for _ in 0..n { o = block(o + 4); }
-    // NRML: 18 bytes per triangle for the mesh and each level
-    assert_eq!(&f[o..o + 4], b"NRML");
-    let len = u32at(o + 4);
-    assert_eq!(len, 18 * (m.tri.len() + lv.iter().map(|l| l.tri.len()).sum::<usize>()));
-    o += 8 + len;
-    // EDGE: points, then six u32 per edge, contiguous
-    assert_eq!(&f[o..o + 4], b"EDGE");
-    let len = u32at(o + 4);
-    let (np, ne) = (u32at(o + 8), u32at(o + 12));
-    assert_eq!(ne, m.edges.len());
-    assert_eq!(len, 8 + 12 * np + 24 * ne);
-    assert_eq!(o + 8 + len, f.len());
-    let e0 = o + 16 + 12 * np;
+    // the table: a box and a chunk per level, the edges, the instance; every section lies inside the file, none overlaps
+    let t = kins2::table(&f).unwrap();
+    let count = |tag: &[u8; 4]| t.iter().filter(|e| &e.tag == tag).count();
+    assert_eq!((count(b"PBOX"), count(b"CHNK"), count(b"EDGE"), count(b"INST")), (1, 1 + lv.len(), 1, 1));
+    let mut end = 0;
+    for e in &t { assert!(e.at >= end && e.at + e.len <= f.len(), "{e:?}"); end = e.at + e.len; }
+    // decoded: every level has its triangles and a normal at every corner; the edges keep their count and their contiguous points
+    let d = kins2::read(&f).unwrap();
+    assert_eq!(d.levels, 1 + lv.len());
+    let want = [m.tri.len()].into_iter().chain(lv.iter().map(|l| l.tri.len())).collect::<Vec<_>>();
+    for (c, w) in d.chunks[0].iter().zip(&want) { assert_eq!(c.nt, *w); assert_eq!(c.nrm.as_ref().map(|n| n.len()), Some(9 * w)); }
+    let (pts, e) = d.edges[0].as_ref().unwrap();
+    assert_eq!(e.len(), 6 * m.edges.len());
     let mut first = 0;
-    for i in 0..ne { assert_eq!(u32at(e0 + 24 * i), first); first += u32at(e0 + 24 * i + 4); }
-    assert_eq!(first, np);
+    for i in 0..m.edges.len() { assert_eq!(e[6 * i], first); first += e[6 * i + 1]; }
+    assert_eq!(first as usize * 3, pts.len());
+    // the face ids and edge records survive exactly
+    assert_eq!(d.chunks[0][0].face, m.face);
+    for (i, me) in m.edges.iter().enumerate() { assert_eq!((e[6 * i + 2], e[6 * i + 3], e[6 * i + 4], e[6 * i + 5]), (me.kind as u32, me.faces[0], me.faces[1], me.id)); }
 }
 
 /// at a pole the u speed is cos(v), 1e-16 and of either sign, not 0: the cross product is rounding noise there, and the
