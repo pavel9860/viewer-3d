@@ -1,13 +1,13 @@
 // Corpus round trip: every file of the given directories that a decoder reads is decoded, encoded by every
 // encoder variant, decoded again and compared (support/roundtrip.hpp). Built with the encoder API.
 //
-//   cadcore_roundtrip DIR... [--encoder ID] [--only NAME] [--max-bytes N] [--max-triangles N] [--full] [--jobs N]
+//   cadcore_roundtrip DIR... [--encoder ID] [--only NAME] [--max-bytes N] [--max-triangles N] [--full] [--huge] [--jobs N]
 //                     [--profile] [--verbose]
 //
 // Every file is accounted for: it is undecodable (the corpus command's business, listed with the reason),
 // decodes to no geometry, or is tested; each variant's ok + failed equals the number tested. Files over
 // --max-bytes (default 256 KiB) or scenes over --max-triangles (default 30000) are listed per format as not run (the
-// default run takes seconds); --full lifts both limits and also runs the repeat / threads / stable stages. Failures are grouped by cause (stage and first difference with the
+// default run takes seconds); --full raises both limits to 1 MB and 60k triangles and also runs the repeat / threads / stable stages. Failures are grouped by cause (stage and first difference with the --huge lifts the limits entirely (minutes, GBs).
 // numbers removed). --profile prints where the time went. Exit status 1 when any pair fails.
 #ifdef CADCORE_HAS_ENCODE
 
@@ -103,7 +103,8 @@ int main(int argc, char** argv) {
         else if (a == "--max-bytes" && i + 1 < argc) max_bytes = std::uintmax_t(std::atoll(argv[++i]));
         else if (a == "--jobs" && i + 1 < argc) jobs = std::min(4, std::max(1, std::atoi(argv[++i])));
         else if (a == "--max-triangles" && i + 1 < argc) max_triangles = std::uintmax_t(std::atoll(argv[++i]));
-        else if (a == "--full") { full = true; max_bytes = max_triangles = UINTMAX_MAX; }
+        else if (a == "--full") { full = true; max_bytes = 1u << 20; max_triangles = 60000; }  // all stages (repeat, threads, stable) on files up to these sizes
+        else if (a == "--huge") { full = true; max_bytes = max_triangles = UINTMAX_MAX; }  // no size limit: minutes, GBs
         else if (a == "--profile") profile = true;
         else if (a == "--verbose") verbose = true;
         else dirs.push_back(a);
