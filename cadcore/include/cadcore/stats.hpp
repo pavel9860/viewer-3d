@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 
 #include "cadcore/scene.hpp"
 #include "cadcore/traverse.hpp"
@@ -19,6 +20,10 @@ struct SceneStats {
 };
 
 SceneStats measure(const Scene& scene);
+
+// 64-bit hash of everything a decode produced (meshes, polylines, nodes, units, warnings, notes), over the
+// exact bytes of the data. Equal on every platform: native and WASM decodes of one file must agree.
+std::uint64_t scene_hash(const Scene& scene);
 
 
 }  // namespace cadcore

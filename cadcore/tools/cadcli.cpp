@@ -36,6 +36,7 @@
 #include "cadcore/compare.hpp"
 #include "cadcore/decode.hpp"
 #include "cadcore/encode.hpp"
+#include "cadcore/stats.hpp"
 #include "encode/catpart/cgm_from_ir.hpp"
 #include "encode/catpart/ir_compare.hpp"
 #include "encode/catpart/mfbrp.hpp"
@@ -585,6 +586,25 @@ static int cmd_hash(int argc, char** argv) {
     return 0;
 }
 
+
+// cadcli scenehash [--threads N] FILE...: hash of each decoded scene and its warning count (WASM must print the same).
+static int cmd_scenehash(int argc, char** argv) {
+    int rc = 0;
+    unsigned threads = 0;  // --threads N: WASM decodes on one thread; compare against --threads 1
+    for (int i = 2; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--threads" && i + 1 < argc) { threads = unsigned(std::stoul(argv[++i])); continue; }
+        const fs::path p = argv[i];
+        auto bytes = read_file(p);
+        try {
+            Scene s = decode(ByteView(bytes.data(), bytes.size()), p.filename().string(), options_for(p, threads));
+            std::printf("%016llx\t%zu\t%s\n", static_cast<unsigned long long>(scene_hash(s)), s.warnings.size(), argv[i]);
+        } catch (const std::exception& e) {
+            std::printf("error\t%s\t%s\n", e.what(), argv[i]);
+            rc = 1;
+        }
+    }
+    return rc;
+}
 
 // Scene node tree: names, children, meshes, polylines, non-identity transforms.
 static int cmd_tree(int argc, char** argv) {
@@ -1281,6 +1301,7 @@ int main(int argc, char** argv) {
     if (cmd == "dxfcheck") return cmd_dxfcheck(argc, argv);
     if (cmd == "benchsuite") return benchsuite(argc, argv);
     if (cmd == "hash") return cmd_hash(argc, argv);
+    if (cmd == "scenehash") return cmd_scenehash(argc, argv);
     if (cmd == "tree") return cmd_tree(argc, argv);
     if (cmd == "objects") return cmd_objects(argc, argv);
     if (cmd == "streams") return cmd_streams(argc, argv);

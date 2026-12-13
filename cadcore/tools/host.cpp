@@ -75,16 +75,20 @@ std::string locate(const std::vector<fs::path>& roots, const std::string& id) {
         std::vector<char> head(2u << 20);
         for (const fs::path& root : roots) {
             std::error_code ec;
+            std::vector<fs::path> found;
             for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
                 if (ec) break;
                 if (!it->is_regular_file(ec)) continue;
                 std::string e = it->path().extension().string();
                 std::transform(e.begin(), e.end(), e.begin(), ::tolower);
-                if (e != ".catpart" && e != ".catproduct") continue;
-                std::ifstream f(it->path(), std::ios::binary);
+                if (e == ".catpart" || e == ".catproduct") found.push_back(it->path());
+            }
+            std::sort(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) { return a.string() < b.string(); });  // directory order is arbitrary; two files with one id must resolve the same everywhere
+            for (const fs::path& path : found) {
+                std::ifstream f(path, std::ios::binary);
                 f.read(head.data(), std::streamsize(head.size()));
                 if (const auto doc = cadcore::catia_document_id(cadcore::ByteView(head.data(), std::size_t(f.gcount()))))
-                    index.emplace(*doc, fs::absolute(it->path(), ec).lexically_normal());  // first found wins
+                    index.emplace(*doc, fs::absolute(path, ec).lexically_normal());  // first in path order wins
             }
         }
     }

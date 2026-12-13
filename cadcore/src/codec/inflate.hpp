@@ -11,7 +11,7 @@ namespace cadcore::codec {
 
 // Decodes a raw DEFLATE stream. `expected_size` (when known) pre-sizes the output;
 // decoding fails with Malformed if more than `max_output` bytes would be produced.
-Buffer inflate(ByteView raw, std::size_t expected_size = 0, std::size_t max_output = std::size_t(1) << 32);
+Buffer inflate(ByteView raw, std::size_t expected_size = 0, std::size_t max_output = std::size_t(1) << (sizeof(std::size_t) > 4 ? 32 : 31));
 
 // Same result as inflate (or the same error), decoded on up to `threads` threads for large streams:
 // parts start at block boundaries found by search, decode with an unknown preceding window, and

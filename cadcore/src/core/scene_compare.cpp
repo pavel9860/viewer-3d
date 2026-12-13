@@ -1,5 +1,6 @@
 #include "core/scene_compare.hpp"
 
+#include <iterator>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

@@ -1,7 +1,9 @@
 #include "cadcore/stats.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstring>
 
 #include "cadcore/error.hpp"
 
@@ -41,6 +43,58 @@ SceneStats measure(const Scene& scene) {
         for (auto mi : n.meshes) accumulate(scene.meshes.at(mi), world, st);
     });
     return st;
+}
+
+namespace {
+struct Hasher {
+    std::uint64_t h = 0x9E3779B97F4A7C15ull;
+    void word(std::uint64_t w) {
+        h = (h ^ w) * 0xFF51AFD7ED558CCDull;
+        h ^= h >> 32;
+    }
+    void bytes(const void* p, std::size_t n) {
+        word(n);
+        const auto* b = static_cast<const std::uint8_t*>(p);
+        std::size_t i = 0;
+        for (; i + 8 <= n; i += 8) {
+            std::uint64_t w;
+            std::memcpy(&w, b + i, 8);
+            word(w);
+        }
+        std::uint64_t t = 0;
+        if (i < n) std::memcpy(&t, b + i, n - i);
+        word(t);
+    }
+    template <class T> void vec(const std::vector<T>& v) { bytes(v.data(), v.size() * sizeof(T)); }
+    void str(const std::string& s) { bytes(s.data(), s.size()); }
+    void color(const Color& c) { word(std::uint64_t(c.r) | std::uint64_t(c.g) << 8 | std::uint64_t(c.b) << 16 | std::uint64_t(c.a) << 24); }
+};
+}  // namespace
+
+std::uint64_t scene_hash(const Scene& s) {
+    Hasher H;
+    H.str(s.format);
+    H.word(std::bit_cast<std::uint64_t>(s.unit_to_mm));
+    for (const Mesh& m : s.meshes) {
+        H.str(m.name);
+        H.vec(m.positions); H.vec(m.normals); H.vec(m.triangle_normals); H.vec(m.colors); H.vec(m.indices);
+        for (const FaceGroup& g : m.groups) { H.word(g.first); H.word(g.count); H.color(g.color); }
+        H.word(m.groups.size());
+        H.color(m.color);
+        H.word(std::uint64_t(m.kind) | std::uint64_t(m.topology) << 8);
+    }
+    for (const Polyline& p : s.polylines) { H.vec(p.points); H.color(p.color); }
+    for (const Node& n : s.nodes) {
+        H.str(n.name);
+        H.bytes(n.transform.data(), sizeof n.transform);
+        H.vec(n.meshes); H.vec(n.polylines); H.vec(n.children);
+        for (const auto& [k, v] : n.properties) { H.str(k); H.str(v); }
+        H.word(n.properties.size());
+    }
+    for (const auto& w : s.warnings) H.str(w);
+    H.word(s.warnings.size());
+    for (const auto& w : s.notes) H.str(w);
+    return H.h;
 }
 
 }  // namespace cadcore
