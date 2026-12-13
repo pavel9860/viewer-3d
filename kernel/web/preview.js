@@ -20,7 +20,7 @@ const Q = new URLSearchParams(location.search);
 const $ = id => document.getElementById(id);
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
 const cv = $('c');
-const R = createGlRenderer(cv, { desynchronized: Q.has('desync'), antialias: Q.get('aa') !== '0' });
+const R = createGlRenderer(cv, { desynchronized: Q.has('desync'), antialias: Q.get('aa') !== '0', instanced: Q.get('expand') !== '1' });
 // ?size=WxH (measurement): the canvas keeps that CSS size whatever the window, so the drawing buffer is that big (4K on a small window)
 if (/^\d+x\d+$/.test(Q.get('size') || '')) { const [sw, sh] = Q.get('size').split('x'); cv.style.width = sw + 'px'; cv.style.height = sh + 'px'; }
 
@@ -549,7 +549,7 @@ async function bench() {
   };
   await turn(10, false);
   const full = await turn(120, false), lod = await turn(120, true);
-  const out = { first: window.__first, fetchMs: window.__fetch, levels: window.__levels, full, level: lod, renderer: (e => e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : '?')(gl.getExtension('WEBGL_debug_renderer_info')), canvas: `${cv.width}x${cv.height}`, aa: Q.get('aa') !== '0', style: S.style, edges: R.loadEdges() };
+  const out = { first: window.__first, fetchMs: window.__fetch, levels: window.__levels, full, level: lod, renderer: (e => e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : '?')(gl.getExtension('WEBGL_debug_renderer_info')), canvas: `${cv.width}x${cv.height}`, glBytes: R.memory(), instanced: Q.get('expand') !== '1', aa: Q.get('aa') !== '0', style: S.style, edges: R.loadEdges() };
   window.__bench = out;
   $('stat').textContent = JSON.stringify(out);
   fetch('/result', { method: 'POST', body: JSON.stringify(out) }).catch(() => {});
@@ -561,6 +561,6 @@ if (Q.get('compass') === '0') { S.compass = false; $('compass').style.display = 
 if (Q.get('triad') === '0') { S.triad = false; $('triad').style.display = 'none'; }
 if (STYLES[Q.get('mode')]) S.style = Q.get('mode');
 if (!R) failure('WebGL 2', 'this browser has no WebGL 2: the viewer cannot draw');
-window.__app = { S, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
+window.__app = { S, frame, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
 window.__view = () => S.view; // for tests
 if (Q.get('url')) { const t = performance.now(); decoderReady.then(() => fetch(Q.get('url'))).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); window.__fetch = performance.now() - t; return openBuffer(await r.arrayBuffer(), Q.get('url')); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }

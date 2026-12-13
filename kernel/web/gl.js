@@ -4,7 +4,7 @@
 // - Closed meshes are drawn with back faces culled.
 // - B-rep edges, never triangle edges: the file's edge polylines (tessellated finer than the surfaces) in one indexed
 //   line draw. Sharp and boundary edges come first, tangent (smooth) edges after them, so hiding them is a shorter draw.
-import { camera, hue } from './raster.js';
+import { camera, hue, flatCornerNormals, closedShells } from './raster.js';
 
 import { LOOK, SMOOTH_EDGES } from './look.js';
 export { LOOK, SMOOTH_EDGES };
@@ -28,24 +28,47 @@ void main() {
   o = vec4(base * d + h, 1.0);
 }`;
 
+// The instanced program: one geometry per part and level, drawn once per placement (drawElementsInstanced). Per placement: the
+// 3x3 matrix and translation already scaled into the page's unit sphere, and the first face id, which with the vertex's face id
+// within its part picks the colour from a palette texture (the colour the expanded mesh would give that face).
+const VSI = `#version 300 es
+in vec3 p; in uint lf; in vec3 nrm; in vec3 im0; in vec3 im1; in vec3 im2; in vec3 it; in float if0;
+uniform mat4 mv, proj; uniform highp sampler2D pal; uniform vec3 noFace; uniform bool faces; out vec3 vp; out vec3 vc; out vec3 vn;
+void main() {
+  mat3 m = mat3(im0, im1, im2);
+  vec4 q = mv * vec4(m * p + it, 1.0); vp = q.xyz;
+  uint id = uint(if0) + lf;
+  // the face colour is read only when it is shown (the fragment shader ignores it otherwise)
+  vc = !faces ? vec3(0.0) : lf == 0xffffffffu ? noFace : texelFetch(pal, ivec2(int(id & 4095u), int(id >> 12)), 0).rgb;
+  vn = mat3(mv) * (m * nrm); gl_Position = proj * q;
+}`;
+
 const BGVS = `#version 300 es
 out float t; void main() { vec2 q = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); t = q.y; gl_Position = vec4(q * 2.0 - 1.0, 1.0, 1.0); }`;
 const BGFS = `#version 300 es
 precision highp float; in float t; uniform vec3 top, bottom; out vec4 o; void main() { o = vec4(mix(bottom, top, t), 1.0); }`;
 
-export function createGlRenderer(cv, { desynchronized = false, antialias = true } = {}) {
+export function createGlRenderer(cv, { desynchronized = false, antialias = true, instanced = true } = {}) {
   const gl = cv.getContext('webgl2', { antialias, powerPreference: 'high-performance', desynchronized });
   if (!gl) return null;
   const sh = (t, src) => { const x = gl.createShader(t); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(x); return x; };
   const prog = gl.createProgram();
   gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
   gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'col'); gl.bindAttribLocation(prog, 2, 'nrm'); gl.linkProgram(prog);
+  const prog2 = gl.createProgram();
+  gl.attachShader(prog2, sh(gl.VERTEX_SHADER, VSI)); gl.attachShader(prog2, sh(gl.FRAGMENT_SHADER, FS));
+  ['p', 'lf', 'nrm', 'im0', 'im1', 'im2', 'it', 'if0'].forEach((n, i) => gl.bindAttribLocation(prog2, i, n)); gl.linkProgram(prog2);
+  if (!gl.getProgramParameter(prog2, gl.LINK_STATUS)) throw gl.getProgramInfoLog(prog2);
   const bg = gl.createProgram();
   gl.attachShader(bg, sh(gl.VERTEX_SHADER, BGVS)); gl.attachShader(bg, sh(gl.FRAGMENT_SHADER, BGFS)); gl.linkProgram(bg);
   const vaoBg = gl.createVertexArray();
-  const U = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol'].map(n => [n, gl.getUniformLocation(prog, n)]));
+  const U0 = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol'].map(n => [n, gl.getUniformLocation(prog, n)]));
+  const UI = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'pal', 'noFace'].map(n => [n, gl.getUniformLocation(prog2, n)]));
   let mesh = null;
-  const buf = (target, data) => { const x = gl.createBuffer(); gl.bindBuffer(target, x); gl.bufferData(target, data, gl.STATIC_DRAW); return x; };
+  // the bytes of the buffers and textures this renderer holds
+  const mem = { bytes: 0 };
+  const buf = (target, data, usage = gl.STATIC_DRAW) => { const x = gl.createBuffer(); gl.bindBuffer(target, x); gl.bufferData(target, data, usage); x.size = data.byteLength; mem.bytes += x.size; return x; };
+  const drop = b => { if (b) { mem.bytes -= b.size || 0; gl.deleteBuffer(b); } };
 
   /** the file's edges as indexed lines over their own points, sharp and boundary first; the colour is the first face's */
   function loadEdges(ed, bufs) {
@@ -76,7 +99,7 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true 
         const first = E[6 * e], n = E[6 * e + 1], g = E[6 * e + 2] === 1 ? 1 : 0;
         for (let i = 0; i + 1 < n; i++) { lines[at[g]++] = first + i; lines[at[g]++] = first + i + 1; }
       }
-      gl.bindVertexArray(vao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bl); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, lines, gl.STATIC_DRAW); gl.bindVertexArray(null);
+      gl.bindVertexArray(vao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bl); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, lines, gl.STATIC_DRAW); mem.bytes += lines.byteLength - (bl.size || 0); bl.size = lines.byteLength; gl.bindVertexArray(null);
       out.nSharp = 2 * cnt[0]; out.nSmooth = 2 * cnt[1];
     };
     out.rebuild(null);
@@ -111,15 +134,149 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true 
     return { vao, nt, vertices: n, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, closed, bufs, smooth: !!NC };
   }
 
+  // ---- instanced scenes: one geometry per part and level (keyed by its chunk in the file), drawn once per placement ------------------
+  const IS = 56; // bytes per placement: 3 columns, translation, first face id (f32 each)
+  /** one part level as a vertex array: split by face as `buildMesh` does, in the part's own coordinates, with its face ids */
+  function buildPartGeom(L, hasNC) {
+    const P0 = L.P, T = L.T, F = L.F, NC = hasNC ? (L.NC || flatCornerNormals(L)) : null, nt = L.nt;
+    const map = new Map(), P = [], lf = [], nrm = [], tri = new Uint32Array(nt * 3);
+    let nf = 0;
+    for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
+      const v = T[3 * t + k], key = v * 4294967296 + F[t];
+      let i = map.get(key);
+      if (i === undefined) {
+        i = P.length / 3; map.set(key, i);
+        P.push(P0[3 * v], P0[3 * v + 1], P0[3 * v + 2]); lf.push(F[t]);
+        if (NC) nrm.push(NC[9 * t + 3 * k], NC[9 * t + 3 * k + 1], NC[9 * t + 3 * k + 2], 0);
+      }
+      tri[3 * t + k] = i;
+      if (F[t] >= nf) nf = F[t] + 1;
+    }
+    const n = P.length / 3, big = n > 65535, IX = big ? Uint32Array : Uint16Array, bufs = [];
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    bufs.push(buf(gl.ARRAY_BUFFER, new Float32Array(P))); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    bufs.push(buf(gl.ARRAY_BUFFER, new Uint32Array(lf))); gl.enableVertexAttribArray(1); gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 0, 0);
+    if (NC) { bufs.push(buf(gl.ARRAY_BUFFER, new Int16Array(nrm))); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.SHORT, true, 8, 0); }
+    for (let a = 3; a <= 7; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribDivisor(a, 1); }
+    bufs.push(buf(gl.ELEMENT_ARRAY_BUFFER, new IX(tri)));
+    gl.bindVertexArray(null);
+    return { vao, nt, vertices: n, nf, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, bufs, closed: closedShells(L.T, L.nv, L.nt).closed };
+  }
+  /** the part's edges as indexed lines in its own coordinates, sharp and boundary first, tangent after (the first face id per point) */
+  function buildPartEdges(ed) {
+    const { P, E, ne } = ed, big = ed.np > 65535, IX = big ? Uint32Array : Uint16Array;
+    const lf = new Uint32Array(ed.np), cnt = [0, 0], kinds = { sharp: 0, boundary: 0, smooth: 0 };
+    for (let e = 0; e < ne; e++) {
+      const first = E[6 * e], n = E[6 * e + 1], kind = E[6 * e + 2];
+      kinds[['sharp', 'smooth', 'boundary'][kind]]++; cnt[kind === 1 ? 1 : 0] += n - 1;
+      for (let i = 0; i < n; i++) lf[first + i] = E[6 * e + 3];
+    }
+    const lines = new IX((cnt[0] + cnt[1]) * 2), at = [0, 2 * cnt[0]];
+    for (let e = 0; e < ne; e++) {
+      const first = E[6 * e], n = E[6 * e + 1], g = E[6 * e + 2] === 1 ? 1 : 0;
+      for (let i = 0; i + 1 < n; i++) { lines[at[g]++] = first + i; lines[at[g]++] = first + i + 1; }
+    }
+    const bufs = [], vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    bufs.push(buf(gl.ARRAY_BUFFER, P)); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    bufs.push(buf(gl.ARRAY_BUFFER, lf)); gl.enableVertexAttribArray(1); gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 0, 0);
+    for (let a = 3; a <= 7; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribDivisor(a, 1); }
+    bufs.push(buf(gl.ELEMENT_ARRAY_BUFFER, lines));
+    gl.bindVertexArray(null);
+    return { vao, nSharp: 2 * cnt[0], nSmooth: 2 * cnt[1], type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, bufs, kinds, np: ed.np };
+  }
+  /** the colour of every face id (the page's hues, as the expanded mesh bakes them) as a texture, `n` ids at least */
+  function ensurePalette(n) {
+    if (mesh.palN >= n) return;
+    const w = 4096, h = Math.max(1, Math.ceil(n / w)), px = new Uint8Array(w * h * 4), pal = new Map();
+    for (let i = 0; i < n; i++) { const c = hue(i); for (let k = 0; k < 3; k++) px[4 * i + k] = Math.round(c[k] * 255); px[4 * i + 3] = 255; }
+    if (mesh.palTex) { mem.bytes -= mesh.palBytes; gl.deleteTexture(mesh.palTex); }
+    const t = mesh.palTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    mesh.palN = n; mesh.palBytes = px.length; mem.bytes += px.length;
+    const nf = hue(4294967295).map(x => Math.round(x * 255) / 255); mesh.noFace = nf;
+  }
+  /** a detail level of an instanced scene: the geometry of each used part (shared where the file shares the chunk) */
+  function buildInstLevel(k) {
+    const sc = mesh.scene, used = [...new Set(sc.inst.part)];
+    const hasNC = used.some(p => sc.parts[p].levels[k].NC);
+    const parts = new Map(); let closed = true, faces = sc.nfaces;
+    for (const p of used) {
+      const L = sc.parts[p].levels[k], key = `${L.at}:${hasNC ? 1 : 0}`;
+      let g = mesh.geoms.get(key);
+      if (!g) { g = buildPartGeom(L, hasNC); mesh.geoms.set(key, g); }
+      parts.set(p, g); closed = closed && g.closed;
+    }
+    for (let i = 0; i < sc.ni; i++) faces = Math.max(faces, sc.inst.face0[i] + parts.get(sc.inst.part[i]).nf);
+    ensurePalette(faces);
+    return { instanced: true, parts, closed, smooth: hasNC };
+  }
+  /** the placements per part for the hidden and selected flags: [part, first, unselected, selected] in the instance buffer */
+  function layoutOf(hidden, selected) {
+    const sc = mesh.scene, L = mesh.layout, same = (a, b) => (a === b) || (a && b && a.length === b.length && a.every((x, i) => x === b[i]));
+    if (L && same(L.hidden, hidden) && same(L.selected, selected)) return L;
+    const own = mesh.owner, ni = sc.ni, byPart = new Map();
+    for (let j = 0; j < ni; j++) {
+      const o = own[j];
+      if (o >= 0 && hidden && hidden[o]) continue;
+      const s = o >= 0 && selected && selected[o] ? 1 : 0, p = sc.inst.part[j];
+      let g = byPart.get(p); if (!g) byPart.set(p, g = [[], []]);
+      g[s].push(j);
+    }
+    let count = 0; for (const g of byPart.values()) count += g[0].length + g[1].length;
+    const data = new Float32Array(count * 14), groups = [], { M, t, face0 } = sc.inst, s = sc.s, c = sc.c;
+    let at = 0;
+    for (const p of [...byPart.keys()].sort((a, b) => a - b)) {
+      const g = byPart.get(p), first = at;
+      for (const j of [...g[0], ...g[1]]) {
+        const o = 14 * at++;
+        for (let b = 0; b < 3; b++) for (let a = 0; a < 3; a++) data[o + 3 * b + a] = s * M[9 * j + 3 * a + b];
+        for (let a = 0; a < 3; a++) data[o + 9 + a] = (t[3 * j + a] - c[a]) * s;
+        data[o + 12] = face0[j];
+      }
+      groups.push({ part: p, first, nUn: g[0].length, nSel: g[1].length });
+    }
+    if (L) drop(L.buf);
+    const nl = { hidden: hidden && hidden.slice(), selected: selected && selected.slice(), groups, buf: buf(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW), count };
+    return (mesh.layout = nl);
+  }
+  /** bind the instance attributes of the placements from `first` on, on the bound vertex array */
+  function instancePointers(b, first) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, b); const o = first * IS;
+    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, IS, o); gl.vertexAttribPointer(4, 3, gl.FLOAT, false, IS, o + 12); gl.vertexAttribPointer(5, 3, gl.FLOAT, false, IS, o + 24);
+    gl.vertexAttribPointer(6, 3, gl.FLOAT, false, IS, o + 36); gl.vertexAttribPointer(7, 1, gl.FLOAT, false, IS, o + 48);
+  }
+
   /** the mesh to draw: nothing is decoded or built until a frame draws a level */
   function load(m) {
-    if (mesh) for (const b of [...mesh.levels.filter(Boolean).flatMap(l => l.bufs), ...(mesh.edges ? mesh.edges.bufs : [])]) gl.deleteBuffer(b);
-    mesh = { levels: [], edges: null, source: m };
+    if (mesh) {
+      for (const b of [...mesh.levels.filter(Boolean).flatMap(l => l.bufs || []), ...(mesh.edges ? mesh.edges.bufs : [])]) drop(b);
+      if (mesh.geoms) for (const g of mesh.geoms.values()) g.bufs.forEach(drop);
+      if (mesh.edgeGeoms) for (const g of mesh.edgeGeoms.values()) if (g) g.bufs.forEach(drop);
+      if (mesh.layout) drop(mesh.layout.buf);
+      if (mesh.palTex) { mem.bytes -= mesh.palBytes; gl.deleteTexture(mesh.palTex); }
+    }
+    mesh = { levels: [], edges: null, source: m, scene: instanced && m.scene ? m.scene : null, geoms: new Map(), edgeGeoms: null, layout: null, owner: null, palN: 0 };
     return { normals: !!m.normals };
   }
 
   /** the edges of the loaded mesh (decoded when read): { kinds, points } or null when the file has none */
   function loadMeshEdges() {
+    if (mesh && mesh.scene) {
+      // an instanced scene: each used part's edges once; the counts are over the placements
+      if (!mesh.edgeGeoms) {
+        const sc = mesh.scene, geoms = new Map(), kinds = { sharp: 0, boundary: 0, smooth: 0 }; let points = 0, any = false;
+        for (let j = 0; j < sc.ni; j++) {
+          const p = sc.inst.part[j];
+          if (!geoms.has(p)) { const ed = sc.parts[p].edges; geoms.set(p, ed ? buildPartEdges(ed) : null); }
+          const g = geoms.get(p); if (!g) continue;
+          any = true; points += g.np; for (const k in kinds) kinds[k] += g.kinds[k];
+        }
+        mesh.edgeGeoms = geoms; mesh.edgeInfo = any ? { kinds, points } : null;
+        if (any) ensurePalette(Math.max(mesh.palN, sc.nfaces));
+      }
+      return mesh.edgeInfo;
+    }
     if (!mesh || mesh.edges || !mesh.source.edges) return mesh && mesh.edges ? { kinds: mesh.edges.kinds, points: mesh.edges.points } : null;
     const bufs = [], edges = loadEdges(mesh.source.edges, bufs);
     edges.bufs = bufs; mesh.edges = edges; mesh.edgeKey = '';
@@ -130,16 +287,31 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true 
   const levelCount = () => (mesh ? mesh.source.levels.length : 0);
   const levelOf = k => {
     k = Math.min(k, levelCount() - 1);
-    return mesh.levels[k] || (mesh.levels[k] = buildMesh(mesh.source.levels[k]));
+    return mesh.levels[k] || (mesh.levels[k] = mesh.scene ? buildInstLevel(k) : buildMesh(mesh.source.levels[k]));
   };
 
   /**
    * The instances of the loaded mesh: `inst[i]` = { tri: [first, count], edge: [first, count] } ranges of the triangle
    * list and of the edge list. Hiding and highlighting work on them; they need the full mesh (level 0).
    */
-  function setScene(inst) { if (mesh) { mesh.inst = inst; mesh.hidden = null; mesh.edgeKey = ''; } }
+  function setScene(inst) {
+    if (!mesh) return;
+    mesh.inst = inst; mesh.hidden = null; mesh.edgeKey = '';
+    if (mesh.scene) {
+      // the tree instance that owns each placement: the placements' triangles follow each other in the placed mesh
+      const sc = mesh.scene, own = new Int32Array(sc.ni).fill(-1);
+      let tri = 0, i = 0;
+      for (let j = 0; j < sc.ni; j++) {
+        while (i < inst.length && inst[i].tri[0] + inst[i].tri[1] <= tri) i++;
+        if (i < inst.length && inst[i].tri[0] <= tri) own[j] = i;
+        tri += sc.parts[sc.inst.part[j]].levels[0].nt;
+      }
+      mesh.owner = own; mesh.layout = null;
+    }
+  }
   /** hide the instances flagged in `hidden` (a Uint8Array per instance, or null): the triangles and edges are skipped */
   function setHidden(hidden) {
+    if (mesh && mesh.scene) return; // the placements are filtered per frame
     if (!mesh || !mesh.edges) return;
     const key = hidden ? hidden.join('') : '';
     if (key === mesh.edgeKey) return;
@@ -158,7 +330,7 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true 
    */
   function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0, hidden = null, selected = null } = {}) {
     if (!mesh) return;
-    const me = levelOf(level);
+    const me = levelOf(level), U = me.instanced ? UI : U0;
     const w = cv.width, h = cv.height, r = view.r, t = view.t, tanHalf = view.tanHalf || Math.tan(0.4);
     const mv = new Float32Array([r[0], r[3], r[6], 0, r[1], r[4], r[7], 0, r[2], r[5], r[8], 0, t[0], t[1], t[2], 1]);
     const d0 = -t[2], f = 1 / tanHalf, a = w / h, fr = d0 + 1.1, nr = Math.max(d0 - 1.1, fr * 1e-4);
@@ -169,7 +341,7 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true 
     gl.uniform3fv(gl.getUniformLocation(bg, 'top'), rgb(LOOK.bgTop)); gl.uniform3fv(gl.getUniformLocation(bg, 'bottom'), rgb(LOOK.bgBottom));
     gl.bindVertexArray(vaoBg); gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.DEPTH_TEST);
-    gl.useProgram(prog);
+    gl.useProgram(me.instanced ? prog2 : prog);
     gl.uniformMatrix4fv(U.mv, false, mv); gl.uniformMatrix4fv(U.proj, false, proj);
     gl.uniform3fv(U.plain, rgb(LOOK.part)); gl.uniform3fv(U.selCol, rgb(LOOK.select)); gl.uniform1f(U.hl, 0); gl.uniform3fv(U.edgeCol, rgb(LOOK.edge)); gl.uniform3fv(U.lightDir, LOOK.light);
     gl.uniform1f(U.ambient, LOOK.ambient); gl.uniform1f(U.spec, LOOK.specular); gl.uniform1f(U.shine, LOOK.shininess); gl.uniform1i(U.faces, faces ? 1 : 0); gl.uniform1i(U.smooth_, me.smooth ? 1 : 0);
@@ -177,8 +349,39 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true 
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
     gl.uniform1f(U.wire, 0);
     if (!fill) gl.colorMask(false, false, false, false);
+    if (me.instanced) {
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, mesh.palTex); gl.uniform1i(U.pal, 0); gl.uniform3fv(U.noFace, mesh.noFace);
+      const lay = layoutOf(hidden, selected);
+      for (const pass of [0, 1]) {
+        gl.uniform1f(U.hl, pass * LOOK.selectMix);
+        for (const g of lay.groups) {
+          const n = pass ? g.nSel : g.nUn; if (!n) continue;
+          const pg = me.parts.get(g.part);
+          gl.bindVertexArray(pg.vao); instancePointers(lay.buf, g.first + (pass ? g.nUn : 0));
+          gl.drawElementsInstanced(gl.TRIANGLES, pg.nt * 3, pg.type, 0, n);
+        }
+      }
+      gl.uniform1f(U.hl, 0);
+      if (!fill) gl.colorMask(true, true, true, true);
+      if (edges && mesh.edgeGeoms) {
+        const half = SMOOTH_EDGES[smooth];
+        for (const [on, wire, smoothPass] of [[true, 1, false], [half > 0, half, true]]) {
+          if (!on) continue;
+          gl.uniform1f(U.wire, wire);
+          for (const g of lay.groups) {
+            const eg = mesh.edgeGeoms.get(g.part), n = g.nUn + g.nSel;
+            if (!eg || !n || (smoothPass ? !eg.nSmooth : !eg.nSharp)) continue;
+            gl.bindVertexArray(eg.vao); instancePointers(lay.buf, g.first);
+            if (smoothPass) gl.drawElementsInstanced(gl.LINES, eg.nSmooth, eg.type, eg.nSharp * (eg.type === gl.UNSIGNED_INT ? 4 : 2), n);
+            else gl.drawElementsInstanced(gl.LINES, eg.nSharp, eg.type, 0, n);
+          }
+        }
+      }
+      gl.bindVertexArray(null);
+      return;
+    }
     gl.bindVertexArray(me.vao);
-    if (!hidden && !selected || !mesh.inst) gl.drawElements(gl.TRIANGLES, me.nt * 3, me.type, 0);
+    if (!hidden && !selected || !mesh.inst || level > 0) gl.drawElements(gl.TRIANGLES, me.nt * 3, me.type, 0);
     else {
       // the visible instances' triangle ranges (adjacent ones merged), the selected ones highlighted
       const ib = me.type === gl.UNSIGNED_INT ? 4 : 2;
@@ -211,5 +414,5 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true 
     const cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist);
     drawView({ r: rot.length === 9 ? rot : cam.r, t: cam.t, tanHalf: cam.tanHalf }, opts);
   }
-  return { gl, load, loadEdges: loadMeshEdges, levelCount, draw, drawView, setScene, setHidden };
+  return { gl, memory: () => mem.bytes, load, loadEdges: loadMeshEdges, levelCount, draw, drawView, setScene, setHidden };
 }

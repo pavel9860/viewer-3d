@@ -80,7 +80,7 @@ function prepareInstanced(buffer, f) {
   const parts = [...Array(np).keys()].map(p => {
     const part = { levels: [], edges: null };
     for (let l = 0; l < nl; l++) {
-      const ch = f.chunk[l][p], L = { nv: ch.nv, nt: ch.nt };
+      const ch = f.chunk[l][p], L = { nv: ch.nv, nt: ch.nt, at: ch.at };
       let got = null;
       const get = () => got || (got = readChunk(buffer, f, p, l));
       for (const key of ['P', 'T', 'F', 'NC']) lazy(L, key, () => get()[key]);
@@ -135,7 +135,7 @@ function lazyBaked(o, make, more = []) {
 }
 
 /** a normal per triangle corner (snorm i16 x3) from the triangle's own plane, for a part that has none */
-function flatCornerNormals(L) {
+export function flatCornerNormals(L) {
   const NC = new Int16Array(9 * L.nt), P = L.P, T = L.T;
   for (let t = 0; t < L.nt; t++) {
     const a = 3 * T[3 * t], b = 3 * T[3 * t + 1], c = 3 * T[3 * t + 2];

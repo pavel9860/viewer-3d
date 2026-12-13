@@ -113,6 +113,7 @@ Each task: what, then **done when**. Phases run in order; tasks inside a phase a
 ### Phase 3: renderer at 60 fps 3840x2160 (D7)
 - T3.0 WebGL page frame: find where the 25 ms outside the GPU go (measured with `fps.html`: GPU 3.7-10.7 ms, frame 28-45 ms); test the Nvidia GPU and meshes with edges; quiet machine. **Done when** the WebGL page holds <= 16.6 ms on every corpus scene, or the remaining cost is named and measured.
 - T3.0b Instanced WebGL draws for KINS (today WebGL expands instances).
+  Status: `gl.js` draws an instanced file from one geometry per part and level (`drawElementsInstanced`, per-placement matrix and first face id as instanced attributes, face colours from a palette texture, hide/select by regrouping the placements), nothing is expanded for drawing; `gl_instanced_test.html` compares it with the expanded path (`?expand=1`, kept for that test) pixel by pixel.
 - T3.1 Quiet-machine browser benchmark (4 workers, `cpu_bench`), the reference for every later change. **Done when** a
   table per corpus scene exists with run-to-run spread below 5 %.
 - T3.2 Binning (about 27 % of the 99k frame): bin clusters, not triangles. T3.3 Triangle setup (`small`, f64 per-triangle
@@ -177,7 +178,7 @@ Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) onc
 - T7.7 WASM size budget per module, checked in CI.
 
 ## 6. Decisions waiting for the user
-- U3 Visual error allowed for tessellation (edge density, T2.7) and quantization (T2.3).
+- U3 Visual error allowed for tessellation (edge density, T2.7) and quantization (T2.3). **Closed (user, 2026-12-13): keep the current settings for both (tessellation sag 1e-3 with edge_ratio 0.1 for STEP and 1.0 for CGM parts; quantization 16/12 bits).**
   Quantization decided 2026-12-13: keep 16-bit positions, 12-bit normals, 1 deg split (provisional, named constants in KINS2). Tessellation still open: T2.7 measured, proposal sag_rel 1e-3 with edge_ratio 0.3.
 - U4 Present by stripes (four canvases) as the default; cheaper reciprocal square root (changes pixels); WebGL texture present (not approved so far).
 - U5 Restore the 15 overwritten CATParts from backup.
