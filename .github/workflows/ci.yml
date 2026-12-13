@@ -1,5 +1,5 @@
 # CI without sample files: corpus tests skip themselves when the samples are absent.
-# Not covered yet (PLAN T0.6): rustfmt, clang-format, private_guard (needs the local .private-names list), cadcore WASM (T1.1).
+# Not covered yet (PLAN T0.6): rustfmt, clang-format, private_guard (needs the local .private-names list).
 name: ci
 on:
   push:
@@ -51,6 +51,15 @@ jobs:
         with:
           workspaces: kernel/wasm
       - run: sh kernel/wasm/build.sh
+
+  cadcore-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+      - run: emcmake cmake -S cadcore -B cadcore/build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release -DCADCORE_TESTS=OFF
+      - run: cmake --build cadcore/build-wasm
 
   python:
     runs-on: ubuntu-latest
