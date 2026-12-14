@@ -117,3 +117,11 @@ Single-thread phase profile (ms, median of 5 runs, 100 frames; the edges figure 
 | 648 (level 1: 250) | 0.0 | 8.2 | 22.0 | 0.0 |
 
 Small scenes at 4K are dominated by triangle setup plus shade and by the fixed copy-out (4.3-5.3 ms) and putImageData (2.7-3.2 ms), not by triangle count.
+
+## T3.2 binning: findings (2026-12-14, native, one thread, 3840x2160, edges on; no renderer change kept)
+
+Measured with `kcore/examples/raster_bench` (`HASHES=file` now hashes colour, depth and triangle id of 6 views; `EDGES=0` bins without edges; `VISCOUNT=1` counts the triangle ids that reach the frame).
+- The 99k scene (level 1 of the 1.39M-triangle instanced scene) bins in 10.5 ms: 9.7 ms for triangles, about 1 ms for the 898k edge segments. A line-level profile of the triangle part: vertex transform and cache 50 %, tile bucketing (`finish_bins`) 22 %, record set-up (normals, planes, write) 23 %.
+- Per view only about 25k of the 99k triangles become records (cluster and back-face culling) and 1.5k-3.8k distinct triangles own a pixel; the records overlap 3.6 tiles each (84-103k triangle-tile pairs).
+- Tried: an occlusion map per chunk (8x8-pixel blocks, raised by records that cover a block completely, tested against each cluster's sphere before its triangles are processed; conservative margins; all 34 hash files identical: 15 scenes x 2 sizes plus the baked path of the two instanced scenes). It rejects only 4-25 % of the clusters (fully covered blocks are about 6 % of the screen: the visible surface is made of small triangles) and costs more than it saves (99k scene bin 11.2 -> 12.8 ms, 144k scene 6.4 -> 8.3 ms, small scenes +1-1.5 ms). Reverted.
+- Binning clusters instead of triangles in the tile lists can only remove the bucketing share (22 % of bin: about 2 ms on one thread, about 0.5 ms of a 4-thread frame of 52 ms), below the 5 % spread of the scene.

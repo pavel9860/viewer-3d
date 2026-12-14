@@ -151,7 +151,7 @@ fn main() {
     let dist: f64 = std::env::var("DIST").ok().and_then(|x| x.parse().ok()).unwrap_or(2.5);
     let mkcam = |ax: f64, ay: f64, frame: u32, flags: u32| {
         let (cx, sx, cy, sy) = (ax.cos(), ax.sin(), ay.cos(), ay.sin());
-        let mut cam = Cam { r: [cy, 0.0, sy, sx * sy, cx, -sx * cy, -cx * sy, sx, cx * cy], t: [0.0, 0.0, -dist], f: f_px, w, h, flags: 1 | 2 | flags, frame, ntx: ntx as u32, nty: nty as u32, look: Look::default() };
+        let mut cam = Cam { r: [cy, 0.0, sy, sx * sy, cx, -sx * cy, -cx * sy, sx, cx * cy], t: [0.0, 0.0, -dist], f: f_px, w, h, flags: 1 | if std::env::var("EDGES").is_ok_and(|e| e == "0") { 0 } else { 2 } | flags, frame, ntx: ntx as u32, nty: nty as u32, look: Look::default() };
         cam.look.bias = 0.004;
         cam
     };
@@ -240,13 +240,23 @@ fn main() {
         if let Ok(p) = std::env::var("HASHES") {
             let mut lines = String::new();
             for (vi, &(ax, ay)) in views.iter().enumerate() {
-                let cam = mkcam(ax, ay, 200 + vi as u32, kins_flags(&kins));
+                // colour, depth (1/z bits) and triangle id of the frame, one hash each
+                let cam = mkcam(ax, ay, 200 + vi as u32, kins_flags(&kins) | KEEP_DEPTH);
                 ch.bin(work, 1, 0, &cam);
                 let chs = [ch.bins()];
-                let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
+                let (mut hd, mut hi) = (vec![0f32; npx], vec![0i32; npx]);
+                let mut fr = Frame { color: &mut col, depth: &mut hd, id: &mut hi };
                 for tile in 0..ntl { draw_tile(&cam, &chs, &mut fr, tile); }
-                let h = col.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x100_0000_01b3));
-                lines += &format!("{h:016x}\n");
+                let fnv = |h: u64, x: u64| (h ^ x).wrapping_mul(0x100_0000_01b3);
+                let h = col.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| fnv(h, x as u64));
+                let hz = hd.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| fnv(h, x.to_bits() as u64));
+                let hid = hi.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| fnv(h, x as u32 as u64));
+                lines += &format!("{h:016x} {hz:016x} {hid:016x}\n");
+                if std::env::var("VISCOUNT").is_ok() {
+                    let mut seen = std::collections::HashSet::new();
+                    for &x in hi.iter() { if x >= 0 { seen.insert(x); } }
+                    println!("view {vi}: {} distinct triangle ids in the frame, {} triangle-tile pairs", seen.len(), ch.need);
+                }
             }
             match std::fs::read_to_string(&p) {
                 Ok(old) => println!("{} of {} views differ from {p}", old.lines().zip(lines.lines()).filter(|(a, b)| a != b).count(), views.len()),
