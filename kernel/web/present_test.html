@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CPU renderer present test</title>
+<div id="host" style="width:400px"></div>
+<pre id="out">running</pre>
+<script type="module">
+// The stripe present (raster.js `stripeCanvases`: every thread copies and puts its rows) shows the same pixels as the frame
+// in memory, for any size, across resizes; and the per-tile background flags give the same frames as fresh buffers.
+// google-chrome --headless=new --dump-dom http://localhost:PORT/present_test.html  -> "ALL PASS" or the failures
+// (needs meshes/part.kin2: any single part, a git-ignored local file)
+import { prepare, camera, createLodRenderer, stripeCanvases } from './raster.js';
+const fails = [], check = (c, m) => { if (!c) fails.push(m); };
+const stripes = stripeCanvases(document.getElementById('host'), 4);
+const m = prepare(await (await fetch('meshes/part.kin2')).arrayBuffer());
+const R = await createLodRenderer(m, 4);
+const opts = { edges: true };
+const cams = [[0.3, 0.2], [0.5, -0.4], [-0.7, 0.9], [0.3, 0.2]].map(r => camera(r, [0, 0], 2.6));
+// the canvases stacked into one image
+async function readStripes(W, H) {
+  const c = new OffscreenCanvas(W, H), x = c.getContext('2d');
+  let y = 0;
+  for (const s of stripes) { if (s.style.display === 'none') continue; const b = await createImageBitmap(s); x.drawImage(b, 0, y); y += b.height; }
+  return { rows: y, px: new Uint32Array(x.getImageData(0, 0, W, H).data.buffer) };
+}
+// sizes: divisible by four, not, tiny, back again (a resize between frames)
+const sizes = [[640, 480], [801, 517], [333, 77], [97, 3], [640, 480], [1000, 701]];
+let n = 0;
+for (const [W, H] of sizes) {
+  const cam = cams[n++ % cams.length];
+  const fr = await R.render(cam, W, H, opts);
+  // a worker's canvas shows its put after the worker's task ends: wait for that
+  await new Promise(r => setTimeout(r, 150));
+  const got = await readStripes(W, H);
+  check(got.rows === H, `${W}x${H}: the stripes are ${got.rows} rows high`);
+  let bad = 0;
+  for (let i = 0; i < W * H; i++) if (got.px[i] !== fr.color[i]) bad++;
+  check(bad === 0, `${W}x${H}: ${bad} pixels of the canvases differ from the frame`);
+  // the same frame from a fresh renderer (no earlier frame: every tile is filled): the flags kept nothing stale
+  const R2 = await createLodRenderer(m, 1), f2 = await R2.render(cam, W, H, opts);
+  let bad2 = 0;
+  for (let i = 0; i < W * H; i++) if (f2.color[i] !== fr.color[i]) bad2++;
+  check(bad2 === 0, `${W}x${H}: ${bad2} pixels differ from a fresh renderer's frame (background flags)`);
+}
+document.getElementById('out').textContent = fails.length ? 'FAILED\n' + fails.join('\n') : 'ALL PASS';
+</script>

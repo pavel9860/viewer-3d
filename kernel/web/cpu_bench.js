@@ -1,6 +1,6 @@
 // Headless benchmark of the CPU path at a given size (default 4K): frame time median / p95 / worst of
 // render + copy-out + putImageData while the view rotates. Every frame is a full frame (no incremental redraw).
-import { prepare, camera, createLodRenderer, setPresent } from './raster.js';
+import { prepare, camera, createLodRenderer, stripeCanvases } from './raster.js';
 const q = new URLSearchParams(location.search);
 const W = +(q.get('w') || 3840), H = +(q.get('h') || 2160), frames = +(q.get('frames') || 120), threads = +(q.get('threads') || 4), warmup = +(q.get('warmup') || 10);
 const names = (q.get('m') || 'small.kin2,bracket.kin2,assembly.kin2,board.kin2').split(',');
@@ -8,13 +8,14 @@ const opts = { edges: q.get('edges') !== '0', faces: q.get('faces') !== '0' };
 if (q.has('level')) opts.level = +q.get('level');
 if (q.has('smooth')) opts.smooth = q.get('smooth');
 const profile = q.get('profile') === '1';
-// present: 'image' (ImageData copy + putImageData on one canvas), 'frame' (VideoFrame straight from the shared memory +
-// drawImage), 'stripes' (one canvas per thread, stacked: every thread copies and puts its quarter of the frame)
+// present: 'image' (default: ImageData copy + putImageData on one canvas: the copy and put columns), 'stripes' (one canvas per
+// thread, stacked: every thread copies and puts its rows of the frame; the time is in the render column), 'frame' (VideoFrame
+// straight from the shared memory + drawImage)
 const present = q.get('present') || 'image';
 if (present === 'stripes') {
-  const cvs = [...Array(threads)].map(() => { const c = document.createElement('canvas'); c.width = W; c.height = H / threads; c.style.cssText = 'display:block;width:100vw;height:auto'; document.body.append(c); return c; });
+  const cvs = stripeCanvases(document.body, threads, q.get('canvas') !== 'default' ? { alpha: false } : {});
+  for (const c of cvs) c.style.width = '100vw';
   document.getElementById('c').remove();
-  setPresent(cvs, q.get('canvas') !== 'default' ? { alpha: false } : {});
 }
 // canvas: 'opaque' (default: alpha false, so putImageData does not premultiply; the frame's alpha is 255), 'default' (with
 // alpha), 'desync' (desynchronized, opaque), 'bitmap'

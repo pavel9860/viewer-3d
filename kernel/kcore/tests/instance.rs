@@ -151,7 +151,7 @@ impl Store {
 fn draw(cam: &Cam, chunks: &[Bins]) -> Out {
     let npx = (cam.w * cam.h) as usize;
     let mut o = Out { color: vec![0; npx], depth: vec![0.0; npx], id: vec![0; npx] };
-    let mut fr = Frame { color: &mut o.color, depth: &mut o.depth, id: &mut o.id };
+    let mut fr = Frame { color: &mut o.color, depth: &mut o.depth, id: &mut o.id, clean: &mut [] };
     for tile in 0..(cam.ntx * cam.nty) as usize { draw_tile(cam, chunks, &mut fr, tile); }
     o
 }

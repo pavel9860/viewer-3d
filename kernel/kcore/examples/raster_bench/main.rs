@@ -203,7 +203,7 @@ fn main() {
                 spairs = ch.sneed;
                 let bi = ch.bins();
                 let chs = [bi];
-                let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
+                let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id, clean: &mut [] };
                 // all, without edges, triangles only, and the tile setup with the background fill alone (what is left of a frame with nothing drawn)
                 let mut run = |flags: u32| { let c = Cam { flags: cam.flags | flags, ..cam }; let t = cpu(); for tile in 0..ntl { draw_tile(&c, &chs, &mut fr, tile); } cpu() - t };
                 // FULL=N (for PROF): only one pass per repetition, with the stage switches N (0: the whole frame; 96: triangles only)
@@ -224,7 +224,7 @@ fn main() {
             let cam = mkcam(0.6, -0.5, 77, kins_flags(&kins));
             ch.bin(work, 1, 0, &cam);
             let chs = [ch.bins()];
-            let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id };
+            let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id, clean: &mut [] };
             for tile in 0..ntl { draw_tile(&cam, &chs, &mut fr, tile); }
             // DUMP=file writes the frame; with the file present, it is compared instead: the number of pixels that differ
             match std::fs::read(&p) {
@@ -245,7 +245,7 @@ fn main() {
                 ch.bin(work, 1, 0, &cam);
                 let chs = [ch.bins()];
                 let (mut hd, mut hi) = (vec![0f32; npx], vec![0i32; npx]);
-                let mut fr = Frame { color: &mut col, depth: &mut hd, id: &mut hi };
+                let mut fr = Frame { color: &mut col, depth: &mut hd, id: &mut hi, clean: &mut [] };
                 for tile in 0..ntl { draw_tile(&cam, &chs, &mut fr, tile); }
                 let fnv = |h: u64, x: u64| (h ^ x).wrapping_mul(0x100_0000_01b3);
                 let h = col.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| fnv(h, x as u64));
@@ -263,6 +263,27 @@ fn main() {
                 Err(_) => std::fs::write(&p, lines).unwrap(),
             }
         }
+        // CLEANCHECK=1: frames drawn into one persistent buffer with the per-tile clean flags (a tile with nothing to draw keeps its
+        // background pixels) against the same frames drawn into a fresh buffer: the number of pixels that differ must be 0
+        if std::env::var("CLEANCHECK").is_ok() {
+            let mut keep = vec![0xdead_beefu32; npx];
+            let mut clean = vec![0u8; ntl];
+            let (mut diff, mut skipped, mut tiles_seen) = (0usize, 0usize, 0usize);
+            for (vi, &(ax, ay)) in views.iter().chain(views.iter().rev()).chain(views.iter()).enumerate() {
+                let cam = mkcam(ax, ay, 300 + vi as u32, kins_flags(&kins));
+                ch.bin(work, 1, 0, &cam);
+                let chs = [ch.bins()];
+                let before = clean.clone();
+                let mut fr = Frame { color: &mut keep, depth: &mut dep, id: &mut id, clean: &mut clean };
+                for tile in 0..ntl { draw_tile(&cam, &chs, &mut fr, tile); }
+                skipped += (0..ntl).filter(|&t| before[t] != 0 && clean[t] != 0).count();
+                tiles_seen += ntl;
+                let mut fr = Frame { color: &mut col, depth: &mut dep, id: &mut id, clean: &mut [] };
+                for tile in 0..ntl { draw_tile(&cam, &chs, &mut fr, tile); }
+                diff += keep.iter().zip(col.iter()).filter(|(a, b)| a != b).count();
+            }
+            println!("clean flags: {diff} pixels differ over 18 frames; {skipped} of {tiles_seen} tiles kept their background");
+        }
         // EDGEAUDIT=1: per view, what becomes of every B-rep edge of the file (see `audit`)
         if std::env::var("EDGEAUDIT").is_ok() {
             if let Some(fl) = &flat {
@@ -271,7 +292,7 @@ fn main() {
                     ch.bin(work, 1, 0, &cam);
                     let chs = [ch.bins()];
                     let (mut c2, mut d2, mut i2) = (vec![0u32; npx], vec![0f32; npx], vec![0i32; npx]);
-                    let mut fr = Frame { color: &mut c2, depth: &mut d2, id: &mut i2 };
+                    let mut fr = Frame { color: &mut c2, depth: &mut d2, id: &mut i2, clean: &mut [] };
                     for tile in 0..ntl { draw_tile(&cam, &chs, &mut fr, tile); }
                     // after shading the ids are the triangles' (`draw_tile`)
                     audit(fl, &cam, &d2, &i2, vi);
@@ -388,7 +409,7 @@ fn mt(work: &dyn Work, mkcam: &(dyn Fn(f64, f64, u32, u32) -> Cam + Sync), extra
         if i == 0 { *binned.lock().unwrap() = Instant::now(); }
         unsafe {
             let ch = all_bins(pch, nthreads);
-            let mut fr = Frame { color: std::slice::from_raw_parts_mut(pcol.get(), npx), depth: std::slice::from_raw_parts_mut(pdep.get(), 0), id: std::slice::from_raw_parts_mut(pid.get(), 0) };
+            let mut fr = Frame { color: std::slice::from_raw_parts_mut(pcol.get(), npx), depth: std::slice::from_raw_parts_mut(pdep.get(), 0), id: std::slice::from_raw_parts_mut(pid.get(), 0), clean: &mut [] };
             loop {
                 let t = next.fetch_add(1, Ordering::Relaxed);
                 if t >= ntl { break; }

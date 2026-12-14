@@ -128,6 +128,7 @@ def main():
     a.add_argument("--meshes")
     a.add_argument("--edges", default="1")
     a.add_argument("--profile", action="store_true")
+    a.add_argument("--present", default="image", help="how the frame is presented: image (default: copy + putImageData, as the T3.1 reference), stripes (every thread puts its rows), frame")
     a.add_argument("--cpus", default="2-9", help="CPU list the browser is pinned to (taskset -c); 'none' to leave it to the scheduler")
     a.add_argument("--max-load", type=float, default=1.5)
     a.add_argument("--out")
@@ -138,7 +139,7 @@ def main():
     # run measures at most CHUNK scenes, the scenes of one run are measured by several browsers one after the other
     CHUNK = 4
     chunks = [names[i:i + CHUNK] for i in range(0, len(names), CHUNK)]
-    q = lambda ms: f"m={urllib.parse.quote(','.join(ms), safe=',.')}&frames={a.frames}&warmup={a.warmup}&edges={a.edges}&series=1" + ("&profile=1" if a.profile else "")
+    q = lambda ms: f"m={urllib.parse.quote(','.join(ms), safe=',.')}&frames={a.frames}&warmup={a.warmup}&edges={a.edges}&present={a.present}&series=1" + ("&profile=1" if a.profile else "")
     query = q(names)
     runs, loads, scenes = [], [], {}
     for r in range(a.runs):

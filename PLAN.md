@@ -119,6 +119,7 @@ Each task: what, then **done when**. Phases run in order; tasks inside a phase a
 - T3.2 Binning (about 27 % of the 99k frame): bin clusters, not triangles. T3.3 Triangle setup (`small`, f64 per-triangle
   setup) in f32 where exact coverage allows. T3.4 Edge pixels (about 17 %). T3.5 Background and copy-out (memory bound):
   clear only tiles touched last frame; present as stripes (fastest measured: 1-3 ms under one opaque canvas) per U4.
+  Status 2026-12-14: T3.4 nothing kept (no single waste, any gain under the spread); T3.5 per-tile background flags kept (1.6-2.9 ms per frame, see MEASUREMENTS.md), stripe present fixed (workers wait asynchronously, any frame size) but not the default: slower on large scenes, decision with the user.
   **Done when** 99k + edges <= 16.6 ms in the browser, frame hashes unchanged (or the pixel change approved).
 - T3.6 Large scenes (1.39M, 208k): per-instance level of detail by screen size, occlusion by the previous frame's depth.
   **Done when** every corpus scene stays <= 16.6 ms while navigating, full detail on release.

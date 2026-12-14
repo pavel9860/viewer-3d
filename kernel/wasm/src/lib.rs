@@ -26,9 +26,9 @@ use kcore::instance::{Inst, Part};
 use kcore::raster::{Bins, Cam, Cluster, Edges, Frame, Mesh, Rec, Seg, Vtx, CL, KEEP_DEPTH};
 const MAXCH: usize = 32;
 const DESC: usize = 16;
-unsafe fn frame<'a>(p: *mut u8, n: usize, keep: bool) -> Frame<'a> {
+unsafe fn frame<'a>(p: *mut u8, n: usize, keep: bool, clean: *mut u8, tiles: usize) -> Frame<'a> {
     let m = if keep { n } else { 0 };
-    Frame { color: slm(p as *mut u32, n), depth: slm(p.add(4 * n) as *mut f32, m), id: slm(p.add(8 * n) as *mut i32, m) }
+    Frame { color: slm(p as *mut u32, n), depth: slm(p.add(4 * n) as *mut f32, m), id: slm(p.add(8 * n) as *mut i32, m), clean: if clean.is_null() { &mut [] } else { slm(clean, tiles) } }
 }
 unsafe fn bins<'a>(d: *mut u32, tiles: usize) -> Bins<'a> {
     let u = |k: usize| *d.add(k);
@@ -99,14 +99,14 @@ const HEAD: usize = 16;
 }
 /// phase 2: tiles taken from the shared counter `next` (zero at the start of the frame) until none is left, from `k`
 /// chunks (descriptors at `descs`) into the frame at `fr`
-#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_draw(cam: *const Cam, descs: *mut u32, k: usize, fr: *mut u8, next: *const core::sync::atomic::AtomicU32) {
+#[unsafe(no_mangle)] pub unsafe extern "C" fn raster_draw(cam: *const Cam, descs: *mut u32, k: usize, fr: *mut u8, next: *const core::sync::atomic::AtomicU32, clean: *mut u8) {
     let cam = &*cam;
     let tiles = (cam.ntx * cam.nty) as usize;
     let k = k.min(MAXCH);
     let mut ch: [core::mem::MaybeUninit<Bins>; MAXCH] = core::mem::MaybeUninit::uninit().assume_init();
     for i in 0..k { ch[i].write(bins(descs.add(DESC * i), tiles)); }
     let ch = core::slice::from_raw_parts(ch.as_ptr() as *const Bins, k);
-    let mut fr = frame(fr, cam.w as usize * cam.h as usize, cam.flags & KEEP_DEPTH != 0);
+    let mut fr = frame(fr, cam.w as usize * cam.h as usize, cam.flags & KEEP_DEPTH != 0, clean, tiles);
     loop {
         let t = (*next).fetch_add(1, core::sync::atomic::Ordering::Relaxed) as usize;
         if t >= tiles { break; }

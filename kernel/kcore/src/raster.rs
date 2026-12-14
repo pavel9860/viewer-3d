@@ -203,6 +203,10 @@ pub struct Frame<'a> {
     pub color: &'a mut [u32],
     pub depth: &'a mut [f32],
     pub id: &'a mut [i32],
+    /// one byte per tile (or empty: off): 1 when the tile's colours are the plain background, left by an earlier frame of the same
+    /// size and look in this same buffer. A tile with nothing to draw then keeps its pixels instead of filling them again; the
+    /// caller zeroes the bytes whenever the size, the look or the buffer changes. Each tile belongs to one thread at a time.
+    pub clean: &'a mut [u8],
 }
 
 #[inline(always)]
@@ -698,10 +702,15 @@ pub fn draw_tile(cam: &Cam, chunks: &[Bins], fr: &mut Frame, tile: usize) {
         let tris: u32 = if cam.flags & NO_TRIS == 0 { chunks.iter().map(|b| b.start[tile + 1] - b.start[tile]).sum() } else { 0 };
         let segs: u32 = if edges { chunks.iter().map(|b| b.sstart[tile + 1] - b.sstart[tile]).sum() } else { 0 };
         if tris == 0 && segs == 0 {
+            if !fr.clean.is_empty() {
+                if fr.clean[tile] != 0 { return; }
+                fr.clean[tile] = 1;
+            }
             fill_background(cam, (tx * TW, ((tx + 1) * TW).min(w), ty * TH, ((ty + 1) * TH).min(h)), fr);
             return;
         }
     }
+    if !fr.clean.is_empty() { fr.clean[tile] = 0; }
     let mut t = Tile { depth: [0.0; TS * TH], id: [-1; TS * TH], bmin: [0.0; NBX * NBY], rlo: [u8::MAX; TH], rhi: [0; TH], ch: chunks, x0: tx * TW, x1: ((tx + 1) * TW).min(w), y0: ty * TH, y1: ((ty + 1) * TH).min(h) };
     let (nx, ny) = (t.x1 - t.x0, t.y1 - t.y0);
     if nx < TW || ny < TH {
