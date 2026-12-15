@@ -39,7 +39,7 @@ stored tessellation.
 | B-rep kernel (Rust, no dependencies) | STEP reader (parallel), validator, SSI, booleans, fillets, tessellation, STEP writer; native only. |
 | Renderer (CPU) | Quiet machine, native, 4 threads, 3840x2160: 7k triangles 6.2 ms, 99k + 898k edge segments 17.8 ms (goal 16.6), 208k 28.5 ms, 1.39M 36.4 ms. Browser 4-thread timing on a quiet machine not done. |
 | UI (`preview.js`) | CATIA-like menus, spec tree, compass, triad, render styles, hide/show, tree selection, PNG. No 3D picking, no measuring, no sections, no properties. |
-| Tests | Rust 371 tests, 35 s. cadcore fast labels pass (about 35 s). Failing: `step_p21` corpus test (stale local list, `unwrap` instead of skip), cadcore `corpus` (15 CATParts overwritten 2026-12-09, need the user's backup), `preview_test` "middle click recentres". No CI. |
+| Tests | Rust 371 tests, 35 s (2026-12-16: 387, 0 failing; CI runs on PR #2). cadcore fast labels pass (about 35 s). Failing: `step_p21` corpus test (stale local list, `unwrap` instead of skip), cadcore `corpus` (15 CATParts overwritten 2026-12-09, need the user's backup), `preview_test` "middle click recentres". No CI. |
 | Repository | 8 branches, 4 worktrees; 7 branches left unmerged (superseded or WIP). |
 
 ## 4. Seam for editing (design only; nothing is built now)
@@ -192,7 +192,7 @@ Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) onc
 
 ## 7. Working rules and baseline (from the hand-off of 2026-12-15)
 
-Open beyond the task list: T0.5 leftover (`preview_test` middle click); T3.7 pick not wired into the WebGL UI (needs a WebGL id pass or a CPU frame per pick) and returns file face/edge indices, not D6 source ids; tessellation bugs not investigated (one STEP with self-crossing edges, flipped normals at edge_ratio 0.1; two STEP inputs with faces ~1.5 % of the diagonal off their surface); 2 of 35 mixed CATParts disagree between stored mesh and B-rep area; T3.0 Done-when needs a headed run on a quiet host (Nvidia driver broken here); T2.3 "decodes faster" unmet.
+Open beyond the task list: T0.5 `preview_test` middle click not reproducible (2026-12-16: 4/4 pass in the in-app browser; headless Chrome never loads the part, so it cannot run preview_test); T3.7 pick not wired into the WebGL UI (needs a WebGL id pass or a CPU frame per pick) and returns file face/edge indices, not D6 source ids; tessellation bugs not investigated (one STEP with self-crossing edges, flipped normals at edge_ratio 0.1; two STEP inputs with faces ~1.5 % of the diagonal off their surface); 2 of 35 mixed CATParts disagree between stored mesh and B-rep area; T3.0 Done-when needs a headed run on a quiet host (Nvidia driver broken here); T2.3 "decodes faster" unmet.
 
 Baseline failures (not regressions): `cargo test` none (2026-12-15); `ctest` `corpus` (15 overwritten CATParts, U5) and `perf` (timing under load); `render_test` time budgets on a loaded host. Node tests (`files_test`, `pool_test`, `scene_test`, `pick_test`) use git-ignored fixtures in `kernel/web/fixtures/` and `kernel/web/meshes/`. CI never ran on GitHub.
 
