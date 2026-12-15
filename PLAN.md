@@ -142,7 +142,9 @@ Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) onc
   gravity, bounding box): exact on B-rep (in-page brep), else on the mesh with the error shown.
 - T4.7 Sections: clipping plane by compass or picked face, capped sections, section curves.
 - T4.8 Notes and warnings panel (every decoder loss shown, never silent), file info, timings.
+  Status 2026-12-16: done. Panel in `preview.html`/`preview.js` (View: File > Notes and file information, key I; opens by itself when there are warnings): file and node warnings (`Node.warnings`, validated by `scene.js`, listed with the node path), file info (format, unit, size, triangle/instance/part/node/edge counts), timings (read, decode, parse, first frame, all detail loaded). Checks in `preview_test.html`. Limit: no decoder writes per-node warnings yet.
 - T4.9 Capture: PNG at any resolution, saved views (camera bookmarks).
+  Status 2026-12-16: done. `gl.js capture()` draws offscreen into a 4x multisampled renderbuffer in tiles (GPU limit, max 4096), File > Save picture...; saved views (camera and render style) per file name in localStorage (View > Saved Views...). Checks in `preview_test.html` (size, PNG, tiled = single pass, restore = same camera). Limits: the picture has no compass/triad; a picture narrower than the window keeps the window's width; views are not shared across file names.
 - T4.10 Feature tree read-only (needs T6.3): CATIA features listed under each part as CATIA shows them.
 
 ### Phase 5: formats for the viewer

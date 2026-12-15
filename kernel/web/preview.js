@@ -8,7 +8,7 @@ import * as N from './nav.js';
 import { icon } from './icons.js';
 import { Pool } from './pool.js';
 import { initDecoder } from './kins2.js';
-import { normalizeTree } from './scene.js';
+import { normalizeTree, nodeWarnings } from './scene.js';
 
 let workers;
 const pool = () => (workers ??= new Pool({ kbrepUrl: new URL('./kbrep.wasm', import.meta.url), cadcoreUrl: new URL('./cadcore.js', import.meta.url) }));
@@ -37,7 +37,7 @@ const VIEW_NAMES = { iso: 'Isometric View', front: 'Front View', back: 'Back Vie
 
 const S = {
   model: null, name: '', inst: [], view: N.newView(), style: 'half', custom: { edges: true, smooth: 'half', fill: true },
-  hidden: null, selected: null, tool: null, normalMode: false, dirty: false, busy: 0, idle: null, treeShown: true, compass: true, triad: true,
+  hidden: null, selected: null, savedViews: [], info: null, warnings: [], nodeWarnings: [], tool: null, normalMode: false, dirty: false, busy: 0, idle: null, treeShown: true, compass: true, triad: true,
 };
 const mouse = new N.Mouse();
 const size = () => ({ w: cv.clientWidth, h: cv.clientHeight });
@@ -87,6 +87,8 @@ function showMenu(items, x, y, up = false) {
 }
 onmousedown = e => { if (popup && !popup.contains(e.target) && !e.target.closest('#menubar')) closePopup(); };
 
+const styleOpts = () => { const st = STYLES[S.style], o = st.o || { edges: S.custom.edges, smooth: S.custom.smooth, fill: S.custom.fill }; return { ...o, faces: $('faces').checked }; };
+
 // ---- drawing ------------------------------------------------------------------------------------------------------
 function frame() {
   S.dirty = false;
@@ -95,12 +97,12 @@ function frame() {
   const w = Math.round(cv.clientWidth * devicePixelRatio), h = Math.round(cv.clientHeight * devicePixelRatio);
   if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
   const g = N.toGl(S.view);
-  const st = STYLES[S.style], o = st.o || { edges: S.custom.edges, smooth: S.custom.smooth, fill: S.custom.fill };
+  const o = styleOpts();
   // hidden or highlighted instances are ranges of the full mesh; while the view moves otherwise the coarsest level within a pixel
   const ranged = S.hidden || (S.selected && S.selected.some(x => x));
   const level = (S.busy || S.refining) && !ranged ? Math.min(pickLevel(S.model, g, h, 1), R.levelCount() - 1) : 0;
   const tB = pf && performance.now();
-  R.drawView(g, { ...o, faces: $('faces').checked, level, hidden: S.hidden, selected: S.selected });
+  R.drawView(g, { ...o, level, hidden: S.hidden, selected: S.selected });
   const tC = pf && performance.now();
   if (S.compass) drawCompass($('compass'), true);
   if (S.triad) drawCompass($('triad'), false);
@@ -163,6 +165,7 @@ function streamRest(m, statText) {
     if (S.hidden) R.setHidden(S.hidden);
     S.refining = false; st.done = performance.now(); st.decodedAtDone = m.stats.decoded;
     $('stat').textContent = statText(k);
+    if (S.info) { S.info.timings.complete = st.done - st.first; renderNotes(); }
     redraw();
   };
   setTimeout(slice, 0);
@@ -170,7 +173,7 @@ function streamRest(m, statText) {
 
 // ---- the model ----------------------------------------------------------------------------------------------------
 const base = n => n.split('/').pop();
-function openBuffer(buf, name, info = '') {
+function openBuffer(buf, name, info = '', meta = {}) {
   const t = [performance.now()];
   let m;
   try { m = prepare(buf, { lazy: true }); } catch (e) { return failure('Cannot open ' + name, 'not a display file the viewer understands (' + e.message + ')'); }
@@ -198,23 +201,41 @@ function openBuffer(buf, name, info = '') {
   streamRest(m, statText);
   msg(info ? `${base(name)}: ${info}` : `${base(name)} opened`);
   window.__first = { name, decodedAtFirstFrame: m.stats.decoded, chunks: m.stats.total, parse: t[1] - t[0], tree: t[2] - t[1], draw: t[3] - t[2], sincePageStart: t[3] - T0, triangles: m.nt };
-  const warn = (tree.warnings || []).filter(Boolean);
-  if (warn.length) {
-    msg(`${base(name)}: ${warn.length} note${warn.length > 1 ? 's' : ''} while reading (File > Notes)`, true);
-    S.warnings = warn; notes();
-  } else S.warnings = [];
+  const warn = (tree.warnings || []).filter(Boolean), nw = nodeWarnings(tree.nodes);
+  S.warnings = warn; S.nodeWarnings = nw;
+  const leaves = n => (n.kids.length ? n.kids.reduce((a, k) => a + leaves(k), 0) : 1), nodes = n => 1 + n.kids.reduce((a, k) => a + nodes(k), 0);
+  S.info = {
+    name: base(name), size: buf.byteLength, format: tree.format, unit_to_mm: tree.unit_to_mm, triangles: m.nt, instances: S.inst.length, parts: leaves(tree.nodes), nodes: nodes(tree.nodes), edges: m.edgeCount,
+    timings: { read: meta.readMs ?? null, decode: meta.convertMs ?? null, parse: t[1] - t[0], firstFrame: t[3] - t[0], complete: null },
+  };
+  S.savedViews = loadViews();
+  if (warn.length + nw.length) msg(`${base(name)}: ${warn.length + nw.length} note${warn.length + nw.length > 1 ? 's' : ''} while reading (shown in the Notes panel)`, true);
+  renderNotes(warn.length + nw.length > 0);
   // ?menu=View opens a menu, ?sel=3 selects an instance, ?hide=5 hides one: reproducible screenshots
   if (Q.has('hide')) setHiddenOf([+Q.get('hide')], true);
   if (Q.has('sel')) select(Q.get('sel').split(',').map(Number), false);
   if (Q.has('menu')) { const b = [...document.querySelectorAll('#menubar > div')].find(x => x.textContent === Q.get('menu')); if (b) b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }
   setTimeout(() => { window.__levels = R.levelCount(); if (Q.has('bench')) bench(); }, 0);
 }
-function notes() {
-  if (!S.warnings || !S.warnings.length) return dialog('Notes', 'The file was read without notes.');
-  const b = el('div'); b.append(el('div', '', 'Parts or content that could not be shown:'));
-  const pre = el('pre', '', S.warnings.join('\n').replace(/</g, '&lt;')); b.append(pre);
-  dialog('Notes while reading ' + base(S.name), b, [['OK']], 'err');
+// ---- the Notes panel: file information, timings and every loss or warning of the decoders (never silent) -------------------
+const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const fmtBytes = n => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB');
+const fmtMs = v => (v == null ? 'not measured' : v < 1000 ? v.toFixed(0) + ' ms' : (v / 1000).toFixed(2) + ' s');
+const UNITS = { 1: 'mm', 10: 'cm', 1000: 'm', 25.4: 'inch', 304.8: 'foot' };
+/** (re)draws the panel from S.info and the warnings; `show` true opens it, false keeps it as it is */
+function renderNotes(show) {
+  const P = $('notes'), i = S.info;
+  if (show) P.classList.add('on');
+  if (!i) { P.innerHTML = ''; P.classList.remove('on'); return; }
+  const rows = a => '<table>' + a.map(([k, v]) => `<tr><td>${k}</td><td>${esc(v)}</td></tr>`).join('') + '</table>';
+  const w = S.warnings || [], nw = S.nodeWarnings || [], total = w.length + nw.length, t = i.timings;
+  P.innerHTML = `<h3><span>Notes${total ? ` (${total})` : ''}</span><button title="Close (I)" id="notes-x">&times;</button></h3><div class="nb">
+    <h4>Warnings and losses</h4>${total ? '<ul>' + w.map(x => `<li>${esc(x)}</li>`).join('') + nw.map(x => `<li><span class="p">${esc(x.path)}</span>${esc(x.text)}</li>`).join('') + '</ul>' : '<div class="none">The file was read without notes.</div>'}
+    <h4>File</h4>${rows([['Name', i.name], ['Format', i.format], ['Size', fmtBytes(i.size)], ['Unit', UNITS[i.unit_to_mm] || `1 unit = ${i.unit_to_mm} mm`], ['Triangles', i.triangles.toLocaleString('en-US')], ['Instances', i.instances], ['Parts', i.parts], ['Tree nodes', i.nodes], ['B-rep edges', i.edges]])}
+    <h4>Timings</h4>${rows([['Read file', fmtMs(t.read)], ['Decode / convert', t.decode == null ? 'none (display file)' : fmtMs(t.decode)], ['Parse display file', fmtMs(t.parse)], ['First frame (parse to pixels)', fmtMs(t.firstFrame)], ['All detail loaded', t.complete == null ? 'loading...' : fmtMs(t.complete)]])}</div>`;
+  $('notes-x').onclick = () => P.classList.remove('on');
 }
+const toggleNotes = () => { if (S.info) $('notes').classList.toggle('on'); };
 
 // ---- opening files ------------------------------------------------------------------------------------------------
 const OPENABLE = /\.(catproduct|catpart|cgr|stp|step|p21|stl|obj|ply|off|3mf|3dxml|glb|gltf|dxf|igs|iges|kin2|catdrawing|model|session)$/i;
@@ -246,11 +267,12 @@ async function openOne(main, items) {
   busyOpening = true;
   try {
     await decoderReady;
-    if (/\.kin2$/i.test(main.file.name)) return openBuffer(await main.file.arrayBuffer(), main.file.name);
+    if (/\.kin2$/i.test(main.file.name)) { const t0 = performance.now(), b = await main.file.arrayBuffer(); return openBuffer(b, main.file.name, '', { readMs: performance.now() - t0 }); }
     const t = performance.now();
     msg(`Converting ${main.file.name} ...`);
     let r;
-    if (/\.(stp|step|p21)$/i.test(main.file.name)) r = await pool().run('view-step', { bytes: new Uint8Array(await main.file.arrayBuffer()) });
+    let readMs = null;
+    if (/\.(stp|step|p21)$/i.test(main.file.name)) { const t1 = performance.now(), bytes = new Uint8Array(await main.file.arrayBuffer()); readMs = performance.now() - t1; r = await pool().run('view-step', { bytes }); }
     else {
       // the folder structure is kept: linked files resolve relative to the main file, in the worker, from the File objects
       const root = main.rel.includes('/') ? main.rel.slice(0, main.rel.lastIndexOf('/') + 1) : '';
@@ -258,7 +280,7 @@ async function openOne(main, items) {
     }
     const note = typeof r.info === 'string' ? r.info : `${r.info.format}${r.info.brepMs && r.info.brepMs.length ? ', ' + r.info.brepMs.length + ' part' + (r.info.brepMs.length > 1 ? 's' : '') + ' from the exact B-rep' : ''}${r.info.warnings.length ? ', ' + r.info.warnings.length + ' warnings' : ''}`;
     S.brepIr = r.brep || [];   // the exact B-rep (CGM IR) of the parts shown from it, kept for picking and measuring
-    openBuffer(r.mesh.buffer, main.file.name, `converted in ${((performance.now() - t) / 1000).toFixed(1)} s (${note})`);
+    openBuffer(r.mesh.buffer, main.file.name, `converted in ${((performance.now() - t) / 1000).toFixed(1)} s (${note})`, { readMs, convertMs: performance.now() - t - (readMs || 0) });
   } catch (e) { failure('Cannot open ' + main.file.name, e.message || String(e)); }
   finally { busyOpening = false; }
 }
@@ -388,7 +410,73 @@ const optionsDialog = () => {
   // the options live in the page always (their ids are read by the viewer); the dialog borrows them
   dialog('Options', o, [['OK']], '', () => { o.hidden = true; document.body.append(o); mouse.leftRotates = !S.tool && $('leftrot').checked; redraw(); });
 };
-const shot = () => { frame(); cv.toBlob(b => { const a = el('a'); a.href = URL.createObjectURL(b); a.download = base(S.name || 'view') + '.png'; a.click(); }); };
+
+// ---- capture: PNG at any size (drawn offscreen, in tiles when the GPU's limit is smaller) and saved views --------------------------
+/** the model drawn at W x H as a PNG blob; the aspect of the picture decides the field: a narrower picture than the window shows the same width */
+async function capturePng(W, H, { maxTile } = {}) {
+  if (!S.model) throw new Error('nothing is open');
+  W = Math.round(W); H = Math.round(H);
+  if (!(W >= 1 && H >= 1 && W * H <= 2e9)) throw new Error(`picture size ${W} x ${H} is not possible`);
+  for (let i = 0; i < 600 && S.refining; i++) await new Promise(r => setTimeout(r, 50)); // the full mesh first
+  const g = N.toGl(S.view), va = aspect(), ca = W / H;
+  if (ca < va) g.tanHalf *= va / ca;
+  const px = R.capture(g, { ...styleOpts(), level: 0, hidden: S.hidden, selected: S.selected && S.selected.some(x => x) ? S.selected : null }, W, H, maxTile ? { maxTile } : {});
+  const c = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(W, H) : Object.assign(document.createElement('canvas'), { width: W, height: H });
+  c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(px.buffer), W, H), 0, 0);
+  return c.convertToBlob ? c.convertToBlob({ type: 'image/png' }) : new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('PNG encoding failed'))), 'image/png'));
+}
+function download(blob, fileName) { const a = el('a'); a.href = URL.createObjectURL(blob); a.download = fileName; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
+function pictureDialog() {
+  if (!S.model) return;
+  const b = el('div'), vw = Math.round(cv.width), vh = Math.round(cv.height);
+  b.innerHTML = `<div class="row2"><label>Size <select id="pc-size"><option value="${vw}x${vh}">As shown (${vw} x ${vh})</option><option value="1920x1080">1920 x 1080</option><option value="3840x2160">3840 x 2160 (4K)</option><option value="7680x4320">7680 x 4320 (8K)</option><option value="custom">Custom</option></select></label></div>
+    <div class="row2"><label>Width <input type="number" id="pc-w" min="1" max="16384" value="${vw}"></label><label>Height <input type="number" id="pc-h" min="1" max="16384" value="${vh}"></label></div>
+    <div style="color:#666">Drawn offscreen with the current view and render style; large pictures are drawn in tiles.</div>`;
+  const sel = b.querySelector('#pc-size'), iw = b.querySelector('#pc-w'), ih = b.querySelector('#pc-h');
+  sel.onchange = () => { if (sel.value !== 'custom') [iw.value, ih.value] = sel.value.split('x'); };
+  dialog('Save picture', b, [['Save', async () => {
+    const W = +iw.value, H = +ih.value; msg(`Drawing ${W} x ${H} ...`);
+    try { const t = performance.now(), blob = await capturePng(W, H); download(blob, base(S.name || 'view').replace(/\.[^.]*$/, '') + `_${W}x${H}.png`); msg(`Picture ${W} x ${H} saved (${fmtBytes(blob.size)}, ${((performance.now() - t) / 1000).toFixed(1)} s)`); }
+    catch (e) { failure('Cannot save the picture', e.message || String(e)); }
+  }], ['Cancel']]);
+}
+// saved views: the camera (and the render style) under a name, kept in localStorage per file name
+const viewsKey = () => 'viewer3d.views:' + base(S.name);
+function loadViews() { try { const v = JSON.parse(localStorage.getItem(viewsKey()) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } }
+function storeViews() { try { localStorage.setItem(viewsKey(), JSON.stringify(S.savedViews)); } catch (e) { msg('Saved views cannot be kept in this browser: ' + e.message, true); } }
+const views = {
+  list: () => S.savedViews.map(v => v.name),
+  save(name) {
+    name = String(name || '').trim(); if (!name || !S.model) return false;
+    const v = { name, view: structuredClone(S.view), style: S.style }, k = S.savedViews.findIndex(x => x.name === name);
+    if (k >= 0) S.savedViews[k] = v; else S.savedViews.push(v);
+    storeViews(); return true;
+  },
+  restore(name) {
+    const v = S.savedViews.find(x => x.name === name); if (!v || !S.model) return false;
+    S.view = structuredClone(v.view); if (STYLES[v.style]) S.style = v.style; msg(`View "${name}"`); moving(); return true;
+  },
+  remove(name) { const n = S.savedViews.length; S.savedViews = S.savedViews.filter(x => x.name !== name); storeViews(); return S.savedViews.length < n; },
+};
+function viewsDialog() {
+  if (!S.model) return;
+  const b = el('div');
+  const draw = () => {
+    b.innerHTML = `<div class="row2"><input type="text" id="sv-name" placeholder="Name of the view" style="flex:1"><button id="sv-save">Save current view</button></div><div class="vlist"></div>`;
+    const L = b.querySelector('.vlist');
+    if (!S.savedViews.length) L.append(el('div', 'v', '<span style="color:#777">No saved views for this file</span>'));
+    for (const v of S.savedViews) {
+      const r = el('div', 'v'), n = el('span'); n.textContent = v.name;
+      const go = el('button', '', 'Restore'), del = el('button', '', 'Delete');
+      go.onclick = () => views.restore(v.name); del.onclick = () => { views.remove(v.name); draw(); };
+      r.ondblclick = go.onclick; r.append(n, go, del); L.append(r);
+    }
+    const nm = b.querySelector('#sv-name'); nm.value = `View ${S.savedViews.length + 1}`;
+    b.querySelector('#sv-save').onclick = () => { if (views.save(nm.value)) { msg(`View "${nm.value.trim()}" saved`); draw(); } };
+    nm.onkeydown = e => { if (e.key === 'Enter') b.querySelector('#sv-save').onclick(); };
+  };
+  draw(); dialog('Saved Views', b, [['Close']]);
+}
 const helpMouse = () => dialog('Mouse controls', `<b>CATIA V5 mouse</b><br>Pan: middle button drag<br>Rotate: hold the middle button, then hold the left (or right) button and drag<br>Zoom: hold the middle button, click and release the left (or right) button, then drag; or Ctrl + middle drag<br>Recentre: middle click on a point of the model<br>Select: left click (Ctrl adds); Esc clears<br><br><b>Keys</b>: F fit all, 1 front, 2 back, 3 top, 4 bottom, 5 left, 6 right, 7 isometric, N normal view, S next render style, H hide / show selection`);
 
 // ---- menus and toolbar --------------------------------------------------------------------------------------------------
@@ -397,7 +485,7 @@ const MENUS = {
   Start: [{ label: 'Viewer', checked: true }, { sep: 1 }, { label: 'Mechanical Design', disabled: true }, { label: 'Shape', disabled: true }, { label: 'Analysis & Simulation', disabled: true }],
   File: [
     { label: 'Open...', key: 'Ctrl+O', act: () => $('pickfiles').click() }, { label: 'Open folder...', act: () => $('pickdir').click() },
-    { sep: 1 }, { label: 'Notes while reading...', disabled: () => !S.warnings || !S.warnings.length, act: notes }, { label: 'Save picture (PNG)', disabled: noModel, act: shot },
+    { sep: 1 }, { label: 'Notes and file information', key: 'I', disabled: () => !S.info, checked: () => $('notes').classList.contains('on'), act: toggleNotes }, { label: 'Save picture (PNG)...', disabled: noModel, act: pictureDialog },
   ],
   Edit: [
     { label: 'Clear selection', key: 'Esc', disabled: () => !selectedIds().length, act: () => select([], false) },
@@ -406,13 +494,13 @@ const MENUS = {
   View: [
     { label: 'Fit All In', key: 'F', disabled: noModel, act: fitAll }, { sep: 1 }, { head: 'Render Style' },
     ...Object.entries(STYLES).map(([k, v]) => ({ label: v.label, checked: () => S.style === k, disabled: noModel, act: () => setStyle(k) })),
-    { sep: 1 }, { head: 'Named Views' }, ...Object.entries(VIEW_NAMES).map(([k, v], i) => ({ label: v, key: String(k === 'iso' ? 7 : ['front', 'back', 'top', 'bottom', 'left', 'right'].indexOf(k) + 1), disabled: noModel, act: () => setView(k) })),
+    { sep: 1 }, { label: 'Saved Views...', disabled: noModel, act: viewsDialog }, { head: 'Named Views' }, ...Object.entries(VIEW_NAMES).map(([k, v], i) => ({ label: v, key: String(k === 'iso' ? 7 : ['front', 'back', 'top', 'bottom', 'left', 'right'].indexOf(k) + 1), disabled: noModel, act: () => setView(k) })),
     { sep: 1 }, { label: 'Specification tree', checked: () => S.treeShown, act: () => { S.treeShown = !S.treeShown; $('main').classList.toggle('notree', !S.treeShown); redraw(); } },
     { label: 'Compass', checked: () => S.compass, act: () => { S.compass = !S.compass; $('compass').style.display = S.compass ? '' : 'none'; } },
     { label: 'Axis triad', checked: () => S.triad, act: () => { S.triad = !S.triad; $('triad').style.display = S.triad ? '' : 'none'; } },
   ],
   Insert: [{ label: 'Nothing to insert: this is a viewer', disabled: true }],
-  Tools: [{ label: 'Options...', act: optionsDialog }, { label: 'Customize View...', disabled: noModel, act: () => setStyle('custom') }, { label: 'Save picture (PNG)', disabled: noModel, act: shot }],
+  Tools: [{ label: 'Options...', act: optionsDialog }, { label: 'Customize View...', disabled: noModel, act: () => setStyle('custom') }, { label: 'Save picture (PNG)...', disabled: noModel, act: pictureDialog }],
   Window: [{ label: () => S.name ? base(S.name) : '(no document)', checked: true, disabled: true }],
   Help: [{ label: 'Mouse controls and keys', act: helpMouse }, { label: 'About', act: () => dialog('About', 'Mesh preview: a viewer for the kernel\'s display files and for the files cadcore decodes.<br>Own code; the look follows the common CAD viewing conventions.') }],
 };
@@ -517,7 +605,7 @@ onkeydown = e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('pickfiles').click(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase(), v = { 1: 'front', 2: 'back', 3: 'top', 4: 'bottom', 5: 'left', 6: 'right', 7: 'iso' }[k];
-  if (v) setView(v); else if (k === 'f') fitAll(); else if (k === 'n') normalView(); else if (k === 'h') hideShow();
+  if (v) setView(v); else if (k === 'f') fitAll(); else if (k === 'n') normalView(); else if (k === 'h') hideShow(); else if (k === 'i') toggleNotes();
   else if (k === 's') { const ks = Object.keys(STYLES).filter(x => x !== 'custom'); setStyle(ks[(ks.indexOf(S.style) + 1) % ks.length]); }
 };
 onresize = redraw;
@@ -561,6 +649,6 @@ if (Q.get('compass') === '0') { S.compass = false; $('compass').style.display = 
 if (Q.get('triad') === '0') { S.triad = false; $('triad').style.display = 'none'; }
 if (STYLES[Q.get('mode')]) S.style = Q.get('mode');
 if (!R) failure('WebGL 2', 'this browser has no WebGL 2: the viewer cannot draw');
-window.__app = { S, frame, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
+window.__app = { S, frame, capturePng, views, renderNotes, toggleNotes, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
 window.__view = () => S.view; // for tests
-if (Q.get('url')) { const t = performance.now(); decoderReady.then(() => fetch(Q.get('url'))).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); window.__fetch = performance.now() - t; return openBuffer(await r.arrayBuffer(), Q.get('url')); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }
+if (Q.get('url')) { const t = performance.now(); decoderReady.then(() => fetch(Q.get('url'))).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); const b = await r.arrayBuffer(); window.__fetch = performance.now() - t; return openBuffer(b, Q.get('url'), '', { readMs: window.__fetch }); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }

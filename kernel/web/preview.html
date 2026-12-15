@@ -43,6 +43,15 @@
   .dlg .body label { display: block; margin: 3px 0 } .dlg .btns { padding: 8px 10px; display: flex; justify-content: flex-end; gap: 6px; border-top: 1px solid #ccc }
   .dlg .btns button, .dlg .body button.pick { min-width: 74px; padding: 3px 12px; font: inherit } .dlg .body button.pick { display: block; width: 100%; text-align: left; margin: 2px 0 }
   .dlg.err h3 { background: #e7c4c4 } .dlg pre { margin: 6px 0 0; font-size: 11px; white-space: pre-wrap; color: #444 }
+  #notes { position: absolute; left: 8px; bottom: 8px; width: 380px; max-width: calc(100% - 16px); max-height: 60%; display: none; flex-direction: column; background: #efefef; border: 1px solid #7a7a7a; box-shadow: 2px 3px 8px #0005; z-index: 10; user-select: text }
+  #notes.on { display: flex } #notes h3 { margin: 0; padding: 4px 6px 4px 10px; font-size: 12px; background: #cfd6e0; border-bottom: 1px solid #9aa; display: flex; justify-content: space-between; align-items: center; user-select: none }
+  #notes h3 button { border: 0; background: none; font-size: 14px; cursor: pointer; line-height: 1; padding: 0 4px } #notes h3 button:hover { background: var(--hover) }
+  #notes .nb { overflow: auto; padding: 6px 10px 8px } #notes h4 { margin: 8px 0 3px; font-size: 11px; font-weight: 600; color: #444; border-bottom: 1px solid #cfcfcf }
+  #notes table { border-collapse: collapse; width: 100% } #notes td { padding: 1px 0; vertical-align: top } #notes td:first-child { color: #666; width: 42%; padding-right: 8px }
+  #notes ul { margin: 0; padding: 0; list-style: none } #notes li { padding: 3px 0 3px 8px; border-left: 3px solid #c08a3a; margin: 3px 0; background: #f7f1e6; word-break: break-word }
+  #notes li .p { display: block; color: #666; font-size: 11px } #notes .none { color: #666 }
+  .dlg .row2 { display: flex; gap: 6px; align-items: center; margin: 4px 0 } .dlg input[type=text], .dlg input[type=number] { font: inherit; padding: 2px 4px } .dlg input[type=number] { width: 80px }
+  .dlg .vlist { margin: 6px 0; border: 1px solid #bbb; background: #fff; min-height: 40px; max-height: 220px; overflow: auto } .dlg .vlist .v { display: flex; gap: 6px; padding: 2px 6px; align-items: center } .dlg .vlist .v span { flex: 1 } .dlg .vlist .v:hover { background: var(--hover) }
   input[type=file] { display: none }
 </style>
 <div id="app">
@@ -53,6 +62,7 @@
       <canvas id="c"></canvas>
       <canvas id="compass" width="184" height="184" title="Compass: click an axis for the view along it"></canvas>
       <canvas id="triad" width="140" height="140"></canvas>
+      <div id="notes" aria-label="Notes and file information"></div>
       <div id="drop">Open a CAD file: File &gt; Open, or drop files or a folder here<br>(.kin2, STEP, CATProduct with its CATParts, STL, OBJ, ...)</div>
     </div>
   </div>

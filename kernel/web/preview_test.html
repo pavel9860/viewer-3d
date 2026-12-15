@@ -187,5 +187,72 @@ const evs = w => ({
     check(!A.S.warnings.some(x => /exact B-rep only/.test(x)), 'the product has no B-rep loss warning left: ' + A.S.warnings.slice(0, 2).join(' | '));
   }
 }
+
+// ---- T4.8 Notes panel and T4.9 capture and saved views
+{
+  const w = await load('preview.html?url=meshes/assembly.kin2'), d = w.document, A = w.__app, P = d.getElementById('notes');
+  for (let i = 0; i < 200 && A.S.refining; i++) await sleep(50);
+  // file info and timings are always there
+  A.toggleNotes();
+  check(P.classList.contains('on') && /Triangles/.test(P.textContent) && /Size/.test(P.textContent) && /Format/.test(P.textContent) && /Unit/.test(P.textContent), 'Notes panel lists file info');
+  check(/Read file/.test(P.textContent) && /Decode/.test(P.textContent) && /First frame/.test(P.textContent) && !/not measured/.test(P.textContent.split('Timings')[1].split('Warnings')[0].split('Read file')[1].slice(0, 20)), 'Notes panel lists the timings: ' + P.textContent.split('Timings')[1].slice(0, 120));
+  check(A.S.info.triangles === A.S.model.nt && A.S.info.instances === A.S.inst.length && A.S.info.size > 1000, 'file info counts match the model');
+  check(/without notes/.test(P.textContent), 'a file without warnings says so');
+  // a tree with file warnings and a per-node warning: every one is listed, none silent
+  A.S.warnings = ['part 7 could not be decoded: stored mesh missing', 'unit assumed to be mm'];
+  A.S.nodeWarnings = [{ path: 'Product / Bracket', text: 'colour table ignored' }];
+  A.renderNotes(true);
+  const li = [...P.querySelectorAll('li')].map(x => x.textContent);
+  check(li.length === 3 && li[0].includes('part 7 could not be decoded') && li[1].includes('unit assumed') && li[2].includes('Product / Bracket') && li[2].includes('colour table ignored'), 'Notes panel lists every file and node warning: ' + li.join(' | '));
+  check(/Notes \(3\)/.test(P.textContent), 'the panel title counts the warnings');
+  P.querySelector('#notes-x').click();
+  check(!P.classList.contains('on'), 'the panel closes');
+  // a real conversion that carries warnings (the CATProduct folder shows its warnings, if any, in the panel)
+  const gnames = ['brazo 1.CATPart', 'gimbal.CATProduct'];
+  const gitems = await Promise.all(gnames.map(async n => ({ file: new w.File([await (await fetch('fixtures/gimbal/' + encodeURIComponent(n))).blob()], n), rel: 'Gimbal/' + n })));
+  await A.openItems(gitems);
+  for (let i = 0; i < 200 && w.__first.name !== 'gimbal.CATProduct'; i++) await sleep(50);
+  const nWarn = A.S.warnings.length + A.S.nodeWarnings.length;
+  check(P.querySelectorAll('li').length === nWarn && (nWarn === 0 || P.classList.contains('on')), `a converted file's ${nWarn} warnings are all in the panel, opened automatically`);
+  check(A.S.info.timings.decode > 0, 'a converted file reports its decode time');
+  await w.__app.openItems([{ file: new w.File([await (await fetch('meshes/assembly.kin2')).arrayBuffer()], 'again2.kin2'), rel: 'again2.kin2' }]);
+  for (let i = 0; i < 200 && w.__first.name !== 'again2.kin2'; i++) await sleep(50);
+  for (let i = 0; i < 200 && A.S.refining; i++) await sleep(50);
+
+  // capture: the requested size, a PNG, tiles give the same picture as one pass
+  const png = async (W, H, o) => { const b = await A.capturePng(W, H, o), bm = await w.createImageBitmap(b), head = new Uint8Array(await b.arrayBuffer(), 0, 8); return { b, bm, head }; };
+  const c1 = await png(3840, 2160);
+  check(c1.b.type === 'image/png' && c1.head[0] === 0x89 && c1.head[1] === 0x50 && c1.head[2] === 0x4e && c1.head[3] === 0x47, 'capture returns a PNG');
+  check(c1.bm.width === 3840 && c1.bm.height === 2160, `capture at 3840x2160 gives that size (${c1.bm.width}x${c1.bm.height})`);
+  const c2 = await png(1000, 700), c3 = await png(1000, 700, { maxTile: 256 });
+  const px = bm => { const c = new w.OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0); return g.getImageData(0, 0, bm.width, bm.height).data; };
+  const a2 = px(c2.bm), a3 = px(c3.bm);
+  let diff = 0, model = 0; const bg = a2.slice(0, 4);
+  for (let i = 0; i < a2.length; i += 4) { if (Math.abs(a2[i] - a3[i]) + Math.abs(a2[i + 1] - a3[i + 1]) + Math.abs(a2[i + 2] - a3[i + 2]) > 6) diff++; if (a2[i] !== bg[0] || a2[i + 1] !== bg[1] || a2[i + 2] !== bg[2]) model++; }
+  check(c3.bm.width === 1000 && c3.bm.height === 700 && model > 20000, `the capture shows the model (${model} px differ from the corner)`);
+  check(diff < 0.002 * 1000 * 700, `a tiled capture (256 px tiles) equals the single pass (${diff} px differ)`);
+  const nar = await png(400, 900);
+  check(nar.bm.width === 400 && nar.bm.height === 900, 'a portrait picture has the requested size');
+
+  // saved views
+  const V = () => structuredClone(w.__view());
+  A.setView('front'); A.views.save('front one');
+  const saved = V();
+  A.setView('top'); A.views.save('top one');
+  check(same(A.views.list(), ['front one', 'top one']), 'saved views are listed');
+  A.setView('iso');
+  check(A.views.restore('front one') && same(V(), saved), 'restoring a saved view gives the same camera');
+  check(JSON.parse(w.localStorage.getItem('viewer3d.views:again2.kin2')).length === 2, 'the views are kept in localStorage under the file name');
+  A.views.restore('top one');
+  A.views.remove('top one');
+  check(same(A.views.list(), ['front one']) && !A.views.restore('top one'), 'a saved view can be deleted');
+  // after a reload of the same file name the views are back
+  await w.__app.openItems([{ file: new w.File([await (await fetch('meshes/assembly.kin2')).arrayBuffer()], 'again2.kin2'), rel: 'again2.kin2' }]);
+  await sleep(500);
+  check(same(A.views.list(), ['front one']), 'saved views return when the same file is opened again');
+  A.views.remove('front one');
+  check(w.localStorage.getItem('viewer3d.views:again2.kin2') === '[]', 'deleting the last view empties the store');
+}
+
 document.getElementById('out').textContent = fails.length ? 'FAILED\n' + fails.join('\n') : 'ALL PASS';
 </script>

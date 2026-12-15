@@ -44,7 +44,7 @@ void main() {
 }`;
 
 const BGVS = `#version 300 es
-out float t; void main() { vec2 q = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); t = q.y; gl_Position = vec4(q * 2.0 - 1.0, 1.0, 1.0); }`;
+uniform vec2 ty; out float t; void main() { vec2 q = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); t = mix(ty.x, ty.y, q.y); gl_Position = vec4(q * 2.0 - 1.0, 1.0, 1.0); }`;
 const BGFS = `#version 300 es
 precision highp float; in float t; uniform vec3 top, bottom; out vec4 o; void main() { o = vec4(mix(bottom, top, t), 1.0); }`;
 
@@ -328,17 +328,25 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
    * opts: `fill` draw the triangles (false: only their depth, so edges are hidden-line); `edges` the B-rep edges;
    * `smooth` tangent edges, one of SMOOTH_EDGES' keys; `faces` per-face colours; `level` the detail level.
    */
-  function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0, hidden = null, selected = null } = {}) {
+  function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0, hidden = null, selected = null, tile = null } = {}) {
     if (!mesh) return;
     const me = levelOf(level), U = me.instanced ? UI : U0;
-    const w = cv.width, h = cv.height, r = view.r, t = view.t, tanHalf = view.tanHalf || Math.tan(0.4);
+    // `tile` { W, H, x, y, w, h }: the part (x, y from the bottom left) of a W x H picture that is drawn into a w x h target
+    const w = tile ? tile.w : cv.width, h = tile ? tile.h : cv.height, r = view.r, t = view.t, tanHalf = view.tanHalf || Math.tan(0.4);
     const mv = new Float32Array([r[0], r[3], r[6], 0, r[1], r[4], r[7], 0, r[2], r[5], r[8], 0, t[0], t[1], t[2], 1]);
-    const d0 = -t[2], f = 1 / tanHalf, a = w / h, fr = d0 + 1.1, nr = Math.max(d0 - 1.1, fr * 1e-4);
+    const d0 = -t[2], f = 1 / tanHalf, a = tile ? tile.W / tile.H : w / h, fr = d0 + 1.1, nr = Math.max(d0 - 1.1, fr * 1e-4);
     const proj = new Float32Array([f / a, 0, 0, 0, 0, f, 0, 0, 0, 0, (fr + nr) / (nr - fr), -1, 0, 0, 2 * fr * nr / (nr - fr), 0]);
+    let ty = [0, 1];
+    if (tile) {
+      // the clip window of the tile: x' = (x - cx w) W / tw, the same for y
+      const cx = -1 + (2 * tile.x + tile.w) / tile.W, cy = -1 + (2 * tile.y + tile.h) / tile.H, sx = tile.W / tile.w, sy = tile.H / tile.h;
+      for (const c of [0, 4, 8, 12]) { proj[c] = (proj[c] - cx * proj[c + 3]) * sx; proj[c + 1] = (proj[c + 1] - cy * proj[c + 3]) * sy; }
+      ty = [tile.y / tile.H, (tile.y + tile.h) / tile.H];
+    }
     gl.viewport(0, 0, w, h);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.useProgram(bg);
-    gl.uniform3fv(gl.getUniformLocation(bg, 'top'), rgb(LOOK.bgTop)); gl.uniform3fv(gl.getUniformLocation(bg, 'bottom'), rgb(LOOK.bgBottom));
+    gl.uniform2fv(gl.getUniformLocation(bg, 'ty'), ty); gl.uniform3fv(gl.getUniformLocation(bg, 'top'), rgb(LOOK.bgTop)); gl.uniform3fv(gl.getUniformLocation(bg, 'bottom'), rgb(LOOK.bgBottom));
     gl.bindVertexArray(vaoBg); gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.DEPTH_TEST);
     gl.useProgram(me.instanced ? prog2 : prog);
@@ -414,5 +422,43 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     const cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist);
     drawView({ r: rot.length === 9 ? rot : cam.r, t: cam.t, tanHalf: cam.tanHalf }, opts);
   }
-  return { gl, memory: () => mem.bytes, load, loadEdges: loadMeshEdges, levelCount, draw, drawView, setScene, setHidden };
+  /**
+   * The view drawn offscreen at W x H and read back as RGBA rows from the top (W * H * 4 bytes). The picture is drawn in tiles of
+   * at most `maxTile` pixels a side (and what the GPU allows) into a multisampled renderbuffer, so any size works.
+   * The top-left of the full frame is the same for every tile: the camera is that of `view`, the aspect that of W / H.
+   */
+  function capture(view, opts, W, H, { maxTile = 4096, samples = 4 } = {}) {
+    if (!mesh) throw new Error('nothing loaded');
+    const lim = Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), ...gl.getParameter(gl.MAX_VIEWPORT_DIMS), maxTile);
+    const tw = Math.min(W, lim), th = Math.min(H, lim), ns = Math.min(samples, gl.getParameter(gl.MAX_SAMPLES));
+    const out = new Uint8Array(W * H * 4), tileBuf = new Uint8Array(tw * th * 4);
+    const mk = (ms) => {
+      const fb = gl.createFramebuffer(), c = gl.createRenderbuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, c); if (ms) gl.renderbufferStorageMultisample(gl.RENDERBUFFER, ns, gl.RGBA8, tw, th); else gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, tw, th);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, c);
+      let d = null;
+      if (ms) { d = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, d); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, ns, gl.DEPTH_COMPONENT24, tw, th); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d); }
+      return { fb, c, d, ok: gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE };
+    };
+    const A = mk(true), B = mk(false);
+    try {
+      if (!A.ok || !B.ok) throw new Error('the GPU cannot make a framebuffer of ' + tw + 'x' + th);
+      for (let y = 0; y < H; y += th) for (let x = 0; x < W; x += tw) {
+        const w = Math.min(tw, W - x), h = Math.min(th, H - y);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, A.fb);
+        drawView(view, { ...opts, tile: { W, H, x, y: H - y - th, w: tw, h: th } });
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, A.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, B.fb);
+        gl.blitFramebuffer(0, 0, tw, th, 0, 0, tw, th, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, B.fb); gl.readPixels(0, 0, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, tileBuf);
+        // the tile's rows are bottom-up and tw x th; the part inside the picture is w x h at the top of the tile
+        for (let r = 0; r < h; r++) out.set(tileBuf.subarray((th - 1 - r) * tw * 4, (th - 1 - r) * tw * 4 + w * 4), ((y + r) * W + x) * 4);
+      }
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      for (const o of [A, B]) { gl.deleteFramebuffer(o.fb); gl.deleteRenderbuffer(o.c); if (o.d) gl.deleteRenderbuffer(o.d); }
+    }
+    for (let i = 3; i < out.length; i += 4) out[i] = 255;
+    return out;
+  }
+  return { gl, memory: () => mem.bytes, load, loadEdges: loadMeshEdges, levelCount, draw, drawView, setScene, setHidden, capture };
 }
