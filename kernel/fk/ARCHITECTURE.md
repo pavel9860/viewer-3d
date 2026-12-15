@@ -263,4 +263,4 @@ solids for `web/view.html`.
 - `volume` on B-spline faces is accurate to the face's tolerance only (about 1e-6 relative), not to 1e-12.
 - `area(sketch)` uses the platform `atan2` for arc sweeps (not the own math), so its last bits may differ across platforms.
 - An invalid sketch (self-intersecting polygon, hole touching the outline) is only detected at `extrude`/`revolve`, because
-  brep's `Profile::check` is private (`brep/src/make.rs:267`); `revolve` rejects holes (`make.rs:431`).
+  brep's `Profile::check` is private (`brep/src/make.rs:268`); `revolve` rejects holes (`make.rs:432`).
