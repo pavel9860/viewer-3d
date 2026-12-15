@@ -1,7 +1,7 @@
-# catia — CATIA V5 reader and viewer
+# catv5_py: CATIA V5 tessellation decoder (Python research code, superseded by cadcore)
 
 ```
-catia/
+catv5_py/
   catv5/            Python reference decoder (package)
     binary.py       P1g counts, f32 / u16 readers
     container.py    outer V5_CFV2 container, nested stores
@@ -17,7 +17,7 @@ catia/
 ```
 
 ```bash
-python3 -I -m catv5 PART.CATPart -o part.ply --json        # run from catia/
+python3 -I -m catv5 PART.CATPart -o part.ply --json        # run from cadcore/research/catv5_py/
 python3 -I -m unittest discover -s tests -t .
 python3 -I tools/corpus_eval.py samples/catia OUT_DIR --ply
 ```

@@ -1,6 +1,6 @@
 """Unit tests for the byte grammars, on synthetic records (no sample files needed).
 
-Run: python3 -I -m unittest discover -s tests -t .   (from catia/)
+Run: python3 -I -m unittest discover -s tests -t .   (from cadcore/research/catv5_py/)
 """
 
 import struct
