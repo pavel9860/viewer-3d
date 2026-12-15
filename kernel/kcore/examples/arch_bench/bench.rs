@@ -1,5 +1,6 @@
 //! Architecture benchmarks: thread scaling + determinism reference (compared with the browser), worker transfer,
 //! incremental recompute, content hashing, persistent naming, assembly instancing (BVH, pick, cull).
+#![allow(clippy::approx_constant)] // 3.14159 is a deliberate rounded angle range, not PI
 use super::ms;
 use kcore::*;
 use std::collections::HashMap;

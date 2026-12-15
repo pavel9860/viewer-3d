@@ -56,6 +56,8 @@ pub fn own_sqrt(x: f64) -> f64 {
 pub fn own_sin(x: f64) -> f64 { own_sincos(x).0 }
 /// cos, same kernels
 pub fn own_cos(x: f64) -> f64 { own_sincos(x).1 }
+// fdlibm constants kept as published (bit-exact reproducibility across targets)
+#[allow(clippy::approx_constant, clippy::excessive_precision)]
 fn own_sincos(x: f64) -> (f64, f64) {
     const INV: f64 = 6.366_197_723_675_813_4e-1;
     const P1: f64 = 1.570_796_326_734_125_614_17e0;

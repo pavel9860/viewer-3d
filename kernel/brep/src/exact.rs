@@ -279,7 +279,7 @@ mod tests {
         for _ in 0..50_000 {
             // three points on a circle and a fourth on it (rounded), inside or outside by a few ulps
             let (cx, cy, rad) = (r.f(), r.f(), 0.1 + r.f());
-            let p = |t: f64| [cx + rad * (t * 6.283185307179586).dcos(), cy + rad * (t * 6.283185307179586).dsin()];
+            let p = |t: f64| [cx + rad * (t * std::f64::consts::TAU).dcos(), cy + rad * (t * std::f64::consts::TAU).dsin()];
             let mut t = [r.f(), r.f(), r.f()];
             t.sort_by(f64::total_cmp);
             let (a, b, c, d) = (p(t[0]), p(t[1]), p(t[2]), p(r.f()));
@@ -296,7 +296,7 @@ mod tests {
     fn incircle_on_a_lattice_matches_exact() {
         let mut r = Rng(4);
         for _ in 0..20_000 {
-            let h = [0.1, 0.3, 1.0 / 3.0, 0.7071067811865476][(r.f() * 4.0) as usize];
+            let h = [0.1, 0.3, 1.0 / 3.0, std::f64::consts::FRAC_1_SQRT_2][(r.f() * 4.0) as usize];
             let (x0, y0) = ((r.f() * 100.0).floor() * h, (r.f() * 100.0).floor() * h);
             let (w, hh) = (1.0 + (r.f() * 5.0).floor(), 1.0 + (r.f() * 5.0).floor());
             let p = |i: f64, j: f64| [x0 + i * h, y0 + j * h];

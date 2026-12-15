@@ -1,6 +1,9 @@
 //! Deterministic transcendental functions: only IEEE add/sub/mul/div/sqrt and bit moves, so native and wasm32
 //! give the same bits (the platform `sin`, `atan2`, ... differ between glibc and the WASM libm). fdlibm algorithms;
 //! accuracy about 1 ulp. Use through the `Det` trait: `x.dsin()`, `y.datan2(x)`.
+// The fdlibm constants are kept as published so the bits stay identical on native and wasm32; the std consts are not
+// guaranteed to print the same digits, and `excessive_precision` literals round to the same f64 anyway.
+#![allow(clippy::approx_constant, clippy::excessive_precision)]
 use crate::{own_sin, own_sqrt};
 
 const TAU: f64 = 6.283_185_307_179_586;

@@ -1,6 +1,7 @@
 //! kcore::raster: the frame does not depend on how triangles are split into chunks or rows into bands, a closed mesh
 //! leaves no crack, the shading is the WebGL fragment shader's (checked against an f64 evaluation of it), and edges
 //! are depth-tested.
+#![allow(clippy::approx_constant)] // 1.5707963 is a deliberate f32-rounded test angle, not FRAC_PI_2
 use kcore::raster::*;
 
 /// UV sphere of radius r, outward counter-clockwise triangles; positions, triangles, unit normals
