@@ -9,6 +9,7 @@ import { icon } from './icons.js';
 import { Pool } from './pool.js';
 import { initDecoder } from './kins2.js';
 import { normalizeTree, nodeWarnings } from './scene.js';
+import { createSelection, FILTERS, TRAPS } from './selection.js';
 
 let workers;
 const pool = () => (workers ??= new Pool({ kbrepUrl: new URL('./kbrep.wasm', import.meta.url), cadcoreUrl: new URL('./cadcore.js', import.meta.url) }));
@@ -37,7 +38,7 @@ const VIEW_NAMES = { iso: 'Isometric View', front: 'Front View', back: 'Back Vie
 
 const S = {
   model: null, name: '', inst: [], view: N.newView(), style: 'half', custom: { edges: true, smooth: 'half', fill: true },
-  hidden: null, selected: null, savedViews: [], info: null, warnings: [], nodeWarnings: [], tool: null, normalMode: false, dirty: false, busy: 0, idle: null, treeShown: true, compass: true, triad: true,
+  hidden: null, selected: null, mv: 0, hv: 0, savedViews: [], info: null, warnings: [], nodeWarnings: [], tool: null, normalMode: false, dirty: false, busy: 0, idle: null, treeShown: true, compass: true, triad: true,
 };
 const mouse = new N.Mouse();
 const size = () => ({ w: cv.clientWidth, h: cv.clientHeight });
@@ -104,13 +105,14 @@ function frame() {
   const tB = pf && performance.now();
   R.drawView(g, { ...o, level, hidden: S.hidden, selected: S.selected });
   const tC = pf && performance.now();
+  sel.paint();
   if (S.compass) drawCompass($('compass'), true);
   if (S.triad) drawCompass($('triad'), false);
   if (pf) { pf.pre.push(tB - tA); pf.submit.push(tC - tB); pf.extra.push(performance.now() - tC); }
 }
 const redraw = () => { if (!S.dirty) { S.dirty = true; requestAnimationFrame(frame); } };
 /** the view changed by interaction: draw coarse now, the full mesh once it stops */
-function moving() { S.busy++; redraw(); clearTimeout(S.idle); S.idle = setTimeout(() => { S.busy = 0; redraw(); }, 150); }
+function moving() { S.busy++; sel.invalidate(); redraw(); clearTimeout(S.idle); S.idle = setTimeout(() => { S.busy = 0; sel.invalidate(); redraw(); }, 150); }
 
 const AXES = [['X', '#d02020', [1, 0, 0]], ['Y', '#1f9a1f', [0, 1, 0]], ['Z', '#2050d0', [0, 0, 1]]];
 let compassTips = [];
@@ -186,7 +188,7 @@ function openBuffer(buf, name, info = '', meta = {}) {
   try { tree = normalizeTree(m.tree, base(name), m.nt, m.edgeCount); } catch (e) { return failure('Cannot open ' + name, e.message); }
   S.inst = tree.instances;
   R.setScene(S.inst);
-  S.hidden = null; S.selected = new Uint8Array(S.inst.length);
+  S.hidden = null; S.selected = new Uint8Array(S.inst.length); S.mv++; S.hv++; sel.reset();
   buildTree(tree.nodes);
   t.push(performance.now());
   S.view = N.fitAll(S.view, aspect());
@@ -318,7 +320,7 @@ function buildTree(root) {
     const lb = el('span', '', label.replace(/</g, '&lt;')); lb.title = n.name; row.append(lb);
     const kids = el('div', 'kids' + (open ? ' open' : ''));
     car.onclick = e => { e.stopPropagation(); if (!has) return; const o = kids.classList.toggle('open'); car.classList.toggle('open', o); };
-    row.onclick = e => { select(instsOf(n), e.ctrlKey || e.metaKey); };
+    row.onclick = e => { select(instsOf(n), e.ctrlKey || e.metaKey ? true : e.shiftKey ? 'add' : false); };
     row.ondblclick = () => { if (has) car.onclick(new Event('x')); else zoomTo(instsOf(n)); };
     row.oncontextmenu = e => {
       e.preventDefault();
@@ -335,22 +337,36 @@ function buildTree(root) {
 }
 function paintTree() {
   if (!treeRoot) return;
+  // rows of the instances that own a selected face, edge or vertex are marked too (a lighter mark than a selected instance)
+  const owners = new Set([...sel.sub.face.values(), ...sel.sub.edge.values(), ...sel.sub.vertex.values()].map(x => x.inst));
   for (const [n, row] of rowOf) {
-    const ids = instsOf(n);
-    row.classList.toggle('sel', ids.length > 0 && ids.every(i => S.selected[i]));
+    const ids = instsOf(n), on = ids.length > 0 && ids.every(i => S.selected[i]);
+    row.classList.toggle('sel', on);
+    row.classList.toggle('sub', !on && owners.size > 0 && ids.some(i => owners.has(i)));
     row.classList.toggle('hid', ids.length > 0 && !!S.hidden && ids.every(i => S.hidden[i]));
   }
 }
-function select(ids, add) {
-  if (!add) S.selected.fill(0);
-  const on = add && ids.every(i => S.selected[i]) ? 0 : 1;
+/** the instances `ids` selected: `mode` false replaces the whole selection (faces, edges and vertices too), true toggles them, 'add' adds them */
+function select(ids, mode) {
+  if (!mode) { S.selected.fill(0); sel.clearSub(); }
+  const on = mode === true && ids.every(i => S.selected[i]) ? 0 : 1;
   for (const i of ids) S.selected[i] = on;
-  const n = S.selected.reduce((a, b) => a + b, 0);
-  msg(n === 0 ? 'Select an object or a command' : n === 1 ? S.inst[S.selected.indexOf(1)].name : `${n} objects selected`);
+  msg(sel.describe());
   paintTree(); redraw();
+}
+/** the tree shows the first selected instance's row: its ancestors opened, scrolled into view */
+function revealSelected() {
+  const i = S.selected ? S.selected.indexOf(1) : -1;
+  const row = i < 0 ? null : [...rowOf].find(([n]) => n.inst === i && !n.kids.length);
+  if (!row) return;
+  for (let e = row[1].parentElement; e && e.id !== 'tree'; e = e.parentElement) {
+    if (e.classList.contains('kids')) { e.classList.add('open'); const c = e.previousElementSibling && e.previousElementSibling.querySelector('.caret'); if (c) c.classList.add('open'); }
+  }
+  row[1].scrollIntoView({ block: 'nearest' });
 }
 function applyHidden() {
   if (S.hidden && !S.hidden.some(x => x)) S.hidden = null;
+  S.hv++; sel.invalidate();
   R.setHidden(S.hidden); paintTree(); redraw();
 }
 function setHiddenOf(ids, hide) {
@@ -384,6 +400,8 @@ function zoomTo(ids) {
   moving();
 }
 const instOfTri = t => { let a = 0, b = S.inst.length - 1; while (a < b) { const m = (a + b + 1) >> 1; if (S.inst[m].tri[0] <= t) a = m; else b = m - 1; } return S.inst.length && t >= S.inst[a].tri[0] && t < S.inst[a].tri[0] + S.inst[a].tri[1] ? a : -1; };
+
+const sel = createSelection({ S, R, cv, ov: $('ov'), camera: () => N.toGl(S.view), redraw: () => redraw(), select, instAtTri: instOfTri, msg, onChange: () => paintTree() });
 
 // ---- views and commands -----------------------------------------------------------------------------------------------
 function setView(name) { if (!S.model) return; S.view = N.standardView(S.view, name, aspect()); msg(VIEW_NAMES[name]); moving(); }
@@ -420,7 +438,7 @@ async function capturePng(W, H, { maxTile } = {}) {
   for (let i = 0; i < 600 && S.refining; i++) await new Promise(r => setTimeout(r, 50)); // the full mesh first
   const g = N.toGl(S.view), va = aspect(), ca = W / H;
   if (ca < va) g.tanHalf *= va / ca;
-  const px = R.capture(g, { ...styleOpts(), level: 0, hidden: S.hidden, selected: S.selected && S.selected.some(x => x) ? S.selected : null }, W, H, maxTile ? { maxTile } : {});
+  const px = R.capture(g, { ...styleOpts(), level: 0, hover: false, hidden: S.hidden, selected: S.selected && S.selected.some(x => x) ? S.selected : null }, W, H, maxTile ? { maxTile } : {});
   const c = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(W, H) : Object.assign(document.createElement('canvas'), { width: W, height: H });
   c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(px.buffer), W, H), 0, 0);
   return c.convertToBlob ? c.convertToBlob({ type: 'image/png' }) : new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('PNG encoding failed'))), 'image/png'));
@@ -488,7 +506,10 @@ const MENUS = {
     { sep: 1 }, { label: 'Notes and file information', key: 'I', disabled: () => !S.info, checked: () => $('notes').classList.contains('on'), act: toggleNotes }, { label: 'Save picture (PNG)...', disabled: noModel, act: pictureDialog },
   ],
   Edit: [
-    { label: 'Clear selection', key: 'Esc', disabled: () => !selectedIds().length, act: () => select([], false) },
+    { label: 'Clear selection', key: 'Esc', disabled: () => !sel.count(), act: () => select([], false) },
+    { head: 'Selection filter' }, ...FILTERS.map(f => ({ label: f[0].toUpperCase() + f.slice(1), checked: () => sel.filter === f, disabled: noModel, act: () => sel.setFilter(f) })),
+    { head: 'Selection trap' }, ...Object.entries(TRAPS).map(([k, v]) => ({ label: v, checked: () => sel.trap === k, disabled: noModel, act: () => { sel.setTrap(sel.trap === k ? null : k); syncToolbar(); } })),
+    { sep: 1 },
     { label: 'Hide / Show', key: 'H', disabled: noModel, act: hideShow }, { label: 'Swap visible space', disabled: noModel, act: swapVisible }, { label: 'Show all', disabled: () => !S.hidden, act: showAll },
   ],
   View: [
@@ -528,6 +549,9 @@ const TB = [
   { sep: 1 },
   { id: 'hide', icon: 'eye', tip: 'Hide / Show (H)', act: hideShow },
   { id: 'swap', icon: 'swap', tip: 'Swap visible space', act: swapVisible },
+  { sep: 1 },
+  { id: 'filter', icon: 'select', tip: 'Selection filter (what a click picks)', dd: () => FILTERS.map(f => ({ label: f[0].toUpperCase() + f.slice(1), checked: sel.filter === f, disabled: noModel, act: () => sel.setFilter(f) })) },
+  { id: 'trap', icon: 'trap', tip: 'Selection trap: rectangle, polygon or freehand (Esc ends)', dd: () => Object.entries(TRAPS).map(([k, v]) => ({ label: v, checked: sel.trap === k, disabled: noModel, act: () => { sel.setTrap(sel.trap === k ? null : k); syncToolbar(); } })) },
 ];
 function buildToolbar() {
   const bar = $('vtb');
@@ -540,7 +564,7 @@ function buildToolbar() {
     bar.append(b);
   }
 }
-function syncToolbar() { for (const [id, on] of [['pan', S.tool === 'pan'], ['rotate', S.tool === 'rotate'], ['normal', S.normalMode]]) $(id).classList.toggle('on', on); }
+function syncToolbar() { for (const [id, on] of [['pan', S.tool === 'pan'], ['rotate', S.tool === 'rotate'], ['normal', S.normalMode], ['trap', !!sel.trap]]) $(id).classList.toggle('on', on); }
 
 // ---- the mouse and keys ------------------------------------------------------------------------------------------------
 function gesture(g, e) {
@@ -553,6 +577,9 @@ function gesture(g, e) {
 }
 const ndc = e => { const r = cv.getBoundingClientRect(); return [2 * (e.clientX - r.left) / r.width - 1, 1 - 2 * (e.clientY - r.top) / r.height]; };
 const pos = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+/** the pointer in the canvas's own (device) pixels, as the id buffer has them */
+const devpos = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+const mods = e => ({ ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
 function pick(e) {
   if (!S.model) return null;
   const [x, y] = ndc(e), r = N.ray(S.view, x, y, aspect());
@@ -571,26 +598,34 @@ cv.onmousedown = e => {
     normalView(); down = null; return;
   }
   if (e.button === 0 && S.tool && !mouse.mid) { toolDrag = { x: e.clientX, y: e.clientY }; return; }
+  // a selection gesture: a trap tool, Shift + drag, or a plain left drag when the left button does not rotate
+  if (e.button === 0 && S.model && !mouse.mid && sel.ready() && (sel.trap || e.shiftKey || !mouse.leftRotates)) { sel.dragStart(...devpos(e), mods(e)); down = null; return; }
   const [x, y] = pos(e);
   mouse.down(e.button, x, y, e.ctrlKey);
   S.busy = mouse.mode() ? 1 : S.busy;
 };
 onmousemove = e => {
   if (toolDrag) { const g = { type: S.tool, dx: e.clientX - toolDrag.x, dy: e.clientY - toolDrag.y }; toolDrag = { x: e.clientX, y: e.clientY }; return gesture(g, e); }
+  if (sel.drawing) return sel.dragMove(...devpos(e));
   const [x, y] = pos(e); gesture(mouse.move(x, y), e);
+  // the pre-highlight follows the pointer while nothing is pressed
+  if (e.target === cv && !e.buttons && !mouse.mid && !mouse.held.size && S.model) sel.hoverAt(...devpos(e)); else if (e.target !== cv) sel.hoverOut();
 };
+cv.onmouseleave = () => sel.hoverOut();
+cv.ondblclick = () => { sel.closePoly(); };
 onmouseup = e => {
   const [x, y] = pos(e);
+  if (e.button === 0 && sel.dragging) { sel.dragEnd(...devpos(e), mods(e)); revealSelected(); down = null; return; }
   if (toolDrag) { toolDrag = null; S.busy = 0; redraw(); return; }
   const g = mouse.up(e.button, x, y);
   if (g && g.type === 'recentre') { const hit = pick(e); if (hit) { S.view = N.recentre(S.view, hit.p); redraw(); msg('Recentred'); } }
   // a left click that did not move selects the instance under the cursor
   if (e.button === 0 && down && Math.hypot(e.clientX - down.x, e.clientY - down.y) <= 3 && e.target === cv && S.model) {
-    const hit = pick(e), i = hit ? instOfTri(hit.tri) : -1;
-    if (i >= 0) select([i], e.ctrlKey); else if (!e.ctrlKey) select([], false);
+    if (sel.ready()) { sel.click(...devpos(e), mods(e)); revealSelected(); }
+    else { const hit = pick(e), i = hit ? instOfTri(hit.tri) : -1; if (i >= 0) select([i], e.ctrlKey ? true : e.shiftKey ? 'add' : false); else if (!e.ctrlKey && !e.shiftKey) select([], false); }
   }
   if (e.button === 0) down = null;
-  if (!mouse.mid && !mouse.held.size) { S.busy = 0; redraw(); }
+  if (!mouse.mid && !mouse.held.size) { S.busy = 0; sel.invalidate(); redraw(); }
 };
 cv.onwheel = e => {
   if (!$('wheel').checked || !S.model) return;
@@ -601,7 +636,8 @@ cv.onwheel = e => {
 };
 onkeydown = e => {
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
-  if (e.key === 'Escape') { if (modalClose) modalClose(); else if (popup) closePopup(); else if (S.normalMode) normalView(); else if (S.tool) toggleTool(S.tool); else select([], false); return; }
+  if (e.key === 'Escape') { if (modalClose) modalClose(); else if (popup) closePopup(); else if (sel.cancel()) { /* a selection gesture ended */ } else if (S.normalMode) normalView(); else if (S.tool) toggleTool(S.tool); else if (sel.trap) { sel.setTrap(null); syncToolbar(); } else select([], false); return; }
+  if (e.key === 'Enter' && sel.closePoly()) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('pickfiles').click(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase(), v = { 1: 'front', 2: 'back', 3: 'top', 4: 'bottom', 5: 'left', 6: 'right', 7: 'iso' }[k];
@@ -649,6 +685,6 @@ if (Q.get('compass') === '0') { S.compass = false; $('compass').style.display = 
 if (Q.get('triad') === '0') { S.triad = false; $('triad').style.display = 'none'; }
 if (STYLES[Q.get('mode')]) S.style = Q.get('mode');
 if (!R) failure('WebGL 2', 'this browser has no WebGL 2: the viewer cannot draw');
-window.__app = { S, frame, capturePng, views, renderNotes, toggleNotes, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
+window.__app = { S, sel, frame, capturePng, views, renderNotes, toggleNotes, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
 window.__view = () => S.view; // for tests
 if (Q.get('url')) { const t = performance.now(); decoderReady.then(() => fetch(Q.get('url'))).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); const b = await r.arrayBuffer(); window.__fetch = performance.now() - t; return openBuffer(b, Q.get('url'), '', { readMs: window.__fetch }); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }

@@ -254,5 +254,168 @@ const evs = w => ({
   check(w.localStorage.getItem('viewer3d.views:again2.kin2') === '[]', 'deleting the last view empties the store');
 }
 
+// ---- T4.5 selection: the id pass against the CPU renderer's pick, hover, click / Ctrl / Shift, box and trap, filter, clear, tree sync
+for (const file of ['meshes/assembly.kin2', 'meshes/part.kin2']) {
+  const tag = file.split('/')[1] + ': ';
+  const w = await load('preview.html?url=' + file), d = w.document, A = w.__app, sel = A.sel, cv = d.getElementById('c');
+  for (let i = 0; i < 300 && A.S.refining; i++) await sleep(50);
+  const W = cv.width, H = cv.height, rc = cv.getBoundingClientRect();
+  const at = (px, py) => ({ clientX: rc.left + px * rc.width / W, clientY: rc.top + py * rc.height / H });
+  const fire = (t, px, py, o = {}) => cv.dispatchEvent(new w.MouseEvent(t, { bubbles: true, ...at(px, py), button: o.b || 0, buttons: o.bs || 0, ctrlKey: !!o.ctrl, shiftKey: !!o.shift }));
+  const click = (px, py, o = {}) => { fire('mousedown', px, py, { ...o, bs: 1 }); fire('mouseup', px, py, o); };
+  const nsel = () => A.S.selected.reduce((a, b) => a + b, 0);
+  const sizes = () => [sel.sub.face.size, sel.sub.edge.size, sel.sub.vertex.size];
+  const same2 = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  check(sel.ready(), tag + 'selection is ready after the full mesh loaded');
+
+  // the id pass equals what the CPU renderer draws (frames of the other renderer, same camera): the face under each pixel
+  const { createLodRenderer } = await import('./raster.js');
+  const CR = await createLodRenderer(A.S.model), cam = A.N.toGl(A.S.view);
+  const fr = await CR.render(cam, W, H, { edges: true, keepDepth: true, level: 0 });
+  let tot = 0, agree = 0, bgOnly = 0, hits = [];
+  for (let y = 1; y < H; y += 7) for (let x = 2; x < W; x += 9) {
+    const g = sel.faceAt(x, y), c = CR.pick(fr, cam, x, y, 6), cf = c ? c.face : -1;
+    tot++; if (g === cf) { agree++; if (g >= 0 && hits.length < 400) hits.push([x, y, g]); } else if ((g < 0) !== (cf < 0)) bgOnly++;
+  }
+  check(tot > 1000 && agree / tot >= 0.985, tag + `the id pass equals the CPU pick on ${agree} of ${tot} pixels (${bgOnly} background/model differences)`);
+  check(hits.length > 50, tag + 'the model covers enough pixels to test');
+  // the instance of that face is the tree instance the CPU pick's triangle belongs to
+  let instOk = 0; for (const [x, y] of hits.slice(0, 100)) { const c = CR.pick(fr, cam, x, y, 6), h = sel.hitAt(x, y, 'instance'); if (h && h.inst === sel.ownerOfFace(c.face)) instOk++; }
+  check(instOk === Math.min(100, hits.length), tag + `the instance under a pixel is its face's owner (${instOk})`);
+
+  // hover: the pointer over a pixel pre-highlights (instance filter: the owner's faces; face filter: that face); time of a step
+  const [hx, hy, hg] = hits[Math.floor(hits.length / 2)];
+  sel.X.stats.hover.length = 0;
+  fire('mousemove', hx, hy); await sel.settle();
+  check(sel.hover && sel.hover.kind === 'instance' && sel.hover.gface === hg, tag + 'hover finds the instance under the pointer');
+  const rg = sel.faceRange(sel.hover.inst);
+  check(rg && rg[0] <= hg && hg < rg[1], tag + 'the pre-highlight range holds the hovered face');
+  sel.setFilter('face'); await sel.settle();
+  check(sel.hover && sel.hover.kind === 'face' && sel.hover.gface === hg, tag + 'face filter: hover is the face');
+  for (let i = 0; i < 40; i++) { const [x, y] = hits[(i * 7) % hits.length]; fire('mousemove', x, y); sel.tick(); await sleep(6); }
+  await sel.settle();
+  const hv = [...sel.X.stats.hover].sort((a, b) => a - b), med = hv[hv.length >> 1];
+  check(med < 1, tag + `a hover step costs ${med.toFixed(3)} ms median (p95 ${hv[Math.floor(hv.length * 0.95)].toFixed(3)}, max ${hv[hv.length - 1].toFixed(3)})`);
+  window.__hoverCost = window.__hoverCost || {}; window.__hoverCost[file] = { med, p95: hv[Math.floor(hv.length * 0.95)], max: hv[hv.length - 1], n: hv.length };
+  fire('mouseleave', hx, hy); sel.hoverOut();
+  check(!sel.hover, tag + 'the pre-highlight ends when the pointer leaves');
+  sel.setFilter('instance');
+
+  // the picture is unchanged by selecting and clearing
+  const view = A.N.toGl(A.S.view), opts = { edges: true, smooth: 'half', level: 0, hover: false, hidden: null, selected: null };
+  const shot0 = A.R.capture(view, opts, 320, 240);
+  // click, Ctrl, Shift (instance filter)
+  const [ax, ay] = hits[0];
+  const other = hits.find(([x, y, g]) => sel.ownerOfFace(g) !== sel.ownerOfFace(hits[0][2]));
+  click(ax, ay);
+  check(nsel() === 1 && A.S.selected[sel.ownerOfFace(hits[0][2])] === 1, tag + 'a click selects the instance under the pointer');
+  const row = [...d.querySelectorAll('#tree .row.sel')];
+  check(row.length >= 1, tag + 'the tree row of a 3D selection is marked');
+  if (other) {
+    click(other[0], other[1], { shift: true });
+    check(nsel() === 2, tag + 'Shift + click adds');
+    click(other[0], other[1], { ctrl: true });
+    check(nsel() === 1, tag + 'Ctrl + click on a selected instance removes it');
+    click(other[0], other[1], { ctrl: true });
+    check(nsel() === 2, tag + 'Ctrl + click on another instance adds it');
+    click(other[0], other[1]);
+    check(nsel() === 1 && A.S.selected[sel.ownerOfFace(other[2])] === 1, tag + 'a plain click replaces the selection');
+  }
+  click(2, 2); // the corner: background
+  check(sel.faceAt(2, 2) < 0 ? nsel() === 0 : true, tag + 'a click on the background clears');
+  // tree -> 3D with Shift
+  const leaves = [...d.querySelectorAll('#tree .row')].filter(r => r.querySelector('.caret.none'));
+  if (leaves.length > 1) {
+    A.select([], false);
+    leaves[0].click(); leaves[1].dispatchEvent(new w.MouseEvent('click', { bubbles: true, shiftKey: true }));
+    check(nsel() === 2, tag + 'tree: Shift + click adds the row');
+  }
+  A.select([], false);
+  // filter face: click selects one face; Ctrl toggles; the face id is the one under the pointer
+  sel.setFilter('face');
+  click(ax, ay);
+  check(sizes()[0] === 1 && nsel() === 0 && sel.sub.face.has(hits[0][2]), tag + 'face filter: a click selects the face');
+  check(d.querySelectorAll('#tree .row.sub').length >= 1, tag + 'the owner row of a selected face is marked in the tree');
+  click(ax, ay, { ctrl: true });
+  check(sizes()[0] === 0, tag + 'face filter: Ctrl + click on the selected face removes it');
+  click(ax, ay, { shift: true });
+  check(sizes()[0] === 1, tag + 'face filter: Shift + click adds the face');
+  // edge and vertex filters: find a pixel next to an edge
+  let edgeHit = null, vertHit = null;
+  for (const [x, y] of hits) {
+    if (!edgeHit) { const e = sel.hitAt(x, y, 'edge'); if (e) edgeHit = [x, y, e]; }
+    if (!vertHit) { const v = sel.hitAt(x, y, 'vertex'); if (v) vertHit = [x, y, v]; }
+    if (edgeHit && vertHit) break;
+  }
+  if (edgeHit) {
+    sel.setFilter('edge'); A.select([], false);
+    click(edgeHit[0], edgeHit[1]);
+    check(same2(sizes(), [0, 1, 0]) && sel.sub.edge.has(edgeHit[2].key), tag + 'edge filter: a click next to an edge selects the B-rep edge');
+    const ov = d.getElementById('ov').getContext('2d').getImageData(0, 0, d.getElementById('ov').width, d.getElementById('ov').height).data;
+    let lit = 0; for (let i = 3; i < ov.length; i += 4) if (ov[i]) lit++;
+    check(lit > 20, tag + `the selected edge is drawn on the overlay (${lit} px)`);
+  } else console.log('no edge near any sampled pixel: ' + tag);
+  if (vertHit) {
+    sel.setFilter('vertex'); A.select([], false);
+    click(vertHit[0], vertHit[1]);
+    check(same2(sizes(), [0, 0, 1]), tag + 'vertex filter: a click next to a vertex selects it');
+  }
+  // Esc clears every kind
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  check(sel.count() === 0 && same2(sizes(), [0, 0, 0]), tag + 'Escape clears instances, faces, edges and vertices');
+  sel.setFilter('instance');
+  // box selection: instance filter = the instances with a visible pixel in the rectangle (CPU frame as the reference)
+  const cpuInst = (x0, y0, x1, y1) => { const s = new Set(); for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { const c = CR.pick(fr, cam, x, y, 6); if (c) s.add(sel.ownerOfFace(c.face)); } return s; };
+  const bx0 = Math.floor(W * 0.2), by0 = Math.floor(H * 0.25), bx1 = Math.floor(W * 0.75), by1 = Math.floor(H * 0.7);
+  sel.setFilter('instance');
+  fire('mousedown', bx0, by0, { shift: true, bs: 1 }); fire('mousemove', (bx0 + bx1) / 2, (by0 + by1) / 2, { bs: 1 }); fire('mousemove', bx1, by1, { bs: 1 }); fire('mouseup', bx1, by1, { shift: true });
+  const ref = cpuInst(bx0, by0, bx1, by1), got = new Set(A.S.selected.map((v, i) => (v ? i : -1)).filter(i => i >= 0));
+  check([...ref].every(i => got.has(i)) && got.size <= ref.size + 3 && got.size > 0, tag + `Shift + drag selects the instances in the rectangle (${got.size}; CPU frame: ${ref.size})`);
+  const before = got.size;
+  sel.box(bx0, by0, bx1, by1, { ctrl: true });
+  check(nsel() === 0, tag + 'Ctrl + box on a selected set removes it (' + before + ' -> ' + nsel() + ')');
+  sel.box(bx0, by0, bx1, by1, {}); const b2 = nsel(); sel.box(0, 0, W, H, { shift: true });
+  check(b2 > 0 && nsel() >= b2, tag + `Shift + box adds (${b2} -> ${nsel()})`);
+  sel.box(0, 0, W, H, {});
+  const all = nsel();
+  check(all >= ref.size, tag + `a box over the whole view selects ${all} instances`);
+  A.select([], false);
+  // polygon trap: a polygon inside the rectangle selects no more than the rectangle, the rectangle as a polygon the same
+  const polyItems = sel.itemsIn({ type: 'poly', pts: [[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]] }), rectItems = sel.itemsIn({ type: 'rect', x0: bx0, y0: by0, x1: bx1, y1: by1 });
+  check(polyItems.length === rectItems.length, tag + `the rectangle as a polygon selects the same (${polyItems.length} = ${rectItems.length})`);
+  const tri = sel.itemsIn({ type: 'poly', pts: [[bx0, by0], [bx1, by0], [bx0, by1]] }).map(i => i.key);
+  check(tri.every(k => rectItems.some(i => i.key === k)) && tri.length <= rectItems.length, tag + `a triangle trap selects a subset (${tri.length} of ${rectItems.length})`);
+  // face, edge, vertex filters on a box
+  sel.setFilter('face'); sel.box(bx0, by0, bx1, by1, {});
+  const nf = sel.sub.face.size;
+  check(nf >= rectItems.length, tag + `face filter: a box selects ${nf} faces`);
+  A.select([], false);
+  sel.setFilter('edge'); sel.box(bx0, by0, bx1, by1, {});
+  const ne = sel.sub.edge.size; check(ne > 0 || !edgeHit, tag + `edge filter: a box selects ${ne} edges`);
+  A.select([], false);
+  sel.setFilter('vertex'); sel.box(bx0, by0, bx1, by1, {});
+  const nv = sel.sub.vertex.size; check(nv > 0 || !edgeHit, tag + `vertex filter: a box selects ${nv} vertices`);
+  // Edit menu and the status line
+  A.select([], false);
+  const edit = [...d.querySelectorAll('#menubar > div')][2];
+  edit.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+  const items = [...d.querySelectorAll('.popup .it')];
+  check(items.find(i => i.textContent.startsWith('Clear selection')).classList.contains('dis') && ['Instance', 'Face', 'Edge', 'Vertex'].every(n => items.some(i => i.textContent === n)), tag + 'Edit: Clear selection (disabled when nothing is selected) and the four filters');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  sel.setFilter('instance');
+  // the picture is as before once everything is cleared
+  A.select([], false); sel.hoverOut();
+  const shot1 = A.R.capture(A.N.toGl(A.S.view), opts, 320, 240);
+  let dif = 0; for (let i = 0; i < shot0.length; i++) if (shot0[i] !== shot1[i]) dif++;
+  check(dif === 0, tag + `the picture with nothing selected is unchanged by selecting and clearing (${dif} bytes differ)`);
+  // and a selected face does change it, a selected instance too
+  sel.setFilter('face'); sel.apply([{ kind: 'face', key: hits[0][2], gface: hits[0][2], inst: sel.ownerOfFace(hits[0][2]) }], false);
+  const shot2 = A.R.capture(A.N.toGl(A.S.view), { ...opts }, 320, 240);
+  let dif2 = 0; for (let i = 0; i < shot0.length; i++) if (shot0[i] !== shot2[i]) dif2++;
+  check(dif2 > 10, tag + `a selected face is drawn in the selection colour (${dif2} bytes differ)`);
+  A.select([], false); sel.setFilter('instance');
+}
+
 document.getElementById('out').textContent = fails.length ? 'FAILED\n' + fails.join('\n') : 'ALL PASS';
+window.__done = true; window.__hover = window.__hoverCost;
 </script>

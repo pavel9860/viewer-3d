@@ -10,15 +10,25 @@ import { LOOK, SMOOTH_EDGES } from './look.js';
 export { LOOK, SMOOTH_EDGES };
 const rgb = c => c.map(x => x / 255);
 
+// highlight of faces by their global id: the hovered range [hovR.x, hovR.y) and the selected faces (one texel per face id, nonzero = selected)
+const FACEST = `
+uniform uvec2 hovR; uniform uint fselOn; uniform highp usampler2D fsel;
+float faceState(uint id) {
+  if (id >= hovR.x && id < hovR.y) return 1.0;
+  if (fselOn != 0u && id != 0xffffffffu && texelFetch(fsel, ivec2(int(id & 4095u), int(id >> 12)), 0).r != 0u) return 2.0;
+  return 0.0;
+}`;
 const VS = `#version 300 es
-in vec3 p; in vec3 col; in vec3 nrm; uniform mat4 mv, proj; out vec3 vp; out vec3 vc; out vec3 vn;
-void main() { vec4 q = mv * vec4(p, 1.0); vp = q.xyz; vc = col; vn = mat3(mv) * nrm; gl_Position = proj * q; }`;
+in vec3 p; in vec3 col; in vec3 nrm; in uint lf; uniform mat4 mv, proj; out vec3 vp; out vec3 vc; out vec3 vn; flat out float vh;
+${FACEST}
+void main() { vec4 q = mv * vec4(p, 1.0); vp = q.xyz; vc = col; vn = mat3(mv) * nrm; vh = faceState(lf); gl_Position = proj * q; }`;
 const FS = `#version 300 es
-precision highp float; in vec3 vp; in vec3 vc; in vec3 vn; uniform float wire, hl; uniform vec3 plain, edgeCol, lightDir, selCol; uniform float ambient, spec, shine; uniform bool faces, smooth_; out vec4 o;
+precision highp float; in vec3 vp; in vec3 vc; in vec3 vn; flat in float vh; uniform float wire, hl, selMix, hovMix; uniform vec3 plain, edgeCol, lightDir, selCol, hovCol; uniform float ambient, spec, shine; uniform bool faces, smooth_; out vec4 o;
 void main() {
   vec3 base = mix(faces ? vc : plain, selCol, hl);
   // wire: how far the edge colour replaces the face colour (1: fully; a tangent edge shown half visible: half)
   if (wire > 0.0) { o = vec4(mix(base, edgeCol, wire), 1.0); return; }
+  if (vh > 1.5) base = mix(base, selCol, selMix); else if (vh > 0.5) base = mix(base, hovCol, hovMix);
   vec3 n = smooth_ ? normalize(vn) : normalize(cross(dFdx(vp), dFdy(vp)));
   vec3 v = normalize(-vp);
   if (dot(n, v) < 0.0) n = -n; // two-sided
@@ -33,11 +43,13 @@ void main() {
 // within its part picks the colour from a palette texture (the colour the expanded mesh would give that face).
 const VSI = `#version 300 es
 in vec3 p; in uint lf; in vec3 nrm; in vec3 im0; in vec3 im1; in vec3 im2; in vec3 it; in float if0;
-uniform mat4 mv, proj; uniform highp sampler2D pal; uniform vec3 noFace; uniform bool faces; out vec3 vp; out vec3 vc; out vec3 vn;
+uniform mat4 mv, proj; uniform highp sampler2D pal; uniform vec3 noFace; uniform bool faces; out vec3 vp; out vec3 vc; out vec3 vn; flat out float vh;
+${FACEST}
 void main() {
   mat3 m = mat3(im0, im1, im2);
   vec4 q = mv * vec4(m * p + it, 1.0); vp = q.xyz;
   uint id = uint(if0) + lf;
+  vh = lf == 0xffffffffu ? 0.0 : faceState(id);
   // the face colour is read only when it is shown (the fragment shader ignores it otherwise)
   vc = !faces ? vec3(0.0) : lf == 0xffffffffu ? noFace : texelFetch(pal, ivec2(int(id & 4095u), int(id >> 12)), 0).rgb;
   vn = mat3(mv) * (m * nrm); gl_Position = proj * q;
@@ -48,22 +60,41 @@ uniform vec2 ty; out float t; void main() { vec2 q = vec2((gl_VertexID << 1) & 2
 const BGFS = `#version 300 es
 precision highp float; in float t; uniform vec3 top, bottom; out vec4 o; void main() { o = vec4(mix(bottom, top, t), 1.0); }`;
 
+// The id pass (selection): the global id of the face under each pixel + 1 into an R32UI target, 0 for the background. The same
+// vertices, matrices, culling and depth as the picture, so the id under a pixel is the face that pixel shows.
+const VID = `#version 300 es
+in vec3 p; in uint lf; in vec3 im0; in vec3 im1; in vec3 im2; in vec3 it; in float if0; uniform mat4 mv, proj; flat out uint fid;
+void main() { mat3 m = mat3(im0, im1, im2); fid = uint(if0) + lf; gl_Position = proj * (mv * vec4(m * p + it, 1.0)); }`;
+const VIDF = `#version 300 es
+in vec3 p; in uint lf; uniform mat4 mv, proj; flat out uint fid;
+void main() { fid = lf; gl_Position = proj * (mv * vec4(p, 1.0)); }`;
+const FID = `#version 300 es
+precision highp float; precision highp int; flat in uint fid; out uint o; void main() { o = fid + 1u; }`;
+
 export function createGlRenderer(cv, { desynchronized = false, antialias = true, instanced = true } = {}) {
   const gl = cv.getContext('webgl2', { antialias, powerPreference: 'high-performance', desynchronized });
   if (!gl) return null;
   const sh = (t, src) => { const x = gl.createShader(t); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(x); return x; };
   const prog = gl.createProgram();
   gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
-  gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'col'); gl.bindAttribLocation(prog, 2, 'nrm'); gl.linkProgram(prog);
+  gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'col'); gl.bindAttribLocation(prog, 2, 'nrm'); gl.bindAttribLocation(prog, 3, 'lf'); gl.linkProgram(prog);
+  gl.vertexAttribI4ui(3, 0, 0, 0, 0); // the face id of a vertex array that has none (the edge lines): their fragments ignore it
   const prog2 = gl.createProgram();
   gl.attachShader(prog2, sh(gl.VERTEX_SHADER, VSI)); gl.attachShader(prog2, sh(gl.FRAGMENT_SHADER, FS));
   ['p', 'lf', 'nrm', 'im0', 'im1', 'im2', 'it', 'if0'].forEach((n, i) => gl.bindAttribLocation(prog2, i, n)); gl.linkProgram(prog2);
   if (!gl.getProgramParameter(prog2, gl.LINK_STATUS)) throw gl.getProgramInfoLog(prog2);
+  const progIdI = gl.createProgram(), progIdF = gl.createProgram();
+  gl.attachShader(progIdI, sh(gl.VERTEX_SHADER, VID)); gl.attachShader(progIdI, sh(gl.FRAGMENT_SHADER, FID));
+  ['p', 'lf', null, 'im0', 'im1', 'im2', 'it', 'if0'].forEach((n, i) => n && gl.bindAttribLocation(progIdI, i, n)); gl.linkProgram(progIdI);
+  gl.attachShader(progIdF, sh(gl.VERTEX_SHADER, VIDF)); gl.attachShader(progIdF, sh(gl.FRAGMENT_SHADER, FID));
+  gl.bindAttribLocation(progIdF, 0, 'p'); gl.bindAttribLocation(progIdF, 3, 'lf'); gl.linkProgram(progIdF);
+  for (const x of [progIdI, progIdF]) if (!gl.getProgramParameter(x, gl.LINK_STATUS)) throw gl.getProgramInfoLog(x);
+  const UID = [progIdI, progIdF].map(x => ({ mv: gl.getUniformLocation(x, 'mv'), proj: gl.getUniformLocation(x, 'proj') }));
   const bg = gl.createProgram();
   gl.attachShader(bg, sh(gl.VERTEX_SHADER, BGVS)); gl.attachShader(bg, sh(gl.FRAGMENT_SHADER, BGFS)); gl.linkProgram(bg);
   const vaoBg = gl.createVertexArray();
-  const U0 = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol'].map(n => [n, gl.getUniformLocation(prog, n)]));
-  const UI = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'pal', 'noFace'].map(n => [n, gl.getUniformLocation(prog2, n)]));
+  const U0 = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'selMix', 'hovMix', 'hovCol', 'hovR', 'fselOn', 'fsel'].map(n => [n, gl.getUniformLocation(prog, n)]));
+  const UI = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'selMix', 'hovMix', 'hovCol', 'hovR', 'fselOn', 'fsel', 'pal', 'noFace'].map(n => [n, gl.getUniformLocation(prog2, n)]));
   let mesh = null;
   // the bytes of the buffers and textures this renderer holds
   const mem = { bytes: 0 };
@@ -111,13 +142,13 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     const { nt, P: P0, org, sc, T, F, NC, closed } = m;
     const pal = new Map(), colour = f => { let h = pal.get(f); if (!h) pal.set(f, h = hue(f).map(Math.fround)); return h; };
     // split vertices by face: key (vertex, face) -> new index; the first corner's normal stands for the vertex
-    const map = new Map(), P = [], col = [], nrm = [], tri = new Uint32Array(nt * 3);
+    const map = new Map(), P = [], col = [], nrm = [], lf = [], tri = new Uint32Array(nt * 3);
     for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
       const v = T[3 * t + k], key = v * 4294967296 + F[t];
       let i = map.get(key);
       if (i === undefined) {
         i = P.length / 3; map.set(key, i);
-        P.push((P0[3 * v] - org[0]) * sc, (P0[3 * v + 1] - org[1]) * sc, (P0[3 * v + 2] - org[2]) * sc); col.push(...colour(F[t]));
+        P.push((P0[3 * v] - org[0]) * sc, (P0[3 * v + 1] - org[1]) * sc, (P0[3 * v + 2] - org[2]) * sc); col.push(...colour(F[t])); lf.push(F[t]);
         if (NC) nrm.push(NC[9 * t + 3 * k], NC[9 * t + 3 * k + 1], NC[9 * t + 3 * k + 2], 0);
       }
       tri[3 * t + k] = i;
@@ -129,6 +160,7 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     const bc = buf(gl.ARRAY_BUFFER, new Uint8Array(col.map(x => Math.round(x * 255)))); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.UNSIGNED_BYTE, true, 0, 0);
     bufs.push(bp, bc);
     if (NC) { bufs.push(buf(gl.ARRAY_BUFFER, new Int16Array(nrm))); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.SHORT, true, 8, 0); }
+    bufs.push(buf(gl.ARRAY_BUFFER, new Uint32Array(lf))); gl.enableVertexAttribArray(3); gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, 0, 0);
     bufs.push(buf(gl.ELEMENT_ARRAY_BUFFER, new IX(tri)));
     gl.bindVertexArray(null);
     return { vao, nt, vertices: n, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, closed, bufs, smooth: !!NC };
@@ -328,11 +360,9 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
    * opts: `fill` draw the triangles (false: only their depth, so edges are hidden-line); `edges` the B-rep edges;
    * `smooth` tangent edges, one of SMOOTH_EDGES' keys; `faces` per-face colours; `level` the detail level.
    */
-  function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0, hidden = null, selected = null, tile = null } = {}) {
-    if (!mesh) return;
-    const me = levelOf(level), U = me.instanced ? UI : U0;
-    // `tile` { W, H, x, y, w, h }: the part (x, y from the bottom left) of a W x H picture that is drawn into a w x h target
-    const w = tile ? tile.w : cv.width, h = tile ? tile.h : cv.height, r = view.r, t = view.t, tanHalf = view.tanHalf || Math.tan(0.4);
+  /** the model-view and projection matrices of `view` for a w x h target (`tile` { W, H, x, y, w, h }: the part (x, y from the bottom left) of a W x H picture) and the background's range */
+  function viewMatrices(view, w, h, tile) {
+    const r = view.r, t = view.t, tanHalf = view.tanHalf || Math.tan(0.4);
     const mv = new Float32Array([r[0], r[3], r[6], 0, r[1], r[4], r[7], 0, r[2], r[5], r[8], 0, t[0], t[1], t[2], 1]);
     const d0 = -t[2], f = 1 / tanHalf, a = tile ? tile.W / tile.H : w / h, fr = d0 + 1.1, nr = Math.max(d0 - 1.1, fr * 1e-4);
     const proj = new Float32Array([f / a, 0, 0, 0, 0, f, 0, 0, 0, 0, (fr + nr) / (nr - fr), -1, 0, 0, 2 * fr * nr / (nr - fr), 0]);
@@ -343,6 +373,13 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
       for (const c of [0, 4, 8, 12]) { proj[c] = (proj[c] - cx * proj[c + 3]) * sx; proj[c + 1] = (proj[c + 1] - cy * proj[c + 3]) * sy; }
       ty = [tile.y / tile.H, (tile.y + tile.h) / tile.H];
     }
+    return { mv, proj, ty };
+  }
+  function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0, hidden = null, selected = null, tile = null, hover = true } = {}) {
+    if (!mesh) return;
+    const me = levelOf(level), U = me.instanced ? UI : U0;
+    const w = tile ? tile.w : cv.width, h = tile ? tile.h : cv.height;
+    const { mv, proj, ty } = viewMatrices(view, w, h, tile);
     gl.viewport(0, 0, w, h);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.useProgram(bg);
@@ -353,6 +390,11 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     gl.uniformMatrix4fv(U.mv, false, mv); gl.uniformMatrix4fv(U.proj, false, proj);
     gl.uniform3fv(U.plain, rgb(LOOK.part)); gl.uniform3fv(U.selCol, rgb(LOOK.select)); gl.uniform1f(U.hl, 0); gl.uniform3fv(U.edgeCol, rgb(LOOK.edge)); gl.uniform3fv(U.lightDir, LOOK.light);
     gl.uniform1f(U.ambient, LOOK.ambient); gl.uniform1f(U.spec, LOOK.specular); gl.uniform1f(U.shine, LOOK.shininess); gl.uniform1i(U.faces, faces ? 1 : 0); gl.uniform1i(U.smooth_, me.smooth ? 1 : 0);
+    // faces highlighted by id: the hovered range and the selected faces
+    const hv = hover && hl.hov;
+    gl.uniform1f(U.selMix, LOOK.selectMix); gl.uniform1f(U.hovMix, LOOK.hoverMix); gl.uniform3fv(U.hovCol, rgb(LOOK.hover));
+    gl.uniform2ui(U.hovR, hv ? hv[0] : 0, hv ? hv[1] : 0); gl.uniform1ui(U.fselOn, hl.on ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, hl.tex); gl.uniform1i(U.fsel, 1); gl.activeTexture(gl.TEXTURE0);
     if (me.closed) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
     gl.uniform1f(U.wire, 0);
@@ -417,6 +459,116 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     gl.bindVertexArray(null);
   }
 
+  // ---- highlight by face id and the id pass (selection) --------------------------------------------------------------------
+  const hl = { hov: null, on: false, tex: gl.createTexture(), sized: false };
+  gl.bindTexture(gl.TEXTURE_2D, hl.tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, 1, 1, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array(1));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  /** the hovered faces' global ids [lo, hi) (or null); the caller redraws */
+  function setHover(range) { hl.hov = range; }
+  /** the selected faces: a set of global face ids (or null); drawn mixed with the selection colour. The picture is the same when both are empty */
+  function setFaces(faces) {
+    hl.on = !!(faces && faces.size);
+    gl.bindTexture(gl.TEXTURE_2D, hl.tex);
+    if (hl.on) {
+      let top = 0; for (const f of faces) if (f > top) top = f;
+      const tw = 4096, th = Math.ceil((top + 1) / tw), px = new Uint8Array(tw * th);
+      for (const f of faces) px[f] = 1;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, tw, th, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, px); hl.sized = true;
+    } else if (hl.sized) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, 1, 1, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array(1)); hl.sized = false; }
+  }
+  // the id target: R32UI colour (face id + 1, 0 = background) and a depth renderbuffer, the size of the canvas, made on the first id pass
+  const idt = { fb: null, tex: null, depth: null, w: 0, h: 0, bytes: 0 };
+  function idTarget(w, h) {
+    if (idt.fb && idt.w === w && idt.h === h) return true;
+    if (idt.fb) { gl.deleteFramebuffer(idt.fb); gl.deleteTexture(idt.tex); gl.deleteRenderbuffer(idt.depth); mem.bytes -= idt.bytes; idt.fb = null; }
+    const fb = gl.createFramebuffer(), tex = gl.createTexture(), depth = gl.createRenderbuffer();
+    gl.bindTexture(gl.TEXTURE_2D, tex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    Object.assign(idt, { fb, tex, depth, w, h, bytes: 8 * w * h }); mem.bytes += idt.bytes;
+    if (!ok) { idt.fb = null; return false; }
+    return true;
+  }
+  /**
+   * The id pass: the full mesh (level 0) drawn with the picture's camera and size into the id target: every pixel holds the global id
+   * of the face it shows + 1. `hidden` and `selected` as for `drawView` (hidden instances are not drawn). False when the GPU cannot.
+   */
+  function drawIds(view, { hidden = null, selected = null } = {}) {
+    if (!mesh) return false;
+    const w = cv.width, h = cv.height, me = levelOf(0);
+    if (!idTarget(w, h)) return false;
+    const { mv, proj } = viewMatrices(view, w, h, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, idt.fb); gl.viewport(0, 0, w, h);
+    gl.clearBufferuiv(gl.COLOR, 0, new Uint32Array(4)); gl.depthMask(true); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST); if (me.closed) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
+    gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
+    const k = me.instanced ? 0 : 1;
+    gl.useProgram(k ? progIdF : progIdI); gl.uniformMatrix4fv(UID[k].mv, false, mv); gl.uniformMatrix4fv(UID[k].proj, false, proj);
+    if (me.instanced) {
+      const lay = layoutOf(hidden, selected);
+      for (const g of lay.groups) {
+        const n = g.nUn + g.nSel; if (!n) continue;
+        const pg = me.parts.get(g.part);
+        gl.bindVertexArray(pg.vao); instancePointers(lay.buf, g.first);
+        gl.drawElementsInstanced(gl.TRIANGLES, pg.nt * 3, pg.type, 0, n);
+      }
+    } else {
+      gl.bindVertexArray(me.vao);
+      if (!hidden || !mesh.inst) gl.drawElements(gl.TRIANGLES, me.nt * 3, me.type, 0);
+      else {
+        const ib = me.type === gl.UNSIGNED_INT ? 4 : 2;
+        let from = -1, to = -1;
+        const flush = () => { if (from >= 0) gl.drawElements(gl.TRIANGLES, (to - from) * 3, me.type, from * 3 * ib); from = -1; };
+        mesh.inst.forEach((x, i) => {
+          if (hidden[i]) return;
+          if (from >= 0 && to === x.tri[0]) to += x.tri[1]; else { flush(); from = x.tri[0]; to = from + x.tri[1]; }
+        });
+        flush();
+      }
+    }
+    gl.bindVertexArray(null); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return true;
+  }
+  // an id read that does not wait for the GPU: the pixel is copied into a pixel-pack buffer and a fence tells when it can be mapped
+  const pend = [], pbos = [];
+  /** ask for the id (face + 1) of pixel (x, y) of the last id pass; `tag` comes back with the answer from `pollIds` */
+  function requestId(x, y, tag) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, idt.fb);
+    const pbo = pbos.pop() || gl.createBuffer();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
+    gl.readPixels(x, idt.h - 1 - y, 1, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    pend.push({ pbo, fence: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), x, y, tag }); gl.flush();
+  }
+  /** the requests the GPU has finished, oldest first: `{ x, y, tag, id }` */
+  function pollIds() {
+    const done = [];
+    while (pend.length) {
+      const q = pend[0], st = gl.clientWaitSync(q.fence, 0, 0);
+      if (st !== gl.ALREADY_SIGNALED && st !== gl.CONDITION_SATISFIED) break;
+      pend.shift(); gl.deleteSync(q.fence);
+      const out = new Uint32Array(4);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, q.pbo); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      pbos.push(q.pbo); done.push({ x: q.x, y: q.y, tag: q.tag, id: out[0] });
+    }
+    return done;
+  }
+  /** the ids (face + 1, 0 for the background) of the pixels x0.., y0.. (from the top left) of a w x h rectangle of the last id pass, rows from the top */
+  function readIds(x0, y0, w, h) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, idt.fb);
+    const raw = new Uint32Array(w * h * 4), out = new Uint32Array(w * h);
+    gl.readPixels(x0, idt.h - y0 - h, w, h, gl.RGBA_INTEGER, gl.UNSIGNED_INT, raw);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) out[r * w + c] = raw[4 * ((h - 1 - r) * w + c)];
+    return out;
+  }
+
   /** the viewer's drag angles (`rot`: about x, about y) or the 9 rotation rows, with a pan and a distance */
   function draw(rot, pan, dist, opts) {
     const cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist);
@@ -460,5 +612,5 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     for (let i = 3; i < out.length; i += 4) out[i] = 255;
     return out;
   }
-  return { gl, memory: () => mem.bytes, load, loadEdges: loadMeshEdges, levelCount, draw, drawView, setScene, setHidden, capture };
+  return { gl, memory: () => mem.bytes, load, loadEdges: loadMeshEdges, levelCount, draw, drawView, setScene, setHidden, capture, setHover, setFaces, drawIds, readIds, requestId, pollIds, pendingIds: () => pend.length, idSize: () => [idt.w, idt.h] };
 }

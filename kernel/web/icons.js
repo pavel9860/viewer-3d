@@ -28,6 +28,9 @@ const PATHS = {
   product: `<path ${S} d="M4 7h16v12H4zM8 7V4h8v3"/>`,
   part: `<path ${S} d="M12 3l8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 4.5 8-4.5M12 12v9"/>`,
   instance: `<path ${S} d="M5 6h10v10H5z M9 10h10v10H9z"/>`,
+  // Selection filter: a pointer arrow; selection trap: a dashed rectangle with a pointer
+  select: `<path ${S} d="M6 3l12 8-5.2 1.2L10 18z"/>`,
+  trap: `<rect ${S} x="3" y="4" width="14" height="11" stroke-dasharray="3 2.4"/><path ${S} stroke="${ACC}" d="M13 12l8 5-3.4.8L16 21z"/>`,
   caret: `<path ${S} d="M9 6l6 6-6 6"/>`,
   open: `<path ${S} d="M3 7h6l2 2h10v10H3z"/>`,
   camera: `<path ${S} d="M3 8h4l1.5-2h7L17 8h4v11H3z"/><circle ${S} cx="12" cy="13" r="3.4"/>`,

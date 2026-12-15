@@ -10,6 +10,8 @@ export const LOOK = {
   specular: 0.3, shininess: 40, // Blinn-Phong highlight (strength, exponent)
   select: [255, 150, 30],       // selected instances (mixed into the part colour)
   selectMix: 0.7,
+  hover: [90, 190, 255],        // the face under the cursor (pre-highlight)
+  hoverMix: 0.55,
 };
 /** how tangent edges are drawn: how far their colour goes to the edge colour */
 export const SMOOTH_EDGES = { hidden: 0, half: 0.5, full: 1 };
