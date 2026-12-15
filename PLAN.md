@@ -187,3 +187,20 @@ Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) onc
 - U6 Visual reviews: UI groups (Phase 4), CATIA feature trees (T6.3), smooth-edge intensity, renders in `renders/` (cgm-faces, cgm-edges, cgm-leftovers).
 - U7 2D drawings (CATDrawing, DXF view) in scope or not.
 - U8 CATPart encoder: CATIA test files waiting in `renders/catpart-test/` (open? names shown? solid red?), template in code vs copied sample. Paused while the viewer is the scope.
+- U9 Keep or remove `?expand=1` in `gl.js` (~10 lines, reference path for `gl_instanced_test`); stripe present as default or not (faster on small scenes, slower on large).
+- U10 T3.6 changes output (LOD, occlusion): approve the pixel difference before it starts.
+
+## 7. Working rules and baseline (from the hand-off of 2026-12-15)
+
+Open beyond the task list: T0.5 leftovers (30 MB DXF `bad_alloc` under 8 GB, 6 "unreferenced-polylines" DXFs, `preview_test` middle click); T3.7 pick not wired into the WebGL UI (needs a WebGL id pass or a CPU frame per pick) and returns file face/edge indices, not D6 source ids; tessellation bugs not investigated (one STEP with self-crossing edges, flipped normals at edge_ratio 0.1; two STEP inputs with faces ~1.5 % of the diagonal off their surface); 2 of 35 mixed CATParts disagree between stored mesh and B-rep area; T3.0 Done-when needs a headed run on a quiet host (Nvidia driver broken here); T2.3 "decodes faster" unmet.
+
+Baseline failures (not regressions): `cargo test` none (2026-12-15); `ctest` `corpus` (15 overwritten CATParts, U5) and `perf` (timing under load); `render_test` time budgets on a loaded host. Node tests (`files_test`, `pool_test`, `scene_test`, `pick_test`) use git-ignored fixtures in `kernel/web/fixtures/` and `kernel/web/meshes/`. CI never ran on GitHub.
+
+Rules:
+- Push only `git push origin main:refs/heads/phase0-cleanup`; never to `main`, no tags.
+- Test server: `PORT=18431 python3 kernel/web/serve.py`, stop with `fuser -k 18431/tcp` (never `pkill -f`; port 8765 is another project). Browser tests: `preview_test.html`, `files_ui_test.html`, `present_test.html`, `gl_instanced_test.html`, `pick_test.html`.
+- Emscripten 7.0.0 in `~/emsdk` (`source ~/emsdk/emsdk_env.sh`); rebuild the git-ignored WASM outputs (`web/k.wasm`, `kbrep.wasm`, `cadcore.wasm`, `cadcore.js`) after pulling.
+- `tools/private_guard.py` (git hooks) refuses sample and file names in commits: use neutral names.
+- Benchmarks only on a quiet host (`cpu_bench_runs.py` gating); a gain under the scene's spread is not a gain. Frame-hash check: `raster_bench` with `HASHES`.
+- Never write the Claude memory directory; decisions go here.
+- Not verified: files over the parity size limits (1 MB cadcore, 3 MB STEP, 600 KB CGM), real OS drag-and-drop and folder dialog, clippy/rustfmt/clang-format in CI.
