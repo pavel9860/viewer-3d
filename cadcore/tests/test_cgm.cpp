@@ -604,13 +604,14 @@ TEST_CASE("CGM p-curves: a circle between two distinct vertices is never a whole
     // An edge curve whose map to a circle p-curve covers one full period of both curves gives the edge no extent on the circle;
     // the coedge then runs over the circle record's own range (cgm_model.cpp, full_period_range). Before that rule such coedges
     // were decoded as full turns, which no edge between two vertices is.
-    std::size_t circles = 0, turns = 0;
+    std::size_t parts = 0, circles = 0, turns = 0;
     for (const char* key : {"cgm.part.1", "cgm.part.2", "cgm.part.3", "cgm.part.4", "cgm.part.5", "cgm.part.6", "cgm.part.7", "cgm.part.8", "cgm.part.9", "cgm.part.10",
                             "cgm.part.11", "cgm.part.12", "cgm.part.13", "cgm.part.14", "cgm.part.15", "cgm.part.16", "cgm.part.17", "cgm.part.18", "cgm.part.19", "cgm.part.20", "cgm.part.21", "cgm.part.22", "cgm.part.23", "cgm.part.24"}) {
         if (!testsupport::manifest().count(key)) continue;
         std::vector<std::uint8_t> keep;
         const auto st = stream(key, keep);
         const cgm::Ir ir = cgm::decode(st);
+        ++parts;
         for (const auto& c : ir.coedges) {
             const auto& pc = ir.pcurves[c.pcurve];
             if ((pc.kind != cgm::PcCircle && pc.kind != cgm::PcLine) || ir.edges[c.edge].v0 == ir.edges[c.edge].v1) continue;
@@ -622,6 +623,7 @@ TEST_CASE("CGM p-curves: a circle between two distinct vertices is never a whole
             if (std::abs(std::abs(c.t1 - c.t0) - period) <= 1e-6 * period) ++turns;
         }
     }
+    if (parts == 0) return;  // no corpus parts listed (e.g. CI without samples)
     CHECK(circles > 0);
     CHECK(turns == 0);
 }
