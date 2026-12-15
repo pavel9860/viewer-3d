@@ -1,7 +1,7 @@
 // The one scene tree of the page. Every format arrives as the viewer's mesh file with a TREE section in this layout (written
 // by cadcore/src/core/viewmesh.cpp for decoded files and kernel/step/src/assembly.rs for STEP assemblies):
 //   {format, unit_to_mm, warnings: [string], nodes: Node, instances: [{name, tri: [first, count], face: [first, count], edge?: [first, count]}]}
-//   Node = {name, inst: instance index or -1, kids: [Node], props?: [[key, value]]}
+//   Node = {name, inst: instance index or -1, kids: [Node], props?: [[key, value]], warnings?: [string]}  (a loss that belongs to one node)
 // `normalizeTree` checks it against the mesh and fills what a writer may leave out, so the rest of the page has one shape to read.
 
 /** @returns the tree with defaults filled; throws an Error naming the first thing that does not hold */
@@ -18,6 +18,8 @@ export function normalizeTree(tree, name, nt, ne = 0) {
     if (typeof n.name !== 'string' || !Array.isArray(n.kids)) bad('a node needs name and kids');
     n.inst = n.inst ?? -1;
     n.props = n.props ?? [];
+    n.warnings = n.warnings ?? [];
+    if (!Array.isArray(n.warnings) || n.warnings.some((w) => typeof w !== 'string')) bad(`node ${n.name}: warnings must be strings`);
     if (n.inst >= 0) { if (n.inst >= out.instances.length || used.has(n.inst)) bad(`instance ${n.inst} missing or used twice`); used.add(n.inst); }
     n.kids.forEach((k) => walk(k, depth + 1));
   };
@@ -35,3 +37,9 @@ export function normalizeTree(tree, name, nt, ne = 0) {
 
 /** the leaf instances below a node, in tree order */
 export function instancesOf(n) { return [...(n.inst >= 0 ? [n.inst] : []), ...n.kids.flatMap(instancesOf)]; }
+
+/** the warnings of single nodes as [{path: 'Product / Part', text}], in tree order (the file's own warnings are `tree.warnings`) */
+export function nodeWarnings(n, path = []) {
+  const p = [...path, n.name];
+  return [...(n.warnings ?? []).map((text) => ({ path: p.join(' / '), text })), ...n.kids.flatMap((k) => nodeWarnings(k, p))];
+}
