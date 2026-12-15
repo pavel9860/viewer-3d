@@ -125,6 +125,7 @@ Each task: what, then **done when**. Phases run in order; tasks inside a phase a
   **Done when** every corpus scene stays <= 16.6 ms while navigating, full detail on release.
 - T3.7 Picking from the renderer's id buffer (`KEEP_DEPTH` frame has triangle ids): instance, face, edge, vertex under the
   cursor in under 1 ms.
+  Status 2026-12-15: done as an API (`kernel/web/pick.js`, `renderer.pick(frame, cam, x, y)`): instance, face, file triangle, point, nearest vertex, nearest B-rep edge of the picked face (exact file edge index) within a radius; 1-50 us per pick. The id buffer holds triangle ids only (edges are drawn into the colour), so edge and vertex come from the picked triangle's record data. Not wired into the WebGL UI (it needs the CPU renderer's frame; `preview.js` draws with `gl.js`). Tests: `web/pick_test.mjs` (Node, synthetic), `web/pick_test.html` (renderer).
 
 ### Phase 4: CATIA V5-like UI (P3)
 Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) once per group.

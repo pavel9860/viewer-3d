@@ -1,5 +1,6 @@
 import { LOOK, SMOOTH_EDGES } from './look.js';
 import { openFile, readChunk, readEdges, readInstances, readTree } from './kins2.js';
+import { pickAt, pickSource } from './pick.js';
 
 // CPU renderer for kernel meshes (used when WebGL is unavailable, and as the tested reference path).
 //
@@ -446,7 +447,7 @@ function loadEdges(rt, ed) {
   }
   const pp = put(rt, ed.P), pw = put(rt, words);
   rt.X.raster_edge_bounds(pp, ed.np, pw, ne);
-  return { ne, np: ed.np, p: pp, w: pw, words: new Uint32Array(rt.mem.buffer.slice(pw, pw + 4 * EW * ne)), EW, face, plain, faces: null, E: ed.E };
+  return { ne, np: ed.np, P: ed.P, p: pp, w: pw, words: new Uint32Array(rt.mem.buffer.slice(pw, pw + 4 * EW * ne)), EW, face, plain, faces: null, E: ed.E };
 }
 /** the edge colours for per-face colours or the plain part colour (the words' fourth entry) */
 function edgeColours(rt, o, faces) {
@@ -532,6 +533,9 @@ export async function createRenderer(m, nthreads = 4, edges = null) {
   return makeRenderer(rt, nw, m, {
     kind: 0, flags: 0, hasEdges: !!ed, esegs, recs: ranges.map(([a, b]) => RPT * (b - a) + 1), words: 16 + 5 * nw,
     argBlock, prepare: faces => { if (ed) edgeColours(rt, ed, faces); },
+    // what `pick` reads: the one identity instance of the reordered mesh (edges in the same scaled coordinates)
+    pickSource: () => pickSource({ ni: 1, tri0: new Uint32Array([0, nt]), part: null, face0: [0], M: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0],
+      parts: [{ T: m.T, F: m.F, P: m.P, org: m.org, sc: m.sc, perm: m.perm, vperm: m.vperm, edges: ed && ed.E ? { P: ed.P, E: ed.E } : null }] }),
   });
 }
 
@@ -701,7 +705,10 @@ function makeRenderer(rt, nw, m, src) {
       return { bin: binned, tris, shade: Math.max(0, noEdges - tris), edges: Math.max(0, all - noEdges) };
     }
   }
-  return { render, profile, threads: nw };
+  let psrc = null;
+  /** what is under pixel (x, y) of a frame this renderer made with `keepDepth` (and the same `cam`): see pick.js; null for background */
+  const pick = (fr, cam, x, y, radius) => pickAt(psrc ||= src.pickSource(), cam, fr, x, y, radius);
+  return { render, profile, pick, threads: nw };
 }
 
 /**
@@ -737,7 +744,7 @@ export async function createInstRenderer(m, k, nthreads = 4) {
       X.raster_edge_bounds(pep, E.np, pw, ne);
     }
     X.raster_part_set(ptable, pi, pv, pt, pn, pf, pnc, pcl, L.nv, L.nt, pep, ne > 0 ? E.np : 0, pw, ne, pef, cacheEntries);
-    const o = { nt: L.nt, segs, hasEdges: ne > 0 };
+    const o = { nt: L.nt, segs, hasEdges: ne > 0, pick: { T: r.T, F: r.F, P: r.P, org: g.org, sc: g.sc, perm: r.perm, vperm: r.vperm, edges: E && ne > 0 ? { P: E.P, E: E.E } : null } };
     cacheEntries += L.nv + 1;
     return o;
   });
@@ -780,6 +787,16 @@ export async function createInstRenderer(m, k, nthreads = 4) {
   return makeRenderer(rt, nw, { lo: m.lo, hi: m.hi, chord: m.chord, anyClosed }, {
     kind: 1, flags: 128, hasEdges: anyEdges, esegs: segsOf, recs: trisOf.map(n => RPT * n + 1), words: 16,
     argBlock, prepare: () => {},
+    // what `pick` reads: the instances in the order the renderer numbers their triangles
+    pickSource: () => {
+      const ni = sc.ni, tri0 = new Uint32Array(ni + 1), M = new Float64Array(9 * ni), t = new Float64Array(3 * ni);
+      for (let i = 0; i < ni; i++) {
+        tri0[i + 1] = tri0[i] + info[sc.inst.part[i]].nt;
+        for (let q = 0; q < 9; q++) M[9 * i + q] = sc.s * sc.inst.M[9 * i + q];
+        for (let q = 0; q < 3; q++) t[3 * i + q] = sc.s * (sc.inst.t[3 * i + q] - sc.c[q]);
+      }
+      return pickSource({ ni, tri0, part: sc.inst.part, face0: sc.inst.face0, M, t, parts: info.map(o => o.pick) });
+    },
   });
 }
 
@@ -810,6 +827,8 @@ export async function createLodRenderer(m, nthreads = 4, px = 1) {
       const fr = await (await get(k)).render(cam, w, h, opts);
       return { ...fr, level: k, nt: m.levels[k].nt };
     },
+    /** what is under pixel (x, y) of a frame from `render` with `keepDepth` (the id buffer is of the frame's level) */
+    pick(fr, cam, x, y, radius) { return rs.get(fr.level).pick(fr, cam, x, y, radius); },
     async profile(cam, w, h, opts = {}) {
       const k = opts.level ?? pickLevel(m, cam, h, opts.px ?? px);
       return { ...(await (await get(k)).profile(cam, w, h, opts)), level: k, nt: m.levels[k].nt };
