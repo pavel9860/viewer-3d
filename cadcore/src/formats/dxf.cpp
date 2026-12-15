@@ -535,6 +535,49 @@ private:
     std::size_t paper_ = 0, hidden_ = 0, attdefs_ = 0;
 };
 
+// Drops what no INSERT chain from the model space reaches: a block decoded for an INSERT whose XCLIP replaced it by a clipped
+// copy leaves the unclipped block node (and its meshes and polylines) behind. Order of the kept items is unchanged.
+void prune_unreachable(Scene& s) {
+    std::vector<char> node_seen(s.nodes.size(), 0), mesh_used(s.meshes.size(), 0), line_used(s.polylines.size(), 0);
+    std::vector<std::uint32_t> stack{0};
+    while (!stack.empty()) {
+        const std::uint32_t id = stack.back();
+        stack.pop_back();
+        if (node_seen[id]) continue;
+        node_seen[id] = 1;
+        for (auto m : s.nodes[id].meshes) mesh_used[m] = 1;
+        for (auto l : s.nodes[id].polylines) line_used[l] = 1;
+        for (auto c : s.nodes[id].children) stack.push_back(c);
+    }
+    auto all = [](const std::vector<char>& v) { return std::find(v.begin(), v.end(), 0) == v.end(); };
+    if (all(node_seen) && all(mesh_used) && all(line_used)) return;
+    auto remap = [](const std::vector<char>& keep) {
+        std::vector<std::uint32_t> to(keep.size(), 0xffffffffu);
+        std::uint32_t n = 0;
+        for (std::size_t i = 0; i < keep.size(); ++i)
+            if (keep[i]) to[i] = n++;
+        return to;
+    };
+    const auto nmap = remap(node_seen), mmap = remap(mesh_used), lmap = remap(line_used);
+    auto compact = [](auto& v, const std::vector<std::uint32_t>& to) {
+        std::size_t o = 0;
+        for (std::size_t i = 0; i < v.size(); ++i)
+            if (to[i] != 0xffffffffu) {
+                if (o != i) v[o] = std::move(v[i]);
+                ++o;
+            }
+        v.resize(o);
+    };
+    compact(s.nodes, nmap);
+    compact(s.meshes, mmap);
+    compact(s.polylines, lmap);
+    for (Node& n : s.nodes) {
+        for (auto& m : n.meshes) m = mmap[m];
+        for (auto& l : n.polylines) l = lmap[l];
+        for (auto& c : n.children) c = nmap[c];
+    }
+}
+
 Scene decode(ByteView data, const DecodeOptions& options) {
     const GroupStream gs = read_groups(data, options.threads);
     const Document doc = parse_document(gs);
@@ -543,6 +586,7 @@ Scene decode(ByteView data, const DecodeOptions& options) {
     scene.unit_to_mm = insunits_to_mm(doc.insunits);
     Builder b(doc, scene);
     b.build_model_space();
+    prune_unreachable(scene);
     b.report();
     for (const auto& s : doc.unknown_sections) scene.notes.push_back("unknown section " + s + " skipped");
     if (!gs.saw_eof) scene.notes.push_back("no EOF marker");
