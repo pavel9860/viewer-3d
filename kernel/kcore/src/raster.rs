@@ -1028,11 +1028,12 @@ fn tri(r: &Rec, rid: i32, t: &mut Tile) {
             while xe >= xs && !inside(r0, r1, r2, xe - minx) { xe -= 1; }
             if xs <= xe {
                 let i = (xs - minx) as f64;
-                let row = (yy as usize - t.y0) * TS - t.x0;
                 let ry = yy as usize - t.y0;
+                // tile-relative offsets: the row start alone (ry * TS - x0) can dip below zero when ry is 0
+                let row = ry * TS;
                 t.rlo[ry] = t.rlo[ry].min((xs - t.x0 as i64) as u8);
                 t.rhi[ry] = t.rhi[ry].max((xe + 1 - t.x0 as i64) as u8);
-                won |= span(t, row + xs as usize, row + xe as usize + 1, depth_at(r0 + a0 * i, r1 + a1 * i, r2 + a2 * i), dzdx, zlo, zhi, rid, r.tid);
+                won |= span(t, row + (xs as usize - t.x0), row + (xe as usize - t.x0) + 1, depth_at(r0 + a0 * i, r1 + a1 * i, r2 + a2 * i), dzdx, zlo, zhi, rid, r.tid);
             }
         }
         r0 += b0;
