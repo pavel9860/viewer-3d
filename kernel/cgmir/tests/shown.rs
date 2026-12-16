@@ -2,7 +2,7 @@
 //!
 //! The always-run test uses the committed synthetic cube. The corpus test meshes the displayed shells of parts that have both a stored
 //! tessellation and a B-rep and compares the area with the stored one; it needs the untracked samples (key -> path table
-//! `samples/local_tests.tsv`, keys `cgm.shown.N`) and a built `cadcore/build/cadcli`, and says so and passes without them.
+//! `samples/local_tests.tsv`, keys `cgm.shown.N`, `cgm.split.1`) and a built `cadcore/build/cadcli`, and says so and passes without them.
 use cgmir::cgm::Model;
 use cgmir::cgm_mesh::{displayed_shells, edge_bbox, is_reference_plane, shown_shells, stats, tessellate_with, SHOWN_LISTS};
 use std::path::{Path, PathBuf};
@@ -47,7 +47,7 @@ fn field(json: &str, key: &str) -> Option<f64> {
 fn displayed_area_matches_the_stored_tessellation() {
     let cadcli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cadcore/build/cadcli");
     let mut run = 0;
-    for n in 1..=6 {
+    for n in 1..=8 {
         let key = format!("cgm.shown.{n}");
         let Some(part) = key_path(&key) else { continue };
         if !cadcli.exists() { eprintln!("no cadcore/build/cadcli: {key} not checked"); return; }
@@ -59,6 +59,7 @@ fn displayed_area_matches_the_stored_tessellation() {
         assert!(ir.exists(), "{key}: cadcli cgm wrote no IR: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let m = Model::read(&std::fs::read(&ir).unwrap()).unwrap();
         let _ = std::fs::remove_file(&ir);
+        assert!(m.skipped.is_empty(), "{key}: {} records not decoded, first: {}", m.skipped.len(), m.skipped[0].why);
         let shells = displayed_shells(&m);
         assert!(shells.iter().all(|&s| !is_reference_plane(&m, s)), "{key}: a reference plane is displayed");
         let b = edge_bbox(&m, &shells);
@@ -68,4 +69,26 @@ fn displayed_area_matches_the_stored_tessellation() {
         run += 1;
     }
     if run == 0 { eprintln!("no cgm.shown.N keys in samples/local_tests.tsv: corpus not checked"); }
+}
+
+/// a part whose sheets' crossing points are ordered differently along two edge segments: splitting the triangles along one chain and then
+/// the other used to repeat without end (87 million triangles, minutes); the mesh stays at a few million
+#[test]
+fn crossing_splits_terminate() {
+    let cadcli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cadcore/build/cadcli");
+    let Some(part) = key_path("cgm.split.1") else { eprintln!("no cgm.split.1 key in samples/local_tests.tsv: not checked"); return };
+    if !cadcli.exists() { eprintln!("no cadcore/build/cadcli: cgm.split.1 not checked"); return; }
+    let ir = std::env::temp_dir().join(format!("cgm_split_{}.cgmir", std::process::id()));
+    let _ = std::fs::remove_file(&ir);
+    Command::new(&cadcli).arg("cgm").arg(&part).arg(&ir).output().unwrap();
+    assert!(ir.exists(), "cadcli cgm wrote no IR");
+    let m = Model::read(&std::fs::read(&ir).unwrap()).unwrap();
+    let _ = std::fs::remove_file(&ir);
+    let shells = displayed_shells(&m);
+    let b = edge_bbox(&m, &shells);
+    let diag = ((b[3] - b[0]).powi(2) + (b[4] - b[1]).powi(2) + (b[5] - b[2]).powi(2)).sqrt();
+    let t = std::time::Instant::now();
+    let tris = tessellate_with(&m, 1e-3 * diag, 1.0, &shells, 4).tris.len();
+    assert!(tris < 6_000_000, "{tris} triangles");
+    assert!(t.elapsed().as_secs() < 120, "{:?}", t.elapsed());
 }

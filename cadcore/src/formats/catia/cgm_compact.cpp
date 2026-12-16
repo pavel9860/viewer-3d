@@ -44,7 +44,7 @@ struct Knots { int n = 0; std::size_t poles = 0; Range range{}; };
 Knots knot_vector(In& in, Out& o) {
     const int deg = in.i32(), n = in.i32();
     const std::uint8_t z = in.u8();
-    if (z & ~0x0cu) bad("knot-vector form byte", in.at);
+    if (z & ~0x0eu) bad("knot-vector form byte", in.at);
     const int x = z & 4 ? 0 : in.i32();
     // limits from the record itself: n f64 knots follow, and a spline of degree d has at least d + 1 poles
     // of at least two f64 each
@@ -460,8 +460,12 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
         case 500: case 502: c.refs = in.refs(); in.k = in.b.size; break;
         case 191: case 192: case 193:
             c.refs = in.refs();
-            if (L.derived) edge_curve_derived(in, o, c.refs, *cx, r.id);
-            else edge_curve(in, o);
+            if (L.derived) {
+                edge_curve_derived(in, o, c.refs, *cx, r.id);
+                // Edges that carry two curve pairs (four references) end with three small integers (1, 1 or 2, 0), not interpreted
+                // (corpus: all of them 05 09 01 or 05 05 01; the ranges before them are exact).
+                if (c.refs.size() == 4 && in.left() == 3 && (in.b[in.k] & in.b[in.k + 1] & in.b[in.k + 2] & 1)) in.k += 3;
+            } else edge_curve(in, o);
             break;
         case 150: {
             c.refs = in.refs(1);
@@ -594,7 +598,7 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
         }
         case 231: {
             // knot vectors u v, int rational, poles (v fastest), [weights], a block (not decoded; 2012+:
-            // ends with two ints -2)
+            // ends with two ints -2; the last byte is 7, or 1 in two surfaces of one part)
             const Knots u = knot_vector(in, o), v = knot_vector(in, o);
             const int rat = in.i16();
             o.i16(rat);
@@ -607,7 +611,7 @@ Canonical canonical_in(const Record& r, const CompactLayout& L, Ctx* cx) {
             }
             if (undecoded_rows) c.warning = "weight rows with derived repeats not decoded (each such row is set to its first listed weight)";
             const ByteView blk = in.raw(in.left());
-            if (L.derived && (blk.size < 2 || blk[blk.size - 1] != 0x07 || blk[blk.size - 2] != 0x07)) bad("NURBS closing block", r.offset);
+            if (L.derived && (blk.size < 2 || (blk[blk.size - 1] != 0x07 && blk[blk.size - 1] != 0x01) || blk[blk.size - 2] != 0x07)) bad("NURBS closing block", r.offset);
             o.raw(blk);
             break;
         }

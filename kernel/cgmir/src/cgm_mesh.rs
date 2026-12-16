@@ -463,8 +463,15 @@ fn split_at_crossings(out: &mut Mesh, crossed: &[(u32, u32, [(u32, u32); 2])]) {
         for (i, &x) in chain.iter().enumerate() { pos.entry(x).or_default().push((k, i)); }
         chains.insert(k, chain);
     }
+    // The chains of two segments can order the same points differently (crossing points of faces that fold over one another), and a
+    // triangle split along one chain is then split back along the other, forever (millions of triangles). A piece of a split is one
+    // level deeper than the triangle; none is split past `MAX_DEPTH` (a real chain splits a triangle's edge once, the pieces' new edges
+    // seldom again).
+    const MAX_DEPTH: u8 = 4;
+    let mut depth: Vec<u8> = vec![0; out.tris.len()];
     let mut i = 0;
     while i < out.tris.len() {
+        if depth[i] >= MAX_DEPTH { i += 1; continue; }
         let t = out.tris[i];
         let hit = (0..3).find_map(|k| {
             let (u, v) = (t[k], t[(k + 1) % 3]);
@@ -489,7 +496,8 @@ fn split_at_crossings(out: &mut Mesh, crossed: &[(u32, u32, [(u32, u32); 2])]) {
         let first = pieces.next().unwrap();
         out.tris[i] = first.0;
         out.nrm[i] = first.1;
-        for (tr, nr) in pieces { out.tris.push(tr); out.nrm.push(nr); out.tri_face.push(owner); }
+        depth[i] += 1;
+        for (tr, nr) in pieces { out.tris.push(tr); out.nrm.push(nr); out.tri_face.push(owner); depth.push(depth[i]); }
     }
 }
 
