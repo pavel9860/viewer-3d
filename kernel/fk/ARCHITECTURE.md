@@ -255,7 +255,7 @@ keep the volume); `describe` 20/20 and 10/10; `describe` + mid-plane sections 20
 (missed a 2 mm hole shift) at 1.6x the tokens and 2.3x the time. Creating 6 parts from specs, agents with and without
 `describe` were both 6/6 correct; `describe` is what lets an agent check positions and sides that a volume cannot.
 `fk compare A.fk B.fk` gives the volumes of A - B and B - A (0 and 0: the same solid). `fk mesh FILE --out DIR` writes the exported
-solids for `web/view.html`.
+solids for `web/preview.html`.
 
 ### Limitations
 

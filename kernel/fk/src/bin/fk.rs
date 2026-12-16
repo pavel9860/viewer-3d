@@ -4,7 +4,7 @@ use fk::eval::Memo;
 use fk::report::Json;
 use std::process::ExitCode;
 
-fn usage() -> ExitCode { eprintln!("usage: fk run FILE.fk [--workers N] [--json [--brief]]\n       fk check FILE.fk\n       fk describe FILE.fk [--section x|y|z=VALUE]...   (each exported solid as text)\n       fk mesh FILE.fk --out DIR [--chord C]   (each exported solid as DIR/NAME-K.mesh for web/view.html)\n       fk compare A.fk B.fk   (volumes of A - B and B - A between the first exported solids)\n       fk ops            (every op with its signature)"); ExitCode::from(2) }
+fn usage() -> ExitCode { eprintln!("usage: fk run FILE.fk [--workers N] [--json [--brief]]\n       fk check FILE.fk\n       fk describe FILE.fk [--section x|y|z=VALUE]...   (each exported solid as text)\n       fk mesh FILE.fk --out DIR [--chord C]   (each exported solid as DIR/NAME-K.mesh for web/preview.html)\n       fk compare A.fk B.fk   (volumes of A - B and B - A between the first exported solids)\n       fk ops            (every op with its signature)"); ExitCode::from(2) }
 
 fn print_diags(src: &str, diags: &[fk::diag::Diag]) {
     let lines = Lines::new(src);

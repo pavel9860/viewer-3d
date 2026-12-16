@@ -8,8 +8,14 @@
 // The same scene drawn by gl.js with instanced draws (default) and with the expanded placed mesh (?expand=1, the comparison path): the two
 // frames are compared pixel by pixel in four views, at the full and the coarse level, plain, with instances hidden and with instances
 // selected. The instanced frame may differ by one grey level per channel (the placed positions are computed in f32 on the GPU, in f64
-// on the CPU for the expanded mesh) and in at most 4 channels of a frame by more (equal depths of coincident surfaces resolved by
-// the order of drawing). A file with a single placement is not instanced (drawn from its one mesh) and skipped.
+// on the CPU for the expanded mesh) and in a few channels of a frame by more (see below). A file with a single placement is not instanced (drawn from its one mesh) and skipped.
+// Tolerance: a few single pixels per frame (12 pixels = 36 channels of 550000) may differ by more: where two surfaces are at the same depth
+// (coincident faces of different parts, or an edge pixel lying exactly on a face: crease, silhouette) the depth test is decided by the last bit
+// of the depth, and the instanced path computes M*p+t in f32 on the GPU where the expanded one multiplies in f64. Measured: isolated pixels,
+// the same pixel in every state of one view, 3 to 7 pixels per frame, both with the edges ('half') and without ('shading'); which pixels depend
+// on the canvas size (device pixel ratio), so the count differs between hosts. A real defect (a part missing, a wrong colour, a shifted
+// placement) changes hundreds to thousands of pixels.
+// View changes are not animated (anim=0): an animated setView would be drawn mid-way at different moments in the two frames (T4.3).
 // ?m=a.kin2,b.kin2 chooses the files; ?level=K also compares both at that level, ?style=shading hides the edges.
 const q = new URLSearchParams(location.search);
 const files = q.get('m') ? q.get('m').split(',') : await (await fetch('meshes/index.json')).json();
@@ -17,14 +23,14 @@ const out = document.getElementById('out'); let bad = 0, compared = 0;
 const log = (s, fail) => { out.textContent += s + '\n'; if (fail) bad++; };
 const load = async (f, url) => { f.src = url; await new Promise(r => f.onload = r); const w = f.contentWindow;
   for (let i = 0; i < 400 && !(w.__app && w.__app.S.model && !w.__app.S.refining); i++) await new Promise(r => setTimeout(r, 50)); return w; };
-const grab = (w) => { const gl = w.__app.R.gl, cv = gl.canvas, px = new Uint8Array(cv.width * cv.height * 4); gl.readPixels(0, 0, cv.width, cv.height, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
-const diff = (pa, pb) => { let off = 0, mx = 0; for (let i = 0; i < pa.length; i++) { const e = Math.abs(pa[i] - pb[i]); if (e > 1) { off++; if (e > mx) mx = e; } } return [off, mx]; };
+const grab = (w) => { const gl = w.__app.R.gl, cv = gl.canvas; cw = cv.width; const px = new Uint8Array(cv.width * cv.height * 4); gl.readPixels(0, 0, cv.width, cv.height, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
+let where = "", cw = 1;
+const diff = (pa, pb) => { let off = 0, mx = 0; where = ''; for (let i = 0; i < pa.length; i++) { const e = Math.abs(pa[i] - pb[i]); if (e > 1) { off++; if (e > mx) mx = e; if (off <= 3) where += ` @${(i >> 2) % cw},${Math.floor(i / 4 / cw)}`; } } return [off, mx]; };
 for (const m of files) {
   const [A, B] = [document.getElementById('a'), document.getElementById('b')];
-  const wa = await load(A, `preview.html?url=meshes/${m}`), wb = await load(B, `preview.html?url=meshes/${m}&expand=1`);
+  const wa = await load(A, `preview.html?url=meshes/${m}&anim=0`), wb = await load(B, `preview.html?url=meshes/${m}&expand=1&anim=0`);
   if (!wa.__app.S.model.scene) { log(`${m}: not an instanced file, skipped`); continue; }
   const n = wa.__app.S.inst.length;
-  if (q.has('style')) for (const w of [wa, wb]) w.__app.S.style = q.get('style');
   if (q.has('level')) for (const view of ['iso', 'front', 'top']) {
     for (const w of [wa, wb]) { const S = w.__app.S; w.__app.setView(view); S.selected = new Uint8Array(n); w.__app.R.drawView(w.__app.N.toGl(S.view), { edges: false, level: +q.get('level') }); }
     log(`level ${q.get('level')} ${view}: ${diff(grab(wa), grab(wb))} (channels off by more than 1, largest)`);
@@ -32,11 +38,12 @@ for (const m of files) {
   // 'plain' draws with no selection array, as the viewer does for a view with nothing selected or hidden
   const states = [['plain', null, null], ['hidden', Uint8Array.from({ length: n }, (_, i) => i % 3 === 0 ? 1 : 0), null], ['selected', null, Uint8Array.from({ length: n }, (_, i) => i % 4 === 1 ? 1 : 0)]];
   let frames = 0, bigger = 0, worst = 0;
-  for (const [name, hid, sel] of states) for (const view of ['iso', 'front', 'top', 'right']) for (const busy of [0, 1]) {
-    for (const w of [wa, wb]) { const S = w.__app.S; S.hidden = hid && hid.slice(); S.selected = sel ? sel.slice() : name === 'plain' ? null : new Uint8Array(n); w.__app.setView(view); S.busy = busy; S.refining = false; clearTimeout(S.idle); w.__app.R.setHidden(S.hidden); w.__app.frame(); }
+  const styles = q.has('style') ? [q.get('style')] : ['shading', 'half'];
+  for (const style of styles) for (const [name, hid, sel] of states) for (const view of ['iso', 'front', 'top', 'right']) for (const busy of [0, 1]) {
+    for (const w of [wa, wb]) { const S = w.__app.S; S.style = style; S.hidden = hid && hid.slice(); S.selected = sel ? sel.slice() : name === 'plain' ? null : new Uint8Array(n); w.__app.setView(view); S.busy = busy; S.refining = false; clearTimeout(S.idle); w.__app.R.setHidden(S.hidden); w.__app.frame(); }
     const [off, mx] = diff(grab(wa), grab(wb)); frames++; compared++;
     worst = Math.max(worst, mx);
-    if (off > 4) { bigger++; log(`  ${m} ${name} ${view} ${busy ? 'coarse' : 'full'}: ${off} channels off by more than 1, largest ${mx}`, true); }
+    if (off > 36) { bigger++; log(`  ${m} ${style} ${name} ${view} ${busy ? 'coarse' : 'full'}: ${off} channels off by more than 1, largest ${mx}${where}`, true); }
   }
   log(`${m}: ${n} instances, ${frames} frames, ${bigger} outside the tolerance (largest difference ${worst}) | GL bytes instanced ${wa.__app.R.memory()} expanded ${wb.__app.R.memory()}`);
 }
