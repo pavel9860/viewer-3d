@@ -39,6 +39,7 @@ const VIEW_NAMES = { iso: 'Isometric View', front: 'Front View', back: 'Back Vie
 const S = {
   look: newLook(0), fileColors: true, model: null, name: '', inst: [], view: N.newView(), style: 'half', custom: { edges: true, smooth: 'half', fill: true },
   hidden: null, selected: null, mv: 0, hv: 0, savedViews: [], info: null, warnings: [], nodeWarnings: [], tool: null, normalMode: false, zoomArea: false, animate: true, anim: null, dirty: false, busy: 0, idle: null, treeShown: true, compass: true, triad: true,
+  section: { on: false, n: [0, 0, 1], d: 0, caps: true, curves: true, key: 0 }, secPick: false, secMove: false,
 };
 const mouse = new N.Mouse();
 const size = () => ({ w: cv.clientWidth, h: cv.clientHeight });
@@ -88,7 +89,7 @@ function showMenu(items, x, y, up = false) {
 }
 onmousedown = e => { if (popup && !popup.contains(e.target) && !e.target.closest('#menubar')) closePopup(); };
 
-const styleOpts = () => { const st = STYLES[S.style], o = st.o || { edges: S.custom.edges, smooth: S.custom.smooth, fill: S.custom.fill }; return { ...o, faces: $('faces').checked, style: S.look.active ? S.look : null, fileColors: S.fileColors }; };
+const styleOpts = () => { const st = STYLES[S.style], o = st.o || { edges: S.custom.edges, smooth: S.custom.smooth, fill: S.custom.fill }; return { ...o, faces: $('faces').checked, style: S.look.active ? S.look : null, fileColors: S.fileColors, section: S.section.on ? S.section : null }; };
 
 // ---- per-instance colour and transparency (Edit > Properties): `S.look.ov` holds r, g, b (0-1, r < 0: the file's / default colour) and the opacity per tree instance
 function newLook(n) { const ov = new Float32Array(4 * n); for (let i = 0; i < n; i++) { ov[4 * i] = -1; ov[4 * i + 3] = 1; } return { ov, key: 0, active: false, alphaAny: false }; }
@@ -134,7 +135,7 @@ function frame() {
   const g = N.toGl(S.view);
   const o = styleOpts();
   // hidden or highlighted instances are ranges of the full mesh; while the view moves otherwise the coarsest level within a pixel
-  const ranged = S.hidden || (S.selected && S.selected.some(x => x)) || S.look.active;
+  const ranged = S.hidden || (S.selected && S.selected.some(x => x)) || S.look.active || S.section.on;
   const level = (S.busy || S.refining) && !ranged ? Math.min(pickLevel(S.model, g, h, 1), R.levelCount() - 1) : 0;
   const tB = pf && performance.now();
   R.drawView(g, { ...o, level, hidden: S.hidden, selected: S.selected });
@@ -218,8 +219,10 @@ function compassMove(e) {
   } else { const k = 1 / (0.5 * Math.min(cv.clientWidth, cv.clientHeight)); S.view = N.rotate(S.view, dy * k, dx * k); }
   moving();
 }
-function compassUp() {
+function compassUp(e) {
   const d = compassDrag; compassDrag = null;
+  // Alt + click on a plane square puts the section plane there (through the model's centre)
+  if (d.moved <= 3 && d.plane !== undefined && e && e.altKey) { sectionPlane(d.plane); return; }
   if (d.moved <= 3) { if (d.tip !== undefined) viewAlongAxis(d.tip, 1); else if (d.plane !== undefined) viewAlongAxis(d.plane); return; }
   const n = N.nearAxis(S.view, 5);
   if (n) goTo(N.viewAlong(S.view, n.k, n.sign));
@@ -608,6 +611,81 @@ function viewsDialog() {
 }
 const helpMouse = () => dialog('Mouse controls', `<b>CATIA V5 mouse</b><br>Pan: middle button drag<br>Rotate: hold the middle button, then hold the left (or right) button and drag<br>Zoom: hold the middle button, click and release the left (or right) button, then drag; or Ctrl + middle drag<br>Recentre: middle click on a point of the model<br>Select: left click (Ctrl adds); Esc clears<br><br><b>Keys</b>: F fit all, 1 front, 2 back, 3 top, 4 bottom, 5 left, 6 right, 7 isometric, N normal view, S next render style, H hide / show selection`);
 
+
+// ---- sections (T4.7): a clipping plane by a standard plane (compass, Alt + click on a plane square, this panel) or on a picked face, movable and flippable
+// The plane is kept in the page's unit sphere (n . x <= d keeps that side); the offset shown is in file units: n . (file coordinates).
+const unitMap = () => { const m = S.model; return m.scene ? { s: m.scene.s, c: m.scene.c } : { s: m.sc, c: m.org }; };
+/** the plane's offset in file units along its normal (what the panel shows) */
+function sectionFile() { const { s, c } = unitMap(), n = S.section.n; return S.section.d / s + n[0] * c[0] + n[1] * c[1] + n[2] * c[2]; }
+function sectionChanged() { const k = S.section; k.key++; sel.invalidate(); syncSection(); syncToolbar(); redraw(); }
+/** the section plane normal to world axis k through the middle of the model (the model's centre); returns it */
+function sectionPlane(k) {
+  if (!S.model) return null;
+  const n = [0, 0, 0]; n[k] = 1;
+  Object.assign(S.section, { on: true, n, d: 0 }); sectionChanged();
+  msg(`Section: plane ${'YZ XZ XY'.split(' ')[k]}`); return S.section;
+}
+/** the plane through point p (unit sphere coordinates) with normal n: the side n points to is cut away */
+function sectionAt(p, n) {
+  const l = Math.hypot(...n) || 1, u = n.map(x => x / l);
+  Object.assign(S.section, { on: true, n: u, d: u[0] * p[0] + u[1] * p[1] + u[2] * p[2] }); sectionChanged(); return S.section;
+}
+function sectionOff() { S.section.on = false; S.secMove = false; S.secPick = false; cv.style.cursor = ''; sectionChanged(); msg('Section off'); }
+function sectionFlip() { if (!S.section.on) return; const k = S.section; k.n = k.n.map(x => -x); k.d = -k.d; sectionChanged(); }
+/** the plane moved by `dd` in the unit sphere along its normal */
+function sectionMove(dd) { if (!S.section.on) return; S.section.d += dd; sectionChanged(); }
+/** the plane at offset `v` (file units) along its normal */
+function sectionOffset(v) { if (!S.section.on || !Number.isFinite(v)) return; const { s, c } = unitMap(), n = S.section.n; S.section.d = (v - (n[0] * c[0] + n[1] * c[1] + n[2] * c[2])) * s; sectionChanged(); }
+function setSectionOptions(o) { Object.assign(S.section, o); sectionChanged(); }
+function sectionPick() { if (!S.model) return; S.secPick = true; S.secMove = false; cv.style.cursor = 'crosshair'; syncSection(); msg('Section: click a face to place the plane on it'); }
+/** a drag of (dx, dy) pixels moves the plane along its normal as the normal shows on the screen */
+function sectionDrag(dx, dy) {
+  const k = S.section, r = S.view.r, n = k.n;
+  let ux = r[0] * n[0] + r[1] * n[1] + r[2] * n[2], uy = -(r[3] * n[0] + r[4] * n[1] + r[5] * n[2]);
+  if (Math.hypot(ux, uy) < 0.2) { ux = 0; uy = -0.5; }   // looking along the normal: a drag up moves the plane on
+  const l2 = ux * ux + uy * uy, perPx = 2 * N.TAN_HALF * S.view.dist / cv.clientHeight;
+  sectionMove((dx * ux + dy * uy) / l2 * perPx);
+}
+function sectionMenu() {
+  const on = S.section.on, no = !S.model;
+  return [
+    ...[0, 1, 2].map(k => ({ label: `Plane ${'YZ XZ XY'.split(' ')[k]}`, disabled: no, checked: on && S.section.n[k] !== 0, act: () => sectionPlane(k) })),
+    { label: 'On a picked face', disabled: no, checked: S.secPick, act: sectionPick }, { sep: 1 },
+    { label: 'Move with the mouse', disabled: !on, checked: S.secMove, act: () => { S.secMove = !S.secMove; syncSection(); } },
+    { label: 'Flip', disabled: !on, act: sectionFlip }, { label: 'Capped sections', disabled: !on, checked: S.section.caps, act: () => setSectionOptions({ caps: !S.section.caps }) },
+    { label: 'Section curves', disabled: !on, checked: S.section.curves, act: () => setSectionOptions({ curves: !S.section.curves }) }, { sep: 1 },
+    { label: 'Panel...', disabled: no, act: () => { $('secpanel').classList.toggle('on'); syncSection(); } }, { label: 'Section off', disabled: !on, act: sectionOff },
+  ];
+}
+function buildSectionPanel() {
+  const P = $('secpanel');
+  P.innerHTML = `<h3><span>Sectioning</span><button id="sec-x" title="Close the panel">&times;</button></h3>
+    <div class="sb">
+      <div class="r2"><button id="sec-0">YZ</button><button id="sec-1">XZ</button><button id="sec-2">XY</button><button id="sec-face">On face</button></div>
+      <div class="r2">Offset <input type="number" id="sec-off" step="any" value="0"><button id="sec-m" title="one step back">-</button><button id="sec-p" title="one step on">+</button></div>
+      <div class="r2"><button id="sec-flip">Flip</button><button id="sec-move">Move</button><button id="sec-off-btn">Off</button></div>
+      <label><input type="checkbox" id="sec-caps" checked> Capped (solid cut)</label><label><input type="checkbox" id="sec-curves" checked> Section curves</label>
+    </div>`;
+  for (let k = 0; k < 3; k++) P.querySelector('#sec-' + k).onclick = () => sectionPlane(k);
+  P.querySelector('#sec-face').onclick = sectionPick; P.querySelector('#sec-flip').onclick = sectionFlip;
+  P.querySelector('#sec-move').onclick = () => { if (S.section.on) { S.secMove = !S.secMove; syncSection(); } };
+  P.querySelector('#sec-off-btn').onclick = sectionOff;
+  P.querySelector('#sec-x').onclick = () => P.classList.remove('on');
+  const off = P.querySelector('#sec-off'), step = () => { const { s } = S.model ? unitMap() : { s: 1 }; return 0.05 / s; };
+  off.onchange = () => sectionOffset(parseFloat(off.value));
+  P.querySelector('#sec-m').onclick = () => sectionOffset(sectionFile() - step()); P.querySelector('#sec-p').onclick = () => sectionOffset(sectionFile() + step());
+  P.querySelector('#sec-caps').onchange = e => setSectionOptions({ caps: e.target.checked }); P.querySelector('#sec-curves').onchange = e => setSectionOptions({ curves: e.target.checked });
+  P.onmousedown = e => e.stopPropagation();
+}
+function syncSection() {
+  const P = $('secpanel'), k = S.section;
+  if (k.on) P.classList.add('on');
+  P.querySelector('#sec-off').value = k.on && S.model ? +sectionFile().toPrecision(7) : 0;
+  P.querySelector('#sec-caps').checked = k.caps; P.querySelector('#sec-curves').checked = k.curves;
+  P.querySelector('#sec-move').classList.toggle('act', S.secMove); P.querySelector('#sec-face').classList.toggle('act', S.secPick);
+  for (const id of ['sec-off', 'sec-m', 'sec-p', 'sec-flip', 'sec-move', 'sec-off-btn']) P.querySelector('#' + id).disabled = !k.on;
+}
+
 // ---- menus and toolbar --------------------------------------------------------------------------------------------------
 const noModel = () => !S.model;
 const MENUS = {
@@ -636,7 +714,7 @@ const MENUS = {
     { label: 'Axis triad', checked: () => S.triad, act: () => { S.triad = !S.triad; $('triad').style.display = S.triad ? '' : 'none'; } },
   ],
   Insert: [{ label: 'Nothing to insert: this is a viewer', disabled: true }],
-  Tools: [{ label: 'Options...', act: optionsDialog }, { label: 'Customize View...', disabled: noModel, act: () => setStyle('custom') }, { label: 'Save picture (PNG)...', disabled: noModel, act: pictureDialog }],
+  Tools: [{ label: 'Sectioning...', disabled: noModel, checked: () => S.section.on, act: () => (S.section.on ? sectionOff() : sectionPlane(2)) }, { sep: 1 }, { label: 'Options...', act: optionsDialog }, { label: 'Customize View...', disabled: noModel, act: () => setStyle('custom') }, { label: 'Save picture (PNG)...', disabled: noModel, act: pictureDialog }],
   Window: [{ label: () => S.name ? base(S.name) : '(no document)', checked: true, disabled: true }],
   Help: [{ label: 'Mouse controls and keys', act: helpMouse }, { label: 'About', act: () => dialog('About', 'Mesh preview: a viewer for the kernel\'s display files and for the files cadcore decodes.<br>Own code; the look follows the common CAD viewing conventions.') }],
 };
@@ -664,6 +742,7 @@ const TB = [
   { id: 'quick', icon: 'cube', tip: 'Quick View (standard views)', dd: () => Object.entries(VIEW_NAMES).map(([k, v]) => ({ label: v, disabled: noModel, act: () => setView(k) })) },
   { id: 'mode', icon: 'shade', tip: 'View Mode', dd: () => Object.entries(STYLES).map(([k, v]) => ({ label: v.short || v.label, checked: S.style === k, disabled: noModel, act: () => setStyle(k) })) },
   { sep: 1 },
+  { id: 'section', icon: 'section', tip: 'Sectioning: a plane through the model (drop-down: the plane, a picked face, flip, move)', dd: () => sectionMenu() },
   { id: 'hide', icon: 'eye', tip: 'Hide / Show (H)', act: hideShow },
   { id: 'swap', icon: 'swap', tip: 'Swap visible space', act: swapVisible },
   { sep: 1 },
@@ -681,7 +760,7 @@ function buildToolbar() {
     bar.append(b);
   }
 }
-function syncToolbar() { for (const [id, on] of [['pan', S.tool === 'pan'], ['rotate', S.tool === 'rotate'], ['normal', S.normalMode], ['zarea', S.zoomArea], ['trap', !!sel.trap]]) $(id).classList.toggle('on', on); }
+function syncToolbar() { for (const [id, on] of [['pan', S.tool === 'pan'], ['rotate', S.tool === 'rotate'], ['normal', S.normalMode], ['zarea', S.zoomArea], ['trap', !!sel.trap], ['section', S.section.on]]) $(id).classList.toggle('on', on); }
 
 // ---- the mouse and keys ------------------------------------------------------------------------------------------------
 function gesture(g, e) {
@@ -701,16 +780,24 @@ const mods = e => ({ ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
 function pick(e) {
   if (!S.model) return null;
   const [x, y] = ndc(e), r = N.ray(S.view, x, y, aspect());
-  // hidden instances are not hit: the nearest visible triangle
-  const hit = N.raycast(S.model, r.o, r.d, S.hidden ? (t => { const i = instOfTri(t); return !(i >= 0 && S.hidden[i]); }) : null);
+  // hidden instances are not hit, nor is what the section cuts away (a triangle whose middle is beyond the plane)
+  const sc = S.section.on ? S.section : null, { V, T } = S.model;
+  const clipped = t => { if (!sc) return false; let q = 0; for (let k = 0; k < 3; k++) { const v = 3 * T[3 * t + k]; q += sc.n[0] * V[v] + sc.n[1] * V[v + 1] + sc.n[2] * V[v + 2]; } return q / 3 > sc.d; };
+  const hit = N.raycast(S.model, r.o, r.d, S.hidden || sc ? (t => { const i = instOfTri(t); return !(i >= 0 && S.hidden && S.hidden[i]) && !clipped(t); }) : null);
   return hit && { ...hit, p: N.hitPoint(r.o, r.d, hit.t) };
 }
-let down = null, toolDrag = null;
+let down = null, toolDrag = null, secDrag = null;
 cv.oncontextmenu = e => e.preventDefault();
 cv.onmousedown = e => {
   e.preventDefault(); closePopup(); cancelAnim();
   if (S.zoomArea && e.button === 0) { zrDrag = { x: e.clientX, y: e.clientY, rect: cv.getBoundingClientRect() }; return; }
   if (e.button === 0) down = { x: e.clientX, y: e.clientY };
+  if (S.secPick && e.button === 0) {
+    const hit = pick(e);
+    if (hit) { sectionAt(hit.p, hit.n); msg('Section placed on the face'); } else msg('No face under the cursor', true);
+    S.secPick = false; cv.style.cursor = ''; syncSection(); down = null; return;
+  }
+  if (S.secMove && e.button === 0 && S.section.on && !mouse.mid) { secDrag = { x: e.clientX, y: e.clientY }; down = null; return; }
   if (S.normalMode && e.button === 0) {
     const hit = pick(e);
     if (hit) { goTo(N.normalTo(S.view, hit, aspect())); msg('Normal View'); } else msg('No face under the cursor', true);
@@ -726,6 +813,7 @@ cv.onmousedown = e => {
 onmousemove = e => {
   if (compassDrag) return compassMove(e);
   if (zrDrag) { const r = cv.getBoundingClientRect(), z = $('zrect').style, x0 = Math.min(zrDrag.x, e.clientX) - r.left, y0 = Math.min(zrDrag.y, e.clientY) - r.top; Object.assign(z, { display: 'block', left: x0 + 'px', top: y0 + 'px', width: Math.abs(e.clientX - zrDrag.x) + 'px', height: Math.abs(e.clientY - zrDrag.y) + 'px' }); return; }
+  if (secDrag) { sectionDrag(e.clientX - secDrag.x, e.clientY - secDrag.y); secDrag = { x: e.clientX, y: e.clientY }; return; }
   if (toolDrag) { const g = { type: S.tool, dx: e.clientX - toolDrag.x, dy: e.clientY - toolDrag.y }; toolDrag = { x: e.clientX, y: e.clientY }; return gesture(g, e); }
   if (sel.drawing) return sel.dragMove(...devpos(e));
   const [x, y] = pos(e); gesture(mouse.move(x, y), e);
@@ -739,6 +827,7 @@ onmouseup = e => {
   if (zrDrag) return zoomAreaEnd(e);
   const [x, y] = pos(e);
   if (e.button === 0 && sel.dragging) { sel.dragEnd(...devpos(e), mods(e)); revealSelected(); down = null; return; }
+  if (secDrag) { secDrag = null; return; }
   if (toolDrag) { toolDrag = null; S.busy = 0; redraw(); return; }
   const g = mouse.up(e.button, x, y);
   if (g && g.type === 'recentre') { const hit = pick(e); if (hit) { S.view = N.recentre(S.view, hit.p); redraw(); msg('Recentred'); } }
@@ -759,7 +848,7 @@ cv.onwheel = e => {
 };
 onkeydown = e => {
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
-  if (e.key === 'Escape') { if (modalClose) modalClose(); else if (popup) closePopup(); else if (sel.cancel()) { /* a selection gesture ended */ } else if (S.zoomArea) zoomAreaMode(); else if (S.normalMode) normalView(); else if (S.tool) toggleTool(S.tool); else if (sel.trap) { sel.setTrap(null); syncToolbar(); } else select([], false); return; }
+  if (e.key === 'Escape') { if (modalClose) modalClose(); else if (popup) closePopup(); else if (S.secPick || S.secMove) { S.secPick = false; S.secMove = false; cv.style.cursor = ''; syncSection(); } else if (sel.cancel()) { /* a selection gesture ended */ } else if (S.zoomArea) zoomAreaMode(); else if (S.normalMode) normalView(); else if (S.tool) toggleTool(S.tool); else if (sel.trap) { sel.setTrap(null); syncToolbar(); } else select([], false); return; }
   if (e.key === 'Enter' && sel.closePoly()) return;
   if (e.key === 'Enter' && e.altKey) { e.preventDefault(); if (S.model && selectedIds().length) propertiesDialog(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('pickfiles').click(); return; }
@@ -804,12 +893,12 @@ async function bench() {
 }
 
 // ---- start ------------------------------------------------------------------------------------------------------------------
-buildMenubar(); buildToolbar(); syncToolbar();
+buildSectionPanel(); buildMenubar(); buildToolbar(); syncToolbar();
 if (Q.get('anim') === '0') S.animate = false;
 if (Q.get('compass') === '0') { S.compass = false; $('compass').style.display = 'none'; }
 if (Q.get('triad') === '0') { S.triad = false; $('triad').style.display = 'none'; }
 if (STYLES[Q.get('mode')]) S.style = Q.get('mode');
 if (!R) failure('WebGL 2', 'this browser has no WebGL 2: the viewer cannot draw');
-window.__app = { setLook, resetLook, propertiesDialog, S, sel, goTo, finishAnim, cancelAnim, viewAlongAxis, zoomAreaMode, normalView, compassAt, get compassTips() { return compassTips; }, get compassPlanes() { return compassPlanes; }, frame, capturePng, views, renderNotes, toggleNotes, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
+window.__app = { sectionPlane, sectionAt, sectionOff, sectionOffset, sectionFlip, sectionMove, setSectionOptions, sectionPick, sectionFile, sectionInfo: () => R.sectionInfo(), setLook, resetLook, propertiesDialog, S, sel, goTo, finishAnim, cancelAnim, viewAlongAxis, zoomAreaMode, normalView, compassAt, get compassTips() { return compassTips; }, get compassPlanes() { return compassPlanes; }, frame, capturePng, views, renderNotes, toggleNotes, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
 window.__view = () => S.view; // for tests
 if (Q.get('url')) { const t = performance.now(); decoderReady.then(() => fetch(Q.get('url'))).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); const b = await r.arrayBuffer(); window.__fetch = performance.now() - t; return openBuffer(b, Q.get('url'), '', { readMs: window.__fetch }); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }

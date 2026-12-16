@@ -676,6 +676,125 @@ for (const file of ['meshes/assembly.kin2', 'meshes/part.kin2']) {
   }
 }
 
+// ---- T4.7 sections: a clipping plane (standard plane, compass, picked face), movable and flippable; caps and curves; selection ignores what is cut away
+{
+  const closedFile = await (async () => { for (const f of ['meshes/small.kin2', 'meshes/Screw.kin2', 'meshes/Base.kin2', 'meshes/top.kin2', 'meshes/LEG.kin2']) { try { if ((await fetch(f, { method: 'HEAD' })).ok) return f; } catch { /* next */ } } return null; })();
+  for (const file of ['meshes/part.kin2', 'meshes/assembly.kin2', closedFile]) {
+    if (!file) { check(false, 'T4.7: no closed single part in meshes/ to test caps with'); continue; }
+    const tag = 'T4.7 ' + file.split('/')[1] + ': ';
+    const w = await load('preview.html?url=' + file + '&anim=0'), d = w.document, A = w.__app, sel = A.sel, cv = d.getElementById('c');
+    for (let i = 0; i < 300 && A.S.refining; i++) await sleep(50);
+    const S = A.S, N = A.N, W = 320, H = 240, flat = !S.model.scene, closedCase = file === closedFile;
+    const opts = { edges: true, smooth: 'half', level: 0, hover: false, hidden: null, selected: null };
+    const cap = (section, extra) => A.R.capture(N.toGl(S.view), { ...opts, section, ...extra }, W, H);
+    const diff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++; return n; };
+    const count = (px, f) => { let n = 0; for (let i = 0; i < px.length; i += 4) if (f(px[i], px[i + 1], px[i + 2])) n++; return n; };
+    const isRed = (r, g, b) => r - g > 60 && r - b > 80;
+    A.setView('top');
+    const shot0 = cap(null);
+    // a canvas picture before any section, to compare with the one after the section is switched off again
+    const canvasPx = () => { A.frame(); const px = new Uint8Array(cv.width * cv.height * 4); A.R.gl.readPixels(0, 0, cv.width, cv.height, A.R.gl.RGBA, A.R.gl.UNSIGNED_BYTE, px); return px; };
+    const c0 = canvasPx();
+    // placing: a standard plane through the model's middle, the side along the normal is cut away
+    const k = A.sectionPlane(2);
+    check(S.section.on && same(S.section.n, [0, 0, 1]) && S.section.d === 0 && k === S.section, tag + 'a standard plane is placed (normal z, through the middle)');
+    const shotS = cap(S.section), cutPx = diff(shot0, shotS);
+    check(cutPx > 300, tag + `the clipped side is gone from the picture (${cutPx} bytes differ)`);
+    const on = canvasPx();
+    check(diff(c0, on) > 300 && A.R.gl.getError() === 0, tag + 'the page draws the section too, without a GL error');
+    // the picture with the section off is the original, byte for byte (capture and canvas)
+    A.sectionOff();
+    check(!S.section.on && diff(shot0, cap(null)) === 0 && diff(c0, canvasPx()) === 0, tag + 'section off: the picture is the original one byte for byte');
+    A.sectionPlane(2);
+    // curves: the outline of the cut as lines (red-ish pixels), switchable; caps: the solid fill of the cut on a closed part
+    const info = A.sectionInfo();
+    check(info.segments > 5, tag + `section curves exist (${info.segments} segments)`);
+    A.setSectionOptions({ caps: false, curves: true });
+    const nCurve = count(cap(S.section), isRed);
+    A.setSectionOptions({ curves: false });
+    const nNoCurve = count(cap(S.section), isRed);
+    check(nCurve > nNoCurve + 5, tag + `the curves are drawn as lines (${nCurve} reddish pixels, ${nNoCurve} without them)`);
+    A.setSectionOptions({ caps: true, curves: true });
+    // background: everything hidden; the cap fills what the plane cuts out of a closed part
+    const bgShot = cap(null, { hidden: new Uint8Array(S.inst.length).fill(1) });
+    const cover = px => { let n = 0; for (let i = 0; i < px.length; i += 4) if (px[i] !== bgShot[i] || px[i + 1] !== bgShot[i + 1] || px[i + 2] !== bgShot[i + 2]) n++; return n; };
+    A.setSectionOptions({ caps: false }); const noCap = cover(cap(S.section));
+    A.setSectionOptions({ caps: true }); const withCap = cover(cap(S.section)), ci = A.sectionInfo();
+    if (closedCase) check(ci.caps > 0 && withCap > noCap * 1.15 + 20, tag + `the cut of a closed part is capped (${withCap} pixels covered, ${noCap} without caps)`);
+    else check(withCap >= noCap, tag + `caps never remove anything (${withCap} / ${noCap}; ${ci.caps} parts are closed)`);
+    // flip: the other side stays; twice is the original again
+    const n0 = S.section.n.slice(), d0 = S.section.d, front = cap(S.section);
+    A.sectionFlip();
+    check(same(S.section.n, n0.map(x => -x)) && S.section.d === -d0 && diff(front, cap(S.section)) > 300, tag + 'flip keeps the other side');
+    A.sectionFlip();
+    check(diff(front, cap(S.section)) === 0, tag + 'flip twice is the same picture');
+    // offset: the field (file units) moves the plane; the picture changes and the value comes back
+    const f0 = A.sectionFile(); A.sectionOffset(f0 + 0.1 / S.model.sc);
+    const moved = cap(S.section);
+    check(Math.abs(A.sectionFile() - f0 - 0.1 / S.model.sc) < 1e-6 && diff(front, moved) > 100, tag + 'the offset moves the plane');
+    d.getElementById('sec-off').value = String(f0); d.getElementById('sec-off').dispatchEvent(new w.Event('change'));
+    check(Math.abs(A.sectionFile() - f0) < 1e-6 && diff(front, cap(S.section)) === 0, tag + 'the offset field sets it back');
+    // drag along the normal with the mouse (Move)
+    S.secMove = true;
+    const rc = cv.getBoundingClientRect(), cx = rc.left + rc.width / 2, cy = rc.top + rc.height / 2, dB = S.section.d;
+    const ev = (t, x, y, tgt, bs) => (tgt || cv).dispatchEvent(new w.MouseEvent(t, { bubbles: true, clientX: x, clientY: y, button: 0, buttons: bs ?? 0 }));
+    ev('mousedown', cx, cy, null, 1); ev('mousemove', cx, cy - 30, w, 1); ev('mouseup', cx, cy - 30, w);
+    check(S.section.d !== dB, tag + `Move: a drag moves the plane (${(S.section.d - dB).toFixed(4)})`);
+    S.secMove = false; A.sectionPlane(2);
+    // selection and hover ignore what is cut away: the id pass is cut like the picture, a cap is not a part
+    A.setSectionOptions({ caps: true });
+    A.sectionOff(); sel.invalidate(); sel.ensureIds();
+    const IW = cv.width, IH = cv.height, off = sel.readRect(0, 0, IW, IH);
+    A.sectionPlane(2); sel.ensureIds();
+    const on2 = sel.readRect(0, 0, IW, IH);
+    let gone = -1, nGone = 0;
+    for (let i = 0; i < off.length; i++) if (off[i] && on2[i] !== off[i]) { nGone++; if (gone < 0 && !on2[i]) gone = i; }
+    check(nGone > 200 && gone >= 0, tag + `the id pass loses the clipped side (${nGone} pixels changed)`);
+    if (flat) {
+      const m = S.model, dead = new Set(), alive = new Set(), n = S.section.n, dd = S.section.d;
+      for (let t = 0; t < m.nt; t++) { let lo = 1e9; for (let q = 0; q < 3; q++) { const v = 3 * m.T[3 * t + q]; lo = Math.min(lo, n[0] * m.V[v] + n[1] * m.V[v + 1] + n[2] * m.V[v + 2]); } (lo > dd + 1e-9 ? dead : alive).add(m.F[t]); }
+      for (const f of alive) dead.delete(f);
+      let seenOff = 0, seenOn = 0;
+      for (let i = 0; i < off.length; i += 7) { if (off[i] && dead.has(off[i] - 1)) seenOff++; if (on2[i] && dead.has(on2[i] - 1)) seenOn++; }
+      check(dead.size > 0 && seenOff > 0 && seenOn === 0, tag + `no pixel shows a face that lies wholly in the cut-away half (${dead.size} such faces, ${seenOff} sampled pixels without the section, ${seenOn} with)`);
+    }
+    // hover and faceAt at a pixel of a clipped part find nothing there (or what is behind it, never the clipped face)
+    const gx = gone % IW, gy = Math.floor(gone / IW), clippedFace = off[gone] - 1;
+    check(sel.faceAt(gx, gy) !== clippedFace, tag + 'faceAt at a clipped pixel does not return the clipped face');
+    const rcv = cv.getBoundingClientRect();
+    cv.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientX: rcv.left + gx * rcv.width / IW, clientY: rcv.top + gy * rcv.height / IH, buttons: 0 }));
+    await sel.settle();
+    check(!sel.hover || sel.hover.gface !== clippedFace, tag + 'hover ignores the clipped part');
+    sel.hoverOut();
+    if (closedCase) {
+      const capPx = (() => { for (let i = 0; i < on2.length; i++) if (!on2[i] && off[i]) return i; return -1; })();
+      check(capPx >= 0, tag + 'a cap is not pickable (the pointer finds nothing on it)');
+    }
+    // the plane on a picked face: through the picked point, normal = the face's
+    A.sectionOff();
+    S.secPick = true;
+    const px0 = rc.left + rc.width * 0.5, py0 = rc.top + rc.height * 0.5;
+    const ry = N.ray(S.view, 2 * (px0 - rc.left) / rc.width - 1, 1 - 2 * (py0 - rc.top) / rc.height, rc.width / rc.height), hit = N.raycast(S.model, ry.o, ry.d);
+    ev('mousedown', px0, py0, null, 1); ev('mouseup', px0, py0, w);
+    if (hit) {
+      const p = N.hitPoint(ry.o, ry.d, hit.t);
+      check(S.section.on && !S.secPick && Math.hypot(...S.section.n.map((x, i) => x - hit.n[i])) < 1e-6 && Math.abs(S.section.d - (hit.n[0] * p[0] + hit.n[1] * p[1] + hit.n[2] * p[2])) < 1e-6, tag + 'a picked face places the plane through the point with the face normal');
+      A.sectionOffset(A.sectionFile() - 0.3 / S.model.sc);
+      check(diff(shot0, cap(S.section)) > 50, tag + 'the plane on a face cuts once moved inward');
+    } else check(false, tag + 'no face at the middle of the picture to place a plane on');
+    // the compass: Alt + click on a plane square
+    A.sectionOff();
+    const cp = d.getElementById('compass'), cr = cp.getBoundingClientRect(), pl = A.compassPlanes.find(x => x.k === 2);
+    if (pl) {
+      const qx = 0.2 * pl.poly[0][0] + 0.8 * pl.poly[2][0], qy = 0.2 * pl.poly[0][1] + 0.8 * pl.poly[2][1], X = cr.left + qx * cr.width / 92, Y = cr.top + qy * cr.height / 92;
+      const o = t => ({ bubbles: true, clientX: X, clientY: Y, button: 0, buttons: t === 'mouseup' ? 0 : 1, altKey: true });
+      cp.dispatchEvent(new w.MouseEvent('mousedown', o('mousedown'))); w.dispatchEvent(new w.MouseEvent('mouseup', o('mouseup')));
+      check(A.compassAt(qx, qy).plane === 2 && S.section.on && same(S.section.n, [0, 0, 1]), tag + 'Alt + click on a compass plane square places the section plane there');
+    } else check(false, tag + 'no compass plane to click');
+    A.sectionOff();
+  }
+}
+
 document.getElementById('out').textContent = fails.length ? 'FAILED\n' + fails.join('\n') : 'ALL PASS';
 window.__done = true; window.__hover = window.__hoverCost;
 </script>

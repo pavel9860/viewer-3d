@@ -29,9 +29,18 @@ void main() {
   vo = (ho || hf) ? 1.0 : 0.0; vc = ho ? ov.rgb : hf ? fcol.rgb : col; va = (hf ? fcol.a : 1.0) * ov.a;
   vn = mat3(mv) * nrm; vh = faceState(lf); gl_Position = proj * q;
 }`;
+// the section (clipping plane) in camera space: fragments with dot(vp, clipP.xyz) > clipP.w are cut away; compiled only into the CLIP variants of the programs, so a picture without a section runs the unchanged shaders
+const CLIPU = `
+#ifdef CLIP
+uniform vec4 clipP;
+#endif
+`;
 const FS = `#version 300 es
-precision highp float; in vec3 vp; in vec3 vc; in vec3 vn; flat in float vh; flat in float vo; flat in float va; uniform float wire, hl, selMix, hovMix, pass; uniform vec3 plain, edgeCol, lightDir, selCol, hovCol; uniform float ambient, spec, shine; uniform bool faces, smooth_; out vec4 o;
+precision highp float; ${CLIPU} in vec3 vp; in vec3 vc; in vec3 vn; flat in float vh; flat in float vo; flat in float va; uniform float wire, hl, selMix, hovMix, pass; uniform vec3 plain, edgeCol, lightDir, selCol, hovCol; uniform float ambient, spec, shine; uniform bool faces, smooth_; out vec4 o;
 void main() {
+#ifdef CLIP
+  if (dot(vp, clipP.xyz) > clipP.w) discard;
+#endif
   // pass: -1 everything opaque; 0 the opaque pass (translucent fragments are left to the second pass); 1 the translucent pass. Edges are always opaque.
   float a = wire > 0.0 ? 1.0 : va;
   if (pass == 0.0 && a < 0.999) discard;
@@ -79,38 +88,79 @@ precision highp float; in float t; uniform vec3 top, bottom; out vec4 o; void ma
 // vertices, matrices, culling and depth as the picture, so the id under a pixel is the face that pixel shows.
 const VID = `#version 300 es
 in vec3 p; in uint lf; in vec3 im0; in vec3 im1; in vec3 im2; in vec3 it; in float if0; uniform mat4 mv, proj; flat out uint fid;
-void main() { mat3 m = mat3(im0, im1, im2); fid = uint(if0) + lf; gl_Position = proj * (mv * vec4(m * p + it, 1.0)); }`;
+#ifdef CLIP
+out vec3 vp;
+#endif
+void main() { mat3 m = mat3(im0, im1, im2); fid = uint(if0) + lf; vec4 q = mv * vec4(m * p + it, 1.0);
+#ifdef CLIP
+  vp = q.xyz;
+#endif
+  gl_Position = proj * q; }`;
 const VIDF = `#version 300 es
 in vec3 p; in uint lf; uniform mat4 mv, proj; flat out uint fid;
-void main() { fid = lf; gl_Position = proj * (mv * vec4(p, 1.0)); }`;
+#ifdef CLIP
+out vec3 vp;
+#endif
+void main() { fid = lf; vec4 q = mv * vec4(p, 1.0);
+#ifdef CLIP
+  vp = q.xyz;
+#endif
+  gl_Position = proj * q; }`;
 const FID = `#version 300 es
-precision highp float; precision highp int; flat in uint fid; out uint o; void main() { o = fid + 1u; }`;
+precision highp float; precision highp int; ${CLIPU}
+#ifdef CLIP
+in vec3 vp;
+#endif
+flat in uint fid; out uint o; void main() {
+#ifdef CLIP
+  if (dot(vp, clipP.xyz) > clipP.w) discard;
+#endif
+  o = fid + 1u; }`;
+// the section's own drawing (caps, curves): model-space points, a flat colour; the id variant writes 0 (the cap is nothing that can be picked)
+const SPVS = `#version 300 es
+in vec3 p; uniform mat4 mv, proj; uniform float bias; void main() { vec4 c = proj * (mv * vec4(p, 1.0)); c.z -= bias * c.w; gl_Position = c; }`;
+const SPFS = `#version 300 es
+precision highp float; uniform vec3 col; out vec4 o; void main() { o = vec4(col, 1.0); }`;
+const SPFI = `#version 300 es
+precision highp float; precision highp int; out uint o; void main() { o = 0u; }`;
 
 export function createGlRenderer(cv, { desynchronized = false, antialias = true, instanced = true } = {}) {
-  const gl = cv.getContext('webgl2', { antialias, powerPreference: 'high-performance', desynchronized });
+  const gl = cv.getContext('webgl2', { antialias, stencil: true, powerPreference: 'high-performance', desynchronized });
   if (!gl) return null;
   const sh = (t, src) => { const x = gl.createShader(t); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(x); return x; };
-  const prog = gl.createProgram();
-  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
-  gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'col'); gl.bindAttribLocation(prog, 2, 'nrm'); gl.bindAttribLocation(prog, 3, 'lf'); gl.bindAttribLocation(prog, 4, 'fcol'); gl.linkProgram(prog);
+  /** the programs of the picture and of the id pass; `clip`: the variants that cut away what lies beyond the section plane */
+  const mkProgs = clip => {
+    const def = clip ? '#define CLIP\n' : '', shd = (t, src) => sh(t, src.replace('#version 300 es\n', '#version 300 es\n' + def));
+    const cu = clip ? ['clipP'] : [];
+    const prog = gl.createProgram();
+    gl.attachShader(prog, shd(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, shd(gl.FRAGMENT_SHADER, FS));
+    gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'col'); gl.bindAttribLocation(prog, 2, 'nrm'); gl.bindAttribLocation(prog, 3, 'lf'); gl.bindAttribLocation(prog, 4, 'fcol'); gl.linkProgram(prog);
+    const prog2 = gl.createProgram();
+    gl.attachShader(prog2, shd(gl.VERTEX_SHADER, VSI)); gl.attachShader(prog2, shd(gl.FRAGMENT_SHADER, FS));
+    ['p', 'lf', 'nrm', 'im0', 'im1', 'im2', 'it', 'if0', 'iov'].forEach((n, i) => gl.bindAttribLocation(prog2, i, n)); gl.linkProgram(prog2);
+    if (!gl.getProgramParameter(prog2, gl.LINK_STATUS)) throw gl.getProgramInfoLog(prog2);
+    const progIdI = gl.createProgram(), progIdF = gl.createProgram();
+    gl.attachShader(progIdI, shd(gl.VERTEX_SHADER, VID)); gl.attachShader(progIdI, shd(gl.FRAGMENT_SHADER, FID));
+    ['p', 'lf', null, 'im0', 'im1', 'im2', 'it', 'if0'].forEach((n, i) => n && gl.bindAttribLocation(progIdI, i, n)); gl.linkProgram(progIdI);
+    gl.attachShader(progIdF, shd(gl.VERTEX_SHADER, VIDF)); gl.attachShader(progIdF, shd(gl.FRAGMENT_SHADER, FID));
+    gl.bindAttribLocation(progIdF, 0, 'p'); gl.bindAttribLocation(progIdF, 3, 'lf'); gl.linkProgram(progIdF);
+    for (const x of [progIdI, progIdF]) if (!gl.getProgramParameter(x, gl.LINK_STATUS)) throw gl.getProgramInfoLog(x);
+    const UID = [progIdI, progIdF].map(x => Object.fromEntries(['mv', 'proj', ...cu].map(n => [n, gl.getUniformLocation(x, n)])));
+    const U0 = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'selMix', 'hovMix', 'hovCol', 'hovR', 'fselOn', 'fsel', 'fileOn', 'ov', 'pass', ...cu].map(n => [n, gl.getUniformLocation(prog, n)]));
+    const UI = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'selMix', 'hovMix', 'hovCol', 'hovR', 'fselOn', 'fsel', 'pal', 'noFace', 'fpal', 'fileOn', 'pass', ...cu].map(n => [n, gl.getUniformLocation(prog2, n)]));
+    return { prog, prog2, progIdI, progIdF, UID, U0, UI };
+  };
+  const P0 = mkProgs(false);
   gl.vertexAttrib4f(4, 0, 0, 0, 0); // no file colour for a vertex array that has none
   gl.vertexAttribI4ui(3, 0, 0, 0, 0); // the face id of a vertex array that has none (the edge lines): their fragments ignore it
-  const prog2 = gl.createProgram();
-  gl.attachShader(prog2, sh(gl.VERTEX_SHADER, VSI)); gl.attachShader(prog2, sh(gl.FRAGMENT_SHADER, FS));
-  ['p', 'lf', 'nrm', 'im0', 'im1', 'im2', 'it', 'if0', 'iov'].forEach((n, i) => gl.bindAttribLocation(prog2, i, n)); gl.linkProgram(prog2);
-  if (!gl.getProgramParameter(prog2, gl.LINK_STATUS)) throw gl.getProgramInfoLog(prog2);
-  const progIdI = gl.createProgram(), progIdF = gl.createProgram();
-  gl.attachShader(progIdI, sh(gl.VERTEX_SHADER, VID)); gl.attachShader(progIdI, sh(gl.FRAGMENT_SHADER, FID));
-  ['p', 'lf', null, 'im0', 'im1', 'im2', 'it', 'if0'].forEach((n, i) => n && gl.bindAttribLocation(progIdI, i, n)); gl.linkProgram(progIdI);
-  gl.attachShader(progIdF, sh(gl.VERTEX_SHADER, VIDF)); gl.attachShader(progIdF, sh(gl.FRAGMENT_SHADER, FID));
-  gl.bindAttribLocation(progIdF, 0, 'p'); gl.bindAttribLocation(progIdF, 3, 'lf'); gl.linkProgram(progIdF);
-  for (const x of [progIdI, progIdF]) if (!gl.getProgramParameter(x, gl.LINK_STATUS)) throw gl.getProgramInfoLog(x);
-  const UID = [progIdI, progIdF].map(x => ({ mv: gl.getUniformLocation(x, 'mv'), proj: gl.getUniformLocation(x, 'proj') }));
+  let P1 = null;
+  const progsFor = clip => (clip ? (P1 || (P1 = mkProgs(true))) : P0);
+  // the section's cap and curve programs
+  const mkSp = fs => { const x = gl.createProgram(); gl.attachShader(x, sh(gl.VERTEX_SHADER, SPVS)); gl.attachShader(x, sh(gl.FRAGMENT_SHADER, fs)); gl.bindAttribLocation(x, 0, 'p'); gl.linkProgram(x); if (!gl.getProgramParameter(x, gl.LINK_STATUS)) throw gl.getProgramInfoLog(x); return { x, mv: gl.getUniformLocation(x, 'mv'), proj: gl.getUniformLocation(x, 'proj'), bias: gl.getUniformLocation(x, 'bias'), col: gl.getUniformLocation(x, 'col') }; };
+  let SP = null, SPI = null;
   const bg = gl.createProgram();
   gl.attachShader(bg, sh(gl.VERTEX_SHADER, BGVS)); gl.attachShader(bg, sh(gl.FRAGMENT_SHADER, BGFS)); gl.linkProgram(bg);
   const vaoBg = gl.createVertexArray();
-  const U0 = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'selMix', 'hovMix', 'hovCol', 'hovR', 'fselOn', 'fsel', 'fileOn', 'ov', 'pass'].map(n => [n, gl.getUniformLocation(prog, n)]));
-  const UI = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'selMix', 'hovMix', 'hovCol', 'hovR', 'fselOn', 'fsel', 'pal', 'noFace', 'fpal', 'fileOn', 'pass'].map(n => [n, gl.getUniformLocation(prog2, n)]));
   let mesh = null;
   // the bytes of the buffers and textures this renderer holds
   const mem = { bytes: 0 };
@@ -213,7 +263,7 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     // the centre of the part's box (its own coordinates): the depth of a translucent placement
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { if (P[i + k] < lo[k]) lo[k] = P[i + k]; if (P[i + k] > hi[k]) hi[k] = P[i + k]; }
-    return { vao, ctr: lo.map((x, k) => (x + hi[k]) / 2), nt, vertices: n, nf, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, bufs, closed: closedShells(L.T, L.nv, L.nt).closed };
+    return { vao, ctr: lo.map((x, k) => (x + hi[k]) / 2), rad: Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2, nt, vertices: n, nf, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, bufs, closed: closedShells(L.T, L.nv, L.nt).closed };
   }
   /** the part's edges as indexed lines in its own coordinates, sharp and boundary first, tangent after (the first face id per point) */
   function buildPartEdges(ed) {
@@ -417,9 +467,9 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     }
     return { mv, proj, ty };
   }
-  function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0, hidden = null, selected = null, tile = null, hover = true, style = null, fileColors = true } = {}) {
+  function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0, hidden = null, selected = null, tile = null, hover = true, style = null, fileColors = true, section = null } = {}) {
     if (!mesh) return;
-    const me = levelOf(level), U = me.instanced ? UI : U0;
+    const sec = section && section.on ? section : null, Pr = progsFor(!!sec), me = levelOf(level), U = me.instanced ? Pr.UI : Pr.U0;
     // the instances' own colour and opacity (`style`: { key, ov: r, g, b (r < 0: none), opacity per tree instance, active, alphaAny }) and the file's face colours
     const st = style && style.active ? style : null, fileCols = flatFileColors();
     const fileOn = fileColors && (me.instanced ? !!mesh.fileTex : fileCols.any), fileTr = fileOn && (me.instanced ? mesh.fileAlpha : fileCols.tr);
@@ -432,8 +482,9 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     gl.uniform2fv(gl.getUniformLocation(bg, 'ty'), ty); gl.uniform3fv(gl.getUniformLocation(bg, 'top'), rgb(LOOK.bgTop)); gl.uniform3fv(gl.getUniformLocation(bg, 'bottom'), rgb(LOOK.bgBottom));
     gl.bindVertexArray(vaoBg); gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.DEPTH_TEST);
-    gl.useProgram(me.instanced ? prog2 : prog);
+    gl.useProgram(me.instanced ? Pr.prog2 : Pr.prog);
     gl.uniformMatrix4fv(U.mv, false, mv); gl.uniformMatrix4fv(U.proj, false, proj);
+    if (sec) gl.uniform4fv(U.clipP, clipCam(sec, view));
     gl.uniform3fv(U.plain, rgb(LOOK.part)); gl.uniform3fv(U.selCol, rgb(LOOK.select)); gl.uniform1f(U.hl, 0); gl.uniform3fv(U.edgeCol, rgb(LOOK.edge)); gl.uniform3fv(U.lightDir, LOOK.light);
     gl.uniform1f(U.ambient, LOOK.ambient); gl.uniform1f(U.spec, LOOK.specular); gl.uniform1f(U.shine, LOOK.shininess); gl.uniform1i(U.faces, faces ? 1 : 0); gl.uniform1i(U.smooth_, me.smooth ? 1 : 0);
     // faces highlighted by id: the hovered range and the selected faces
@@ -476,6 +527,7 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
           }
         }
       }
+      if (sec) drawSection(sec, me, lay, level, hidden, st, mv, proj, view, { fill, faces, fileOn, useMain: () => { gl.useProgram(Pr.prog2); }, forId: false, U });
       if (anyTrans && fill) drawTranslucentPlacements(me, lay, mv, st, fileTr, selected, U);
       gl.bindVertexArray(null);
       return;
@@ -513,6 +565,7 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
       gl.uniform1f(U.wire, 1); gl.drawElements(gl.LINES, ed.nSharp, ed.type, 0);
       if (half > 0 && ed.nSmooth) { gl.uniform1f(U.wire, half); gl.drawElements(gl.LINES, ed.nSmooth, ed.type, ed.nSharp * ib); }
     }
+    if (sec) drawSection(sec, me, null, level, hidden, st, mv, proj, view, { fill, faces, fileOn, useMain: () => { gl.useProgram(Pr.prog); }, forId: false, U });
     if (anyTrans && fill) drawTranslucentRanges(me, level, mv, st, fileTr, hidden, selected, U);
     gl.bindVertexArray(null);
   }
@@ -565,7 +618,7 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     if (c.has(i)) return c.get(i);
     const L = mesh.source.levels[0], x = mesh.inst[i], T = L.T, P = L.P, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (let t = x.tri[0]; t < x.tri[0] + x.tri[1]; t++) for (let k = 0; k < 3; k++) { const v = T[3 * t + k]; for (let a = 0; a < 3; a++) { const q = (P[3 * v + a] - L.org[a]) * L.sc; if (q < lo[a]) lo[a] = q; if (q > hi[a]) hi[a] = q; } }
-    const r = lo.map((q, a) => (q + hi[a]) / 2); c.set(i, r); return r;
+    const r = lo.map((q, a) => (q + hi[a]) / 2); r.push(Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2); c.set(i, r); return r;
   }
   function drawTranslucentRanges(me, level, mv, st, fileTr, hidden, selected, U) {
     const list = [], ib = me.type === gl.UNSIGNED_INT ? 4 : 2;
@@ -586,6 +639,159 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     }
     blendOff(); gl.uniform1f(U.hl, 0); gl.uniform4f(U.ov, -1, 0, 0, 1); gl.uniform1f(U.pass, 0);
   }
+
+
+  // ---- sections: a clipping plane, capped (stencil) and with its curves -----------------------------------------------------------
+  // `sec`: { on, n: unit normal, d: offset (n . x <= d is kept, in the page's unit sphere), caps, curves, key }. The programs of a picture with a
+  // section have the plane in them (the CLIP variants): a fragment beyond it is discarded, edges included; the id pass cuts the same way,
+  // so the pointer sees only what is drawn. A cap is the plane's cut through a closed part: the part's clipped triangles are counted into
+  // the stencil (back faces up, front faces down, depth test off), so it is nonzero exactly where the plane lies inside the solid; a quad
+  // on the plane is drawn there (depth tested against the picture, so a part in front of it hides it). One pass per placement gives each
+  // its own colour; more than CAP_SINGLE placements near the plane share one pass (one colour).
+  const CAP_SINGLE = 1500, CURVE_BUDGET = 6e6;
+  const secInfo = { segments: 0, incomplete: false, caps: 0, targets: 0 };
+  let quadVao = null, quadBuf = null, curveVao = null, curveBuf = null, curveN = 0, layN = 0;
+  /** the plane in camera space (keep dot(q, xyz) <= w) for the clip uniform */
+  function clipCam(sec, view) {
+    const r = view.r, t = view.t, n = sec.n;
+    const c = [r[0] * n[0] + r[1] * n[1] + r[2] * n[2], r[3] * n[0] + r[4] * n[1] + r[5] * n[2], r[6] * n[0] + r[7] * n[1] + r[8] * n[2]];
+    return [c[0], c[1], c[2], sec.d + c[0] * t[0] + c[1] * t[1] + c[2] * t[2]];
+  }
+  /** the placements (or instance ranges) the plane meets: { pg, slot, part, j } for an instanced scene, { i, from, n } for a flat mesh; `cap`: a closed, opaque one */
+  function sectionTargets(me, lay, level, hidden, st, sec) {
+    const n = sec.n, d = sec.d, out = [], ov = st && st.ov;
+    if (me.instanced) {
+      const dd = lay.data, own = mesh.owner;
+      for (const g of lay.groups) {
+        const pg = me.parts.get(g.part), cnt = g.nUn + g.nSel, [cx, cy, cz] = pg.ctr;
+        for (let k = 0; k < cnt; k++) {
+          const slot = g.first + k, o = 18 * slot, j = lay.jOf[slot];
+          const x = dd[o] * cx + dd[o + 3] * cy + dd[o + 6] * cz + dd[o + 9], y = dd[o + 1] * cx + dd[o + 4] * cy + dd[o + 7] * cz + dd[o + 10], z = dd[o + 2] * cx + dd[o + 5] * cy + dd[o + 8] * cz + dd[o + 11];
+          if (Math.abs(n[0] * x + n[1] * y + n[2] * z - d) > pg.rad * Math.hypot(dd[o], dd[o + 1], dd[o + 2]) * 1.001 + 1e-6) continue;
+          const w = own[j];
+          out.push({ pg, slot, part: g.part, j, w, cap: pg.closed && !(ov && w >= 0 && ov[4 * w + 3] < 1) });
+        }
+      }
+    } else if (mesh.inst && level === 0) {
+      mesh.inst.forEach((x, i) => {
+        if (hidden && hidden[i]) return;
+        const c = flatCentre(i);
+        if (Math.abs(n[0] * c[0] + n[1] * c[1] + n[2] * c[2] - d) > c[3] * 1.001 + 1e-6) return;
+        out.push({ i, w: i, from: x.tri[0], n: x.tri[1], cap: me.closed && !(ov && ov[4 * i + 3] < 1) });
+      });
+    } else out.push({ i: -1, w: -1, from: 0, n: me.nt, cap: me.closed });
+    return out;
+  }
+  /** the cap colour of a target: its own colour, the file's colour of its first face, the face hue or the part colour, lit by the plane's normal */
+  function capColour(t, me, st, o, nc) {
+    const ov = st && st.ov; let c = null;
+    if (ov && t.w >= 0 && ov[4 * t.w] >= 0) c = [ov[4 * t.w], ov[4 * t.w + 1], ov[4 * t.w + 2]];
+    else if (me.instanced) {
+      const f0 = mesh.scene.inst.face0[t.j], cols = mesh.scene.colors, v = cols && o.fileOn ? cols[f0] : 0;
+      if (v >>> 24) c = [(v & 255) / 255, ((v >>> 8) & 255) / 255, ((v >>> 16) & 255) / 255]; else if (o.faces) c = hue(f0);
+    }
+    if (!c) c = rgb(LOOK.part);
+    const l = LOOK.light, ll = Math.hypot(l[0], l[1], l[2]), nl = Math.abs(nc[0] * l[0] + nc[1] * l[1] + nc[2] * l[2]) / ll;
+    const k = LOOK.ambient + (1 - LOOK.ambient) * nl;
+    return c.map(x => Math.min(1, x * k));
+  }
+  function planeQuad(sec) {
+    const n = sec.n, a = Math.abs(n[0]) < 0.7 ? [1, 0, 0] : [0, 1, 0];
+    let u = [n[1] * a[2] - n[2] * a[1], n[2] * a[0] - n[0] * a[2], n[0] * a[1] - n[1] * a[0]]; const ul = Math.hypot(...u); u = u.map(x => x / ul);
+    const v = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]], H = 2;
+    const c = n.map(x => x * sec.d), q = [];
+    for (const [a1, b1] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) for (let k = 0; k < 3; k++) q.push(c[k] + H * (a1 * u[k] + b1 * v[k]));
+    if (!quadVao) { quadVao = gl.createVertexArray(); quadBuf = gl.createBuffer(); gl.bindVertexArray(quadVao); gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); }
+    gl.bindVertexArray(quadVao); gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(q), gl.DYNAMIC_DRAW);
+  }
+  /**
+   * The caps of `caps` (targets): per target (or all at once when there are many) the stencil count with the program `useMain` selects, then
+   * the quad of the plane where the count is nonzero, with `sp` (colour `colour(group)`).
+   */
+  function capPass(caps, drawT, useMain, sp, mv, proj, colour) {
+    const cull = gl.isEnabled(gl.CULL_FACE);
+    gl.enable(gl.STENCIL_TEST); gl.stencilMask(0xff); gl.disable(gl.CULL_FACE);
+    const groups = caps.length > CAP_SINGLE ? [caps] : caps.map(x => [x]);
+    for (const grp of groups) {
+      gl.clear(gl.STENCIL_BUFFER_BIT);
+      useMain(); gl.colorMask(false, false, false, false); gl.disable(gl.DEPTH_TEST);
+      gl.stencilFunc(gl.ALWAYS, 0, 0xff); gl.stencilOpSeparate(gl.FRONT, gl.KEEP, gl.KEEP, gl.DECR_WRAP); gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.KEEP, gl.INCR_WRAP);
+      for (const t of grp) drawT(t);
+      gl.colorMask(true, true, true, true); gl.enable(gl.DEPTH_TEST);
+      gl.stencilFunc(gl.NOTEQUAL, 0, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+      gl.useProgram(sp.x); gl.uniformMatrix4fv(sp.mv, false, mv); gl.uniformMatrix4fv(sp.proj, false, proj); gl.uniform1f(sp.bias, 0);
+      if (sp.col) gl.uniform3fv(sp.col, colour(grp.length === 1 ? grp[0] : null));
+      gl.bindVertexArray(quadVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    gl.disable(gl.STENCIL_TEST); useMain();
+    if (cull) gl.enable(gl.CULL_FACE);
+    return groups.length;
+  }
+  /** the segments where the plane cuts the triangles t0..t1 of (P, T), points through m (3 columns) and it; appended to `out` (6 numbers a segment) */
+  function sliceTris(P, T, t0, t1, m, it, n, d, out) {
+    const nx = n[0] * m[0] + n[1] * m[1] + n[2] * m[2], ny = n[0] * m[3] + n[1] * m[4] + n[2] * m[5], nz = n[0] * m[6] + n[1] * m[7] + n[2] * m[8], dp = d - (n[0] * it[0] + n[1] * it[1] + n[2] * it[2]);
+    const f = [0, 0, 0], v = [0, 0, 0];
+    const pt = (a, b) => {   // the point on the edge a-b (indices into v / f), mapped to the unit sphere
+      const q = f[a] / (f[a] - f[b]), A = 3 * v[a], B = 3 * v[b];
+      const x = P[A] + q * (P[B] - P[A]), y = P[A + 1] + q * (P[B + 1] - P[A + 1]), z = P[A + 2] + q * (P[B + 2] - P[A + 2]);
+      out.push(m[0] * x + m[3] * y + m[6] * z + it[0], m[1] * x + m[4] * y + m[7] * z + it[1], m[2] * x + m[5] * y + m[8] * z + it[2]);
+    };
+    for (let t = t0; t < t1; t++) {
+      for (let k = 0; k < 3; k++) { const i = T[3 * t + k]; v[k] = i; f[k] = nx * P[3 * i] + ny * P[3 * i + 1] + nz * P[3 * i + 2] - dp; }
+      const s0 = f[0] > 0, s1 = f[1] > 0, s2 = f[2] > 0;
+      if (s0 === s1 && s1 === s2) continue;
+      const o = s1 === s2 ? 0 : s0 === s2 ? 1 : 2, a = (o + 1) % 3, b = (o + 2) % 3;
+      pt(o, a); pt(o, b);
+    }
+  }
+  /** the section curves of `targets` (all that meet the plane, closed or not) as segment points in the unit sphere; cached per plane, level and layout */
+  function sectionCurves(targets, me, lay, level, hidden, sec) {
+    const key = `${sec.key}|${sec.n}|${sec.d}|${level}|${me.instanced ? lay.id : (hidden ? hidden.join('') : '')}|${mesh.layout ? 1 : 0}`;
+    if (mesh.secKey === key) return;
+    mesh.secKey = key;
+    const out = [], n = sec.n, d = sec.d; let budget = CURVE_BUDGET, incomplete = false;
+    const kk = Math.min(level, levelCount() - 1);
+    for (const t of targets) {
+      if (me.instanced) {
+        const L = mesh.scene.parts[t.part].levels[kk], o = 18 * t.slot, dd = lay.data;
+        if (budget < L.nt) { incomplete = true; continue; }
+        budget -= L.nt;
+        sliceTris(L.P, L.T, 0, L.nt, dd.subarray(o, o + 9), dd.subarray(o + 9, o + 12), n, d, out);
+      } else {
+        const L = mesh.source.levels[kk], c = L.sc;
+        if (budget < t.n) { incomplete = true; continue; }
+        budget -= t.n;
+        sliceTris(L.P, L.T, t.from, t.from + t.n, [c, 0, 0, 0, c, 0, 0, 0, c], [-L.org[0] * c, -L.org[1] * c, -L.org[2] * c], n, d, out);
+      }
+    }
+    if (!curveVao) { curveVao = gl.createVertexArray(); curveBuf = gl.createBuffer(); gl.bindVertexArray(curveVao); gl.bindBuffer(gl.ARRAY_BUFFER, curveBuf); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); }
+    gl.bindVertexArray(curveVao); gl.bindBuffer(gl.ARRAY_BUFFER, curveBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(out), gl.DYNAMIC_DRAW);
+    curveN = out.length / 3; secInfo.segments = curveN / 2; secInfo.incomplete = incomplete;
+  }
+  function drawSection(sec, me, lay, level, hidden, st, mv, proj, view, o) {
+    if (me.instanced && lay && !lay.id) lay.id = ++layN;
+    const targets = sectionTargets(me, lay, level, hidden, st, sec), nc = clipCam(sec, view);
+    secInfo.targets = targets.length; secInfo.caps = 0;
+    if (!SP) SP = mkSp(SPFS);
+    planeQuad(sec);
+    const ib = me.type === gl.UNSIGNED_INT ? 4 : 2;
+    const drawT = t => {
+      if (t.pg) { gl.bindVertexArray(t.pg.vao); instancePointers(lay.buf, t.slot); gl.drawElementsInstanced(gl.TRIANGLES, t.pg.nt * 3, t.pg.type, 0, 1); }
+      else { gl.bindVertexArray(me.vao); gl.drawElements(gl.TRIANGLES, t.n * 3, me.type, t.from * 3 * ib); }
+    };
+    if (sec.caps && o.fill) {
+      const caps = targets.filter(t => t.cap);
+      if (caps.length) { secInfo.caps = caps.length; capPass(caps, drawT, o.useMain, SP, mv, proj, t => (t ? capColour(t, me, st, o, nc) : rgb(LOOK.part).map(x => x * (LOOK.ambient + (1 - LOOK.ambient) * 0.8)))); }
+    }
+    if (sec.curves) {
+      sectionCurves(targets, me, lay, level, hidden, sec);
+      if (curveN) {
+        gl.useProgram(SP.x); gl.uniformMatrix4fv(SP.mv, false, mv); gl.uniformMatrix4fv(SP.proj, false, proj); gl.uniform1f(SP.bias, 1e-4); gl.uniform3fv(SP.col, rgb(LOOK.section));
+        gl.bindVertexArray(curveVao); gl.drawArrays(gl.LINES, 0, curveN); o.useMain();
+      }
+    }
+  }
+  const sectionInfo = () => ({ ...secInfo });
 
   // ---- highlight by face id and the id pass (selection) --------------------------------------------------------------------
   const hl = { hov: null, on: false, tex: gl.createTexture(), sized: false };
@@ -613,10 +819,10 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     const fb = gl.createFramebuffer(), tex = gl.createTexture(), depth = gl.createRenderbuffer();
     gl.bindTexture(gl.TEXTURE_2D, tex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, w, h);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH24_STENCIL8, w, h);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, depth);
     const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     Object.assign(idt, { fb, tex, depth, w, h, bytes: 8 * w * h }); mem.bytes += idt.bytes;
@@ -627,8 +833,9 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
    * The id pass: the full mesh (level 0) drawn with the picture's camera and size into the id target: every pixel holds the global id
    * of the face it shows + 1. `hidden` and `selected` as for `drawView` (hidden instances are not drawn). False when the GPU cannot.
    */
-  function drawIds(view, { hidden = null, selected = null } = {}) {
+  function drawIds(view, { hidden = null, selected = null, section = null } = {}) {
     if (!mesh) return false;
+    const sec = section && section.on ? section : null, Pr = progsFor(!!sec);
     const w = cv.width, h = cv.height, me = levelOf(0);
     if (!idTarget(w, h)) return false;
     const { mv, proj } = viewMatrices(view, w, h, null);
@@ -637,7 +844,9 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     gl.enable(gl.DEPTH_TEST); if (me.closed) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
     const k = me.instanced ? 0 : 1;
-    gl.useProgram(k ? progIdF : progIdI); gl.uniformMatrix4fv(UID[k].mv, false, mv); gl.uniformMatrix4fv(UID[k].proj, false, proj);
+    const idProg = k ? Pr.progIdF : Pr.progIdI, idU = Pr.UID[k], useId = () => gl.useProgram(idProg);
+    useId(); gl.uniformMatrix4fv(idU.mv, false, mv); gl.uniformMatrix4fv(idU.proj, false, proj);
+    if (sec) gl.uniform4fv(idU.clipP, clipCam(sec, view));
     if (me.instanced) {
       const lay = layoutOf(hidden, selected);
       for (const g of lay.groups) {
@@ -658,6 +867,22 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
           if (from >= 0 && to === x.tri[0]) to += x.tri[1]; else { flush(); from = x.tri[0]; to = from + x.tri[1]; }
         });
         flush();
+      }
+    }
+    if (sec && sec.caps) {
+      // the caps are in front of what lies behind the plane: a pointer on one finds nothing (id 0), not the part's far wall
+      const lay = me.instanced ? layoutOf(hidden, selected) : null;
+      if (lay && !lay.id) lay.id = ++layN;
+      const caps = sectionTargets(me, lay, 0, hidden, null, sec).filter(t => t.cap);
+      if (caps.length) {
+        if (!SPI) SPI = mkSp(SPFI);
+        planeQuad(sec);
+        const ib = me.type === gl.UNSIGNED_INT ? 4 : 2;
+        const drawT = t => {
+          if (t.pg) { gl.bindVertexArray(t.pg.vao); instancePointers(lay.buf, t.slot); gl.drawElementsInstanced(gl.TRIANGLES, t.pg.nt * 3, t.pg.type, 0, 1); }
+          else { gl.bindVertexArray(me.vao); gl.drawElements(gl.TRIANGLES, t.n * 3, me.type, t.from * 3 * ib); }
+        };
+        capPass(caps, drawT, useId, SPI, mv, proj, null);
       }
     }
     gl.bindVertexArray(null); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -717,7 +942,7 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
       gl.bindRenderbuffer(gl.RENDERBUFFER, c); if (ms) gl.renderbufferStorageMultisample(gl.RENDERBUFFER, ns, gl.RGBA8, tw, th); else gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, tw, th);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, c);
       let d = null;
-      if (ms) { d = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, d); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, ns, gl.DEPTH_COMPONENT24, tw, th); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d); }
+      if (ms) { d = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, d); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, ns, gl.DEPTH24_STENCIL8, tw, th); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, d); }
       return { fb, c, d, ok: gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE };
     };
     const A = mk(true), B = mk(false);
@@ -740,5 +965,5 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     for (let i = 3; i < out.length; i += 4) out[i] = 255;
     return out;
   }
-  return { gl, memory: () => mem.bytes, load, loadEdges: loadMeshEdges, levelCount, draw, drawView, setScene, setHidden, capture, setHover, setFaces, drawIds, readIds, requestId, pollIds, pendingIds: () => pend.length, idSize: () => [idt.w, idt.h] };
+  return { gl, memory: () => mem.bytes, load, loadEdges: loadMeshEdges, levelCount, draw, drawView, setScene, setHidden, capture, setHover, setFaces, sectionInfo, drawIds, readIds, requestId, pollIds, pendingIds: () => pend.length, idSize: () => [idt.w, idt.h] };
 }

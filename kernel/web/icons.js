@@ -33,6 +33,8 @@ const PATHS = {
   // Selection filter: a pointer arrow; selection trap: a dashed rectangle with a pointer
   select: `<path ${S} d="M6 3l12 8-5.2 1.2L10 18z"/>`,
   trap: `<rect ${S} x="3" y="4" width="14" height="11" stroke-dasharray="3 2.4"/><path ${S} stroke="${ACC}" d="M13 12l8 5-3.4.8L16 21z"/>`,
+  // Sectioning: a solid cut by a plane
+  section: `<path ${S} d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path ${S} stroke="${ACC}" d="M3 12l9 5 9-5-9-5z" fill="${ACC}" fill-opacity=".25"/>`,
   caret: `<path ${S} d="M9 6l6 6-6 6"/>`,
   open: `<path ${S} d="M3 7h6l2 2h10v10H3z"/>`,
   camera: `<path ${S} d="M3 8h4l1.5-2h7L17 8h4v11H3z"/><circle ${S} cx="12" cy="13" r="3.4"/>`,

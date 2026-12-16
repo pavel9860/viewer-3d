@@ -60,7 +60,7 @@ export function createSelection(ctx) {
     const k = keyOf();
     if (k === X.key) return true;
     const t0 = performance.now();
-    if (!R.drawIds(camera(), { hidden: S.hidden, selected: S.selected })) { X.failed = true; return false; }
+    if (!R.drawIds(camera(), { hidden: S.hidden, selected: S.selected, section: S.section && S.section.on ? S.section : null })) { X.failed = true; return false; }
     X.key = k; X.stats.pass.push(performance.now() - t0);
     return true;
   }

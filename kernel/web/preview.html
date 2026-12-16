@@ -47,6 +47,10 @@
   .dlg .btns button, .dlg .body button.pick { min-width: 74px; padding: 3px 12px; font: inherit } .dlg .body button.pick { display: block; width: 100%; text-align: left; margin: 2px 0 }
   .dlg.err h3 { background: #e7c4c4 } .dlg pre { margin: 6px 0 0; font-size: 11px; white-space: pre-wrap; color: #444 }
   #notes { position: absolute; left: 8px; bottom: 8px; width: 380px; max-width: calc(100% - 16px); max-height: 60%; display: none; flex-direction: column; background: #efefef; border: 1px solid #7a7a7a; box-shadow: 2px 3px 8px #0005; z-index: 10; user-select: text }
+  #secpanel { position: absolute; left: 8px; top: 8px; width: 232px; display: none; background: #efefef; border: 1px solid #7a7a7a; box-shadow: 2px 3px 8px #0005; z-index: 10 }
+  #secpanel.on { display: block } #secpanel h3 { margin: 0; padding: 4px 6px 4px 10px; font-size: 12px; background: #cfd6e0; border-bottom: 1px solid #9aa; display: flex; justify-content: space-between; align-items: center }
+  #secpanel h3 button { border: 0; background: none; font-size: 14px; cursor: pointer; line-height: 1; padding: 0 4px } #secpanel .sb { padding: 6px 8px } #secpanel .r2 { display: flex; gap: 4px; align-items: center; margin: 3px 0 }
+  #secpanel button { font: inherit; padding: 2px 6px } #secpanel button.act { background: #f2cf9a } #secpanel input[type=number] { width: 70px; font: inherit } #secpanel label { display: block; margin: 2px 0 }
   #notes.on { display: flex } #notes h3 { margin: 0; padding: 4px 6px 4px 10px; font-size: 12px; background: #cfd6e0; border-bottom: 1px solid #9aa; display: flex; justify-content: space-between; align-items: center; user-select: none }
   #notes h3 button { border: 0; background: none; font-size: 14px; cursor: pointer; line-height: 1; padding: 0 4px } #notes h3 button:hover { background: var(--hover) }
   #notes .nb { overflow: auto; padding: 6px 10px 8px } #notes h4 { margin: 8px 0 3px; font-size: 11px; font-weight: 600; color: #444; border-bottom: 1px solid #cfcfcf }
@@ -67,6 +71,7 @@
       <div id="zrect"></div>
       <canvas id="compass" width="184" height="184" title="Compass: click an axis or a plane for that view, drag to rotate"></canvas>
       <canvas id="triad" width="140" height="140"></canvas>
+      <div id="secpanel" aria-label="Sectioning"></div>
       <div id="notes" aria-label="Notes and file information"></div>
       <div id="drop">Open a CAD file: File &gt; Open, or drop files or a folder here<br>(.kin2, STEP, CATProduct with its CATParts, STL, OBJ, ...)</div>
     </div>

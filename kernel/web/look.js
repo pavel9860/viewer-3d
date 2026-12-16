@@ -12,6 +12,7 @@ export const LOOK = {
   selectMix: 0.7,
   hover: [90, 190, 255],        // the face under the cursor (pre-highlight)
   hoverMix: 0.55,
+  section: [200, 40, 0],        // the curves where a section plane cuts the parts
 };
 /** how tangent edges are drawn: how far their colour goes to the edge colour */
 export const SMOOTH_EDGES = { hidden: 0, half: 0.5, full: 1 };
