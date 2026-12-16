@@ -588,3 +588,136 @@ fn offset_trimmed_and_degenerate_toroidal_surfaces() {
         assert!(norm_diff(torus.point(uv[0], uv[1]), p) < 1e-9);
     }
 }
+
+/// the area of the mesh of every face of `f` (tessellated at chord 1e-3 of the radius `r`), and its signed outward flux: the sum of
+/// centroid . normal over the triangles, which is r times the area where the facets face away from the centre
+fn mesh_area_and_flux(f: &File, r: f64) -> (f64, f64, usize) {
+    let im = from_bytes_in(&f.bytes(), 1, Units::Model).unwrap();
+    let faces: Vec<_> = im.body.faces.iter().map(|(i, _)| i).collect();
+    let (mesh, st) = brep::tess::tessellate(&im.body, &faces, &brep::tess::Opts { chord: 1e-3 * r, ..Default::default() }, 1);
+    let (mut a, mut flux) = (0.0, 0.0);
+    for t in &mesh.tri {
+        let p = |k: usize| mesh.pos[t[k] as usize];
+        let n = cross(sub(p(1), p(0)), sub(p(2), p(0)));
+        a += 0.5 * norm(n);
+        flux += dot(mulv(addv(addv(p(0), p(1)), p(2)), 1.0 / 3.0), n) * 0.5;
+    }
+    (a, flux, st.empty)
+}
+
+/// the side of a cylinder between two circles with no seam edge: each loop wraps the period alone, and the two together bound the strip
+#[test]
+fn a_cylinder_between_two_circles_without_a_seam_meshes_its_whole_side() {
+    let mut f = File::new();
+    let ctx = mm_file(&mut f);
+    let (r, h) = (5.0, 8.0);
+    let vertex = |f: &mut File, p: V| { let c = f.point(p); f.add(&format!("VERTEX_POINT('',#{c})")) };
+    let ring = |f: &mut File, z: f64, along: bool| {
+        let v = vertex(f, [r, 0.0, z]);
+        let ax = frame(f, [0.0, 0.0, z]);
+        let c = f.add(&format!("CIRCLE('',#{ax},{r:?})"));
+        let e = f.add(&format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)"));
+        let oe = f.add(&format!("ORIENTED_EDGE('',*,*,#{e},.{}.)", if along { "T" } else { "F" }));
+        let lp = f.add(&format!("EDGE_LOOP('',(#{oe}))"));
+        f.add(&format!("FACE_OUTER_BOUND('',#{lp},.T.)"))
+    };
+    // outward side: the bottom circle runs counter-clockwise seen from +z, the top one clockwise
+    let (b0, b1) = (ring(&mut f, 0.0, true), ring(&mut f, h, false));
+    let ax = frame(&mut f, [0.0; 3]);
+    let cyl = f.add(&format!("CYLINDRICAL_SURFACE('',#{ax},{r:?})"));
+    let face = f.add(&format!("ADVANCED_FACE('',(#{b0},#{b1}),#{cyl},.T.)"));
+    let sh = f.add(&format!("OPEN_SHELL('',(#{face}))"));
+    f.rep(&[sh], ctx);
+    let (area, flux, empty) = mesh_area_and_flux(&f, r);
+    let exact = 2.0 * std::f64::consts::PI * r * h;
+    assert_eq!(empty, 0);
+    assert!((area - exact).abs() < 0.01 * exact, "area {area} of {exact}");
+    // the facets of an outward face lie on the cylinder: flux = (r) * area for the radial part
+    assert!(flux > 0.0, "facets face inward: flux {flux}");
+}
+
+/// a hemisphere bounded by a circle through both poles (no edge ends at a pole inside it): the loop crosses the pole between two
+/// samples, the face lies on its left, and the facets face outward
+#[test]
+fn a_hemisphere_cut_by_a_circle_through_its_poles_faces_outward() {
+    let r = 5.0;
+    // each hemisphere alone; its facets face outward whichever side of the circle the loop direction puts it on
+    for along in [true, false] {
+        let mut f = File::new();
+        let ctx = mm_file(&mut f);
+        let c = f.point([0.0, 0.0, r]);
+        let v = f.add(&format!("VERTEX_POINT('',#{c})"));
+        let (o, z, x) = (f.point([0.0; 3]), f.dir([0.0, 1.0, 0.0]), f.dir([1.0, 0.0, 0.0]));
+        let ax = f.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"));
+        let circle = f.add(&format!("CIRCLE('',#{ax},{r:?})"));
+        let e = f.add(&format!("EDGE_CURVE('',#{v},#{v},#{circle},.T.)"));
+        let oe = f.add(&format!("ORIENTED_EDGE('',*,*,#{e},.{}.)", if along { "T" } else { "F" }));
+        let lp = f.add(&format!("EDGE_LOOP('',(#{oe}))"));
+        let fb = f.add(&format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
+        let ax = frame(&mut f, [0.0; 3]);
+        let sph = f.add(&format!("SPHERICAL_SURFACE('',#{ax},{r:?})"));
+        let face = f.add(&format!("ADVANCED_FACE('',(#{fb}),#{sph},.T.)"));
+        let sh = f.add(&format!("OPEN_SHELL('',(#{face}))"));
+        f.rep(&[sh], ctx);
+        let (area, flux, empty) = mesh_area_and_flux(&f, r);
+        let exact = 2.0 * std::f64::consts::PI * r * r;
+        assert_eq!(empty, 0, "along {along}");
+        assert!((area - exact).abs() < 0.01 * exact, "along {along}: area {area} of {exact}");
+        assert!(flux > 0.0, "along {along}: facets face inward, flux {flux}");
+    }
+}
+
+/// a closed B-spline circle whose ends differ by a hair (the file's tolerance) and whose edge starts and ends at one vertex: the edge
+/// runs the whole range, not a point
+#[test]
+fn a_closed_spline_edge_with_a_gap_between_its_ends_still_runs_the_whole_range() {
+    let mut f = File::new();
+    let ctx = mm_file(&mut f);
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let r = 5.0;
+    let ring = [[r, 0.0], [r, r], [0.0, r], [-r, r], [-r, 0.0], [-r, -r], [0.0, -r], [r, -r], [r, 0.02]];
+    let pts: Vec<String> = ring.iter().map(|q| format!("#{}", f.point([q[0], q[1], 0.0]))).collect();
+    let weights: Vec<String> = (0..9).map(|i| format!("{:?}", if i % 2 == 1 { w } else { 1.0 })).collect();
+    let circle = f.add(&format!("(BOUNDED_CURVE() B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.F.,.F.) B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(({})) REPRESENTATION_ITEM(''))", pts.join(","), weights.join(",")));
+    let v0 = { let p = f.point([r, 0.0, 0.0]); f.add(&format!("VERTEX_POINT('',#{p})")) };
+    let edge = f.add(&format!("EDGE_CURVE('',#{v0},#{v0},#{circle},.T.)"));
+    let oe = f.add(&format!("ORIENTED_EDGE('',*,*,#{edge},.T.)"));
+    let lp = f.add(&format!("EDGE_LOOP('',(#{oe}))"));
+    let fb = f.add(&format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
+    let (o, z, x) = (f.point([0.0; 3]), f.dir([0.0, 0.0, 1.0]), f.dir([1.0, 0.0, 0.0]));
+    let ax = f.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"));
+    let pl = f.add(&format!("PLANE('',#{ax})"));
+    let face = f.add(&format!("ADVANCED_FACE('',(#{fb}),#{pl},.T.)"));
+    let sh = f.add(&format!("OPEN_SHELL('',(#{face}))"));
+    f.rep(&[sh], ctx);
+    let im = from_bytes_in(&f.bytes(), 1, Units::Model).unwrap();
+    let (_, e) = im.body.edges.iter().next().unwrap();
+    assert!((e.t[1] - e.t[0] - 4.0).abs() < 1e-9, "edge range {:?}", e.t);
+}
+
+/// a spherical cap bounded by one circle round the pole, no edge at the pole: the pole line closes the loop
+#[test]
+fn a_sphere_cap_bounded_by_one_circle_meshes_to_the_pole() {
+    let mut f = File::new();
+    let ctx = mm_file(&mut f);
+    let (r, z0): (f64, f64) = (5.0, 3.0);
+    let rc = (r * r - z0 * z0).sqrt();
+    let c = f.point([rc, 0.0, z0]);
+    let v = f.add(&format!("VERTEX_POINT('',#{c})"));
+    let ax = frame(&mut f, [0.0, 0.0, z0]);
+    let circle = f.add(&format!("CIRCLE('',#{ax},{rc:?})"));
+    let e = f.add(&format!("EDGE_CURVE('',#{v},#{v},#{circle},.T.)"));
+    let oe = f.add(&format!("ORIENTED_EDGE('',*,*,#{e},.T.)"));
+    let lp = f.add(&format!("EDGE_LOOP('',(#{oe}))"));
+    let fb = f.add(&format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
+    let ax = frame(&mut f, [0.0; 3]);
+    let sph = f.add(&format!("SPHERICAL_SURFACE('',#{ax},{r:?})"));
+    let face = f.add(&format!("ADVANCED_FACE('',(#{fb}),#{sph},.T.)"));
+    let sh = f.add(&format!("OPEN_SHELL('',(#{face}))"));
+    f.rep(&[sh], ctx);
+    let (area, flux, empty) = mesh_area_and_flux(&f, r);
+    let exact = 2.0 * std::f64::consts::PI * r * (r - z0);
+    assert_eq!(empty, 0);
+    assert!((area - exact).abs() < 0.01 * exact, "area {area} of {exact}");
+    assert!(flux > 0.0, "facets face inward: flux {flux}");
+}

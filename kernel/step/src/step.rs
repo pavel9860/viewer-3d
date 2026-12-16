@@ -370,7 +370,10 @@ fn build_edge(m: &M, a: Args, p: [V; 2]) -> R<EdgeBuild> {
             // a closed curve that is not periodic (a circle as a B-spline) has its seam at both ends of the range: a vertex
             // there is found at either end, and the edge runs on from the end the direction asks for
             let (a, b) = c.range();
-            if b.is_finite() && a.is_finite() && norm(sub(c.point(a), c.point(b))) < 1e-8 {
+            // an edge that starts and ends at one vertex is closed, however far apart its curve's ends are: the gap is the
+            // file's tolerance (a closed B-spline whose ends differ by 1e-3 of its size would otherwise give a zero-length edge)
+            let gap = if p[0] == p[1] && a.is_finite() && b.is_finite() { 1e-2 * (0..=8).map(|k| norm(sub(c.point(a + (b - a) * k as f64 / 8.0), c.point(a)))).fold(0.0, f64::max) } else { 0.0 };
+            if b.is_finite() && a.is_finite() && norm(sub(c.point(a), c.point(b))) < gap.max(1e-8) {
                 let at = |t: f64, end: f64| (t - end).abs() <= 1e-9 * (b - a);
                 if same { if at(t0, b) { t0 = a; } if at(t1, a) { t1 = b; } } else { if at(t0, a) { t0 = b; } if at(t1, b) { t1 = a; } }
             }

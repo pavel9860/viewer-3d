@@ -96,6 +96,130 @@ fn tiny_triangles(rkeys: &[Vec<(Key, V)>], chord: f64) -> Option<(Vec<Key>, Vec<
     Some((keys, pos, tri, n))
 }
 
+/// points between `a` and `c` (UV, surface point), bisecting the straight UV link until its facets are within half the chord
+fn bisect(ev: &dyn Fn(P2) -> D2, a: (P2, V), c: (P2, V), chord: f64, depth: u32, out: &mut Vec<P2>) {
+    let m = [(a.0[0] + c.0[0]) / 2.0, (a.0[1] + c.0[1]) / 2.0];
+    let pm = ev(m).p;
+    if depth == 0 || norm(sub(pm, mulv(addv(a.1, c.1), 0.5))) <= 0.5 * chord { return; }
+    bisect(ev, a, (m, pm), chord, depth - 1, out);
+    out.push(m);
+    bisect(ev, (m, pm), c, chord, depth - 1, out);
+}
+
+/// Loops that wrap a period of the surface (two circles round a cylinder, with no seam edge between them) enclose no area in UV on
+/// their own: the ring of each is open (its last point is its first, a period on). Such a pair, one running +period and one
+/// -period, becomes one ring: the first loop, its end point (the start's key, a period on), a link to the second loop's point
+/// nearest in the period direction (the second loop starts there), that loop and its end point, and the same link back to the
+/// first loop's start. The link is one seam curve of the surface traversed both ways, sampled to `chord` (its points are the
+/// same mesh points on both sides), so the faces next to it stay watertight and its facets stay on the surface.
+fn sub2(a: P2, b: P2) -> P2 { [a[0] - b[0], a[1] - b[1]] }
+
+fn wrap_pairs(tr: &Trim, sf: &dyn Surf, ev: &dyn Fn(P2) -> D2, fi: u32, chord: f64, rings: &mut Vec<Vec<P2>>, rkeys: &mut Vec<Vec<(Key, V)>>, ron: &mut Vec<Vec<[u32; 2]>>) {
+    for k in 0..2 {
+        if !(tr.per[k] > 0.0) { continue; }
+        let per = tr.per[k];
+        // the whole periods each loop advances along direction k
+        let wind: Vec<i64> = tr.loops.iter().map(|l| match (l.first(), l.last()) {
+            (Some(f), Some(e)) => {
+                let (a, b) = (f.uv[0], e.uv[e.uv.len() - 1]);
+                let w = ((b[k] - a[k]) / per).round();
+                // a loop that wraps ends exactly on its start (same vertex) a whole period on
+                if w != 0.0 && (b[k] - a[k] - w * per).abs() < 1e-6 * per && (b[1 - k] - a[1 - k]).abs() < 1e-6 * (1.0 + a[1 - k].abs()) { w as i64 } else { 0 }
+            }
+            _ => 0,
+        }).collect();
+        // one wrapping loop alone round a pole (a sphere's or cone's cap): the face reaches the pole, which closes it
+        if k == 0 && wind.iter().filter(|&&w| w != 0).count() == 1 {
+            let a = wind.iter().position(|&w| w != 0).unwrap();
+            let (pl, d) = (sf.poles(), sf.dom());
+            // the face is on the left of its loop: above it (+v) when the loop runs +u
+            let up = wind[a] > 0;
+            if !(if up { pl[1] } else { pl[0] }) || rings[a].len() < 2 { continue; }
+            let vp = if up { d[3] } else { d[2] };
+            { let n = rings[a].len(); if n > 2 && rkeys[a][n - 1].0 == rkeys[a][0].0 { rings[a].pop(); rkeys[a].pop(); ron[a].pop(); } }
+            let start = rings[a][0];
+            let end_a = [start[0] + wind[a] as f64 * per, start[1]];
+            let top = [end_a[0], vp];
+            let pole_pos = ev(top).p;
+            let mut mid: Vec<P2> = vec![];
+            bisect(ev, (end_a, rkeys[a][0].1), (top, pole_pos), chord, 14, &mut mid);
+            let link: Vec<(Key, V)> = mid.iter().enumerate().map(|(i, &q)| (Key::F(fi, u32::MAX - i as u32), ev(q).p)).collect();
+            let pole = (Key::F(fi, u32::MAX - 100_000), pole_pos);
+            let (mut ring, mut keys, mut on) = (rings[a].clone(), rkeys[a].clone(), ron[a].clone());
+            ring.push(end_a); keys.push(rkeys[a][0]); on.push(ron[a][0]);
+            ring.extend(mid.iter().copied()); keys.extend(link.iter().copied()); on.extend(mid.iter().map(|_| [u32::MAX - 1; 2]));
+            ring.push(top); keys.push(pole); on.push([u32::MAX - 3; 2]);
+            // along the pole line back a period, then down the link reversed
+            ring.push([start[0], vp]); keys.push(pole); on.push([u32::MAX - 3; 2]);
+            ring.extend(mid.iter().rev().map(|&q| [q[0] - wind[a] as f64 * per, q[1]])); keys.extend(link.iter().rev().copied()); on.extend(mid.iter().map(|_| [u32::MAX - 2; 2]));
+            rings[a] = ring; rkeys[a] = keys; ron[a] = on;
+            return;
+        }
+        let (Some(a), Some(b)) = (wind.iter().position(|&w| w == 1), wind.iter().position(|&w| w == -1)) else { continue };
+        if wind.iter().filter(|&&w| w != 0).count() != 2 || rings[a].len() < 2 || rings[b].len() < 2 { continue; }
+        // a wrapping loop's ring ends with its end point (its start's key, a period on): the links add it back where it belongs
+        for &i in &[a, b] {
+            let n = rings[i].len();
+            if n > 2 && rkeys[i][n - 1].0 == rkeys[i][0].0 { rings[i].pop(); rkeys[i].pop(); ron[i].pop(); }
+        }
+        // the second loop rotated to start at its point nearest the first loop's start in direction k, on the sheet next to the first's end
+        let shifted = |q: P2, x: f64| { let mut q = q; q[k] += x; q };
+        let start = rings[a][0];
+        let nb = rings[b].len();
+        let drift = wind[b] as f64 * per;
+        let rotated = |j: usize| -> Vec<P2> {
+            let mut rb: Vec<P2> = (0..nb).map(|i| if i + j < nb { rings[b][i + j] } else { shifted(rings[b][i + j - nb], drift) }).collect();
+            let sh = ((start[k] + per - rb[0][k]) / per).round() * per;
+            for q in rb.iter_mut() { q[k] += sh; }
+            rb
+        };
+        // the link must not run along or across the loops: candidates by distance, the first that leaves them alone
+        let end_a0 = shifted(start, per);
+        let clear = |rb: &Vec<P2>| -> bool {
+            let ra = &rings[a];
+            let segs: Vec<(P2, P2)> = (0..ra.len() - 1).map(|i| (ra[i], ra[i + 1])).chain((0..nb - 1).map(|i| (rb[i], rb[i + 1]))).chain([(ra[ra.len() - 1], end_a0), (rb[nb - 1], shifted(rb[0], -per))]).collect();
+            let same = |p: P2, q: P2| (p[0] - q[0]).abs() < 1e-12 && (p[1] - q[1]).abs() < 1e-12;
+            [(end_a0, rb[0]), (shifted(rb[0], -per), start)].iter().all(|&(x, y)| segs.iter().all(|&(c, d)| {
+                let touches = same(c, x) || same(c, y) || same(d, x) || same(d, y);
+                if touches {
+                    // sharing an end is fine unless the segment lies along the link
+                    let (l, m) = (sub2(y, x), sub2(d, c));
+                    let cr = l[0] * m[1] - l[1] * m[0];
+                    return cr.abs() > 1e-6 * (l[0].hypot(l[1]) * m[0].hypot(m[1]));
+                }
+                crate::trim::seg_cross(x, y, c, d).is_none()
+            }))
+        };
+        let dist = |q: P2| { let d = (q[k] - start[k]) / per; (d - d.round()).abs() };
+        let mut order: Vec<usize> = (0..nb).collect();
+        order.sort_by(|&x, &y| dist(rings[b][x]).total_cmp(&dist(rings[b][y])).then(x.cmp(&y)));
+        let j = order.iter().copied().find(|&j| clear(&rotated(j))).unwrap_or(order[0]);
+        let rb = rotated(j);
+        let kb: Vec<(Key, V)> = (0..nb).map(|i| rkeys[b][(i + j) % nb]).collect();
+        let ob: Vec<[u32; 2]> = (0..nb).map(|i| ron[b][(i + j) % nb]).collect();
+        let end_a = shifted(start, per);
+        let end_b = shifted(rb[0], -per);
+        // the link from the first loop's end to the second's start: points between them, on the surface, within the chord of their facets
+        let (x, y) = (end_a, rb[0]);
+        let mut mid: Vec<P2> = vec![];
+        bisect(ev, (x, rkeys[a][0].1), (y, kb[0].1), chord, 14, &mut mid);
+        // keys of the link's points: high face-point numbers no refinement point reaches
+        let link: Vec<(Key, V)> = mid.iter().enumerate().map(|(i, &q)| (Key::F(fi, u32::MAX - i as u32), ev(q).p)).collect();
+        let (mut ring, mut keys, mut on) = (rings[a].clone(), rkeys[a].clone(), ron[a].clone());
+        ring.push(end_a); keys.push(rkeys[a][0]); on.push(ron[a][0]);
+        ring.extend(mid.iter().copied()); keys.extend(link.iter().copied()); on.extend(mid.iter().map(|_| [u32::MAX - 1; 2]));
+        ring.extend(rb); keys.extend(kb.iter().copied()); on.extend(ob.iter().copied());
+        ring.push(end_b); keys.push(kb[0]); on.push(ob[0]);
+        // back from the second loop's end to the first's start: the link reversed, a period back
+        ring.extend(mid.iter().rev().map(|&q| shifted(q, -per))); keys.extend(link.iter().rev().copied()); on.extend(mid.iter().map(|_| [u32::MAX - 2; 2]));
+        // the other loops (holes) stay; the merged ring replaces the two
+        let (mut nr, mut nk, mut no) = (vec![ring], vec![keys], vec![on]);
+        for i in (0..rings.len()).filter(|&i| i != a && i != b) { nr.push(rings[i].clone()); nk.push(rkeys[i].clone()); no.push(ron[i].clone()); }
+        *rings = nr; *rkeys = nk; *ron = no;
+        return;
+    }
+}
+
 fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
     let fc = b.faces.get(f);
     let s = fc.surface.as_ref();
@@ -122,6 +246,10 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
         rings.push(r);
         rkeys.push(k);
         ron.push(on);
+    }
+    {
+        let ev0 = |q: P2| { let r = tr.raw(q); let d = s.ev1(r[0], r[1]); D2 { u: mulv(d.u, tr.sg), uv: mulv(d.uv, tr.sg), ..d } };
+        wrap_pairs(tr, s, &ev0, fi, o.chord, &mut rings, &mut rkeys, &mut ron);
     }
     // a single clockwise loop (not wrapping a period) still bounds the region inside it: triangulate it reversed and
     // orient the triangles along the loop, so shared edges stay opposite to the neighbouring faces

@@ -231,6 +231,27 @@ impl Trim {
                 }
             }
         }
+        // a loop that runs through a pole inside an item (a great circle through a sphere's poles: no item ends there) jumps half a
+        // period in u between two samples; which way it jumps is free, and a loop taking the way that leaves the face on its
+        // right is clockwise: the jump goes the other way (the points after it a period on) so the face lies inside
+        if per[0] > 0.0 && s.poles().iter().any(|&x| x) {
+            let rings: Vec<f64> = t.loops.iter().map(|l| area(&Self::ring(l)).abs()).collect();
+            if let Some(r) = (0..rings.len()).max_by(|&i, &j| rings[i].total_cmp(&rings[j])) {
+                let l = &mut t.loops[r];
+                if area(&Self::ring(l)) < 0.0 {
+                    let mut jumps: Vec<(usize, usize)> = vec![];
+                    for (i, it) in l.iter().enumerate() { for j in 0..it.uv.len().saturating_sub(1) { if (it.uv[j + 1][0] - it.uv[j][0]).abs() > 0.25 * per[0] { jumps.push((i, j)); } } }
+                    'search: for (i, j) in jumps {
+                        for sh in [per[0], -per[0]] {
+                            let mv = |l: &mut Vec<Item>, d: f64| { for q in l[i].uv[j + 1..].iter_mut() { q[0] += d; } for it in l[i + 1..].iter_mut() { for q in it.uv.iter_mut() { q[0] += d; } } };
+                            mv(l, sh);
+                            if area(&Self::ring(l)) > 0.0 { break 'search; }
+                            mv(l, -sh);
+                        }
+                    }
+                }
+            }
+        }
         Self::finish(t)
     }
     /// moves the items after the pole jump `j` of a loop by the whole periods its lift is off its start: true if it was
