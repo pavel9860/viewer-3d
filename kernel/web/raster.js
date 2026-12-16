@@ -208,15 +208,6 @@ function expandEdges(sc) {
   return { np, ne, P, E };
 }
 
-/** a prepared mesh object from decoded columns `{ nv, nt, P, T, F }` (KINS v2: kins2.js), scaled as `prepare` scales a file's mesh */
-export function meshFromColumns(L) {
-  const [lo, hi] = bbox(L.P, L.nv), c = [0, 1, 2].map(k => (lo[k] + hi[k]) / 2), s = 2 / (Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1);
-  const m = build(L, c, s);
-  m.err = 0; m.levels = [m];
-  if (L.NC) m.NC = L.NC;
-  return m;
-}
-
 function bbox(P, n) {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { const x = P[3 * i + k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
@@ -386,8 +377,6 @@ const workerSrc = `
   };`;
 
 let shared = null; // { mod, mem, X, workers, ctl, top }
-/** bytes of the renderer's WASM heap in use (the heap is not freed: a diagnostic for memory per triangle) */
-export const heapBytes = () => (shared ? shared.top : 0);
 // Stripes for presenting from the threads: one canvas per thread, stacked top to bottom (the first is drawn by the calling
 // thread). Call before the first renderer is made; frames then come out on the canvases (thread i copies and puts stripe i, in
 // parallel), and `render` returns after all stripes are put. A frame of any size w x h is cut into n stripes of ceil(h / n)

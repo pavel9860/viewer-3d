@@ -942,7 +942,6 @@ for (const url of ['preview.html?anim=0', 'preview.html?url=meshes/assembly.kin2
   A.setView('iso'); A.select([], false);
   const p0 = canvasPx();
   const big = nodes.find(n => !n.kids.length && n.inst >= 0 && n._parent && n._parent._parent === null) || nodes.find(n => !n.kids.length && n.inst >= 0);
-  const bigRow = A.nodeUi().get(big).row;
   // find the instance whose hiding changes the picture most
   let best = 0, bestD = 0;
   for (let i = 0; i < S.inst.length; i++) { A.select([i], false); A.hideShow(); const dd = diff(p0, canvasPx()); A.showAll(); if (dd > bestD) { bestD = dd; best = i; } }

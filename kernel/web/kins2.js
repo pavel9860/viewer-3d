@@ -151,18 +151,6 @@ export function decodeEdgesWasm(rt, at, len, box, qbits) {
   return out;
 }
 
-/** a whole KINS v2 file: parts with their levels and edges (the columns of prepare's parsing step); `rt` from loadWasm decodes in WASM */
-export function decodeFile(b, rt, maxLevel = Infinity) {
-  const buffer = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), f = openFile(buffer), prev = decoder;
-  decoder = rt || null;
-  try {
-    const parts = [...Array(f.np)].map((_, p) => ({ levels: [], edges: f.edges[p] ? null : null, box: f.box[p] }));
-    for (let l = 0; l < f.nl && l <= maxLevel; l++) for (let p = 0; p < f.np; p++) parts[p].levels.push(readChunk(buffer, f, p, l));
-    for (let p = 0; p < f.np; p++) if (f.edges[p]) parts[p].edges = readEdges(buffer, f, p);
-    return { parts, header: f };
-  } finally { decoder = prev; }
-}
-
 // ---- the file: table, and the chunks decoded on demand ----
 const HEADER = 92, ENTRY = 32;
 let decoder = null;   // the WASM decoder once `initDecoder` has run; until then (and in node) the JS reference decodes
@@ -171,8 +159,6 @@ export async function initDecoder(url = new URL('k.wasm', import.meta.url)) {
   if (!decoder) decoder = await loadWasm(await (await fetch(url)).arrayBuffer());
   return decoder;
 }
-/** use a decoder made by `loadWasm` (tests), or null for the JS reference */
-export function setDecoder(rt) { decoder = rt; }
 
 /**
  * read the header and the section table of a KINS v2 file (nothing is decoded): counts, the quantization, the placed model's box

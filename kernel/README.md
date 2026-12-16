@@ -20,8 +20,9 @@ kcore/     no_std shared math (PRNG, one mixing hash for content and the Fx map 
 fk/        pure functional modelling layer: text language, op graph, memoised parallel evaluator, JSON report (fk/ARCHITECTURE.md)
 testkit/   test support: load-aware speed budgets, seeded generators
 wasm/      kcore exports for the browser (separate crate, nightly, real atomics: wasm/build.sh)
-web/       browser pages: mesh.html (WebGL viewer, else the CPU renderer on 4 workers), render_test.html, bench.html, cpu_bench.html,
-             index.html (WASM tests against native), serve.py (COOP/COEP)
+web/       browser pages: preview.html (the viewer: WebGL, tree, selection, sections), the test pages (preview_test, render_test, nav_test, pick_test,
+             pool_test, files_test, files_ui_test, present_test, gl_instanced_test), cpu_bench.html, index.html (WASM tests against native),
+             serve.py (COOP/COEP)
 tools/     export_parts.py (CATIA -> PLY via cadcli), cgm_corpus.py (CGM corpus run/sum/diff), cpu_bench.py, mesh_area_compare.py
 bench/     cross-kernel benchmark cases (CASES.md) and reference harnesses
 ```
@@ -38,7 +39,7 @@ cargo build --release -j4
 cargo test --release -j4
 ./target/release/brep check LIST.tsv          # import + validate STEP files listed in a local TSV (last column = path)
 ./target/release/brep bool FILE.stp 1         # A-B, A^B, AuB of the largest closed shell with a cylinder: validator + volume identities
-./target/release/brep mesh LIST.tsv --out web/meshes     # meshes for mesh.html / render_test.html / bench.html
+./target/release/brep mesh LIST.tsv --out web/meshes     # meshes for preview.html / render_test.html / cpu_bench.html
 ./target/release/cgm IR.cgmir --out DIR       # CATIA CGM exact B-rep (IR from `cadcli cgm PART IR`): DIR/NAME.kin2, JSON line with face failures
 ./target/release/examples/ssi_cases stress 60 # 600 random SSI trials
 python3 -I tools/export_parts.py ...          # see the script; then wasm/build.sh && cp DATA/parts.* web/

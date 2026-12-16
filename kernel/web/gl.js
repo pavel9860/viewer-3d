@@ -4,7 +4,7 @@
 // - Closed meshes are drawn with back faces culled.
 // - B-rep edges, never triangle edges: the file's edge polylines (tessellated finer than the surfaces) in one indexed
 //   line draw. Sharp and boundary edges come first, tangent (smooth) edges after them, so hiding them is a shorter draw.
-import { camera, hue, flatCornerNormals, closedShells } from './raster.js';
+import { hue, flatCornerNormals, closedShells } from './raster.js';
 
 import { LOOK, SMOOTH_EDGES } from './look.js';
 export { LOOK, SMOOTH_EDGES };
@@ -922,11 +922,6 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     return out;
   }
 
-  /** the viewer's drag angles (`rot`: about x, about y) or the 9 rotation rows, with a pan and a distance */
-  function draw(rot, pan, dist, opts) {
-    const cam = camera(rot.length === 9 ? [0, 0] : rot, pan, dist);
-    drawView({ r: rot.length === 9 ? rot : cam.r, t: cam.t, tanHalf: cam.tanHalf }, opts);
-  }
   /**
    * The view drawn offscreen at W x H and read back as RGBA rows from the top (W * H * 4 bytes). The picture is drawn in tiles of
    * at most `maxTile` pixels a side (and what the GPU allows) into a multisampled renderbuffer, so any size works.
@@ -965,5 +960,5 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     for (let i = 3; i < out.length; i += 4) out[i] = 255;
     return out;
   }
-  return { gl, memory: () => mem.bytes, load, loadEdges: loadMeshEdges, levelCount, draw, drawView, setScene, setHidden, capture, setHover, setFaces, sectionInfo, drawIds, readIds, requestId, pollIds, pendingIds: () => pend.length, idSize: () => [idt.w, idt.h] };
+  return { gl, memory: () => mem.bytes, load, loadEdges: loadMeshEdges, levelCount, drawView, setScene, setHidden, capture, setHover, setFaces, sectionInfo, drawIds, readIds, requestId, pollIds, pendingIds: () => pend.length, idSize: () => [idt.w, idt.h] };
 }
