@@ -249,3 +249,11 @@ export function readInstances(buffer, f) {
 
 /** the instance tree (parsed JSON) or undefined */
 export const readTree = (buffer, f) => (f.tree && f.tree.len ? JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, f.tree.at, f.tree.len))) : undefined);
+
+/** the face colours the file states (r | g << 8 | b << 16 | alpha << 24 per face id of the placed model, alpha 0: none) or null */
+export function readColors(buffer, f) {
+  if (!f.colr || f.colr.len < 4) return null;
+  const dv = new DataView(buffer), n = Math.min(dv.getUint32(f.colr.at, true), (f.colr.len - 4) >> 2), out = new Uint32Array(n);
+  for (let i = 0; i < n; i++) out[i] = dv.getUint32(f.colr.at + 4 + 4 * i, true);
+  return out.some(x => x >>> 24) ? out : null;
+}

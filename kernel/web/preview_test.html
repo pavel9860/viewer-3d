@@ -550,6 +550,132 @@ for (const file of ['meshes/assembly.kin2', 'meshes/part.kin2']) {
   A.select([], false); sel.setFilter('instance');
 }
 
+// ---- T4.4 render styles: transparency, per-instance colour override, colours from the file
+{
+  // a copy of a display file with a COLR section (r | g << 8 | b << 16 | alpha << 24 per face id)
+  const withColors = (buf, colorOf) => {
+    const dv = new DataView(buf), n = dv.getUint32(84, true), nfc = dv.getUint32(20, true), old = new Uint8Array(buf), E = 32, H = 92;
+    const out = new Uint8Array(old.length + E + 4 + 4 * nfc), o = new DataView(out.buffer);
+    out.set(old.subarray(0, H + E * n)); out.set(old.subarray(H + E * n), H + E * (n + 1));
+    for (let i = 0; i < n; i++) o.setUint32(H + E * i + 12, dv.getUint32(H + E * i + 12, true) + E, true);
+    o.setUint32(84, n + 1, true);
+    const e = H + E * n, at = old.length + E; out.set(new TextEncoder().encode('COLR'), e); o.setUint32(e + 12, at, true); o.setUint32(e + 16, 4 + 4 * nfc, true);
+    o.setUint32(at, nfc, true); for (let i = 0; i < nfc; i++) o.setUint32(at + 4 + 4 * i, colorOf(i) >>> 0, true);
+    return out.buffer;
+  };
+  for (const file of ['meshes/assembly.kin2', 'meshes/part.kin2']) {
+    const tag = 'T4.4 ' + file.split('/')[1] + ': ';
+    const w = await load('preview.html?url=' + file + '&anim=0'), d = w.document, A = w.__app, sel = A.sel, cv = d.getElementById('c');
+    for (let i = 0; i < 300 && A.S.refining; i++) await sleep(50);
+    const W = 320, H = 240, opts = { edges: true, smooth: 'half', level: 0, hover: false, hidden: null, selected: null };
+    const cap = extra => A.R.capture(A.N.toGl(A.S.view), { ...opts, style: A.S.look.active ? A.S.look : null, fileColors: A.S.fileColors, ...extra }, W, H);
+    const count = (px, f) => { let n = 0; for (let i = 0; i < px.length; i += 4) if (f(px[i], px[i + 1], px[i + 2])) n++; return n; };
+    const isRed = (r, g, b) => r > 150 && g < 90 && b < 90, isDark = (r, g, b) => r < 60 && g < 60 && b < 60;
+    const diff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++; return n; };
+    const shot0 = cap({});
+    // pick two instances that show: the owner of the centre-most visible face, and another one
+    const cvw = cv.width, cvh = cv.height, owners = new Map();
+    for (let y = 4; y < cvh; y += 11) for (let x = 4; x < cvw; x += 13) {
+      const g = sel.faceAt(x, y); if (g < 0) continue;
+      const o = sel.ownerOfFace(g), e = owners.get(o); if (e) e.n++; else owners.set(o, { n: 1, x, y });
+    }
+    const ids = [...owners.keys()].sort((a, b) => owners.get(b).n - owners.get(a).n), A0 = ids[0], B0 = ids[1], ax = owners.get(A0).x, ay = owners.get(A0).y;
+    check(ids.length >= 1, tag + 'an instance is visible');
+
+    // per-instance colour: the instance turns red in the picture and the tree instance keeps its selection state
+    check(count(shot0, isRed) === 0, tag + 'no red before the override');
+    A.setLook([A0], { color: [255, 0, 0] });
+    const shotR = cap({}), nR = count(shotR, isRed);
+    check(A.S.look.active && nR > 100, tag + `the override colour appears in the picture (${nR} red pixels)`);
+    if (B0 !== undefined) {   // the other instances keep their colours: only the instance's pixels change
+      const keep = (() => { let same = 0, tot = 0; const hid = new Uint8Array(A.S.inst.length); hid[A0] = 1; const a = cap({ hidden: hid, style: null }), b = cap({ hidden: hid }); for (let i = 0; i < a.length; i++) { tot++; if (a[i] === b[i]) same++; } return same === tot; })();
+      check(keep, tag + 'the other instances are drawn as before when one is recoloured');
+    }
+    // the same override a second time, and on a selected instance: still red-dominant (the selection mixes its colour in)
+    A.select([A0], false);
+    const nRs = count(cap({ selected: A.S.selected }), (r, g, b) => r > 120 && b < 120);
+    check(nRs > 100, tag + `a recoloured selected instance is drawn (${nRs} pixels)`);
+    A.select([], false);
+    // reset: exactly the original bytes
+    A.resetLook([A0]);
+    check(!A.S.look.active, tag + 'reset: no instance has its own style any more');
+    const shotBack = cap({});
+    check(diff(shot0, shotBack) === 0, tag + `reset restores the original picture byte for byte (${diff(shot0, shotBack)} bytes differ)`);
+    // the properties dialog sets colour and transparency of the selection
+    A.select([A0], false); A.propertiesDialog();
+    const dlg = d.querySelector('#modal .dlg');
+    check(!!dlg && !!dlg.querySelector('#pr-own') && !!dlg.querySelector('#pr-tr'), tag + 'the Properties dialog opens with colour and transparency');
+    if (dlg) {
+      dlg.querySelector('#pr-own').checked = true; dlg.querySelector('#pr-col').value = '#00ff00'; dlg.querySelector('#pr-tr').value = '0';
+      [...dlg.querySelectorAll('.btns button')].find(b => b.textContent === 'OK').click();
+      const L = A.S.look.ov, g = n => Math.round(n * 255);
+      check(g(L[4 * A0]) === 0 && g(L[4 * A0 + 1]) === 255 && g(L[4 * A0 + 2]) === 0 && L[4 * A0 + 3] === 1, tag + 'OK in the dialog stores the colour');
+      A.select([A0], false); A.propertiesDialog();
+      [...d.querySelectorAll('#modal .dlg .btns button')].find(b => b.textContent === 'Reset').click();
+      check(!A.S.look.active, tag + 'Reset in the dialog restores colour and transparency');
+    }
+    A.select([], false);
+    check(diff(shot0, cap({})) === 0, tag + 'the picture is the original again after the dialog reset');
+
+    // transparency: what is behind shows through; the instance's edges stay
+    const hid = new Uint8Array(A.S.inst.length); hid[A0] = 1;
+    const shotH = cap({ hidden: hid });
+    A.setLook([A0], { alpha: 0.25 });
+    check(A.S.look.active && A.S.look.alphaAny, tag + 'a transparent instance is registered');
+    const shotT = cap({});
+    let toO = 0, toH = 0, area = 0;
+    for (let i = 0; i < shot0.length; i += 4) {
+      if (shot0[i] === shotH[i] && shot0[i + 1] === shotH[i + 1] && shot0[i + 2] === shotH[i + 2]) continue;
+      if (isDark(shotT[i], shotT[i + 1], shotT[i + 2]) || isDark(shot0[i], shot0[i + 1], shot0[i + 2])) continue;   // edges are opaque: compare the faces
+      area++; for (let k = 0; k < 3; k++) { toO += Math.abs(shotT[i + k] - shot0[i + k]); toH += Math.abs(shotT[i + k] - shotH[i + k]); }
+    }
+    check(area > 100 && toH < toO * 0.9 && toH > 150, tag + `the transparent instance shows what is behind it (${area} pixels, it is not simply removed: distance to the picture without it ${toH}, to the opaque picture ${toO})`);
+    const dk0 = count(shot0, isDark), dkT = count(shotT, isDark);
+    check(dkT >= dk0 * 0.8, tag + `its edges are still drawn through the transparent faces (${dkT} dark pixels, opaque ${dk0})`);
+    if (B0 !== undefined) {
+      A.setLook([B0], { alpha: 0.4 });
+      const shotTT = cap({});
+      check(diff(shotTT, shotT) > 100, tag + 'two transparent instances are blended');
+      A.setLook([B0], { alpha: 1 });
+    }
+    // selection and hover see a transparent instance
+    check(sel.faceAt(ax, ay) >= 0 && sel.ownerOfFace(sel.faceAt(ax, ay)) === A0, tag + 'the id pass still shows the transparent instance');
+    const rc = cv.getBoundingClientRect(), fire = (t, o = {}) => cv.dispatchEvent(new w.MouseEvent(t, { bubbles: true, clientX: rc.left + ax * rc.width / cv.width, clientY: rc.top + ay * rc.height / cv.height, button: 0, buttons: o.bs || 0 }));
+    fire('mousemove'); await sel.settle();
+    check(sel.hover && sel.hover.kind === 'instance' && sel.hover.inst === A0, tag + 'hover finds the transparent instance');
+    fire('mousedown', { bs: 1 }); fire('mouseup');
+    check(A.S.selected[A0] === 1, tag + 'a click selects the transparent instance');
+    const shotTS = cap({ selected: A.S.selected });
+    check(diff(shotTS, shotT) > 50, tag + 'a selected transparent instance is highlighted');
+    A.select([], false); sel.hoverOut();
+    A.resetLook();
+    check(!A.S.look.active && diff(shot0, cap({})) === 0, tag + 'reset of everything restores the picture exactly');
+
+    // colours from the file: used when present, switchable, and the original look without them
+    const orig = await (await fetch(file)).arrayBuffer();
+    const nfc = new DataView(orig).getUint32(20, true);
+    A.openBuffer(withColors(orig, i => (255 | (128 << 8) | (0 << 16) | (255 << 24))), 'colored.kin2');
+    for (let i = 0; i < 300 && A.S.refining; i++) await sleep(50);
+    const isOrange = (r, g, b) => r > 150 && g > 70 && g < 190 && b < 90;
+    const shotC = cap({}), nOr = count(shotC, isOrange);
+    check(nfc > 0 && nOr > 200, tag + `colours from the file are used (${nOr} orange pixels of ${nfc} coloured faces)`);
+    A.S.fileColors = false;
+    const shotN = cap({});
+    check(count(shotN, isOrange) < nOr / 10 && diff(shotN, shot0) === 0, tag + 'with file colours switched off the picture is the original one');
+    A.S.fileColors = true;
+    // an instance override wins over the file colour
+    A.setLook([0], { color: [255, 0, 0] });
+    check(count(cap({}), isRed) > 100, tag + 'an override colour wins over the file colour');
+    A.resetLook();
+    check(diff(shotC, cap({})) === 0, tag + 'after reset the file colours are back byte for byte');
+    // translucent file colours (alpha 50 %) let the rest show: a different picture, the same silhouette
+    A.openBuffer(withColors(orig, i => (255 | (128 << 8) | (0 << 16) | (128 << 24))), 'translucent.kin2');
+    for (let i = 0; i < 300 && A.S.refining; i++) await sleep(50);
+    const shotX = cap({});
+    check(diff(shotX, shotC) > 200 && count(shotX, isOrange) < nOr, tag + `translucent file colours are blended (${diff(shotX, shotC)} bytes differ from the opaque ones)`);
+  }
+}
+
 document.getElementById('out').textContent = fails.length ? 'FAILED\n' + fails.join('\n') : 'ALL PASS';
 window.__done = true; window.__hover = window.__hoverCost;
 </script>

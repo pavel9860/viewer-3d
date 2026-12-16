@@ -19,13 +19,25 @@ float faceState(uint id) {
   return 0.0;
 }`;
 const VS = `#version 300 es
-in vec3 p; in vec3 col; in vec3 nrm; in uint lf; uniform mat4 mv, proj; out vec3 vp; out vec3 vc; out vec3 vn; flat out float vh;
+in vec3 p; in vec3 col; in vec3 nrm; in uint lf; in vec4 fcol; uniform mat4 mv, proj; uniform float fileOn; uniform vec4 ov;
+out vec3 vp; out vec3 vc; out vec3 vn; flat out float vh; flat out float vo; flat out float va;
 ${FACEST}
-void main() { vec4 q = mv * vec4(p, 1.0); vp = q.xyz; vc = col; vn = mat3(mv) * nrm; vh = faceState(lf); gl_Position = proj * q; }`;
-const FS = `#version 300 es
-precision highp float; in vec3 vp; in vec3 vc; in vec3 vn; flat in float vh; uniform float wire, hl, selMix, hovMix; uniform vec3 plain, edgeCol, lightDir, selCol, hovCol; uniform float ambient, spec, shine; uniform bool faces, smooth_; out vec4 o;
+// colour: the override of the instance (ov.x >= 0), else the file's colour of the face (fcol, alpha 0: none), else the hue / part colour
 void main() {
-  vec3 base = mix(faces ? vc : plain, selCol, hl);
+  vec4 q = mv * vec4(p, 1.0); vp = q.xyz;
+  bool hf = fileOn > 0.5 && fcol.a > 0.0, ho = ov.x >= 0.0;
+  vo = (ho || hf) ? 1.0 : 0.0; vc = ho ? ov.rgb : hf ? fcol.rgb : col; va = (hf ? fcol.a : 1.0) * ov.a;
+  vn = mat3(mv) * nrm; vh = faceState(lf); gl_Position = proj * q;
+}`;
+const FS = `#version 300 es
+precision highp float; in vec3 vp; in vec3 vc; in vec3 vn; flat in float vh; flat in float vo; flat in float va; uniform float wire, hl, selMix, hovMix, pass; uniform vec3 plain, edgeCol, lightDir, selCol, hovCol; uniform float ambient, spec, shine; uniform bool faces, smooth_; out vec4 o;
+void main() {
+  // pass: -1 everything opaque; 0 the opaque pass (translucent fragments are left to the second pass); 1 the translucent pass. Edges are always opaque.
+  float a = wire > 0.0 ? 1.0 : va;
+  if (pass == 0.0 && a < 0.999) discard;
+  if (pass == 1.0 && a >= 0.999) discard;
+  float oa = pass == 1.0 ? a : 1.0;
+  vec3 base = mix((faces || vo > 0.5) ? vc : plain, selCol, hl);
   // wire: how far the edge colour replaces the face colour (1: fully; a tangent edge shown half visible: half)
   if (wire > 0.0) { o = vec4(mix(base, edgeCol, wire), 1.0); return; }
   if (vh > 1.5) base = mix(base, selCol, selMix); else if (vh > 0.5) base = mix(base, hovCol, hovMix);
@@ -35,23 +47,26 @@ void main() {
   vec3 l = normalize(lightDir);
   float d = ambient + (1.0 - ambient) * max(dot(n, l), 0.0);
   float h = spec * pow(max(dot(n, normalize(l + v)), 0.0), shine);
-  o = vec4(base * d + h, 1.0);
+  o = vec4(base * d + h, oa);
 }`;
 
 // The instanced program: one geometry per part and level, drawn once per placement (drawElementsInstanced). Per placement: the
 // 3x3 matrix and translation already scaled into the page's unit sphere, and the first face id, which with the vertex's face id
 // within its part picks the colour from a palette texture (the colour the expanded mesh would give that face).
 const VSI = `#version 300 es
-in vec3 p; in uint lf; in vec3 nrm; in vec3 im0; in vec3 im1; in vec3 im2; in vec3 it; in float if0;
-uniform mat4 mv, proj; uniform highp sampler2D pal; uniform vec3 noFace; uniform bool faces; out vec3 vp; out vec3 vc; out vec3 vn; flat out float vh;
+in vec3 p; in uint lf; in vec3 nrm; in vec3 im0; in vec3 im1; in vec3 im2; in vec3 it; in float if0; in vec4 iov;
+uniform mat4 mv, proj; uniform highp sampler2D pal; uniform highp sampler2D fpal; uniform float fileOn; uniform vec3 noFace; uniform bool faces; out vec3 vp; out vec3 vc; out vec3 vn; flat out float vh; flat out float vo; flat out float va;
 ${FACEST}
 void main() {
   mat3 m = mat3(im0, im1, im2);
   vec4 q = mv * vec4(m * p + it, 1.0); vp = q.xyz;
   uint id = uint(if0) + lf;
   vh = lf == 0xffffffffu ? 0.0 : faceState(id);
-  // the face colour is read only when it is shown (the fragment shader ignores it otherwise)
-  vc = !faces ? vec3(0.0) : lf == 0xffffffffu ? noFace : texelFetch(pal, ivec2(int(id & 4095u), int(id >> 12)), 0).rgb;
+  // the face colour is read only when it is shown (the fragment shader ignores it otherwise); iov: the instance's override (x >= 0) and opacity
+  vec4 fc = (fileOn > 0.5 && lf != 0xffffffffu) ? texelFetch(fpal, ivec2(int(id & 4095u), int(id >> 12)), 0) : vec4(0.0);
+  bool hf = fc.a > 0.0, ho = iov.x >= 0.0;
+  vec3 hue = !faces ? vec3(0.0) : lf == 0xffffffffu ? noFace : texelFetch(pal, ivec2(int(id & 4095u), int(id >> 12)), 0).rgb;
+  vo = (ho || hf) ? 1.0 : 0.0; vc = ho ? iov.rgb : hf ? fc.rgb : hue; va = (hf ? fc.a : 1.0) * iov.a;
   vn = mat3(mv) * (m * nrm); gl_Position = proj * q;
 }`;
 
@@ -77,11 +92,12 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
   const sh = (t, src) => { const x = gl.createShader(t); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(x); return x; };
   const prog = gl.createProgram();
   gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
-  gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'col'); gl.bindAttribLocation(prog, 2, 'nrm'); gl.bindAttribLocation(prog, 3, 'lf'); gl.linkProgram(prog);
+  gl.bindAttribLocation(prog, 0, 'p'); gl.bindAttribLocation(prog, 1, 'col'); gl.bindAttribLocation(prog, 2, 'nrm'); gl.bindAttribLocation(prog, 3, 'lf'); gl.bindAttribLocation(prog, 4, 'fcol'); gl.linkProgram(prog);
+  gl.vertexAttrib4f(4, 0, 0, 0, 0); // no file colour for a vertex array that has none
   gl.vertexAttribI4ui(3, 0, 0, 0, 0); // the face id of a vertex array that has none (the edge lines): their fragments ignore it
   const prog2 = gl.createProgram();
   gl.attachShader(prog2, sh(gl.VERTEX_SHADER, VSI)); gl.attachShader(prog2, sh(gl.FRAGMENT_SHADER, FS));
-  ['p', 'lf', 'nrm', 'im0', 'im1', 'im2', 'it', 'if0'].forEach((n, i) => gl.bindAttribLocation(prog2, i, n)); gl.linkProgram(prog2);
+  ['p', 'lf', 'nrm', 'im0', 'im1', 'im2', 'it', 'if0', 'iov'].forEach((n, i) => gl.bindAttribLocation(prog2, i, n)); gl.linkProgram(prog2);
   if (!gl.getProgramParameter(prog2, gl.LINK_STATUS)) throw gl.getProgramInfoLog(prog2);
   const progIdI = gl.createProgram(), progIdF = gl.createProgram();
   gl.attachShader(progIdI, sh(gl.VERTEX_SHADER, VID)); gl.attachShader(progIdI, sh(gl.FRAGMENT_SHADER, FID));
@@ -93,8 +109,8 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
   const bg = gl.createProgram();
   gl.attachShader(bg, sh(gl.VERTEX_SHADER, BGVS)); gl.attachShader(bg, sh(gl.FRAGMENT_SHADER, BGFS)); gl.linkProgram(bg);
   const vaoBg = gl.createVertexArray();
-  const U0 = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'selMix', 'hovMix', 'hovCol', 'hovR', 'fselOn', 'fsel'].map(n => [n, gl.getUniformLocation(prog, n)]));
-  const UI = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'selMix', 'hovMix', 'hovCol', 'hovR', 'fselOn', 'fsel', 'pal', 'noFace'].map(n => [n, gl.getUniformLocation(prog2, n)]));
+  const U0 = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'selMix', 'hovMix', 'hovCol', 'hovR', 'fselOn', 'fsel', 'fileOn', 'ov', 'pass'].map(n => [n, gl.getUniformLocation(prog, n)]));
+  const UI = Object.fromEntries(['mv', 'proj', 'wire', 'plain', 'faces', 'smooth_', 'edgeCol', 'lightDir', 'ambient', 'spec', 'shine', 'hl', 'selCol', 'selMix', 'hovMix', 'hovCol', 'hovR', 'fselOn', 'fsel', 'pal', 'noFace', 'fpal', 'fileOn', 'pass'].map(n => [n, gl.getUniformLocation(prog2, n)]));
   let mesh = null;
   // the bytes of the buffers and textures this renderer holds
   const mem = { bytes: 0 };
@@ -142,13 +158,14 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     const { nt, P: P0, org, sc, T, F, NC, closed } = m;
     const pal = new Map(), colour = f => { let h = pal.get(f); if (!h) pal.set(f, h = hue(f).map(Math.fround)); return h; };
     // split vertices by face: key (vertex, face) -> new index; the first corner's normal stands for the vertex
-    const map = new Map(), P = [], col = [], nrm = [], lf = [], tri = new Uint32Array(nt * 3);
+    const map = new Map(), P = [], col = [], nrm = [], lf = [], fc = [], tri = new Uint32Array(nt * 3), fileCol = mesh.source.colors || null;
     for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
       const v = T[3 * t + k], key = v * 4294967296 + F[t];
       let i = map.get(key);
       if (i === undefined) {
         i = P.length / 3; map.set(key, i);
         P.push((P0[3 * v] - org[0]) * sc, (P0[3 * v + 1] - org[1]) * sc, (P0[3 * v + 2] - org[2]) * sc); col.push(...colour(F[t])); lf.push(F[t]);
+        if (fileCol) { const c = F[t] < fileCol.length ? fileCol[F[t]] : 0; fc.push(c & 255, (c >>> 8) & 255, (c >>> 16) & 255, c >>> 24); }
         if (NC) nrm.push(NC[9 * t + 3 * k], NC[9 * t + 3 * k + 1], NC[9 * t + 3 * k + 2], 0);
       }
       tri[3 * t + k] = i;
@@ -161,13 +178,14 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     bufs.push(bp, bc);
     if (NC) { bufs.push(buf(gl.ARRAY_BUFFER, new Int16Array(nrm))); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.SHORT, true, 8, 0); }
     bufs.push(buf(gl.ARRAY_BUFFER, new Uint32Array(lf))); gl.enableVertexAttribArray(3); gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, 0, 0);
+    if (fileCol) { bufs.push(buf(gl.ARRAY_BUFFER, new Uint8Array(fc))); gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, 0, 0); }
     bufs.push(buf(gl.ELEMENT_ARRAY_BUFFER, new IX(tri)));
     gl.bindVertexArray(null);
     return { vao, nt, vertices: n, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, closed, bufs, smooth: !!NC };
   }
 
   // ---- instanced scenes: one geometry per part and level (keyed by its chunk in the file), drawn once per placement ------------------
-  const IS = 56; // bytes per placement: 3 columns, translation, first face id (f32 each)
+  const IS = 72; // bytes per placement: 3 columns, translation, first face id (f32 each), one pad, the override colour (r < 0: none) and opacity
   /** one part level as a vertex array: split by face as `buildMesh` does, in the part's own coordinates, with its face ids */
   function buildPartGeom(L, hasNC) {
     const P0 = L.P, T = L.T, F = L.F, NC = hasNC ? (L.NC || flatCornerNormals(L)) : null, nt = L.nt;
@@ -189,10 +207,13 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     bufs.push(buf(gl.ARRAY_BUFFER, new Float32Array(P))); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
     bufs.push(buf(gl.ARRAY_BUFFER, new Uint32Array(lf))); gl.enableVertexAttribArray(1); gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 0, 0);
     if (NC) { bufs.push(buf(gl.ARRAY_BUFFER, new Int16Array(nrm))); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.SHORT, true, 8, 0); }
-    for (let a = 3; a <= 7; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribDivisor(a, 1); }
+    for (let a = 3; a <= 8; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribDivisor(a, 1); }
     bufs.push(buf(gl.ELEMENT_ARRAY_BUFFER, new IX(tri)));
     gl.bindVertexArray(null);
-    return { vao, nt, vertices: n, nf, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, bufs, closed: closedShells(L.T, L.nv, L.nt).closed };
+    // the centre of the part's box (its own coordinates): the depth of a translucent placement
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { if (P[i + k] < lo[k]) lo[k] = P[i + k]; if (P[i + k] > hi[k]) hi[k] = P[i + k]; }
+    return { vao, ctr: lo.map((x, k) => (x + hi[k]) / 2), nt, vertices: n, nf, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, bufs, closed: closedShells(L.T, L.nv, L.nt).closed };
   }
   /** the part's edges as indexed lines in its own coordinates, sharp and boundary first, tangent after (the first face id per point) */
   function buildPartEdges(ed) {
@@ -211,7 +232,7 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     const bufs = [], vao = gl.createVertexArray(); gl.bindVertexArray(vao);
     bufs.push(buf(gl.ARRAY_BUFFER, P)); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
     bufs.push(buf(gl.ARRAY_BUFFER, lf)); gl.enableVertexAttribArray(1); gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 0, 0);
-    for (let a = 3; a <= 7; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribDivisor(a, 1); }
+    for (let a = 3; a <= 8; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribDivisor(a, 1); }
     bufs.push(buf(gl.ELEMENT_ARRAY_BUFFER, lines));
     gl.bindVertexArray(null);
     return { vao, nSharp: 2 * cnt[0], nSmooth: 2 * cnt[1], type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, bufs, kinds, np: ed.np };
@@ -228,6 +249,22 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     mesh.palN = n; mesh.palBytes = px.length; mem.bytes += px.length;
     const nf = hue(4294967295).map(x => Math.round(x * 255) / 255); mesh.noFace = nf;
   }
+  /** the colours the file states per face (r | g << 8 | b << 16 | alpha << 24, alpha 0: none) as a texture of the same layout as the hue palette; once per scene */
+  function ensureFileColors() {
+    const cols = mesh.scene && mesh.scene.colors;
+    if (mesh.fileTex !== undefined || !cols) { if (mesh.fileTex === undefined) mesh.fileTex = null; return; }
+    let any = false, tr = false; const nfc = cols.length;
+    for (let i = 0; i < nfc; i++) { const a = cols[i] >>> 24; if (a) { any = true; if (a < 255) tr = true; } }
+    if (!any) { mesh.fileTex = null; return; }
+    const w = 4096, h = Math.max(1, Math.ceil(nfc / w)), px = new Uint32Array(w * h); px.set(cols);
+    const t = mesh.fileTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(px.buffer));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    mem.bytes += px.byteLength; mesh.fileBytes = px.byteLength; mesh.fileAlpha = tr;
+    // faces with a translucent colour up to each id: a part's translucent faces are the difference over its range
+    const pre = mesh.fileAlphaPre = new Uint32Array(nfc + 1);
+    for (let i = 0; i < nfc; i++) { const a = cols[i] >>> 24; pre[i + 1] = pre[i] + (a && a < 255 ? 1 : 0); }
+  }
   /** a detail level of an instanced scene: the geometry of each used part (shared where the file shares the chunk) */
   function buildInstLevel(k) {
     const sc = mesh.scene, used = [...new Set(sc.inst.part)];
@@ -240,13 +277,15 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
       parts.set(p, g); closed = closed && g.closed;
     }
     for (let i = 0; i < sc.ni; i++) faces = Math.max(faces, sc.inst.face0[i] + parts.get(sc.inst.part[i]).nf);
-    ensurePalette(faces);
+    ensurePalette(faces); ensureFileColors();
     return { instanced: true, parts, closed, smooth: hasNC };
   }
   /** the placements per part for the hidden and selected flags: [part, first, unselected, selected] in the instance buffer */
-  function layoutOf(hidden, selected) {
+  function layoutOf(hidden, selected, style) {
     const sc = mesh.scene, L = mesh.layout, same = (a, b) => (a === b) || (a && b && a.length === b.length && a.every((x, i) => x === b[i]));
-    if (L && same(L.hidden, hidden) && same(L.selected, selected)) return L;
+    const sk = style ? style.key : 0;
+    // style undefined (the id pass): whatever style the picture was drawn with
+    if (L && (style === undefined || L.styleKey === sk) && same(L.hidden, hidden) && same(L.selected, selected)) return L;
     const own = mesh.owner, ni = sc.ni, byPart = new Map();
     for (let j = 0; j < ni; j++) {
       const o = own[j];
@@ -256,27 +295,29 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
       g[s].push(j);
     }
     let count = 0; for (const g of byPart.values()) count += g[0].length + g[1].length;
-    const data = new Float32Array(count * 14), groups = [], { M, t, face0 } = sc.inst, s = sc.s, c = sc.c;
+    const data = new Float32Array(count * 18), groups = [], { M, t, face0 } = sc.inst, s = sc.s, c = sc.c, slot = new Int32Array(ni).fill(-1), jOf = new Int32Array(count), ov = style && style.ov;
     let at = 0;
     for (const p of [...byPart.keys()].sort((a, b) => a - b)) {
       const g = byPart.get(p), first = at;
       for (const j of [...g[0], ...g[1]]) {
-        const o = 14 * at++;
+        slot[j] = at; jOf[at] = j; const o = 18 * at++;
         for (let b = 0; b < 3; b++) for (let a = 0; a < 3; a++) data[o + 3 * b + a] = s * M[9 * j + 3 * a + b];
         for (let a = 0; a < 3; a++) data[o + 9 + a] = (t[3 * j + a] - c[a]) * s;
         data[o + 12] = face0[j];
+        const w = own[j];
+        if (ov && w >= 0) { data[o + 14] = ov[4 * w]; data[o + 15] = ov[4 * w + 1]; data[o + 16] = ov[4 * w + 2]; data[o + 17] = ov[4 * w + 3]; } else { data[o + 14] = -1; data[o + 17] = 1; }
       }
       groups.push({ part: p, first, nUn: g[0].length, nSel: g[1].length });
     }
     if (L) drop(L.buf);
-    const nl = { hidden: hidden && hidden.slice(), selected: selected && selected.slice(), groups, buf: buf(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW), count };
+    const nl = { styleKey: sk, slot, jOf, data, hidden: hidden && hidden.slice(), selected: selected && selected.slice(), groups, buf: buf(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW), count };
     return (mesh.layout = nl);
   }
   /** bind the instance attributes of the placements from `first` on, on the bound vertex array */
   function instancePointers(b, first) {
     gl.bindBuffer(gl.ARRAY_BUFFER, b); const o = first * IS;
     gl.vertexAttribPointer(3, 3, gl.FLOAT, false, IS, o); gl.vertexAttribPointer(4, 3, gl.FLOAT, false, IS, o + 12); gl.vertexAttribPointer(5, 3, gl.FLOAT, false, IS, o + 24);
-    gl.vertexAttribPointer(6, 3, gl.FLOAT, false, IS, o + 36); gl.vertexAttribPointer(7, 1, gl.FLOAT, false, IS, o + 48);
+    gl.vertexAttribPointer(6, 3, gl.FLOAT, false, IS, o + 36); gl.vertexAttribPointer(7, 1, gl.FLOAT, false, IS, o + 48); gl.vertexAttribPointer(8, 4, gl.FLOAT, false, IS, o + 56);
   }
 
   /** the mesh to draw: nothing is decoded or built until a frame draws a level */
@@ -287,6 +328,7 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
       if (mesh.edgeGeoms) for (const g of mesh.edgeGeoms.values()) if (g) g.bufs.forEach(drop);
       if (mesh.layout) drop(mesh.layout.buf);
       if (mesh.palTex) { mem.bytes -= mesh.palBytes; gl.deleteTexture(mesh.palTex); }
+      if (mesh.fileTex) { mem.bytes -= mesh.fileBytes; gl.deleteTexture(mesh.fileTex); }
     }
     mesh = { levels: [], edges: null, source: m, scene: instanced && m.scene ? m.scene : null, geoms: new Map(), edgeGeoms: null, layout: null, owner: null, palN: 0 };
     return { normals: !!m.normals };
@@ -375,9 +417,13 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     }
     return { mv, proj, ty };
   }
-  function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0, hidden = null, selected = null, tile = null, hover = true } = {}) {
+  function drawView(view, { edges = true, smooth = 'half', faces = false, fill = true, level = 0, hidden = null, selected = null, tile = null, hover = true, style = null, fileColors = true } = {}) {
     if (!mesh) return;
     const me = levelOf(level), U = me.instanced ? UI : U0;
+    // the instances' own colour and opacity (`style`: { key, ov: r, g, b (r < 0: none), opacity per tree instance, active, alphaAny }) and the file's face colours
+    const st = style && style.active ? style : null, fileCols = flatFileColors();
+    const fileOn = fileColors && (me.instanced ? !!mesh.fileTex : fileCols.any), fileTr = fileOn && (me.instanced ? mesh.fileAlpha : fileCols.tr);
+    const anyTrans = fileTr || !!(st && st.alphaAny);
     const w = tile ? tile.w : cv.width, h = tile ? tile.h : cv.height;
     const { mv, proj, ty } = viewMatrices(view, w, h, tile);
     gl.viewport(0, 0, w, h);
@@ -398,10 +444,13 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
     if (me.closed) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
     gl.uniform1f(U.wire, 0);
+    gl.uniform1f(U.pass, anyTrans ? 0 : -1); gl.uniform1f(U.fileOn, fileOn ? 1 : 0);
+    if (!me.instanced) gl.uniform4f(U.ov, -1, 0, 0, 1);
     if (!fill) gl.colorMask(false, false, false, false);
     if (me.instanced) {
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, mesh.fileTex || dummyTex()); gl.uniform1i(U.fpal, 2); gl.activeTexture(gl.TEXTURE0);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, mesh.palTex); gl.uniform1i(U.pal, 0); gl.uniform3fv(U.noFace, mesh.noFace);
-      const lay = layoutOf(hidden, selected);
+      const lay = layoutOf(hidden, selected, st);
       for (const pass of [0, 1]) {
         gl.uniform1f(U.hl, pass * LOOK.selectMix);
         for (const g of lay.groups) {
@@ -427,11 +476,13 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
           }
         }
       }
+      if (anyTrans && fill) drawTranslucentPlacements(me, lay, mv, st, fileTr, selected, U);
       gl.bindVertexArray(null);
       return;
     }
     gl.bindVertexArray(me.vao);
-    if (!hidden && !selected || !mesh.inst || level > 0) gl.drawElements(gl.TRIANGLES, me.nt * 3, me.type, 0);
+    const ranges = mesh.inst && level === 0 && (hidden || selected || st);
+    if (!ranges) gl.drawElements(gl.TRIANGLES, me.nt * 3, me.type, 0);
     else {
       // the visible instances' triangle ranges (adjacent ones merged), the selected ones highlighted
       const ib = me.type === gl.UNSIGNED_INT ? 4 : 2;
@@ -442,6 +493,12 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
         mesh.inst.forEach((x, i) => {
           const on = !(hidden && hidden[i]) && (selected && selected[i] ? 1 : 0) === pass;
           if (!on) return;
+          if (st && (st.ov[4 * i] >= 0 || st.ov[4 * i + 3] < 1)) {
+            // an instance with its own colour or opacity: drawn alone with its values (a translucent one waits for the second pass)
+            flush();
+            if (st.ov[4 * i + 3] >= 1) { gl.uniform4f(U.ov, st.ov[4 * i], st.ov[4 * i + 1], st.ov[4 * i + 2], 1); gl.drawElements(gl.TRIANGLES, x.tri[1] * 3, me.type, x.tri[0] * 3 * ib); gl.uniform4f(U.ov, -1, 0, 0, 1); }
+            return;
+          }
           if (from >= 0 && to === x.tri[0]) to += x.tri[1]; else { flush(); from = x.tri[0]; to = from + x.tri[1]; }
         });
         flush();
@@ -456,7 +513,78 @@ export function createGlRenderer(cv, { desynchronized = false, antialias = true,
       gl.uniform1f(U.wire, 1); gl.drawElements(gl.LINES, ed.nSharp, ed.type, 0);
       if (half > 0 && ed.nSmooth) { gl.uniform1f(U.wire, half); gl.drawElements(gl.LINES, ed.nSmooth, ed.type, ed.nSharp * ib); }
     }
+    if (anyTrans && fill) drawTranslucentRanges(me, level, mv, st, fileTr, hidden, selected, U);
     gl.bindVertexArray(null);
+  }
+
+  // ---- translucent instances: after everything opaque (edges included), back to front, depth tested but not written; a closed shell's back faces first ----
+  let dummy = null;
+  const dummyTex = () => dummy || (dummy = (() => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); return t; })());
+  /** the file's face colours of a flat (one part) mesh: whether any face has one and whether any is translucent */
+  function flatFileColors() {
+    if (!mesh || mesh.scene) return { any: false, tr: false };
+    if (!mesh.flatCols) {
+      let any = false, tr = false; const c = mesh.source.colors;
+      if (c) for (let i = 0; i < c.length; i++) { const a = c[i] >>> 24; if (a) { any = true; if (a < 255) tr = true; } }
+      mesh.flatCols = { any, tr };
+    }
+    return mesh.flatCols;
+  }
+  const blendOn = () => { gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); gl.depthMask(false); };
+  const blendOff = () => { gl.depthMask(true); gl.disable(gl.BLEND); gl.cullFace(gl.BACK); };
+  /** draw with the closed shell's back faces first, then its front faces (or both sides at once when the shell is open) */
+  function twoSided(closed, draw) {
+    if (closed) { gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT); draw(); gl.cullFace(gl.BACK); draw(); } else { gl.disable(gl.CULL_FACE); draw(); }
+  }
+  function drawTranslucentPlacements(me, lay, mv, st, fileTr, selected, U) {
+    const sc = mesh.scene, own = mesh.owner, f0 = sc.inst.face0, pre = mesh.fileAlphaPre, list = [];
+    for (const g of lay.groups) {
+      const pg = me.parts.get(g.part), n = g.nUn + g.nSel;
+      for (let k = 0; k < n; k++) {
+        const slot = g.first + k, j = lay.jOf[slot], w = own[j];
+        let tr = !!(st && w >= 0 && st.ov[4 * w + 3] < 1);
+        if (!tr && fileTr) { const a = Math.min(f0[j], pre.length - 1), b = Math.min(f0[j] + pg.nf, pre.length - 1); tr = pre[b] > pre[a]; }
+        if (!tr) continue;
+        const o = 18 * slot, d = lay.data, [cx, cy, cz] = pg.ctr;
+        const x = d[o] * cx + d[o + 3] * cy + d[o + 6] * cz + d[o + 9], y = d[o + 1] * cx + d[o + 4] * cy + d[o + 7] * cz + d[o + 10], z = d[o + 2] * cx + d[o + 5] * cy + d[o + 8] * cz + d[o + 11];
+        list.push({ pg, slot, sel: selected && w >= 0 && selected[w] ? 1 : 0, z: mv[2] * x + mv[6] * y + mv[10] * z + mv[14] });
+      }
+    }
+    list.sort((a, b) => a.z - b.z);   // the farthest (most negative view z) first
+    gl.uniform1f(U.wire, 0); gl.uniform1f(U.pass, 1); blendOn();
+    for (const it of list) {
+      gl.uniform1f(U.hl, it.sel * LOOK.selectMix);
+      gl.bindVertexArray(it.pg.vao); instancePointers(lay.buf, it.slot);
+      twoSided(it.pg.closed, () => gl.drawElementsInstanced(gl.TRIANGLES, it.pg.nt * 3, it.pg.type, 0, 1));
+    }
+    blendOff(); gl.uniform1f(U.hl, 0); gl.uniform1f(U.pass, 0);
+  }
+  /** the instance's centre in the drawing's coordinates (its triangles' box), once */
+  function flatCentre(i) {
+    const c = mesh.flatCtr || (mesh.flatCtr = new Map());
+    if (c.has(i)) return c.get(i);
+    const L = mesh.source.levels[0], x = mesh.inst[i], T = L.T, P = L.P, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let t = x.tri[0]; t < x.tri[0] + x.tri[1]; t++) for (let k = 0; k < 3; k++) { const v = T[3 * t + k]; for (let a = 0; a < 3; a++) { const q = (P[3 * v + a] - L.org[a]) * L.sc; if (q < lo[a]) lo[a] = q; if (q > hi[a]) hi[a] = q; } }
+    const r = lo.map((q, a) => (q + hi[a]) / 2); c.set(i, r); return r;
+  }
+  function drawTranslucentRanges(me, level, mv, st, fileTr, hidden, selected, U) {
+    const list = [], ib = me.type === gl.UNSIGNED_INT ? 4 : 2;
+    if (mesh.inst && level === 0) {
+      mesh.inst.forEach((x, i) => {
+        if (hidden && hidden[i]) return;
+        if (!(fileTr || (st && st.ov[4 * i + 3] < 1))) return;
+        const c = flatCentre(i);
+        list.push({ from: x.tri[0], n: x.tri[1], ov: st ? [st.ov[4 * i], st.ov[4 * i + 1], st.ov[4 * i + 2], st.ov[4 * i + 3]] : [-1, 0, 0, 1], sel: selected && selected[i] ? 1 : 0, z: mv[2] * c[0] + mv[6] * c[1] + mv[10] * c[2] + mv[14] });
+      });
+    } else if (fileTr) list.push({ from: 0, n: me.nt, ov: [-1, 0, 0, 1], sel: 0, z: 0 });
+    list.sort((a, b) => a.z - b.z);
+    gl.bindVertexArray(me.vao);   // the edges' array was bound last
+    gl.uniform1f(U.wire, 0); gl.uniform1f(U.pass, 1); blendOn();
+    for (const it of list) {
+      gl.uniform1f(U.hl, it.sel * LOOK.selectMix); gl.uniform4f(U.ov, ...it.ov);
+      twoSided(me.closed, () => gl.drawElements(gl.TRIANGLES, it.n * 3, me.type, it.from * 3 * ib));
+    }
+    blendOff(); gl.uniform1f(U.hl, 0); gl.uniform4f(U.ov, -1, 0, 0, 1); gl.uniform1f(U.pass, 0);
   }
 
   // ---- highlight by face id and the id pass (selection) --------------------------------------------------------------------

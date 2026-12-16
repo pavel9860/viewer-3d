@@ -37,7 +37,7 @@ const STYLES = {
 const VIEW_NAMES = { iso: 'Isometric View', front: 'Front View', back: 'Back View', left: 'Left View', right: 'Right View', top: 'Top View', bottom: 'Bottom View' };
 
 const S = {
-  model: null, name: '', inst: [], view: N.newView(), style: 'half', custom: { edges: true, smooth: 'half', fill: true },
+  look: newLook(0), fileColors: true, model: null, name: '', inst: [], view: N.newView(), style: 'half', custom: { edges: true, smooth: 'half', fill: true },
   hidden: null, selected: null, mv: 0, hv: 0, savedViews: [], info: null, warnings: [], nodeWarnings: [], tool: null, normalMode: false, zoomArea: false, animate: true, anim: null, dirty: false, busy: 0, idle: null, treeShown: true, compass: true, triad: true,
 };
 const mouse = new N.Mouse();
@@ -88,7 +88,41 @@ function showMenu(items, x, y, up = false) {
 }
 onmousedown = e => { if (popup && !popup.contains(e.target) && !e.target.closest('#menubar')) closePopup(); };
 
-const styleOpts = () => { const st = STYLES[S.style], o = st.o || { edges: S.custom.edges, smooth: S.custom.smooth, fill: S.custom.fill }; return { ...o, faces: $('faces').checked }; };
+const styleOpts = () => { const st = STYLES[S.style], o = st.o || { edges: S.custom.edges, smooth: S.custom.smooth, fill: S.custom.fill }; return { ...o, faces: $('faces').checked, style: S.look.active ? S.look : null, fileColors: S.fileColors }; };
+
+// ---- per-instance colour and transparency (Edit > Properties): `S.look.ov` holds r, g, b (0-1, r < 0: the file's / default colour) and the opacity per tree instance
+function newLook(n) { const ov = new Float32Array(4 * n); for (let i = 0; i < n; i++) { ov[4 * i] = -1; ov[4 * i + 3] = 1; } return { ov, key: 0, active: false, alphaAny: false }; }
+function lookChanged() {
+  const L = S.look, n = L.ov.length >> 2; L.active = false; L.alphaAny = false;
+  for (let i = 0; i < n; i++) { if (L.ov[4 * i] >= 0 || L.ov[4 * i + 3] < 1) L.active = true; if (L.ov[4 * i + 3] < 1) L.alphaAny = true; }
+  L.key++; sel.invalidate(); redraw();
+}
+/** set the colour ([r, g, b] 0-255, null: the original colour, undefined: unchanged) and the opacity (0-1, undefined: unchanged) of the instances */
+function setLook(ids, { color, alpha } = {}) {
+  const ov = S.look.ov;
+  for (const i of ids) {
+    if (color === null) { ov[4 * i] = -1; ov[4 * i + 1] = 0; ov[4 * i + 2] = 0; } else if (color) { ov[4 * i] = color[0] / 255; ov[4 * i + 1] = color[1] / 255; ov[4 * i + 2] = color[2] / 255; }
+    if (alpha !== undefined) ov[4 * i + 3] = Math.max(0.05, Math.min(1, alpha));
+  }
+  lookChanged();
+}
+/** back to the file's or default colour and full opacity (no ids: every instance) */
+function resetLook(ids) { setLook(ids || S.inst.map((_, i) => i), { color: null, alpha: 1 }); }
+function propertiesDialog() {
+  const ids = selectedIds();
+  if (!ids.length) return msg('Select an object first', true);
+  const i0 = ids[0], ov = S.look.ov, own = ov[4 * i0] >= 0, hex = c => '#' + [0, 1, 2].map(k => Math.round(c[k] * 255).toString(16).padStart(2, '0')).join('');
+  const b = el('div');
+  b.innerHTML = `<div>${ids.length} object${ids.length > 1 ? 's' : ''}: ${S.inst[i0].name || ''}</div>
+    <label><input type="checkbox" id="pr-own" ${own ? 'checked' : ''}> Own colour <input type="color" id="pr-col" value="${own ? hex(ov.subarray(4 * i0, 4 * i0 + 3)) : '#d2d2ff'}"></label>
+    <label>Transparency <input type="range" id="pr-tr" min="0" max="95" value="${Math.round((1 - ov[4 * i0 + 3]) * 100)}"> <span id="pr-trv"></span></label>`;
+  const tv = b.querySelector('#pr-trv'), tr = b.querySelector('#pr-tr'); tr.oninput = () => { tv.textContent = tr.value + ' %'; }; tr.oninput();
+  const apply = () => {
+    const h = b.querySelector('#pr-col').value, c = [1, 3, 5].map(k => parseInt(h.slice(k, k + 2), 16));
+    setLook(ids, { color: b.querySelector('#pr-own').checked ? c : null, alpha: 1 - tr.value / 100 }); msg('Properties applied');
+  };
+  dialog('Properties', b, [['OK', apply], ['Reset', () => { resetLook(ids); msg('Colour and transparency reset'); }], ['Cancel']]);
+}
 
 // ---- drawing ------------------------------------------------------------------------------------------------------
 function frame() {
@@ -100,7 +134,7 @@ function frame() {
   const g = N.toGl(S.view);
   const o = styleOpts();
   // hidden or highlighted instances are ranges of the full mesh; while the view moves otherwise the coarsest level within a pixel
-  const ranged = S.hidden || (S.selected && S.selected.some(x => x));
+  const ranged = S.hidden || (S.selected && S.selected.some(x => x)) || S.look.active;
   const level = (S.busy || S.refining) && !ranged ? Math.min(pickLevel(S.model, g, h, 1), R.levelCount() - 1) : 0;
   const tB = pf && performance.now();
   R.drawView(g, { ...o, level, hidden: S.hidden, selected: S.selected });
@@ -228,7 +262,7 @@ function openBuffer(buf, name, info = '', meta = {}) {
   // the instance tree: the file's, or the whole mesh as one body
   let tree;
   try { tree = normalizeTree(m.tree, base(name), m.nt, m.edgeCount); } catch (e) { return failure('Cannot open ' + name, e.message); }
-  S.inst = tree.instances;
+  S.inst = tree.instances; S.look = newLook(S.inst.length);
   R.setScene(S.inst);
   S.hidden = null; S.selected = new Uint8Array(S.inst.length); S.mv++; S.hv++; sel.reset();
   buildTree(tree.nodes);
@@ -367,7 +401,7 @@ function buildTree(root) {
     row.oncontextmenu = e => {
       e.preventDefault();
       if (!instsOf(n).every(i => S.selected[i])) select(instsOf(n), false);
-      showMenu([{ label: 'Hide', act: () => setHiddenOf(instsOf(n), true) }, { label: 'Show', act: () => setHiddenOf(instsOf(n), false) }, { label: 'Hide others', act: hideOthers }, { sep: 1 }, { label: 'Zoom to', act: () => zoomTo(instsOf(n)) }, { label: 'Show all', act: showAll }], e.clientX, e.clientY);
+      showMenu([{ label: 'Properties...', act: propertiesDialog }, { label: 'Reset colour and transparency', act: () => resetLook(instsOf(n)) }, { sep: 1 }, { label: 'Hide', act: () => setHiddenOf(instsOf(n), true) }, { label: 'Show', act: () => setHiddenOf(instsOf(n), false) }, { label: 'Hide others', act: hideOthers }, { sep: 1 }, { label: 'Zoom to', act: () => zoomTo(instsOf(n)) }, { label: 'Show all', act: showAll }], e.clientX, e.clientY);
     };
     rowOf.set(n, row);
     wrap.append(row);
@@ -587,6 +621,7 @@ const MENUS = {
     { head: 'Selection filter' }, ...FILTERS.map(f => ({ label: f[0].toUpperCase() + f.slice(1), checked: () => sel.filter === f, disabled: noModel, act: () => sel.setFilter(f) })),
     { head: 'Selection trap' }, ...Object.entries(TRAPS).map(([k, v]) => ({ label: v, checked: () => sel.trap === k, disabled: noModel, act: () => { sel.setTrap(sel.trap === k ? null : k); syncToolbar(); } })),
     { sep: 1 },
+    { label: 'Properties...', key: 'Alt+Enter', disabled: () => !S.model || !selectedIds().length, act: propertiesDialog }, { label: 'Reset colour and transparency', disabled: () => !S.look.active, act: () => { resetLook(); msg('Colours and transparency reset'); } },
     { label: 'Hide / Show', key: 'H', disabled: noModel, act: hideShow }, { label: 'Swap visible space', disabled: noModel, act: swapVisible }, { label: 'Show all', disabled: () => !S.hidden, act: showAll },
   ],
   View: [
@@ -596,6 +631,7 @@ const MENUS = {
     { sep: 1 }, { label: 'Saved Views...', disabled: noModel, act: viewsDialog }, { head: 'Named Views' }, ...Object.entries(VIEW_NAMES).map(([k, v], i) => ({ label: v, key: String(k === 'iso' ? 7 : ['front', 'back', 'top', 'bottom', 'left', 'right'].indexOf(k) + 1), disabled: noModel, act: () => setView(k) })),
     { sep: 1 }, { label: 'Specification tree', checked: () => S.treeShown, act: () => { S.treeShown = !S.treeShown; $('main').classList.toggle('notree', !S.treeShown); redraw(); } },
     { label: 'Animate view changes', checked: () => S.animate, act: () => { S.animate = !S.animate; if (!S.animate) finishAnim(); } },
+    { label: 'Colours from the file', checked: () => S.fileColors, disabled: noModel, act: () => { S.fileColors = !S.fileColors; redraw(); } },
     { label: 'Compass', checked: () => S.compass, act: () => { S.compass = !S.compass; $('compass').style.display = S.compass ? '' : 'none'; } },
     { label: 'Axis triad', checked: () => S.triad, act: () => { S.triad = !S.triad; $('triad').style.display = S.triad ? '' : 'none'; } },
   ],
@@ -725,6 +761,7 @@ onkeydown = e => {
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
   if (e.key === 'Escape') { if (modalClose) modalClose(); else if (popup) closePopup(); else if (sel.cancel()) { /* a selection gesture ended */ } else if (S.zoomArea) zoomAreaMode(); else if (S.normalMode) normalView(); else if (S.tool) toggleTool(S.tool); else if (sel.trap) { sel.setTrap(null); syncToolbar(); } else select([], false); return; }
   if (e.key === 'Enter' && sel.closePoly()) return;
+  if (e.key === 'Enter' && e.altKey) { e.preventDefault(); if (S.model && selectedIds().length) propertiesDialog(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('pickfiles').click(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase(), v = { 1: 'front', 2: 'back', 3: 'top', 4: 'bottom', 5: 'left', 6: 'right', 7: 'iso' }[k];
@@ -773,6 +810,6 @@ if (Q.get('compass') === '0') { S.compass = false; $('compass').style.display = 
 if (Q.get('triad') === '0') { S.triad = false; $('triad').style.display = 'none'; }
 if (STYLES[Q.get('mode')]) S.style = Q.get('mode');
 if (!R) failure('WebGL 2', 'this browser has no WebGL 2: the viewer cannot draw');
-window.__app = { S, sel, goTo, finishAnim, cancelAnim, viewAlongAxis, zoomAreaMode, normalView, compassAt, get compassTips() { return compassTips; }, get compassPlanes() { return compassPlanes; }, frame, capturePng, views, renderNotes, toggleNotes, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
+window.__app = { setLook, resetLook, propertiesDialog, S, sel, goTo, finishAnim, cancelAnim, viewAlongAxis, zoomAreaMode, normalView, compassAt, get compassTips() { return compassTips; }, get compassPlanes() { return compassPlanes; }, frame, capturePng, views, renderNotes, toggleNotes, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
 window.__view = () => S.view; // for tests
 if (Q.get('url')) { const t = performance.now(); decoderReady.then(() => fetch(Q.get('url'))).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); const b = await r.arrayBuffer(); window.__fetch = performance.now() - t; return openBuffer(b, Q.get('url'), '', { readMs: window.__fetch }); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }

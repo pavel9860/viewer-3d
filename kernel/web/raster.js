@@ -1,5 +1,5 @@
 import { LOOK, SMOOTH_EDGES } from './look.js';
-import { openFile, readChunk, readEdges, readInstances, readTree } from './kins2.js';
+import { openFile, readChunk, readEdges, readInstances, readTree, readColors } from './kins2.js';
 import { pickAt, pickSource } from './pick.js';
 
 // CPU renderer for kernel meshes (used when WebGL is unavailable, and as the tested reference path).
@@ -51,6 +51,7 @@ function prepareFlat(buffer, f) {
   const tree = readTree(buffer, f);
   if (tree) m.tree = tree;
   m.stats = f.stats; m.normals = f.chunk[0].some(c => c.normals); m.edgeCount = f.edges[0] ? f.edges[0].ne : 0;
+  m.colors = readColors(buffer, f);   // the file's face colours (or null)
   let ed;
   Object.defineProperty(m, 'edges', { configurable: true, enumerable: true, get() {
     if (ed === undefined && f.edges[0]) {
@@ -97,7 +98,7 @@ function prepareInstanced(buffer, f) {
     if (!cache.has(key)) { const L = parts[p].levels[k]; cache.set(key, build(L, [0, 0, 0], 1, false)); }
     return cache.get(key);
   };
-  const scene = { np, ni, nl, nfaces, c, s, errs, parts, inst, built };
+  const scene = { np, ni, nl, nfaces, c, s, errs, parts, inst, built, colors: readColors(buffer, f) };
   const count = (k, f) => { let n = 0; for (let i = 0; i < ni; i++) n += parts[inst.part[i]].levels[k][f]; return n; };
   const anyClosed = () => parts.some((_, p) => inst.part.includes(p) && built(0, p).anyClosed);
   const box = { lo: lo.map((x, k) => (x - c[k]) * s), hi: hi.map((x, k) => (x - c[k]) * s) };
