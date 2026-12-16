@@ -1,5 +1,5 @@
 // The display file writer against the vectors shared with the Rust writer (kernel/meshio/tests/kins2_vectors.rs): the same input
-// gives the same bytes. Normals, edges and further levels are written by the Rust side only, so the vectors have none.
+// gives the same bytes. Edges and further levels are written by the Rust side only; the vector `normals` has per-corner normals.
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -39,6 +39,10 @@ static std::vector<std::uint8_t> encode_vector(const std::string& text) {
             part.tri.insert(part.tri.end(), {a, b, c});
             part.face.push_back(f);
             faces = std::max(faces, f + 1);
+        } else if (l.rfind("n ", 0) == 0) {
+            float v[9];
+            std::sscanf(l.c_str() + 2, "%f %f %f %f %f %f %f %f %f", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7, v + 8);
+            part.nrm.insert(part.nrm.end(), v, v + 9);
         } else if (l.rfind("tree ", 0) == 0) {
             tree = l.substr(5);
         }
@@ -47,7 +51,7 @@ static std::vector<std::uint8_t> encode_vector(const std::string& text) {
 }
 
 TEST_CASE("kins2: the writer's bytes are the vectors shared with the Rust writer") {
-    for (const char* name : {"tri", "grid", "empty"}) {
+    for (const char* name : {"tri", "grid", "empty", "normals"}) {
         CAPTURE(name);
         const std::string base = std::string(KINS2_VECTORS_DIR) + "/" + name;
         const auto in = slurp(base + ".in"), want = slurp(base + ".kin2");

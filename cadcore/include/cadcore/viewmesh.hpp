@@ -3,6 +3,8 @@
 // section holding JSON: {"format", "unit_to_mm", "warnings", "nodes": {name, inst, kids, props?: [[key, value]]},
 // "instances": [{name, tri: [first, count], face: [first, count]}]}: the one tree layout of the viewer, also written by the STEP
 // side (kernel/step/src/assembly.rs tree_json) and normalised on the page by kernel/web/scene.js. Throws std::runtime_error when the node tree is deeper than 512.
+// File normals (Mesh::normals / triangle_normals) are carried into the file as its per-vertex octahedral normals (KINS2.md) when any mesh has
+// them; texture coordinates (Mesh::uvs) have no place in KINS v2 and stay in the Scene.
 #pragma once
 
 #include <cstdint>
@@ -28,6 +30,7 @@ ViewMesh view_mesh(Scene scene);
 struct ViewParts {
     std::vector<float> pos;
     std::vector<std::uint32_t> tri, face;
+    std::vector<float> nrm;      // unit normal per triangle corner (9 per triangle) when a mesh has file normals, else empty; view_mesh writes them (the merge through kernel/cgmir takes none yet)
     std::uint32_t faces = 0;
     std::string tree;
     struct Placed { std::size_t brep; Matrix4 world; std::string warning; };

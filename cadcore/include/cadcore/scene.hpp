@@ -37,6 +37,9 @@ struct Mesh {
     // (corner_normal). Point clouds have per-vertex normals only.
     std::vector<float> normals;
     std::vector<float> triangle_normals;
+    // Texture coordinates (glTF TEXCOORD_0): u, v per vertex, parallel to positions, optional. Kept in the Scene only: the display
+    // file (KINS v2) has no place for them and the viewer draws no textures.
+    std::vector<float> uvs;
     std::vector<std::uint8_t> colors;   // optional per-vertex RGBA
     std::vector<std::uint32_t> indices; // 3 per triangle
     std::vector<FaceGroup> groups;      // optional per-face colours / picking ranges

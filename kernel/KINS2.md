@@ -69,7 +69,7 @@ by an edge-FIFO coder if the measurement shows a gain (the codec id is part of t
 ## What changes for readers
 JS only reads KIN2 (`kernel/web/raster.js prepare`, with the codec in a new `kernel/web/kins2.js`). The decoded part
 columns are Float32 positions (placed into the part box), Int16 corner normals expanded from vertex normals, until T2.4.
-No `.mesh`/KINS v1 reader or writer remains in the product. The files are written with the extension `.kin2`. A local corpus of old files is converted by the test-only reader `meshio/tests/legacy_v1.rs` (example `v1_to_v2`), which `kins2_vs_v1.rs` compares against. Shared C++/Rust vectors: `kernel/testdata/kins2/NAME.in` and `NAME.kin2` (`meshio/tests/kins2_vectors.rs`, `cadcore/tests/test_kins2.cpp`); the C++ writer covers one part, one level, no normals or edges.
+No `.mesh`/KINS v1 reader or writer remains in the product. The files are written with the extension `.kin2`. A local corpus of old files is converted by the test-only reader `meshio/tests/legacy_v1.rs` (example `v1_to_v2`), which `kins2_vs_v1.rs` compares against. Shared C++/Rust vectors: `kernel/testdata/kins2/NAME.in` and `NAME.kin2` (`meshio/tests/kins2_vectors.rs`, `cadcore/tests/test_kins2.cpp`); the C++ writer covers one part, one level and optional per-corner normals (vector `normals`), no edges.
 
 ## Mixed files (stored triangles next to B-rep parts)
 A scene whose parts come from two sources is written in one file by `cgmir::view::merge` (kbrep): the triangles cadcore stores form

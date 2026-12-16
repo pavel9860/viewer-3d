@@ -4,6 +4,7 @@
 #include "cadcore/kins2.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <stdexcept>
@@ -27,6 +28,11 @@ static void json_str(std::string& o, const std::string& s) {
 // loss warning is left to the merge.
 static ViewParts assemble(Scene s, bool split) {
     ViewParts vp;
+    // File normals are carried into the display file when any triangle mesh has them; a mesh without (and a corner whose normal is
+    // zero or not finite) gets the normal of its triangle, which is what the page draws for a mesh without normals.
+    bool with_normals = false;
+    for (const Mesh& m : s.meshes) with_normals = with_normals || (m.topology == Topology::Triangles && m.has_normals() && m.triangle_count() > 0);
+    std::vector<float>& nrm = vp.nrm;
     std::vector<float>& pos = vp.pos;
     std::vector<std::uint32_t>& tri = vp.tri;
     std::vector<std::uint32_t>& face = vp.face;
@@ -55,6 +61,8 @@ static ViewParts assemble(Scene s, bool split) {
             const Mesh& m = s.meshes.at(mi);
             if (m.topology != Topology::Triangles) continue;
             const std::uint32_t v0 = std::uint32_t(pos.size() / 3);
+            const NormalMap nmap(world);
+            const bool own = with_normals && m.has_normals();
             for (std::size_t v = 0; v < m.vertex_count(); ++v) {
                 const auto w = apply(world, &m.positions[v * 3]);
                 pos.insert(pos.end(), {float(w[0]), float(w[1]), float(w[2])});
@@ -65,7 +73,37 @@ static ViewParts assemble(Scene s, bool split) {
             for (const auto& g : m.groups) { for (std::uint32_t t = g.first; t < g.first + g.count && t < gid.size(); ++t) gid[t] = ng; ++ng; }
             for (std::size_t t = 0; t < m.triangle_count(); ++t) {
                 const std::uint32_t* ix = &m.indices[t * 3];
-                tri.insert(tri.end(), {v0 + ix[0], v0 + ix[flip ? 2 : 1], v0 + ix[flip ? 1 : 2]});
+                const std::size_t c1 = flip ? 2 : 1, c2 = flip ? 1 : 2;
+                tri.insert(tri.end(), {v0 + ix[0], v0 + ix[c1], v0 + ix[c2]});
+                if (with_normals) {
+                    const std::size_t corner[3] = {0, c1, c2};
+                    float flat[3] = {0, 0, 0};
+                    bool have_flat = false;
+                    for (const std::size_t c : corner) {
+                        std::array<float, 3> n = {0, 0, 0};
+                        bool ok = false;
+                        if (own) {
+                            n = nmap(m.corner_normal(t, c));
+                            ok = std::isfinite(n[0]) && std::isfinite(n[1]) && std::isfinite(n[2]) && (n[0] != 0 || n[1] != 0 || n[2] != 0);
+                        }
+                        if (!ok) {
+                            if (!have_flat) {  // the triangle's normal in the output winding
+                                const float* a = &pos[std::size_t(v0 + ix[0]) * 3];
+                                const float* b = &pos[std::size_t(v0 + ix[c1]) * 3];
+                                const float* d = &pos[std::size_t(v0 + ix[c2]) * 3];
+                                const double ux = double(b[0]) - a[0], uy = double(b[1]) - a[1], uz = double(b[2]) - a[2];
+                                const double vx = double(d[0]) - a[0], vy = double(d[1]) - a[1], vz = double(d[2]) - a[2];
+                                double x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+                                const double len = std::sqrt(x * x + y * y + z * z);
+                                if (len > 0) { x /= len; y /= len; z /= len; }
+                                flat[0] = float(x); flat[1] = float(y); flat[2] = float(z);
+                                have_flat = true;
+                            }
+                            n = {flat[0], flat[1], flat[2]};
+                        }
+                        nrm.insert(nrm.end(), n.begin(), n.end());
+                    }
+                }
                 face.push_back(f0 + gid[t]);
             }
             next_face += ng;
@@ -126,7 +164,7 @@ ViewMesh view_mesh(Scene scene) {
     ViewParts p = assemble(std::move(scene), false);
     ViewMesh r;
     KinsPart part;
-    part.pos = std::move(p.pos); part.tri = std::move(p.tri); part.face = std::move(p.face);
+    part.pos = std::move(p.pos); part.tri = std::move(p.tri); part.face = std::move(p.face); part.nrm = std::move(p.nrm);
     r.triangles = part.tri.size() / 3; r.instances = p.instances; r.warnings = p.warnings;
     r.bytes = kins2_bytes(part, p.tree, p.faces);
     return r;

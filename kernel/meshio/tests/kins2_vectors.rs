@@ -5,7 +5,7 @@ use meshio::kins2::{self, Scene};
 
 fn dir() -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/kins2") }
 
-/// `p x y z` (f32 values), `t a b c face`, `tree JSON`
+/// `p x y z` (f32 values), `t a b c face`, `n` + nine numbers (the normals of the corners of the triangle just added), `tree JSON`
 fn scene(text: &str) -> Scene {
     let (mut m, mut tree) = (Mesh::default(), None);
     for l in text.lines() {
@@ -13,6 +13,10 @@ fn scene(text: &str) -> Scene {
         match w[0] {
             "p" => { let v: Vec<f32> = w[1].split(' ').map(|x| x.parse().unwrap()).collect(); m.pos.push([v[0] as f64, v[1] as f64, v[2] as f64]); }
             "t" => { let v: Vec<u32> = w[1].split(' ').map(|x| x.parse().unwrap()).collect(); m.tri.push([v[0], v[1], v[2]]); m.face.push(v[3]); }
+            "n" => {
+                let v: Vec<f32> = w[1].split(' ').map(|x| x.parse().unwrap()).collect();
+                m.nrm.push([[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]]);
+            }
             "tree" => tree = Some(w[1].to_string()),
             _ => {}
         }
@@ -36,5 +40,5 @@ fn the_files_are_the_shared_vectors() {
         assert_eq!(d.chunks[0][0].nt, sc.triangles());
         n += 1;
     }
-    assert_eq!(n, 3);
+    assert_eq!(n, 4);
 }

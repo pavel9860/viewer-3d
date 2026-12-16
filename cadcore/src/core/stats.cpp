@@ -82,6 +82,7 @@ std::uint64_t scene_hash(const Scene& s) {
         H.word(m.groups.size());
         H.color(m.color);
         H.word(std::uint64_t(m.kind) | std::uint64_t(m.topology) << 8);
+        if (!m.uvs.empty()) H.vec(m.uvs);  // only when present: scenes without texture coordinates keep their hash
     }
     for (const Polyline& p : s.polylines) { H.vec(p.points); H.color(p.color); }
     for (const Node& n : s.nodes) {

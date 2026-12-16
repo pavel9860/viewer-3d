@@ -56,6 +56,21 @@ std::uint16_t quant(double x, double lo, double hi) {
     return std::uint16_t(std::min(std::max(round_half_up((x - lo) / ext * qm), 0.0), qm));
 }
 
+// Octahedral code of a unit normal in NORMAL_BITS per component (kernel/meshio/src/kins2.rs `oct`).
+void oct(const double n[3], std::uint16_t out[2]) {
+    double s = std::abs(n[0]) + std::abs(n[1]) + std::abs(n[2]);
+    if (s == 0.0) s = 1.0;
+    double u = n[0] / s, v = n[1] / s;
+    if (n[2] < 0.0) {
+        const double ou = u;
+        u = (1.0 - std::abs(v)) * (ou >= 0.0 ? 1.0 : -1.0);
+        v = (1.0 - std::abs(ou)) * (v >= 0.0 ? 1.0 : -1.0);
+    }
+    const double m = double((1u << kKinsNormalBits) - 1);
+    out[0] = std::uint16_t(round_half_up((u * 0.5 + 0.5) * m));
+    out[1] = std::uint16_t(round_half_up((v * 0.5 + 0.5) * m));
+}
+
 }  // namespace
 
 std::vector<std::uint8_t> kins2_bytes(const KinsPart& part, const std::string& tree, std::uint32_t faces, float chord) {
@@ -66,20 +81,48 @@ std::vector<std::uint8_t> kins2_bytes(const KinsPart& part, const std::string& t
         for (int k = 0; k < 3; ++k) { const double x = part.pos[3 * i + k]; lo[k] = std::min(lo[k], x); hi[k] = std::max(hi[k], x); }
     if (nvIn == 0) for (int k = 0; k < 3; ++k) lo[k] = hi[k] = 0.0;
 
-    // vertices in order of first use
-    std::vector<std::int64_t> renum(nvIn, -1);
+    // vertices in order of first use; with normals, split by corner-normal class (an entry is a position with the normal that
+    // started it, a corner joins the first entry of its vertex whose normal is within the split angle)
+    const bool has_n = nt > 0 && part.nrm.size() == 9 * nt;
+    const double cos_split = std::cos(kKinsNormalSplitDeg * 3.14159265358979323846 / 180.0);
+    struct Entry { std::uint32_t v; double n[3]; };
+    std::vector<Entry> entries;
+    std::vector<std::vector<std::uint32_t>> per(nvIn);
+    std::vector<std::int64_t> renum;
     std::vector<std::uint32_t> order, idx(3 * nt);
     for (std::size_t c = 0; c < 3 * nt; ++c) {
         const std::uint32_t v = part.tri[c];
-        if (renum[v] < 0) { renum[v] = std::int64_t(order.size()); order.push_back(v); }
-        idx[c] = std::uint32_t(renum[v]);
+        double n[3] = {0, 0, 0};
+        if (has_n) {
+            const double x = part.nrm[3 * c], y = part.nrm[3 * c + 1], z = part.nrm[3 * c + 2];
+            double len = std::sqrt(x * x + y * y + z * z);
+            if (len == 0.0) len = 1.0;
+            n[0] = x / len; n[1] = y / len; n[2] = z / len;
+        }
+        std::size_t found = std::size_t(-1);
+        for (const std::uint32_t e : per[v]) {
+            const double* q = entries[e].n;
+            if (!has_n || q[0] * n[0] + q[1] * n[1] + q[2] * n[2] >= cos_split) { found = e; break; }
+        }
+        if (found == std::size_t(-1)) {
+            found = entries.size();
+            entries.push_back({v, {n[0], n[1], n[2]}});
+            per[v].push_back(std::uint32_t(found));
+            renum.push_back(-1);
+        }
+        if (renum[found] < 0) { renum[found] = std::int64_t(order.size()); order.push_back(std::uint32_t(found)); }
+        idx[c] = std::uint32_t(renum[found]);
     }
     const std::size_t nv = order.size();
-    std::vector<std::uint16_t> q(3 * nv);
-    for (std::size_t i = 0; i < nv; ++i)
-        for (int k = 0; k < 3; ++k) q[3 * i + k] = quant(double(part.pos[3 * order[i] + k]), lo[k], hi[k]);
-    Bytes s0, s2, s3;
+    std::vector<std::uint16_t> q(3 * nv), nq(has_n ? 2 * nv : 0);
+    for (std::size_t i = 0; i < nv; ++i) {
+        const Entry& e = entries[order[i]];
+        for (int k = 0; k < 3; ++k) q[3 * i + k] = quant(double(part.pos[3 * e.v + k]), lo[k], hi[k]);
+        if (has_n) oct(e.n, &nq[2 * i]);
+    }
+    Bytes s0, s1, s2, s3;
     columns(s0, q, nv, 3);
+    if (has_n) columns(s1, nq, nv, 2);
     std::uint32_t next = 0;
     for (std::uint32_t i : idx) { if (i == next) { varint(s2, 0); ++next; } else varint(s2, next - i); }
     std::int64_t prev = 0;
@@ -90,8 +133,9 @@ std::vector<std::uint8_t> kins2_bytes(const KinsPart& part, const std::string& t
     for (int k = 0; k < 3; ++k) putf64(pbox, hi[k]);
     Bytes chunk;
     putf32(chunk, 0.0f);
-    for (std::uint32_t l : {std::uint32_t(s0.size()), 0u, std::uint32_t(s2.size()), std::uint32_t(s3.size()), 0u}) put32(chunk, l);
+    for (std::uint32_t l : {std::uint32_t(s0.size()), std::uint32_t(s1.size()), std::uint32_t(s2.size()), std::uint32_t(s3.size()), 0u}) put32(chunk, l);
     chunk.insert(chunk.end(), s0.begin(), s0.end());
+    chunk.insert(chunk.end(), s1.begin(), s1.end());
     chunk.insert(chunk.end(), s2.begin(), s2.end());
     chunk.insert(chunk.end(), s3.begin(), s3.end());
     Bytes inst;
