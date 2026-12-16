@@ -134,7 +134,7 @@ fn cut_edges(w: &mut Body, pieces: &[Piece], pverts: &[Vec<Option<Id<Vertex>>>],
             let mid = match (&pc.crv, range) { (Some(c), Some(r)) => c.point(0.5 * (r[0] + r[1])), _ => half_way(&p) };
             let same = by_ends.get(&key(va, vb)).into_iter().flatten().copied().find(|&e| {
                 let ed = w.edges.get(e);
-                ed.curve.as_deref().map_or(false, |c| { let t = t_of(c, mid); on_edge(ed, c, t).is_some() && norm(sub(c.ev(t).0, mid)) < weld_tol.max(4.0 * SSI_SAG) })
+                ed.curve.as_deref().is_some_and(|c| { let t = t_of(c, mid); on_edge(ed, c, t).is_some() && norm(sub(c.ev(t).0, mid)) < weld_tol.max(4.0 * SSI_SAG) })
             });
             // an identified edge serves these faces too: its tolerance covers their surfaces (tolerant modelling)
             if let Some(e) = same {
@@ -183,7 +183,7 @@ impl Pass<'_> {
     for (i, &f) in faces.iter().enumerate() { if resplit[i] { loops0[i] = loops_of(w, f, &cuts.split, &cuts.alias); } }
     let sols: Vec<Solid> = (0..nb).map(|k| {
         let r = starts[k] as usize..starts.get(k + 1).map_or(faces.len(), |&s| s as usize);
-        Solid::new(&w, &faces[r.clone()], &trims[r.clone()], &boxes[r])
+        Solid::new(w, &faces[r.clone()], &trims[r.clone()], &boxes[r])
     }).collect();
     let debug = crate::debug("bool");
     let res: Vec<(Vec<(Region, bool)>, usize, usize, usize)> = par::map(faces.len(), workers, |i| {
@@ -196,10 +196,10 @@ impl Pass<'_> {
             return (kept, 1, 0, 0);
         }
         let own;
-        let tr = if resplit[i] { own = cache.trim(&w, f, &loops0[i]); &own } else { &trims[i] };
+        let tr = if resplit[i] { own = cache.trim(w, f, &loops0[i]); &own } else { &trims[i] };
         let bnd: Vec<Id<Edge>> = loops0[i].iter().flatten().map(|x| x.0).collect();
         let cs: Vec<Id<Edge>> = cuts.cuts[i].iter().copied().filter(|e| !bnd.contains(e)).collect();
-        let (regions, dangling) = arrange(&w, s, tr, &cs, &cuts.cut_pts, &cuts.tangent);
+        let (regions, dangling) = arrange(w, s, tr, &cs, &cuts.cut_pts, &cuts.tangent);
         let (n, mut on) = (regions.len(), 0);
         if debug { eprintln!("face {i} (src {}) loops {} cuts {} regions {n} dangling {dangling} trim bb {:?}", fc.origin.src, loops0[i].len(), cs.len(), tr.bb); }
         let kept = regions.into_iter().filter_map(|r| {

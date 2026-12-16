@@ -270,7 +270,7 @@ pub fn bytes(s: &Scene) -> Vec<u8> {
     }
     for e in &es {
         b.extend(&e.data);
-        while b.len() % 4 != 0 { b.push(0); }
+        while !b.len().is_multiple_of(4) { b.push(0); }
     }
     b
 }

@@ -454,7 +454,7 @@ pub fn revolve(p: &Profile, axis_o: V, axis_d: V, angle: f64) -> Result<Body, Ma
     let mut b = Body { tol: TOL, ..Default::default() };
     let on_axis: Vec<Option<Id<Vertex>>> = (0..n).map(|i| axis_v[i].then(|| vertex(&mut b, addv(axis_o, mulv(za, hr(segs[i].p).1))))).collect();
     let mut w: Vec<Vec<Id<Vertex>>> = vec![];
-    for j in 0..=m { let row = (0..n).map(|i| on_axis[i].unwrap_or_else(|| if full && j == m { w[0][i] } else { vertex(&mut b, rot[j].pt(segs[i].p)) })).collect(); w.push(row); }
+    #[allow(clippy::needless_range_loop)] for j in 0..=m { let row = (0..n).map(|i| on_axis[i].unwrap_or_else(|| if full && j == m { w[0][i] } else { vertex(&mut b, rot[j].pt(segs[i].p)) })).collect(); w.push(row); }
     // profile edges per sweep position; segments on the axis exist once, only to close a partial sweep
     let mut e: Vec<Vec<Option<(Id<Edge>, bool)>>> = vec![];
     for j in 0..=m {

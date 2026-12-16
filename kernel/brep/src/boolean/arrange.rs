@@ -60,10 +60,10 @@ pub(super) fn arrange(w: &Body, s: &dyn Surf, tr: &Trim, cuts: &[Id<Edge>], cut_
     let nh = 2 * items.len();
     let from = |h: usize| ends[h / 2][h % 2];
     let to = |h: usize| ends[h / 2][1 - h % 2];
-    let path = |h: usize| -> Vec<P2> { let p = &items[h / 2].1; if h % 2 == 0 { p.clone() } else { p.iter().rev().copied().collect() } };
+    let path = |h: usize| -> Vec<P2> { let p = &items[h / 2].1; if h.is_multiple_of(2) { p.clone() } else { p.iter().rev().copied().collect() } };
     let angle = |h: usize| {
         let p = &items[h / 2].1;
-        let at = |i: usize| if h % 2 == 0 { p[i] } else { p[p.len() - 1 - i] };
+        let at = |i: usize| if h.is_multiple_of(2) { p[i] } else { p[p.len() - 1 - i] };
         let o = at(0);
         let q = (1..p.len()).map(at).find(|q| *q != o).unwrap_or(o);
         (q[1] - o[1]).datan2(q[0] - o[0])

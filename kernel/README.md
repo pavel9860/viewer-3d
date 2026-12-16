@@ -13,9 +13,9 @@ brep/      the kernel (no dependencies)
              mesh_attr, kins2 (the KINS v2 display file: levels, normals, edges, colours), p21 + step + units + style + tessellated + report (STEP import: units,
              colours, AP242 triangles, unused-entity report), assembly, step_write + step_ent (STEP AP242/AP214 writer), convert + fit
              (exact forms and spline fits for the writers), roundtrip, cgm + cgm_mesh (CATIA CGM IR to B-rep), cgm_write + cgm_quad (B-rep to IR),
-             par (the one thread pool, `par::WORKERS` = 4), fxhash (the one fast hasher), face_cache, xform
+             par (the one thread pool, `par::WORKERS` = 4), face_cache, xform
              bins: `brep` (check | bool | assembly | mesh | step-report | write | roundtrip | ir), `cgm` (CGM IR -> meshes)
-kcore/     no_std shared math (PRNG, hash, own sin/sqrt, mesh workloads), simd (four f32/i32 lanes: SSE2, wasm simd128, arrays),
+kcore/     no_std shared math (PRNG, one mixing hash for content and the Fx map hasher, own sin/sqrt, mesh workloads), simd (four f32/i32 lanes: SSE2, wasm simd128, arrays),
              raster (CPU renderer: exact 1/16-px coverage, 64x32 tiles over threads, deferred shading, B-rep edges depth-tested)
 fk/        pure functional modelling layer: text language, op graph, memoised parallel evaluator, JSON report (fk/ARCHITECTURE.md)
 testkit/   test support: load-aware speed budgets, seeded generators

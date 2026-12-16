@@ -89,4 +89,5 @@ impl FaceCache {
         self.loops.lock().unwrap().retain(|_, e| tick - e.used <= KEEP);
     }
     pub fn len(&self) -> usize { self.m.lock().unwrap().0.len() }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
 }

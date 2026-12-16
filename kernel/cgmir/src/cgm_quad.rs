@@ -244,7 +244,7 @@ impl Quad {
             let i = self.inverse(pts[k]);
             let w = [i[0].unwrap_or_else(|| first(0)), i[1].unwrap_or_else(|| first(1))];
             let d = norm(sub(self.s.point(w[0], w[1]), pts[k]));
-            if best.map_or(true, |b| d < b.0) { best = Some((d, k, w)); }
+            if best.is_none_or(|b| d < b.0) { best = Some((d, k, w)); }
             if d <= 1e-4 * scale { break; }
         }
         let (_, k0, w0) = best.unwrap();

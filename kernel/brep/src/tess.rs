@@ -7,7 +7,7 @@
 //! meshes are merged on their shared points into one indexed mesh.
 use crate::geom::*;
 use crate::mesh_attr::{classify, surface_normal, Corner, EdgeUse, MeshEdge};
-use crate::fxhash::FxMap;
+use kcore::fxhash::FxMap;
 use crate::par;
 use crate::topo::*;
 use crate::tri::triangulate_src;
@@ -321,7 +321,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     // each face's trim at the current edge tolerances: meshing reuses the last one built (a face is rebuilt only when
     // one of its edges was refined)
     let mut trims: Vec<Option<Trim>> = faces.iter().map(|_| None).collect();
-    let build = |i: usize, sag: &FxMap<Id<Edge>, f64>| { let fc = b.faces.get(faces[i]); let sw = Seam::of(fc.surface.as_ref()); Trim::with_edge_sag(b, sw.as_ref().map_or(fc.surface.as_ref(), |x| x as &dyn Surf), fc.sense != sw.as_ref().map_or(false, |x| x.flipped()), &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.edge_chord())) };
+    let build = |i: usize, sag: &FxMap<Id<Edge>, f64>| { let fc = b.faces.get(faces[i]); let sw = Seam::of(fc.surface.as_ref()); Trim::with_edge_sag(b, sw.as_ref().map_or(fc.surface.as_ref(), |x| x as &dyn Surf), fc.sense != sw.as_ref().is_some_and(|x| x.flipped()), &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.edge_chord())) };
     // the violation each edge showed when last refined, per kind (crossing pairs; bent distance): an edge is refined
     // again only while its violation keeps falling (a face whose edges lie farther off its surface than the chord, or
     // whose loops touch, would otherwise be refined to the round limit for nothing)
@@ -344,13 +344,13 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
         if crate::debug("tess") {
             eprintln!("refine round: {} edge violations in {} faces", now.len(), todo.len());
             let mut v: Vec<_> = now.iter().map(|(&(k, e), &m)| (b.edges.get(e).origin.src, if k { "crossing pairs" } else { "bent distance" }, m)).collect();
-            v.sort_by(|x, y| x.0.cmp(&y.0));
+            v.sort_by_key(|x| x.0);
             for (e, k, m) in v { eprintln!("  edge #{e}: {k} {m:.3e}"); }
         }
         let mut changed: Vec<Id<Edge>> = vec![];
         for (&(k, e), &m) in &now {
             // falling: fewer crossing pairs, or a bent distance down by a third
-            let falling = last.get(&(k, e)).map_or(true, |&p| if k { m < p } else { m < 0.7 * p });
+            let falling = last.get(&(k, e)).is_none_or(|&p| if k { m < p } else { m < 0.7 * p });
             if falling { last.insert((k, e), m); changed.push(e); }
         }
         changed.sort_unstable_by_key(|e| e.0);

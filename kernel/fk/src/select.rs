@@ -69,8 +69,8 @@ pub fn select(b: &Arc<Body>, created_by: &str, curve: &str, normal: V, direction
     let dir = (norm(direction) > 0.0).then(|| unit(direction));
     let kind = |e: &Edge| e.curve.as_deref().map_or("other", |c| curve_kind(c, e.t));
     let edges: Vec<Id<Edge>> = b.edges.iter().filter(|(id, e)| uses[id.ix()] > 0 && born(e.origin, created_by)
-        && face_ok.as_ref().map_or(true, |f| f[id.ix()]) && (curve == "any" || kind(e) == curve)
-        && dir.map_or(true, |d| parallel(e, d))).map(|(id, _)| id).collect();
+        && face_ok.as_ref().is_none_or(|f| f[id.ix()]) && (curve == "any" || kind(e) == curve)
+        && dir.is_none_or(|d| parallel(e, d))).map(|(id, _)| id).collect();
     if edges.is_empty() {
         let used: Vec<&Edge> = b.edges.iter().filter(|(id, _)| uses[id.ix()] > 0).map(|x| x.1).collect();
         let count = |by: &str| used.iter().filter(|e| born(e.origin, by)).count();
@@ -137,7 +137,7 @@ pub fn select_faces(b: &Arc<Body>, created_by: &str, surface: &str, normal: V) -
     if !SURFACES.contains(&surface) { return fail("E_PARAM", format!("`surface` must be one of {SURFACES:?}, got \"{surface}\"")); }
     let want = (norm(normal) > 0.0).then(|| unit(normal));
     let ok = |f: &brep::topo::Face| born(f.origin, created_by) && (surface == "any" || surface_kind(f) == surface)
-        && want.map_or(true, |d| outward_normal(f).is_some_and(|o| norm(cross(o, d)) < 1e-9 && dot(o, d) > 0.0));
+        && want.is_none_or(|d| outward_normal(f).is_some_and(|o| norm(cross(o, d)) < 1e-9 && dot(o, d) > 0.0));
     let mut faces: Vec<Id<brep::topo::Face>> = b.shell_faces().filter(|&f| ok(b.faces.get(f))).collect();
     faces.sort_by_key(|f| f.0);
     if faces.is_empty() {

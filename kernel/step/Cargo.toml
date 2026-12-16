@@ -6,7 +6,7 @@ description = "STEP (ISO 10303-21) reader and writer, assemblies, styles, STEP h
 
 [dependencies]
 brep = { path = "../brep" }
-kcore = { path = "../kcore" }
+kcore = { path = "../kcore", features = ["std"] }
 meshio = { path = "../meshio" }
 
 [dev-dependencies]

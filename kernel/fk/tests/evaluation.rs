@@ -13,7 +13,7 @@ static HEAVY: Mutex<()> = Mutex::new(());
 
 fn num(r: &Run, name: &str) -> f64 {
     for it in &r.graph.items {
-        if let Item::Let { name: n, arg, .. } = it { if n == name { if let Value::Num(x) = &*r.eval.arg(arg) { return *x; } } }
+        if let Item::Let { name: n, arg, .. } = it && n == name && let Value::Num(x) = &*r.eval.arg(arg) { return *x; }
     }
     panic!("no numeric binding {name}: {:?}", r.diags);
 }

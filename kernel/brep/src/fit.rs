@@ -55,7 +55,7 @@ pub fn fit_curve(c: &dyn Crv, t0: f64, t1: f64, tol: f64) -> Fit<BspC> {
     let nodes: Vec<(f64, (V, V))> = (0..=4).map(|k| { let t = t0 + (t1 - t0) * k as f64 / 4.0; (t, at(t)) }).collect();
     let spline = |n: &[(f64, (V, V))]| BspC { p: 3, k: hermite_knots(&n.iter().map(|x| x.0).collect::<Vec<_>>()), cp: hermite_cps(&n.iter().map(|x| x.0).collect::<Vec<_>>(), &n.iter().map(|x| (x.1).0).collect::<Vec<_>>(), &n.iter().map(|x| (x.1).1).collect::<Vec<_>>()).iter().map(|q| [q[0], q[1], q[2], 1.0]).collect() };
     let (nodes, dev) = bisect(nodes, MAX_NODES, tol, |t, _| at(t), |a, b| {
-        let s = spline(&[a.clone(), b.clone()]);
+        let s = spline(&[*a, *b]);
         AT.iter().map(|&f| { let t = a.0 + f * (b.0 - a.0); norm(sub(s.point(t), c.point(t))) }).fold(0.0, f64::max)
     });
     Fit { s: spline(&nodes), dev }

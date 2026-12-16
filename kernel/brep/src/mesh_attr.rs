@@ -134,12 +134,12 @@ impl Cloud {
         let mut stack = vec![(0u32, 0.0f64)];
         while let Some((ni, d)) = stack.pop() {
             // a box strictly farther than the best cannot hold a tie; the slack covers the rounding of the box distance
-            if let Some(b) = &best { if d > b.0 * (1.0 + 1e-12) + 1e-300 { continue; } }
+            if let Some(b) = &best && d > b.0 * (1.0 + 1e-12) + 1e-300 { continue; }
             let nd = &self.nodes[ni as usize];
             if nd.n & LEAF_BIT != 0 {
                 for &i in &self.order[nd.a as usize..(nd.a + (nd.n & !LEAF_BIT)) as usize] {
                     let k = key(i);
-                    if best.as_ref().map_or(true, |b| less(&k, b)) { best = Some(k); }
+                    if best.as_ref().is_none_or(|b| less(&k, b)) { best = Some(k); }
                 }
                 continue;
             }

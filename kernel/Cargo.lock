@@ -36,7 +36,6 @@ name = "fk"
 version = "0.1.0"
 dependencies = [
  "brep",
- "cgmir",
  "kcore",
  "meshio",
  "step",

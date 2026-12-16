@@ -320,7 +320,7 @@ fn clip(e: Exact, a: &dyn Surf, b: &dyn Surf) -> Vec<Cut> {
             let (ta, tb) = (par(k), par(k + 1));
             match (fa, fb) {
                 (false, true) => cur = Some(vec![edge(tb, ta)]),
-                (true, true) => if let Some(c) = cur.as_mut() { if !is_line { c.push(tb) } },
+                (true, true) => if let Some(c) = cur.as_mut() && !is_line { c.push(tb) },
                 (true, false) => if let Some(mut c) = cur.take() { c.push(edge(ta, tb)); out.push(c); },
                 (false, false) => {}
             }

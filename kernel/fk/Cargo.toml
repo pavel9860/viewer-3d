@@ -9,7 +9,6 @@ kcore = { path = "../kcore" }
 brep = { path = "../brep" }
 step = { path = "../step" }
 meshio = { path = "../meshio" }
-cgmir = { path = "../cgmir" }
 
 [lints]
 workspace = true

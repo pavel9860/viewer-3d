@@ -51,7 +51,7 @@ pub fn gauss_newton_stall(mut x: [f64; 4], m: usize, r: &dyn Fn(&[f64; 4], &mut 
         let mut improved = false;
         for _ in 0..12 {
             let mut ad = a;
-            for k in 0..4 { ad[k][k] += lam * tr; }
+            for (k, row) in ad.iter_mut().enumerate() { row[k] += lam * tr; }
             let Some(dx) = solve_n(ad, g) else { lam *= 10.0; continue };
             let xn = [x[0] + dx[0], x[1] + dx[1], x[2] + dx[2], x[3] + dx[3]];
             r(&xn, f1);
@@ -111,7 +111,10 @@ impl Ctx<'_> {
     fn violated(&self, x: &[f64; 4]) -> Option<(usize, f64)> {
         for (s, o) in [(self.a, 0), (self.b, 2)] {
             let d = s.dom();
-            if !s.per_u() { if x[o] < d[0] { return Some((o, d[0])); } if x[o] > d[1] { return Some((o, d[1])); } }
+            if !s.per_u() {
+                if x[o] < d[0] { return Some((o, d[0])); }
+                if x[o] > d[1] { return Some((o, d[1])); }
+            }
             if !s.per_v() {
                 if x[o + 1] < d[2] && !(s.poles()[0] && self.past_pole(s, x, o).is_some()) { return Some((o + 1, d[2])); }
                 if x[o + 1] > d[3] && !(s.poles()[1] && self.past_pole(s, x, o).is_some()) { return Some((o + 1, d[3])); }
@@ -134,9 +137,9 @@ impl Ctx<'_> {
             // the domain (a curve leaving a bounded window and re-entering it is a different traced part)
             let same_arc = |c: &Self| d <= 0.1 * 1.01 && {
                 let m = mulv(addv(a.p, p), 0.5);
-                c.correct(x, m, t).map_or(true, |z| c.violated(&z).is_none())
+                c.correct(x, m, t).is_none_or(|z| c.violated(&z).is_none())
             };
-            if let Some(y) = self.correct(x, p, t) { if norm(sub(self.a.ev(y[0], y[1]).p, p)) < 1e-7 && same_arc(self) { return true; } }
+            if let Some(y) = self.correct(x, p, t) && norm(sub(self.a.ev(y[0], y[1]).p, p)) < 1e-7 && same_arc(self) { return true; }
             let r = |y: &[f64; 4], f: &mut [f64]| { let (a, b) = self.eval(y); f[..3].copy_from_slice(&sub(a.p, b.p)); f[3] = dot(t, sub(a.p, p)); };
             let y = gauss_newton(x, 4, &r, 40);
             if self.gap(&y) < self.tol && norm(sub(self.a.ev(y[0], y[1]).p, p)) < 1e-5 && same_arc(self) { return true; }
@@ -402,7 +405,7 @@ pub fn intersect_sag(a: &dyn Surf, b: &dyn Surf, tol: f64, ang: f64, sag: f64) -
     // farther than its cell size, the surfaces cannot meet
     let apart = |g: &[(f64, f64, V)], other: &dyn Surf| {
         let c = cell(g) + tol;
-        g.iter().all(|x| other.implicit(x.2).map_or(false, |d| d > c))
+        g.iter().all(|x| other.implicit(x.2).is_some_and(|d| d > c))
     };
     if apart(&sa, b) || apart(&sb, a) { return (vec![], 0); }
     let mut curves: Vec<Curve> = vec![];
@@ -480,7 +483,7 @@ pub fn intersect_sag(a: &dyn Surf, b: &dyn Surf, tol: f64, ang: f64, sag: f64) -
         c.wrap(&mut s);
         if c.violated(&s).is_some() { continue; }
         // a seed next to a singular point: snap to it so branch points are found even when seeds miss them
-        if c.sin_n(&s) < 1e-3f64.max(c.ang) { if let Some(bp) = c.singular_near(s) { s = bp; } }
+        if c.sin_n(&s) < 1e-3f64.max(c.ang) && let Some(bp) = c.singular_near(s) { s = bp; }
         trace_from(s, &mut curves, &mut branches);
     }
     // arcs leaving every branch point along both branch directions

@@ -177,7 +177,7 @@ impl Surf for Torus {
     fn per_u(&self) -> bool { true }
     fn per_v(&self) -> bool { true }
     fn implicit(&self, p: V) -> Option<f64> { Some(self.side(p).2) }
-    fn analytic(&self) -> Option<Analytic> { (self.r <= self.big).then(|| Analytic::Torus { c: [0.0; 3], axis: [0.0, 0.0, 1.0], big: self.big, r: self.r }) }
+    fn analytic(&self) -> Option<Analytic> { (self.r <= self.big).then_some(Analytic::Torus { c: [0.0; 3], axis: [0.0, 0.0, 1.0], big: self.big, r: self.r }) }
     fn kind(&self) -> SurfKind<'_> { SurfKind::Torus { c: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0], big: self.big, r: self.r } }
     fn uv_of(&self, p: V) -> [f64; 2] { let (s, w, _) = self.side(p); [(s * p[1]).datan2(s * p[0]).rem_euclid(2.0 * PI), p[2].datan2(w).rem_euclid(2.0 * PI)] }
 }

@@ -89,10 +89,10 @@ pub fn boolean_many(a: &Body, tools: &[&Body], op: Op, workers: usize) -> (Body,
 /// `boolean_many` reusing the face data of `cache` (see `face_cache`); the result does not depend on the cache
 pub fn boolean_many_with(a: &Body, tools: &[&Body], op: Op, workers: usize, cache: &FaceCache) -> (Body, Stats) {
     cache.begin();
-    let r = if op == Op::Intersection && tools.len() > 1 {
+    
+    if op == Op::Intersection && tools.len() > 1 {
         tools.iter().fold((a.clone(), Stats::default()), |(acc, _), t| many(&acc, &[t], op, workers, false, cache))
-    } else { many(a, tools, op, workers, true, cache) };
-    r
+    } else { many(a, tools, op, workers, true, cache) }
 }
 
 #[cfg(test)]

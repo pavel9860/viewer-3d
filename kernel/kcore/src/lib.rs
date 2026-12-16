@@ -1,8 +1,11 @@
 //! Allocation-free, `no_std` kernel math shared by native and wasm32 builds, so determinism is tested on
 //! identical code. Every function uses only IEEE add/sub/mul/div and own implementations of sin and sqrt.
 #![no_std]
+#[cfg(feature = "std")]
+extern crate std;
 
 pub mod dmath;
+pub mod fxhash;
 pub mod instance;
 pub mod kins2;
 pub mod raster;
@@ -16,6 +19,7 @@ pub const PN: u32 = 64;
 /// splitmix64
 pub struct Rng(pub u64);
 impl Rng {
+    #[allow(clippy::should_implement_trait)] // a generator, not an Iterator: it never ends and yields no Option
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -34,10 +38,9 @@ pub fn mix(h: u64, w: u64) -> u64 { let x = (h ^ w).wrapping_mul(0x9E37_79B9_7F4
 pub fn hash_bytes(b: &[u8]) -> u64 {
     let mut h = [0x243F_6A88_85A3_08D3u64, 0x1319_8A2E_0370_7344, 0xA409_3822_299F_31D0, 0x082E_FA98_EC4E_6C89];
     let word = |c: &[u8]| u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
-    let mut ch = b.chunks_exact(32);
-    for c in &mut ch { for l in 0..4 { h[l] = mix(h[l], word(&c[l * 8..])); } }
+    let (chunks, rem) = b.as_chunks::<32>();
+    for c in chunks { for l in 0..4 { h[l] = mix(h[l], word(&c[l * 8..])); } }
     let mut t = [0u8; 32];
-    let rem = ch.remainder();
     t[..rem.len()].copy_from_slice(rem);
     for l in 0..4 { h[l] = mix(h[l], word(&t[l * 8..])); }
     h.iter().fold(b.len() as u64, |o, &x| mix(o, x))

@@ -187,8 +187,8 @@ fn planarize(rings: &[Vec<P2>]) -> Option<Planar> {
     let (mut out, mut origin) = (vec![], vec![]);
     for (ri, r) in rings.iter().enumerate() {
         let (mut pts, mut src) = (vec![], vec![]);
-        for k in 0..r.len() {
-            pts.push(r[k]);
+        for (k, &rk) in r.iter().enumerate() {
+            pts.push(rk);
             src.push((ri, k));
             let Some(&i) = at.get(&(ri, k)) else { continue };
             let Some(list) = extra.get_mut(&i) else { continue };
@@ -312,7 +312,7 @@ fn region_of(rings: &[Vec<P2>], resolve: bool) -> Region {
         let mut best: Option<usize> = None;
         for (k, &(e, _)) in status.iter().enumerate() {
             if !east(e, p[v]) { continue; }
-            if best.map_or(true, |b| east_of(e, status[b].0)) { best = Some(k); }
+            if best.is_none_or(|b| east_of(e, status[b].0)) { best = Some(k); }
         }
         best
     };
@@ -324,13 +324,12 @@ fn region_of(rings: &[Vec<P2>], resolve: bool) -> Region {
         let convex = o2(p[pv], p[v], p[nv]) > 0;
         if !pa && !na {
             // start or split
-            if !convex {
-                if let Some(k) = left_of(&status, v) { diags.push((v, status[k].1)); status[k].1 = v; }
-            }
+            if !convex
+                && let Some(k) = left_of(&status, v) { diags.push((v, status[k].1)); status[k].1 = v; }
             status.push((v, v));
         } else if pa && na {
             // end or merge
-            if let Some(h) = helper(&status, pv) { if merge[h] { diags.push((v, h)); } }
+            if let Some(h) = helper(&status, pv) && merge[h] { diags.push((v, h)); }
             remove(&mut status, pv);
             if !convex {
                 merge[v] = true;
@@ -338,7 +337,7 @@ fn region_of(rings: &[Vec<P2>], resolve: bool) -> Region {
             }
         } else if pa {
             // regular vertex with the region to its right (boundary runs downward)
-            if let Some(h) = helper(&status, pv) { if merge[h] { diags.push((v, h)); } }
+            if let Some(h) = helper(&status, pv) && merge[h] { diags.push((v, h)); }
             remove(&mut status, pv);
             status.push((v, v));
         } else if let Some(k) = left_of(&status, v) {

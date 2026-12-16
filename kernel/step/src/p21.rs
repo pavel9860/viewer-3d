@@ -18,7 +18,7 @@ pub use float::parse as parse_real;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use brep::fxhash::FxMap;
+use kcore::fxhash::FxMap;
 use brep::par::map;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -248,9 +248,8 @@ fn parse_pieces(b: &[u8], from: usize, workers: usize) -> R<Vec<Chunk<'_>>> {
     let pieces = map(n, workers, |i| parse_chunk(b, starts[i], limit(i)));
     let mut kept: Vec<Chunk> = vec![];
     for (i, mut c) in pieces.into_iter().enumerate() {
-        if let Some(prev) = kept.last() {
-            if prev.pos != starts[i] { c = parse_chunk(b, prev.pos, limit(i)); }
-        }
+        if let Some(prev) = kept.last()
+            && prev.pos != starts[i] { c = parse_chunk(b, prev.pos, limit(i)); }
         if let Some(e) = c.err { return Err(e); }
         let done = c.done;
         kept.push(c);

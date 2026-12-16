@@ -25,7 +25,7 @@ pub fn load(dec: &meshio::kins2::DecodedFile, f_px: f64, level_env: Option<usize
     let errs: Vec<f64> = (0..nl).map(|l| dec.chunks[0][l].err as f64).collect();
     let level = match level_env {
         Some(l) => l.min(nl - 1),
-        None => (1..nl).filter(|&i| errs[i] * s * f_px / 1.5 <= 1.0).last().unwrap_or(0),
+        None => (1..nl).rfind(|&i| errs[i] * s * f_px / 1.5 <= 1.0).unwrap_or(0),
     };
     // NONC=1: flat shading (no corner normals), where the placed mesh and the instances agree exactly
     let nonc = std::env::var("NONC").is_ok();

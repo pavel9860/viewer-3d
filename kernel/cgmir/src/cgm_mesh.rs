@@ -281,7 +281,7 @@ pub fn tessellate_with(m: &Model, sag: f64, edge_ratio: f64, shells: &[usize], w
     let rank = |c: usize| {
         let ce = &m.coedges[c];
         let ends = m.edges[ce.edge];
-        let near = |k: usize| at.get(&ends[k]).map_or(true, |q| norm(sub(m.point(ce, ce.t[k]), *q)) <= agree);
+        let near = |k: usize| at.get(&ends[k]).is_none_or(|q| norm(sub(m.point(ce, ce.t[k]), *q)) <= agree);
         (in_dom(c), near(0) && near(1))
     };
     let mut along: HashMap<usize, usize> = HashMap::new();
@@ -551,9 +551,8 @@ fn empty_range_edge(m: &Model, face: &Face, sag: f64) -> Option<usize> {
 /// a face that fails and has such an edge fails for that reason first
 fn mesh_face(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
     let mut fo = mesh_face_inner(cx, fi, shell_sense);
-    if !fo.failed.is_empty() {
-        if let Some(e) = empty_range_edge(cx.m, &cx.m.faces[fi], cx.sag) { fo.failed = vec![format!("edge {e} has an empty p-curve range but its neighbours do not meet at its point ({})", fo.failed.join("; "))]; }
-    }
+    if !fo.failed.is_empty()
+        && let Some(e) = empty_range_edge(cx.m, &cx.m.faces[fi], cx.sag) { fo.failed = vec![format!("edge {e} has an empty p-curve range but its neighbours do not meet at its point ({})", fo.failed.join("; "))]; }
     fo
 }
 
@@ -607,7 +606,7 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
         (m.edge_tol(e) + other).max(sag)
     };
     let (off, excess) = rings.iter().flat_map(|r| r.0.iter().zip(&r.1).zip(&r.2)).map(|((q, &i), &e)| { let d = norm(sub(s.ev(q[0], q[1]).p, cx.p[i as usize])); (d, d / allowed(i, e)) }).fold((0.0, 0.0), |a: (f64, f64), x| (a.0.max(x.0), a.1.max(x.1)));
-    if off > sag && std::env::var("BREP_FACE").ok().and_then(|x| x.parse::<u32>().ok()) == Some(face.id) {
+    if off > sag && brep::debug_face() == Some(face.id) {
         for (ri, r) in rings.iter().enumerate() { for (k, q) in r.0.iter().enumerate() { let a = s.ev(q[0], q[1]).p; let b = cx.p[r.1[k] as usize]; eprintln!("off ring {ri} {k} idx {} uv {:?} surface {:?} mesh {:?} d {:.3e}", r.1[k], q, a, b, norm(sub(a, b))); } }
     }
     if excess > 1.0 { return fail(fo, format!("boundary {off:.3e} off the shared edge points (p-curves disagree with the neighbouring faces)")); }
@@ -666,7 +665,7 @@ fn mesh_face_inner(cx: &FaceCtx, fi: usize, shell_sense: i32) -> FaceOut {
         let pole = x < index.len() && y < index.len() && (index[x] == index[y] || cx.p[index[x] as usize] == cx.p[index[y] as usize]);
         !pole && !tedges.contains(&(x.min(y), x.max(y)))
     }).count();
-    let dump = std::env::var("BREP_FACE").ok().and_then(|x| x.parse::<u32>().ok()) == Some(face.id);
+    let dump = brep::debug_face() == Some(face.id);
     // BREP_FACE=ID: the face's UV rings and triangles
     if dump {
         for (ri, r) in rings.iter().enumerate() { for (k, q) in r.0.iter().enumerate() { eprintln!("ring {ri} {k} idx {} uv {:?} {:?}", r.1[k], q[0], q[1]); } }
@@ -816,12 +815,12 @@ fn face_rings(m: &Model, fi: usize, fr: &HashMap<usize, Vec<f64>>, along: &HashM
                 }
             }
             edge_uv.push((ce.edge, if ce.sense * dir > 0 { pts.clone() } else { pts.iter().rev().copied().collect() }));
-            if let Some((q, r)) = tail.take() { if pole(q, pts[0]) { uv.push(q); refs.push(r); } }
+            if let Some((q, r)) = tail.take() && pole(q, pts[0]) { uv.push(q); refs.push(r); }
             last = pts.last().copied();
             for (j, &k) in order.iter().enumerate().take(n - 1) { uv.push(pts[j]); refs.push((ce.edge, k, k.min(order[j + 1]))); }
             tail = Some((pts[n - 1], (ce.edge, order[n - 1], POLE)));
         }
-        if let Some((q, r)) = tail { if !uv.is_empty() && pole(q, uv[0]) { uv.push(q); refs.push(r); } }
+        if let Some((q, r)) = tail && !uv.is_empty() && pole(q, uv[0]) { uv.push(q); refs.push(r); }
         let mut w = [0i64; 2];
         if let (Some((q, _)), Some(f)) = (tail, uv.first()) {
             for a in 0..2 { if per[a] > 0.0 { let k = ((q[a] - f[a]) / per[a]).round(); if (q[a] - f[a] - k * per[a]).abs() <= 1e-6 * per[a] { w[a] = k as i64; } } }

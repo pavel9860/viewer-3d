@@ -4,6 +4,9 @@
 
 #[cfg(target_arch = "x86_64")]
 mod imp {
+    // add, sub and mul wrap one instruction each and are the call-site names on all three backends;
+    // `std::ops` impls would need operator imports at every use
+    #![allow(clippy::should_implement_trait)]
     use core::arch::x86_64::*;
     #[derive(Clone, Copy)]
     pub struct F4(pub __m128);
@@ -25,9 +28,11 @@ mod imp {
         /// truncation toward zero
         #[inline(always)] pub fn to_i32(self) -> I4 { unsafe { I4(_mm_cvttps_epi32(self.0)) } }
         #[inline(always)] pub fn load(p: &[f32]) -> F4 { assert!(p.len() >= 4); unsafe { F4(_mm_loadu_ps(p.as_ptr())) } }
-        /// # Safety: four readable f32 at `p`
+        /// # Safety
+        /// `p` must point to four readable `f32` (no alignment needed).
         #[inline(always)] pub unsafe fn loadp(p: *const f32) -> F4 { unsafe { F4(_mm_loadu_ps(p)) } }
-        /// # Safety: four writable f32 at `p`
+        /// # Safety
+        /// `p` must point to four writable `f32` (no alignment needed).
         #[inline(always)] pub unsafe fn storep(self, p: *mut f32) { unsafe { _mm_storeu_ps(p, self.0) } }
         #[inline(always)] pub fn store(self, p: &mut [f32]) { assert!(p.len() >= 4); unsafe { _mm_storeu_ps(p.as_mut_ptr(), self.0) } }
         #[inline(always)] pub fn to_array(self) -> [f32; 4] { let mut o = [0.0; 4]; self.store(&mut o); o }
@@ -51,7 +56,11 @@ mod imp {
         /// bits of `a` where self is set, else of `b`
         #[inline(always)] pub fn select(self, a: I4, b: I4) -> I4 { unsafe { I4(_mm_or_si128(_mm_and_si128(self.0, a.0), _mm_andnot_si128(self.0, b.0))) } }
         #[inline(always)] pub fn load(p: &[i32]) -> I4 { assert!(p.len() >= 4); unsafe { I4(_mm_loadu_si128(p.as_ptr() as *const __m128i)) } }
+        /// # Safety
+        /// `p` must point to four readable `i32` (no alignment needed).
         #[inline(always)] pub unsafe fn loadp(p: *const i32) -> I4 { unsafe { I4(_mm_loadu_si128(p as *const __m128i)) } }
+        /// # Safety
+        /// `p` must point to four writable `i32` (no alignment needed).
         #[inline(always)] pub unsafe fn storep(self, p: *mut i32) { unsafe { _mm_storeu_si128(p as *mut __m128i, self.0) } }
         #[inline(always)] pub fn store(self, p: &mut [i32]) { assert!(p.len() >= 4); unsafe { _mm_storeu_si128(p.as_mut_ptr() as *mut __m128i, self.0) } }
     }
@@ -59,6 +68,9 @@ mod imp {
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod imp {
+    // add, sub and mul wrap one instruction each and are the call-site names on all three backends;
+    // `std::ops` impls would need operator imports at every use
+    #![allow(clippy::should_implement_trait)]
     use core::arch::wasm32::*;
     #[derive(Clone, Copy)]
     pub struct F4(pub v128);
@@ -76,7 +88,11 @@ mod imp {
         #[inline(always)] pub fn bits(self) -> I4 { I4(self.0) }
         #[inline(always)] pub fn to_i32(self) -> I4 { I4(i32x4_trunc_sat_f32x4(self.0)) }
         #[inline(always)] pub fn load(p: &[f32]) -> F4 { assert!(p.len() >= 4); unsafe { F4(v128_load(p.as_ptr() as *const v128)) } }
+        /// # Safety
+        /// `p` must point to four readable `f32` (no alignment needed).
         #[inline(always)] pub unsafe fn loadp(p: *const f32) -> F4 { unsafe { F4(v128_load(p as *const v128)) } }
+        /// # Safety
+        /// `p` must point to four writable `f32` (no alignment needed).
         #[inline(always)] pub unsafe fn storep(self, p: *mut f32) { unsafe { v128_store(p as *mut v128, self.0) } }
         #[inline(always)] pub fn store(self, p: &mut [f32]) { assert!(p.len() >= 4); unsafe { v128_store(p.as_mut_ptr() as *mut v128, self.0) } }
         #[inline(always)] pub fn to_array(self) -> [f32; 4] { let mut o = [0.0; 4]; self.store(&mut o); o }
@@ -98,7 +114,11 @@ mod imp {
         #[inline(always)] pub fn bits(self) -> F4 { F4(self.0) }
         #[inline(always)] pub fn select(self, a: I4, b: I4) -> I4 { I4(v128_bitselect(a.0, b.0, self.0)) }
         #[inline(always)] pub fn load(p: &[i32]) -> I4 { assert!(p.len() >= 4); unsafe { I4(v128_load(p.as_ptr() as *const v128)) } }
+        /// # Safety
+        /// `p` must point to four readable `i32` (no alignment needed).
         #[inline(always)] pub unsafe fn loadp(p: *const i32) -> I4 { unsafe { I4(v128_load(p as *const v128)) } }
+        /// # Safety
+        /// `p` must point to four writable `i32` (no alignment needed).
         #[inline(always)] pub unsafe fn storep(self, p: *mut i32) { unsafe { v128_store(p as *mut v128, self.0) } }
         #[inline(always)] pub fn store(self, p: &mut [i32]) { assert!(p.len() >= 4); unsafe { v128_store(p.as_mut_ptr() as *mut v128, self.0) } }
     }
@@ -106,6 +126,9 @@ mod imp {
 
 #[cfg(not(any(target_arch = "x86_64", all(target_arch = "wasm32", target_feature = "simd128"))))]
 mod imp {
+    // add, sub and mul wrap one instruction each and are the call-site names on all three backends;
+    // `std::ops` impls would need operator imports at every use
+    #![allow(clippy::should_implement_trait)]
     #[derive(Clone, Copy)]
     pub struct F4(pub [f32; 4]);
     #[derive(Clone, Copy)]
@@ -124,7 +147,11 @@ mod imp {
         pub fn bits(self) -> I4 { I4(map!(self.0, |x| x.to_bits() as i32)) }
         pub fn to_i32(self) -> I4 { I4(map!(self.0, |x| x as i32)) }
         pub fn load(p: &[f32]) -> F4 { F4([p[0], p[1], p[2], p[3]]) }
+        /// # Safety
+        /// `p` must point to four readable `f32` (no alignment needed).
         pub unsafe fn loadp(p: *const f32) -> F4 { unsafe { F4([*p, *p.add(1), *p.add(2), *p.add(3)]) } }
+        /// # Safety
+        /// `p` must point to four writable `f32` (no alignment needed).
         pub unsafe fn storep(self, p: *mut f32) { for i in 0..4 { unsafe { *p.add(i) = self.0[i]; } } }
         pub fn store(self, p: &mut [f32]) { p[..4].copy_from_slice(&self.0) }
         pub fn to_array(self) -> [f32; 4] { self.0 }
@@ -145,7 +172,11 @@ mod imp {
         pub fn bits(self) -> F4 { F4(map!(self.0, |x| f32::from_bits(x as u32))) }
         pub fn select(self, a: I4, b: I4) -> I4 { let (m, a, b) = (self.0, a.0, b.0); I4([(m[0] & a[0]) | (!m[0] & b[0]), (m[1] & a[1]) | (!m[1] & b[1]), (m[2] & a[2]) | (!m[2] & b[2]), (m[3] & a[3]) | (!m[3] & b[3])]) }
         pub fn load(p: &[i32]) -> I4 { I4([p[0], p[1], p[2], p[3]]) }
+        /// # Safety
+        /// `p` must point to four readable `i32` (no alignment needed).
         pub unsafe fn loadp(p: *const i32) -> I4 { unsafe { I4([*p, *p.add(1), *p.add(2), *p.add(3)]) } }
+        /// # Safety
+        /// `p` must point to four writable `i32` (no alignment needed).
         pub unsafe fn storep(self, p: *mut i32) { for i in 0..4 { unsafe { *p.add(i) = self.0[i]; } } }
         pub fn store(self, p: &mut [i32]) { p[..4].copy_from_slice(&self.0) }
     }

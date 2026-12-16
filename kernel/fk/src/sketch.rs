@@ -169,7 +169,7 @@ pub fn digest(s: &Sketch) -> u64 {
         Seg::Arc { end, center, ccw } => end.iter().chain(&center).fold(mix(h, 2 + ccw as u64), |h, &x| w(h, x)),
     });
     let h = [s.prof.o, s.prof.x, s.prof.y].iter().flatten().fold(mix(9, s.closed as u64), |h, &x| w(h, x));
-    s.prof.holes.iter().fold(ring(h, &s.prof.outer), |h, r| ring(h, r))
+    s.prof.holes.iter().fold(ring(h, &s.prof.outer), ring)
 }
 
 #[cfg(test)]

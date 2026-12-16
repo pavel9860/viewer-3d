@@ -332,9 +332,8 @@ impl<'a> Lowerer<'a> {
         h.word(self.guards.len() as u64);
         for (c, want) in &self.guards { h.word(*want as u64); h.word((self.nodes[*c].key >> 64) as u64); h.word(self.nodes[*c].key as u64); }
         // a file is an input too: its content (or its absence) is part of the key, so an edited file is read again
-        if let (NodeOp::Call(i), Some(Arg::Const(c, _))) = (op, args.first()) {
-            if let (true, Value::Str(path)) = (OPS[i].name == "import", &**c) { match std::fs::read(&**path) { Ok(b) => { h.word(1); h.bytes(&b); } Err(_) => h.word(0) } }
-        }
+        if let (NodeOp::Call(i), Some(Arg::Const(c, _))) = (op, args.first())
+            && let (true, Value::Str(path)) = (OPS[i].name == "import", &**c) { match std::fs::read(&**path) { Ok(b) => { h.word(1); h.bytes(&b); } Err(_) => h.word(0) } }
         let key = h.key();
         if let Some(&i) = self.index.get(&key) { return Arg::Node(i); }
         self.nodes.push(Node { op, args, kind, key, span, guards: self.guards.clone() });

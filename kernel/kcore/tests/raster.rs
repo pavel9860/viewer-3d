@@ -214,7 +214,7 @@ fn smooth_shading_matches_the_gl_shader() {
                 let vp = [dc[0] * tt, dc[1] * tt, dc[2] * tt];
                 let want = gl_shade(&look, nv, vp, [0.6, 0.6, 0.6]);
                 let got = o.color[(y * w + x) as usize];
-                for q in 0..3 {
+                #[allow(clippy::needless_range_loop)] for q in 0..3 {
                     let g = ((got >> (8 * q)) & 255) as f64 / 255.0;
                     let e = (g - want[q]).abs();
                     worst = worst.max(e);

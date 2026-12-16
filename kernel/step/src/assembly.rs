@@ -13,6 +13,7 @@
 //!   mirror). Used for a parent that has no NAUO children.
 //! - Placements compose down the tree; a part used n times is n instances of one node. Faces are the part's own
 //!   (`Structure::nodes`), in its own coordinates; the instance transform moves them.
+//!
 //! The placed mesh tessellates each part once and bakes every instance: positions, normals (by the inverse
 //! transpose), edge polylines and winding (reversed for a transform with negative determinant) are transformed,
 //! and the face ids continue per instance, so they are unique.
@@ -94,7 +95,7 @@ impl<'a> Ctx<'a> {
         // a product definition is also its subtype with associated documents
         let names: &[&str] = if name == "PRODUCT_DEFINITION" { &["PRODUCT_DEFINITION", "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"] } else { &[name] };
         let ts: Vec<u32> = names.iter().filter_map(|n| self.e.ty(n)).collect();
-        ids.iter().flat_map(|i| self.parents.get(i).into_iter().flatten()).copied().filter(|p| self.e.peek(*p).map_or(false, |x| ts.contains(&x.ty))).collect()
+        ids.iter().flat_map(|i| self.parents.get(i).into_iter().flatten()).copied().filter(|p| self.e.peek(*p).is_some_and(|x| ts.contains(&x.ty))).collect()
     }
     /// the representations of a product definition: its own shape representations and those related to them that are
     /// no product's own shape (its B-rep)
@@ -108,7 +109,7 @@ impl<'a> Ctx<'a> {
                 let Some(rx) = e.peek(rel) else { continue };
                 if !e.kind(rx).contains("RELATIONSHIP") { continue; }
                 for o in e.refs_of(rx) {
-                    if o != r && !self.shapes.contains(&o) && e.peek(o).map_or(false, |x| e.kind(x).contains("REPRESENTATION")) && !reps.contains(&o) { reps.push(o); }
+                    if o != r && !self.shapes.contains(&o) && e.peek(o).is_some_and(|x| e.kind(x).contains("REPRESENTATION")) && !reps.contains(&o) { reps.push(o); }
                 }
             }
         }
@@ -174,7 +175,7 @@ fn frame_of(m: &M, id: u32) -> R<Xf> {
         }
         "CARTESIAN_TRANSFORMATION_OPERATOR_3D" if a.len() >= 6 => {
             let o = point(m, a.rf(3)?)?;
-            let s = if a.get(4).map_or(false, |v| matches!(v, Arg::Num(_))) { a.num(4)? } else { 1.0 };
+            let s = if a.get(4).is_ok_and(|v| matches!(v, Arg::Num(_))) { a.num(4)? } else { 1.0 };
             let u3 = match a.opt_ref(5)? { Some(r) => dir(m, r)?, None => [0.0, 0.0, 1.0] };
             let a1 = match a.opt_ref(1)? { Some(r) => dir(m, r)?, None => if u3[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] } };
             let u1 = unit(sub(a1, mulv(u3, dot(a1, u3))));
@@ -268,7 +269,7 @@ pub fn structure(raw: &[u8], m: &M) -> R<Structure> {
             let origin = frame_of(m, ma.rf(0)?)?;
             let target = frame_of(m, a.rf(2)?)?;
             let t = target.after(&origin.inverse().ok_or(Error { at: mp.at as usize, msg: "singular map origin".into() })?);
-            let parent_rep = c.parents.get(&x.id).into_iter().flatten().copied().find(|&p| e.peek(p).map_or(false, |q| e.kind(q).contains("REPRESENTATION")));
+            let parent_rep = c.parents.get(&x.id).into_iter().flatten().copied().find(|&p| e.peek(p).is_some_and(|q| e.kind(q).contains("REPRESENTATION")));
             Ok((parent_rep.ok_or(Error { at: x.at as usize, msg: "mapped item in no representation".into() })?, child_rep, t))
         })();
         match place {
@@ -286,7 +287,7 @@ pub fn structure(raw: &[u8], m: &M) -> R<Structure> {
     // a parent with NAUO children ignores its mapped items (the same placement stated twice)
     for p in &pds { st.nodes.insert(*p, c.faces_of(&reps[p])); }
     if brep::debug("assembly") { for p in pds.iter().take(8) { eprintln!("pd #{p}: reps {:?} faces {}", reps[p], st.nodes[p].len()); } }
-    for (&n, _) in kids.clone().iter() { st.nodes.entry(n).or_insert_with(|| c.faces_of(&[n])); }
+    for &n in kids.clone().keys() { st.nodes.entry(n).or_insert_with(|| c.faces_of(&[n])); }
     let product = ty("PRODUCT");
     for &p in &pds {
         let name = (|| {
@@ -306,7 +307,7 @@ pub fn structure(raw: &[u8], m: &M) -> R<Structure> {
     let mut inst = vec![];
     fn walk(root: u32, n: u32, xf: Xf, path: &mut Vec<u32>, kids: &HashMap<u32, Vec<(u32, Xf, u32)>>, nodes: &HashMap<u32, Vec<u32>>, out: &mut Vec<Instance>, notes: &mut Vec<String>) {
         if path.len() > 64 || out.len() > 1_000_000 { notes.push(format!("assembly deeper than 64 levels or over a million instances below #{n}: cut")); return; }
-        if nodes.get(&n).map_or(false, |f| !f.is_empty()) { out.push(Instance { node: n, root, xf, path: path.clone() }); }
+        if nodes.get(&n).is_some_and(|f| !f.is_empty()) { out.push(Instance { node: n, root, xf, path: path.clone() }); }
         for &(c, local, id) in kids.get(&n).into_iter().flatten() {
             path.push(id);
             walk(root, c, xf.after(&local), path, kids, nodes, out, notes);
@@ -465,7 +466,7 @@ fn placed_levels(st: &Structure, parts: &[Body], meshes: &[(Mesh, usize)], extra
     let per = part_levels(parts, meshes, chord, diag, workers);
     let mut out: Vec<PlacedLevel> = vec![];
     let mut last = usize::MAX;
-    for k in 0..N {
+    #[allow(clippy::needless_range_loop)] for k in 0..N {
         let mut lv = PlacedLevel { fell: 0, err: 0.0, pos: vec![], tri: vec![], tag: vec![], nrm: vec![] };
         let mut face0 = 0u32;
         for i in &st.instances {
@@ -560,7 +561,7 @@ fn instance_scene(p: Parts) -> R<Instanced> {
     // a level is kept when it has fewer triangles (over all instances) than the one before
     let mut keep: Vec<usize> = vec![];
     let mut last = usize::MAX;
-    for k in 0..N {
+    #[allow(clippy::needless_range_loop)] for k in 0..N {
         let total: usize = st.instances.iter().map(|i| { let pi = index[&i.node]; per[pi][k].0.tri.len() + set_tris(pi) }).sum();
         if total < last { last = total; keep.push(k); }
     }

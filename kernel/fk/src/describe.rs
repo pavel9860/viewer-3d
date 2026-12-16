@@ -170,7 +170,7 @@ fn circular(g: &[Feat], axes: &[(V, V)], tol: f64) -> Option<(usize, String)> {
         let d: Vec<f64> = (0..n).map(|i| if i + 1 < n { ang[i + 1] - ang[i] } else { ang[0] + std::f64::consts::TAU - ang[n - 1] }).collect();
         // the smallest period of the steps: k features per step, n / k steps around the full circle
         let eq = |x: f64, y: f64| (x - y).abs() <= 1e-6;
-        let Some(k) = (1..=n / 2).chain(std::iter::once(n)).find(|&k| n % k == 0 && (0..n).all(|i| eq(d[i], d[(i + k) % n]))) else { continue };
+        let Some(k) = (1..=n / 2).chain(std::iter::once(n)).find(|&k| n.is_multiple_of(k) && (0..n).all(|i| eq(d[i], d[(i + k) % n]))) else { continue };
         if k == n { continue; }
         let at = match dir(a).as_str() { "+x" => format!("(y, z) = ({}, {})", f(o[1]), f(o[2])), "+y" => format!("(x, z) = ({}, {})", f(o[0]), f(o[2])), "+z" => format!("(x, y) = ({}, {})", f(o[0]), f(o[1])), _ => format!("through {}", fv(o)) };
         return Some((k, format!("circular pattern about axis {} at {at}: {} steps of {}°, {} per step, centres at radius {}", dir(a), n / k, f(360.0 / (n / k) as f64), k, f(r0))));

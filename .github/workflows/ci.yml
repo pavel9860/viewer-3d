@@ -26,7 +26,7 @@ jobs:
         with:
           workspaces: kernel
       - run: cargo test --workspace --release
-      - run: cargo clippy --workspace --release --all-targets
+      - run: cargo clippy --workspace --release --all-targets -- -D warnings
 
   cadcore:
     runs-on: ubuntu-latest

@@ -5,7 +5,7 @@ edition.workspace = true
 description = "B-rep kernel core: geometry, topology, operations, tessellation"
 
 [dependencies]
-kcore = { path = "../kcore" }
+kcore = { path = "../kcore", features = ["std"] }
 
 [dev-dependencies]
 testkit = { path = "../testkit" }

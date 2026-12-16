@@ -3,6 +3,10 @@ name = "kcore"
 version = "0.1.0"
 edition.workspace = true
 
+[features]
+# FxMap / FxSet (std HashMap with the Fx hasher); the Fx hasher itself is no_std
+std = []
+
 [dev-dependencies]
 testkit = { path = "../testkit" }
 meshio = { path = "../meshio" }

@@ -102,7 +102,7 @@ pub(super) fn curve_surface_solve(c: &dyn Crv, s: &dyn Surf, t0: f64, p0: V) -> 
         let mut ok = false;
         for _ in 0..12 {
             let mut ad = a;
-            for k in 0..3 { ad[k][k] += lam * tr; }
+            for (k, row) in ad.iter_mut().enumerate() { row[k] += lam * tr; }
             if let Some(dx) = solve_n(ad, g) {
                 let xn = [x[0] + dx[0], x[1] + dx[1], x[2] + dx[2]];
                 let rn = res(&xn);
@@ -144,12 +144,11 @@ pub(super) fn curve_curve(a: &dyn Crv, b: &dyn Crv, s0: f64, t0: f64) -> (f64, f
     }
     // touching curves: the solve above is ill-conditioned along the common tangent (error ~ the square root of the
     // residual); for a line or circle touching a circle in its plane the touching point has a closed form
-    if let Some(p) = touch_point(a, b, a.point(x[0])) {
-        if let (Some(s), Some(t)) = (a.param_of(p), b.param_of(p)) {
+    if let Some(p) = touch_point(a, b, a.point(x[0]))
+        && let (Some(s), Some(t)) = (a.param_of(p), b.param_of(p)) {
             let rn = sub(a.point(s), b.point(t));
             if dot(rn, rn) <= dot(r, r).max(1e-24) { return (s, t, norm(rn)); }
         }
-    }
     (x[0], x[1], norm(r))
 }
 

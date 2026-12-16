@@ -74,7 +74,8 @@ pub fn incremental() {
     println!("== incremental recompute (50 features, ~1 ms each) ==");
     let nf = 50;
     let mut r = Rng(3);
-    let deps: Vec<Vec<usize>> = (0..nf).map(|i| { let mut d = vec![]; if i > 0 { d.push(i - 1); } if i > 5 && i % 5 == 0 { d.push((r.next() % (i as u64 - 2)) as usize); } d }).collect();
+    let deps: Vec<Vec<usize>> = (0..nf).map(|i| { let mut d = vec![]; if i > 0 { d.push(i - 1); }
+        if i > 5 && i % 5 == 0 { d.push((r.next() % (i as u64 - 2)) as usize); } d }).collect();
     let mut params: Vec<u64> = (0..nf as u64).collect();
     let mut cache: HashMap<u64, u64> = HashMap::new();
     let build = |params: &[u64], cache: &mut HashMap<u64, u64>| {
@@ -146,7 +147,7 @@ pub fn naming() {
     let (mut ok, mut wrong, mut gone, mut found, mut amb, mut miss) = (0, 0, 0, 0, 0, 0);
     for _ in 0..100 {
         match r.next() % 4 {
-            0 => { let s: Vec<usize> = (0..prog.len()).filter(|&i| matches!(prog[i], Op::Split(..))).collect(); if !s.is_empty() { let i = s[(r.next() % s.len() as u64) as usize]; if let Op::Split(_, _, on) = &mut prog[i] { *on = r.next() % 3 != 0; } } }
+            0 => { let s: Vec<usize> = (0..prog.len()).filter(|&i| matches!(prog[i], Op::Split(..))).collect(); if !s.is_empty() { let i = s[(r.next() % s.len() as u64) as usize]; if let Op::Split(_, _, on) = &mut prog[i] { *on = !r.next().is_multiple_of(3); } } }
             1 => { let at = 1 + (r.next() % prog.len() as u64) as usize; let f = build(&prog[..at]); let t = f[(r.next() % f.len() as u64) as usize].clone(); prog.insert(at, Op::Split(next, t, true)); next += 1; }
             2 => if prog.len() > 2 { let i = 1 + (r.next() % (prog.len() - 1) as u64) as usize; prog.remove(i); },
             _ => if prog.len() > 3 {

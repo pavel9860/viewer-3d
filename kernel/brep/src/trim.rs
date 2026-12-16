@@ -240,7 +240,7 @@ impl Trim {
                 if pole(uv[0]) { uv[0][0] = uv[1][0]; }
                 if pole(uv[n - 1]) { uv[n - 1][0] = uv[n - 2][0]; prev = Some(uv[n - 1]); }
             }
-            if let Some(f) = first { if !pole(uv[0]) { uv[0] = f; } }
+            if let Some(f) = first && !pole(uv[0]) { uv[0] = f; }
             items.push(Item { e, sense, uv, p, t: ts, v });
         }
         // closing vertex: the loop ends where it started (unless it wraps a period, e.g. around a cylinder)
@@ -351,7 +351,7 @@ impl Trim {
     }
     /// the loop polygon: each item's points without its last one, unless the next item starts elsewhere (a pole line)
     fn ring(l: &[Item]) -> Vec<P2> {
-        (0..l.len()).flat_map(|i| { let it = &l[i]; let keep = it.uv[it.uv.len() - 1] != l[(i + 1) % l.len()].uv[0]; it.uv[..it.uv.len() - (!keep) as usize].iter().copied().collect::<Vec<_>>() }).collect()
+        (0..l.len()).flat_map(|i| { let it = &l[i]; let keep = it.uv[it.uv.len() - 1] != l[(i + 1) % l.len()].uv[0]; it.uv[..it.uv.len() - (!keep) as usize].to_vec() }).collect()
     }
     /// normalized parameters of a point (base sheet)
     pub fn uv(&self, s: &dyn Surf, p: V) -> P2 { let q = s.uv_of(p); [self.sg * q[0], q[1]] }
@@ -437,7 +437,7 @@ impl Trim {
         let mut prev = None;
         let mut uv: Vec<P2> = pts.iter().map(|&p| { let w = self.unwrap(prev, self.uv_near(s, p, prev)); prev = Some(w); w }).collect();
         let m = uv.len() / 2;
-        let mid = if uv.len() % 2 == 0 { [(uv[m - 1][0] + uv[m][0]) / 2.0, (uv[m - 1][1] + uv[m][1]) / 2.0] } else { uv[m] };
+        let mid = if uv.len().is_multiple_of(2) { [(uv[m - 1][0] + uv[m][0]) / 2.0, (uv[m - 1][1] + uv[m][1]) / 2.0] } else { uv[m] };
         let sh = self.shift_into(mid).or_else(|| self.shifts().into_iter().min_by(|a, b| {
             let d = |s: &P2| self.poly.iter().flatten().map(|p| (p[0] - mid[0] - s[0]).dhypot(p[1] - mid[1] - s[1])).fold(f64::MAX, f64::min);
             d(a).total_cmp(&d(b))

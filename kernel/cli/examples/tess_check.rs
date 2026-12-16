@@ -15,7 +15,7 @@ fn main() {
         brep::sew::sew(&mut im.body, tol);
         let b = &im.body;
         let faces: Vec<Id<Face>> = b.shells.iter().flat_map(|(_, s)| s.faces.iter().copied()).collect();
-        let o = brep::tess::Opts { chord: sag, edge_ratio: er, max_tris: arg("--max-tris", 200_000.0) as usize, ..Default::default() };
+        let o = brep::tess::Opts { chord: sag, edge_ratio: er, max_tris: arg("--max-tris", 200_000.0) as usize };
         let (m, st) = brep::tess::tessellate(b, &faces, &o, 4);
         let mut worst = vec![(0.0f64, 0.0f64, 0usize, 0usize); faces.len()]; // vertex dist, centroid dist, flipped tris, tris
         for (t, &fi) in m.tri.iter().zip(&m.face) {
@@ -38,7 +38,7 @@ fn main() {
         let (fl, nt) = worst.iter().fold((0, 0), |a, w| (a.0 + w.2, a.1 + w.3));
         let (_, _, _, flipped) = brep::tess::normal_deviation(&m);
         let oe = brep::tess::open_edges(&m);
-        println!("#{n} {} faces {} tris {} open {}/{} vdist {:.2e} cdist {:.2e} (of diag) winding-flipped {fl}/{nt} flipped-corners {:.2e} coarse {} maxdev {:.2e}", im.body.faces.len(), m.tri.len(), "", oe.0, oe.1, vd, cd, flipped, st.coarse, st.max_dev);
+        println!("#{n} {} faces {} tris  open {}/{} vdist {:.2e} cdist {:.2e} (of diag) winding-flipped {fl}/{nt} flipped-corners {:.2e} coarse {} maxdev {:.2e}", im.body.faces.len(), m.tri.len(), oe.0, oe.1, vd, cd, flipped, st.coarse, st.max_dev);
         if let Some(src) = args.iter().position(|a| a == "--dump").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<u32>().ok()) {
             for (t, &fi) in m.tri.iter().zip(&m.face) {
                 if b.faces.get(faces[fi as usize]).origin.src != src { continue; }

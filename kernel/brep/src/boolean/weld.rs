@@ -24,7 +24,7 @@ impl Weld {
         for dx in -1..=1 { for dy in -1..=1 { for dz in -1..=1 {
             for &v in self.grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]).into_iter().flatten() {
                 let d = norm(sub(w.vertices.get(v).p, p));
-                if d <= self.tol && best.map_or(true, |b| d < b.0) { best = Some((d, v)); }
+                if d <= self.tol && best.is_none_or(|b| d < b.0) { best = Some((d, v)); }
             }
         } } }
         if let Some((d, v)) = best { let vt = &mut w.vertices.get_mut(v).tol; *vt = vt.max(d); return v; }
@@ -67,7 +67,7 @@ pub(super) fn merge_vertices(w: &mut Body, starts: &[u32], tol: f64) {
         for dx in -1..=1 { for dy in -1..=1 { for dz in -1..=1 {
             for &u in grid.grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]).into_iter().flatten() {
                 let d = norm(sub(w.vertices.get(u).p, p));
-                if body_of(u.ix()) != body_of(v.ix()) && d <= tol && best.map_or(true, |b| d < b.0) { best = Some((d, u)); }
+                if body_of(u.ix()) != body_of(v.ix()) && d <= tol && best.is_none_or(|b| d < b.0) { best = Some((d, u)); }
             }
         } } }
         match best { Some((d, u)) => { rep[v.ix()] = u; let t = &mut w.vertices.get_mut(u).tol; *t = t.max(d); } None => grid.add(v, p) }

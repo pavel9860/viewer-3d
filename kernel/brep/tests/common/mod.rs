@@ -150,7 +150,7 @@ pub fn step_boxes(boxes: &[(V, V)]) -> String {
         let pts: Vec<usize> = (0..8).map(|i| { let p = [0, 1, 2].map(|k| c[k] + if i >> k & 1 == 1 { h[k] } else { -h[k] }); add(format!("CARTESIAN_POINT('',({:?},{:?},{:?}))", p[0], p[1], p[2])) }).collect();
         let vs: Vec<usize> = pts.iter().map(|&p| add(format!("VERTEX_POINT('',#{p})"))).collect();
         let mut edge = std::collections::HashMap::new();
-        for a in 0..8usize { for k in 0..3 { if a >> k & 1 == 0 {
+        for a in 0..8usize { #[allow(clippy::needless_range_loop)] for k in 0..3 { if a >> k & 1 == 0 {
             let b = a | 1 << k;
             let dir = add(format!("DIRECTION('',({:?},{:?},{:?}))", (k == 0) as u8 as f64, (k == 1) as u8 as f64, (k == 2) as u8 as f64));
             let vec = add(format!("VECTOR('',#{dir},{:?})", 2.0 * h[k]));
@@ -162,7 +162,7 @@ pub fn step_boxes(boxes: &[(V, V)]) -> String {
             let (a, b) = ((k + 1) % 3, (k + 2) % 3);
             // corners counter-clockwise about +e_k (a, b, k right-handed); reversed for the low face
             let corner = |i: usize, j: usize| i << a | j << b | s << k;
-            let mut ring = vec![corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
+            let mut ring = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
             if s == 0 { ring.reverse(); }
             let oes: Vec<String> = (0..4).map(|i| { let (p, q) = (ring[i], ring[(i + 1) % 4]); let fwd = p < q; format!("#{}", add(format!("ORIENTED_EDGE('',*,*,#{},{})", edge[&(p.min(q), p.max(q))], if fwd { ".T." } else { ".F." }))) }).collect();
             let lp = add(format!("EDGE_LOOP('',({}))", oes.join(",")));

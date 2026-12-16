@@ -13,7 +13,7 @@ fn explode_copies(b: &Body, jitter: f64, copies: usize) -> Body {
     let mut o = Body { tol: b.tol, ..Default::default() };
     let mut k = 0u32;
     for (_, sh) in b.shells.iter() {
-        for &f in sh.faces.iter().flat_map(|f| std::iter::repeat(f).take(copies)) {
+        for &f in sh.faces.iter().flat_map(|f| std::iter::repeat_n(f, copies)) {
             let fc = b.faces.get(f);
             let mut vmap = std::collections::HashMap::new();
             let mut loops = vec![];

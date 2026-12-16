@@ -163,7 +163,7 @@ fn run(args: &[String]) -> usize {
     let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(|s| s.as_str());
     let (full, debug, pair, file) = (flag("--full"), flag("--debug"), opt("--pair"), opt("--file"));
     println!("== STEP exact B-rep edge check ({} mode) ==", if full { "full SSI" } else { "local" });
-    let files: Vec<String> = std::fs::read_to_string(&args[0]).unwrap().lines().filter(|l| !l.is_empty()).map(|l| l.rsplit('\t').next().unwrap().to_string()).filter(|f| file.map_or(true, |s| f.contains(s))).collect();
+    let files: Vec<String> = std::fs::read_to_string(&args[0]).unwrap().lines().filter(|l| !l.is_empty()).map(|l| l.rsplit('\t').next().unwrap().to_string()).filter(|f| file.is_none_or(|s| f.contains(s))).collect();
     let mut table: BTreeMap<String, [usize; 3]> = BTreeMap::new(); // edges, ok, stored within 1e-3 mm
     let (mut n_edges, mut n_miss) = (0, 0);
     let mut misses = vec![];

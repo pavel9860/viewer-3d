@@ -16,10 +16,10 @@ fn knots(r: &mut testkit::Rng, n: usize, p: usize, mult: Option<usize>) -> Vec<f
     while k.len() < n + 1 {
         t += range(r, 0.3, 1.0);
         let m = mult.unwrap_or(1 + below(r, p)).min(n + 1 - k.len());
-        k.extend(std::iter::repeat(t).take(m));
+        k.extend(std::iter::repeat_n(t, m));
     }
     t += range(r, 0.3, 1.0);
-    k.extend(std::iter::repeat(t).take(p + 1));
+    k.extend(std::iter::repeat_n(t, p + 1));
     k
 }
 fn rand_curve(r: &mut testkit::Rng, p: usize, n: usize, rational: bool, mult: Option<usize>) -> BspC {
@@ -96,10 +96,10 @@ fn knot_multiplicity_sets_the_continuity() {
         for m in 1..=p {
             let n = p + m + 2;
             let mut k = vec![0.0; p + 1];
-            k.extend(std::iter::repeat(1.0).take(m));
+            k.extend(std::iter::repeat_n(1.0, m));
             while k.len() < n + 1 { k.push(2.0 + k.len() as f64 * 0.01); }
             let top = *k.last().unwrap() + 1.0;
-            k.extend(std::iter::repeat(top).take(p + 1));
+            k.extend(std::iter::repeat_n(top, p + 1));
             let cp = (0..=n).map(|_| { let q = rand_vec(&mut r, -2.0, 2.0); [q[0], q[1], q[2], 1.0] }).collect();
             let c = BspC { p, k, cp };
             let e = 1e-9;

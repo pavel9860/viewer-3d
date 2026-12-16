@@ -66,7 +66,7 @@ pub fn expand(mults: Args, knots: Args, need: usize) -> R<Vec<f64>> {
         total += m as usize;
     }
     if total != need { return bad(format!("{total} knots stated, {need} needed (control points + degree + 1)")); }
-    Ok(ms.iter().zip(&ks).flat_map(|(&m, &v)| std::iter::repeat(v).take(m as usize)).collect())
+    Ok(ms.iter().zip(&ks).flat_map(|(&m, &v)| std::iter::repeat_n(v, m as usize)).collect())
 }
 
 pub fn curve(m: &M, id: u32) -> R<Option<Box<dyn Crv>>> { curve_at(m, id, 0, &[]) }
@@ -109,7 +109,7 @@ fn segment(m: &M, id: u32, depth: u32, hint: &[V]) -> R<Option<(Box<dyn Crv>, f6
         }
         Ok((by_point, by_value))
     };
-    let by_parameter = m.e.ty("PARAMETER").map_or(false, |p| a.is_enum(5, p));
+    let by_parameter = m.e.ty("PARAMETER").is_some_and(|p| a.is_enum(5, p));
     let pick = |(p, v): (Option<f64>, Option<f64>)| if by_parameter { v.or(p) } else { p.or(v) };
     let (Some(mut t0), Some(mut t1)) = (pick(trim(2)?), pick(trim(3)?)) else { return Ok(None) };
     if c.periodic() {
@@ -170,12 +170,12 @@ fn curve_at(m: &M, id: u32, depth: u32, hint: &[V]) -> R<Option<Box<dyn Crv>>> {
 
 /// knots of the B-spline forms that do not state them (ISO 10303-42, 4.4.x): `n` control points, degree `p`
 fn derived_knots(form: &str, n: usize, p: usize) -> Option<Vec<f64>> {
-    let rep = |v: f64, k: usize| std::iter::repeat(v).take(k);
+    let rep = |v: f64, k: usize| std::iter::repeat_n(v, k);
     Some(match form {
         "UNIFORM_CURVE" | "UNIFORM_SURFACE" => (0..n + p + 1).map(|i| i as f64).collect(),
         "QUASI_UNIFORM_CURVE" | "QUASI_UNIFORM_SURFACE" => { let s = n.checked_sub(p)?; rep(0.0, p).chain((0..=s).map(|i| i as f64)).chain(rep(s as f64, p)).collect() }
         "BEZIER_CURVE" | "BEZIER_SURFACE" => {
-            if p == 0 || n == 0 || (n - 1) % p != 0 { return None; }
+            if p == 0 || n == 0 || !(n - 1).is_multiple_of(p) { return None; }
             let k = (n - 1) / p;
             rep(0.0, p + 1).chain((1..k).flat_map(|j| rep(j as f64, p))).chain(rep(k as f64, p + 1)).collect()
         }
@@ -327,7 +327,7 @@ impl Import {
     /// the colour of each face of `faces` (0: none), looked up by the STEP id the face came from
     pub fn face_colors(&self, faces: &[Id<Face>]) -> Vec<Rgba> { colors_of(&self.body, faces, &self.styles.leaf) }
     /// the triangulated sets of the part's shape that have no exact counterpart in the body: what the mesh must add (annotation sets stay in `tess` only)
-    pub fn loose_tess(&self) -> impl Iterator<Item = &TriSet> + '_ { self.tess.iter().filter(|t| !t.annotation && !t.link.map_or(false, |l| self.exact.contains(&l))) }
+    pub fn loose_tess(&self) -> impl Iterator<Item = &TriSet> + '_ { self.tess.iter().filter(|t| !t.annotation && !t.link.is_some_and(|l| self.exact.contains(&l))) }
 }
 
 /// colour per face of `faces` from a map by STEP face id (0: none)
@@ -378,7 +378,13 @@ fn build_edge(m: &M, a: Args, p: [V; 2]) -> R<EdgeBuild> {
             let gap = if p[0] == p[1] && a.is_finite() && b.is_finite() { 1e-2 * (0..=8).map(|k| norm(sub(c.point(a + (b - a) * k as f64 / 8.0), c.point(a)))).fold(0.0, f64::max) } else { 0.0 };
             if b.is_finite() && a.is_finite() && norm(sub(c.point(a), c.point(b))) < gap.max(1e-8) {
                 let at = |t: f64, end: f64| (t - end).abs() <= 1e-9 * (b - a);
-                if same { if at(t0, b) { t0 = a; } if at(t1, a) { t1 = b; } } else { if at(t0, a) { t0 = b; } if at(t1, b) { t1 = a; } }
+                if same {
+                    if at(t0, b) { t0 = a; }
+                    if at(t1, a) { t1 = b; }
+                } else {
+                    if at(t0, a) { t0 = b; }
+                    if at(t1, b) { t1 = a; }
+                }
             }
         }
         [t0, t1]
@@ -594,7 +600,7 @@ pub fn import_subset(raw: &[u8], m: &mut M, model_tol: f64, units: Units, only: 
     let located = |x: Error, ent: &Ent| x.located(ent.at as usize);
     let of_ty = |ty: u32| ents.iter().enumerate().filter(move |(_, x)| x.ty == ty).collect::<Vec<_>>();
     // vertices: ids follow first use by the edges (start vertex before end vertex)
-    let edges: Vec<_> = of_ty(EDGE_CURVE).into_iter().filter(|(_, x)| used.as_ref().map_or(true, |u| u.contains(&x.id))).collect();
+    let edges: Vec<_> = of_ty(EDGE_CURVE).into_iter().filter(|(_, x)| used.as_ref().is_none_or(|u| u.contains(&x.id))).collect();
     let mut vmap = vec![None; ents.len()];
     let mut ends = Vec::with_capacity(edges.len());
     for &(_, ent) in &edges {
@@ -621,7 +627,7 @@ pub fn import_subset(raw: &[u8], m: &mut M, model_tol: f64, units: Units, only: 
         emap[slot] = Some(b.edges.push(Edge { curve: eb.curve.map(Arc::from), v, t: eb.t, tol: tol_of(ent.id), origin: Origin { op: 0, src: ent.id } }));
     }
     // faces with loops of coedges (ADVANCED_FACE; FACE_SURFACE has the same attributes)
-    let faces: Vec<_> = ents.iter().enumerate().filter(|(_, x)| (x.ty == ADVANCED_FACE || x.ty == FACE_SURFACE) && only.map_or(true, |o| o.contains(&x.id))).collect();
+    let faces: Vec<_> = ents.iter().enumerate().filter(|(_, x)| (x.ty == ADVANCED_FACE || x.ty == FACE_SURFACE) && only.is_none_or(|o| o.contains(&x.id))).collect();
     let built = map(faces.len(), workers, |i| build_face(m, &b, &emap, m.e.args_of(faces[i].1)).map_err(|x| located(x, faces[i].1)));
     let mut fmap: Vec<Option<Id<Face>>> = vec![None; ents.len()];
     for ((slot, ent), fb) in faces.into_iter().zip(built) {

@@ -115,7 +115,7 @@ fn diag_json(d: &Diag, lines: &Lines) -> Json {
     Json::obj(vec![
         ("code", Json::str(d.code)), ("message", Json::str(&d.message)), ("span", Json::str(lines.range(d.span))),
         ("line", num(line as f64)), ("col", num(col as f64)), ("source", Json::str(lines.text(line))),
-        ("hint", d.hint.as_ref().map_or(Json::Null, |h| Json::str(h))),
+        ("hint", d.hint.as_ref().map_or(Json::Null, Json::str)),
     ])
 }
 
@@ -124,7 +124,7 @@ pub fn report(src: &str, g: &Graph, ev: &Evaluation, diags: &[Diag], t: Timings,
     let lines = Lines::new(src);
     let mut all: Vec<Diag> = diags.to_vec();
     for (i, n) in g.nodes.iter().enumerate() {
-        if let Value::Err(f) = &*ev.values[i] { if !f.poisoned { all.push(Diag::new(f.code, f.message.clone(), n.span)); } }
+        if let Value::Err(f) = &*ev.values[i] && !f.poisoned { all.push(Diag::new(f.code, f.message.clone(), n.span)); }
     }
     let ref_of = |a: &Arg| -> (Json, Json, Json, Json) {
         match a {
@@ -140,7 +140,7 @@ pub fn report(src: &str, g: &Graph, ev: &Evaluation, diags: &[Diag], t: Timings,
         if is_let { f.push(("name", Json::str(name))); }
         f.extend([("kind", Json::str(kind_name(&v)))]);
         // the static dimension of a number (volume, length, ...), when it has one
-        if let Kind::Num(d) = g.kind(arg) { if d != Dim::NONE { f.push(("unit", Json::str(d.name()))); } }
+        if let Kind::Num(d) = g.kind(arg) && d != Dim::NONE { f.push(("unit", Json::str(d.name()))); }
         f.push(("span", Json::str(lines.range(span))));
         match &*v {
             Value::Err(e) => f.push(("error", Json::obj(vec![("code", Json::str(e.code)), ("message", Json::str(&e.message)), ("poisoned", Json::Bool(e.poisoned))]))),

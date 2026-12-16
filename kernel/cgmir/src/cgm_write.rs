@@ -180,9 +180,9 @@ pub fn write(b: &Body, o: &Options) -> Result<Written, String> {
         for &f in &sh.faces {
             let fc = b.faces.get(f);
             let key = Arc::as_ptr(&fc.surface) as *const () as usize;
-            if !quads.contains_key(&key) {
+            if let std::collections::hash_map::Entry::Vacant(e) = quads.entry(key) {
                 let made = quad(fc.surface.as_ref(), &Rigid::ID, wins.get(&key).copied(), o.tol, &mut losses).map(|q| { ir.surfaces.push((q.kind, q.p.clone())); (ir.surfaces.len() - 1, Arc::new(q)) });
-                quads.insert(key, made);
+                e.insert(made);
             }
             tasks.push((k, f, quads[&key].clone()));
         }
@@ -334,7 +334,7 @@ fn place_inside(q: &Quad, pcs: &mut [Pc], fwd: &[bool], outer: &[[f64; 2]]) {
         let d = [i as f64 * q.per[0], j as f64 * q.per[1]];
         if inside([at[0] + d[0], at[1] + d[1]]) {
             let m = i.abs() + j.abs();
-            if best.map_or(true, |b| m < b.0) { best = Some((m, d)); }
+            if best.is_none_or(|b| m < b.0) { best = Some((m, d)); }
         }
     } }
     if let Some((_, d)) = best { for pc in pcs.iter_mut() { pc.shift(d); } }

@@ -62,7 +62,7 @@ mod audit {
                     let ce = &m.coedges[c];
                     let pc = &m.pcurves[ce.pcurve].1;
                     let (mut s0, mut s1) = if ce.sense * dir > 0 { (pc.uv(ce.t[0]), pc.uv(ce.t[1])) } else { (pc.uv(ce.t[1]), pc.uv(ce.t[0])) };
-                    for a in 0..2 { if per[a] > 0.0 { if let Some(p) = prev { shift[a] = ((p[a] - s0[a]) / per[a]).round() * per[a]; } } s0[a] += shift[a]; s1[a] += shift[a]; }
+                    for a in 0..2 { if per[a] > 0.0 && let Some(p) = prev { shift[a] = ((p[a] - s0[a]) / per[a]).round() * per[a]; } s0[a] += shift[a]; s1[a] += shift[a]; }
                     first.get_or_insert(s0);
                     prev = Some(s1);
                 }
@@ -206,10 +206,10 @@ mod loops {
                 let mut shift = [0.0f64; 2];
                 let mut prev_end: Option<[f64; 2]> = None;
                 let mut first: Option<[f64; 2]> = None;
-                for k in 0..e.len() {
+                #[allow(clippy::needless_range_loop)] for k in 0..e.len() {
                     let (mut st, mut en) = (e[k].0 .1, e[k].1 .1);
                     for a in 0..2 {
-                        if per[a] > 0.0 { if let Some(pe) = prev_end { shift[a] = ((pe[a] - st[a]) / per[a]).round() * per[a]; } }
+                        if per[a] > 0.0 && let Some(pe) = prev_end { shift[a] = ((pe[a] - st[a]) / per[a]).round() * per[a]; }
                         st[a] += shift[a];
                         en[a] += shift[a];
                     }

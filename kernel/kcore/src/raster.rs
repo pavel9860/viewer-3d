@@ -16,6 +16,7 @@
 //!      order (depth and record id only), then shade every covered pixel once from its record (deferred shading:
 //!      per-pixel Blinn-Phong with the normal interpolated perspective-correct, as the WebGL path), then draw the
 //!      B-rep edge segments binned there with a depth test against the finished surface.
+//!
 //! Every pixel therefore sees all its triangles in the original order: the frame is identical for any number of
 //! workers and bands (the first triangle with the greatest depth wins).
 
@@ -243,6 +244,8 @@ fn cam_pos(m: &Mesh, cam: &Cam, i: usize) -> (f64, f64, f64) {
     (r[0] * x + r[1] * y + r[2] * z + t[0], r[3] * x + r[4] * y + r[5] * z + t[1], -(r[6] * x + r[7] * y + r[8] * z + t[2]))
 }
 
+// NaN maps to -SNAP_MAX here; `clamp` would pass it through
+#[allow(clippy::manual_clamp)]
 #[inline(always)]
 fn snap(x: f64) -> i32 { round(x).max(-SNAP_MAX).min(SNAP_MAX) as i32 }
 
@@ -321,7 +324,7 @@ pub fn renumber(t: &mut [u32], new: &mut [u32], old: &mut [u32]) {
         }
         *i = new[v];
     }
-    for v in 0..new.len() {
+    #[allow(clippy::needless_range_loop)] for v in 0..new.len() {
         if new[v] == u32::MAX {
             new[v] = n;
             old[n as usize] = v as u32;
@@ -522,12 +525,12 @@ pub fn bin_clusters(m: &Mesh, paint: Paint, cl: &[Cluster], cam: &Cam, vw: &View
     let sorted = ks.len() >= c1 - c0;
     let mut nk = 0;
     if sorted {
-        for ci in c0..c1 {
+        #[allow(clippy::needless_range_loop)] for ci in c0..c1 {
             if let Some(key) = visible(cam, vw, &eye, kx, ky, &cl[ci], cull && cl[ci].closed > 0.5) { ks[nk] = (key as u64) << 32 | ci as u64; nk += 1; }
         }
         ks[..nk].sort_unstable();
     }
-    for i in 0..if sorted { nk } else { c1 - c0 } {
+    #[allow(clippy::needless_range_loop)] for i in 0..if sorted { nk } else { c1 - c0 } {
         let (ci, key) = if sorted { ((ks[i] & 0xffff_ffff) as usize, (ks[i] >> 32) as u32) } else {
             let ci = c0 + i;
             match visible(cam, vw, &eye, kx, ky, &cl[ci], cull && cl[ci].closed > 0.5) { Some(k) => (ci, k), None => continue }
@@ -864,11 +867,12 @@ fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) ->
     // the edge functions at the first pixel, exact in f64; their signs are all the coverage needs, and they change by
     // less than 2^29 over a tile, so values beyond 2^30 are clamped (the sign over the tile is that of the clamp)
     let (f0, f1, f2) = ((x2 - x1) * (py - y1) - (y2 - y1) * (px - x1), (x0 - x2) * (py - y2) - (y0 - y2) * (px - x2), (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0));
+    #[allow(clippy::manual_clamp)] // NaN -> -LIM, as before
     let cl = |f: f64, o: i32| f.max(-LIM).min(LIM) as i32 + o;
     let (mut e0, mut e1, mut e2) = (cl(f0, o0), cl(f1, o1), cl(f2, o2));
     // no pixel of the box is covered when, for some edge, even the box corner where its function is greatest is outside
     // (the functions are linear in x and y): a triangle that only crosses the tile's bounding box costs no row loop
-    let (bx, by) = ((xb - xa) as i64, (yb - ya) as i64);
+    let (bx, by) = ((xb - xa), (yb - ya));
     let far = |e: i32, a: i32, b: i32| e as i64 + (a.max(0) as i64) * bx + (b.max(0) as i64) * by;
     if far(e0, a0, b0) < 0 || far(e1, a1, b1) < 0 || far(e2, a2, b2) < 0 { return false; }
     let inv = 1.0 / r.area;
@@ -898,6 +902,7 @@ fn small(r: &Rec, rid: i32, xa: i64, xb: i64, ya: i64, yb: i64, t: &mut Tile) ->
         let (mut lo, mut hi) = (0i32, nx - 1);
         if nx > 8 {
             for (e, ia, pos, neg) in [(e0, ia0, p0, n0), (e1, ia1, p1, n1), (e2, ia2, p2, n2)] {
+                #[allow(clippy::manual_clamp)] // NaN -> -1e6, as before
                 let q = (-(e as f32) * ia).max(-1e6).min(1e6) as i32;
                 lo = lo.max(if pos { q - 1 } else { i32::MIN });
                 hi = hi.min(if neg { q + 1 } else { i32::MAX });
@@ -1017,6 +1022,7 @@ fn tri(r: &Rec, rid: i32, t: &mut Tile) {
         let mut skip = false;
         for (r, a, ia) in [(r0, a0, i0), (r1, a1, i1), (r2, a2, i2)] {
             // truncation is within one pixel of floor/ceil: the widen-and-shrink below makes the ends exact
+            #[allow(clippy::manual_clamp)] // NaN -> -1e15, as before
             let q = (-r * ia).max(-1e15).min(1e15) as i64;
             if a > 0.0 { xs = xs.max(minx + q); } else if a < 0.0 { xe = xe.min(minx + q); } else if r < 0.0 { skip = true; }
         }
@@ -1121,6 +1127,8 @@ pub fn light4_flat(s: &Shade, n: [f32; 3], dx: F4, dy: F4, base: [f32; 3]) -> [F
     [F4::splat(base[0]) * diff + h, F4::splat(base[1]) * diff + h, F4::splat(base[2]) * diff + h]
 }
 
+// NaN gives 0 here; `clamp` would pass it through
+#[allow(clippy::manual_clamp)]
 #[inline(always)]
 pub fn byte(x: f32) -> u32 { (x.max(0.0).min(1.0) * 255.0 + 0.5) as u32 }
 
@@ -1237,10 +1245,10 @@ fn view(cam: &Cam, p: &[f32]) -> (f64, f64, f64) {
 /// the bounding spheres of the edges (words 4..8 of each `EW`): the centre of the points' box, the half diagonal (plus
 /// the rounding of the f32 centre) as radius
 pub fn edge_bounds(p: &[f32], e: &mut [u32]) {
-    for w in e.chunks_exact_mut(EW) {
+    for w in e.as_chunks_mut::<EW>().0 {
         let (first, n) = (w[0] as usize, w[1] as usize);
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for q in p[3 * first..3 * (first + n)].chunks_exact(3) { for k in 0..3 { lo[k] = lo[k].min(q[k]); hi[k] = hi[k].max(q[k]); } }
+        for q in p[3 * first..3 * (first + n)].as_chunks::<3>().0 { for k in 0..3 { lo[k] = lo[k].min(q[k]); hi[k] = hi[k].max(q[k]); } }
         if n == 0 { w[4..8].fill(0); continue; }
         let c: [f32; 3] = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
         let half = (0..3).map(|k| { let d = 0.5 * (hi[k] as f64 - lo[k] as f64); d * d }).sum::<f64>();

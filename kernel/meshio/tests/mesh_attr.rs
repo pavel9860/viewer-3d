@@ -25,8 +25,8 @@ fn assert_outward(m: &Mesh) {
     assert_eq!(m.nrm.len(), m.tri.len());
     for t in 0..m.tri.len() {
         let g = geo(m, t);
-        for k in 0..3 {
-            let n = v3(m.nrm[t][k]);
+        for (k, &nk) in m.nrm[t].iter().enumerate() {
+            let n = v3(nk);
             assert!((norm(n) - 1.0).abs() < 1e-6, "normal {n:?} not unit");
             // a facet of a curved face may differ from the surface normal by up to the face's turning over one facet
             assert!(dot(n, g) > 0.5, "triangle {t} corner {k}: normal {n:?} against facet {g:?}");

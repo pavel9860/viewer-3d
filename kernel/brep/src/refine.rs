@@ -12,7 +12,7 @@
 //! lie on the surface but whose planes cut across it (Schwarz's lantern); Delaunay in the metric excludes them.
 use crate::geom::*;
 use crate::trim::P2;
-use crate::fxhash::{FxMap, FxSet};
+use kcore::fxhash::{FxMap, FxSet};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug)]
@@ -273,7 +273,7 @@ pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P
     for (t, x) in tri.iter().enumerate() { for k in 0..3 { by.entry(ekey(x[k], x[(k + 1) % 3])).or_default().push((t, k)); } }
     let mut nb = vec![[NONE; 3]; tri.len()];
     for v in by.values() {
-        if let [(t, k), (u, l)] = v[..] { if tri[t][k] == tri[u][(l + 1) % 3] && tri[u][l] == tri[t][(k + 1) % 3] { nb[t][k] = u; nb[u][l] = t; } }
+        if let [(t, k), (u, l)] = v[..] && tri[t][k] == tri[u][(l + 1) % 3] && tri[u][l] == tri[t][(k + 1) % 3] { nb[t][k] = u; nb[u][l] = t; }
     }
     let n0 = uv.len();
     let edges: FxSet<(usize, usize)> = by.keys().copied().collect();

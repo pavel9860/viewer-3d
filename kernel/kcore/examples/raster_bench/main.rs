@@ -41,7 +41,7 @@ mod prof {
         let base = maps.lines().find(|l| l.ends_with(exe.to_str().unwrap())).map(|l| usize::from_str_radix(l.split('-').next().unwrap(), 16).unwrap()).unwrap();
         let n = N.load(Ordering::Relaxed).min(1 << 20);
         let mut out = String::new();
-        for i in 0..n { out += &format!("{:x}\n", unsafe { PC[i] }.wrapping_sub(base)); }
+        #[allow(clippy::needless_range_loop)] for i in 0..n { out += &format!("{:x}\n", unsafe { PC[i] }.wrapping_sub(base)); }
         std::fs::write(path, out).unwrap();
     }
 }
@@ -285,8 +285,8 @@ fn main() {
             println!("clean flags: {diff} pixels differ over 18 frames; {skipped} of {tiles_seen} tiles kept their background");
         }
         // EDGEAUDIT=1: per view, what becomes of every B-rep edge of the file (see `audit`)
-        if std::env::var("EDGEAUDIT").is_ok() {
-            if let Some(fl) = &flat {
+        if std::env::var("EDGEAUDIT").is_ok()
+            && let Some(fl) = &flat {
                 for (vi, &(ax, ay)) in views.iter().enumerate() {
                     let cam = mkcam(ax, ay, 90 + vi as u32, KEEP_DEPTH);
                     ch.bin(work, 1, 0, &cam);
@@ -298,7 +298,6 @@ fn main() {
                     audit(fl, &cam, &d2, &i2, vi);
                 }
             }
-        }
         println!("one thread CPU time, ms per frame (best of 9, mean of 6 views): bin tris {:.2}, bin edges {:.2}, clear {:.2}, tris {:.2}, shade {:.2}, edges {:.2}; {pairs} triangle-tile pairs, {spairs} segment-tile pairs (last view){}", tt[0] * 1e3, tt[1] * 1e3, tt[5] * 1e3, tt[2] * 1e3, tt[3] * 1e3, tt[4] * 1e3, if kins.is_some() { " (instanced scene: edges are binned with the triangles)" } else { "" });
     }
     if mode != "st" { mt(work, &mkcam, kins_flags(&kins), &views, nthreads, ntl, npx); }
@@ -319,7 +318,7 @@ fn load_baked(d: &meshio::kins2::DecodedFile, f_px: f64, level_env: Option<usize
     let s = 2.0 / ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
     let level = match level_env {
         Some(l) => l.min(blocks.len() - 1),
-        None => (1..blocks.len()).filter(|&i| blocks[i].err * s * f_px / 1.5 <= 1.0).last().unwrap_or(0),
+        None => (1..blocks.len()).rfind(|&i| blocks[i].err * s * f_px / 1.5 <= 1.0).unwrap_or(0),
     };
     let (mut ep, mut ee): (Vec<f32>, Vec<u32>) = (vec![], vec![]);
     let mut ef: Vec<[u32; 3]> = vec![];
@@ -335,7 +334,7 @@ fn load_baked(d: &meshio::kins2::DecodedFile, f_px: f64, level_env: Option<usize
     let (nv, nt) = (bl.v.len() / 3, bl.t.len() / 3);
     let v: Vec<f64> = (0..3 * nv).map(|i| (bl.v[i] - (lo[i % 3] + hi[i % 3]) / 2.0) * s).collect();
     let (mut keys, mut perm) = (vec![0u128; nt], vec![0u32; nt]);
-    if std::env::var("NOORDER").is_ok() { for k in 0..nt { perm[k] = k as u32; } } else { order(&v, &bl.t, &bl.face, &mut keys, &mut perm); }
+    if std::env::var("NOORDER").is_ok() { #[allow(clippy::needless_range_loop)] for k in 0..nt { perm[k] = k as u32; } } else { order(&v, &bl.t, &bl.face, &mut keys, &mut perm); }
     let mut t: Vec<u32> = (0..3 * nt).map(|i| bl.t[3 * perm[i / 3] as usize + i % 3]).collect();
     let (mut vnew, mut vold) = (vec![0u32; nv], vec![0u32; nv]);
     renumber(&mut t, &mut vnew, &mut vold);
@@ -619,7 +618,8 @@ fn audit(fl: &Flat, cam: &Cam, depth: &[f32], ids: &[i32], view: usize) {
             if k == 1 { lost_pts[ti] += vis; if std::env::var("LISTLOST").is_ok() && ti == 0 { println!("  lost edge {e} (B-rep edge #{}, faces {} {}) {vis} visible points of {n}; {nr} segments, {tested} pixels tested, {} hidden under own face", fl.ef[e][2], fl.ef[e][0], fl.ef[e][1], ownpx); } }
         }
         tested_k[kind.min(2)] += tested; drawn_k[kind.min(2)] += drawn;
-        if tested == 0 { c[6] += 1; } else if drawn == 0 { c[7] += 1; if ownpx > 0 { own.2 += 1; } if fh_edge > 0 { false_edges += 1; if std::env::var("LISTFH").is_ok() { println!("  falsely hidden edge {e} (B-rep edge #{}, kind {kind}, faces {} {}): {fh_edge} of {tested} pixels", fl.ef[e][2], fl.ef[e][0], fl.ef[e][1]); } } }
+        if tested == 0 { c[6] += 1; } else if drawn == 0 { c[7] += 1; if ownpx > 0 { own.2 += 1; }
+        if fh_edge > 0 { false_edges += 1; if std::env::var("LISTFH").is_ok() { println!("  falsely hidden edge {e} (B-rep edge #{}, kind {kind}, faces {} {}): {fh_edge} of {tested} pixels", fl.ef[e][2], fl.ef[e][0], fl.ef[e][1]); } } }
     }
     for (ti, &tol) in tols.iter().enumerate() { println!("  ray-cast truth (occluder closer than {:.1}% of the distance): edges truly visible and drawn {}, visible but NOT drawn {} ({} points), hidden but drawn {}, hidden and not drawn {}", tol * 100.0, matrix[ti][0], matrix[ti][1], lost_pts[ti], matrix[ti][2], matrix[ti][3]); }
     println!("  hidden pixels: {} are occluded by a triangle closer than 0.4% of the distance, {} are not (the depth test hides an edge that nothing covers); fully hidden edges with such pixels: {}", false_hidden.1, false_hidden.0, false_edges);

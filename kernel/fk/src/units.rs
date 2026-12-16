@@ -25,7 +25,9 @@ impl Dim {
     /// The common dimension of the two sides of `+`, `-`, a comparison or the two branches of `if`.
     pub fn unify(self, o: Dim) -> Option<Dim> { if self == o || o == Dim::NONE { Some(self) } else if self == Dim::NONE { Some(o) } else { None } }
     fn clamp(x: i16) -> i8 { x.clamp(-100, 100) as i8 }
+    #[allow(clippy::should_implement_trait)] // dimension arithmetic, not an operator on a number type
     pub fn mul(self, o: Dim) -> Dim { Dim { len: Self::clamp(self.len as i16 + o.len as i16), ang: Self::clamp(self.ang as i16 + o.ang as i16) } }
+    #[allow(clippy::should_implement_trait)]
     pub fn div(self, o: Dim) -> Dim { Dim { len: Self::clamp(self.len as i16 - o.len as i16), ang: Self::clamp(self.ang as i16 - o.ang as i16) } }
     /// Square root: both exponents must be even.
     pub fn sqrt(self) -> Option<Dim> { (self.len % 2 == 0 && self.ang % 2 == 0).then_some(Dim { len: self.len / 2, ang: self.ang / 2 }) }

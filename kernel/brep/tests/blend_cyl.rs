@@ -31,9 +31,8 @@ fn plate_with_holes(holes: &[[f64; 2]]) -> Body {
 fn circles_at(b: &Body, z: f64) -> Vec<Id<Edge>> {
     let mut v = vec![];
     for f in b.shell_faces() {
-        if let Some(Analytic::Plane { o, n }) = b.faces.get(f).surface.analytic() {
-            if n[2].abs() > 0.9 && (o[2] - z).abs() < 1e-9 { for l in b.face_loops(f).iter().skip(1) { v.extend(l.iter().map(|c| c.0)); } }
-        }
+        if let Some(Analytic::Plane { o, n }) = b.faces.get(f).surface.analytic()
+            && n[2].abs() > 0.9 && (o[2] - z).abs() < 1e-9 { for l in b.face_loops(f).iter().skip(1) { v.extend(l.iter().map(|c| c.0)); } }
     }
     v
 }

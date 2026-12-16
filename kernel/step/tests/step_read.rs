@@ -340,7 +340,7 @@ fn transparency_stated_beside_the_fill_area_applies_to_its_colour() {
     let im = from_bytes_in(&f.bytes(), 1, Units::Model).unwrap();
     let c = im.styles.leaf[&faces[0]];
     assert_eq!([c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24], [255, 0, 0, 64], "the fill area's colour, a quarter opaque");
-    assert!(im.report.unconsumed.get("SURFACE_STYLE_TRANSPARENT").is_none() && im.report.unconsumed.get("SURFACE_STYLE_RENDERING_WITH_PROPERTIES").is_none());
+    assert!(!im.report.unconsumed.contains_key("SURFACE_STYLE_TRANSPARENT") && !im.report.unconsumed.contains_key("SURFACE_STYLE_RENDERING_WITH_PROPERTIES"));
 }
 
 #[test]

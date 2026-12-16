@@ -1,7 +1,7 @@
 //! STEP instances as values. Geometry is interned (equal values are one instance, whatever the body shares),
 //! topology is appended; the text is rendered at the end, in chunks on several threads, the same bytes for any
 //! number of workers.
-use brep::fxhash::{Fx, FxMap};
+use kcore::fxhash::{Fx, FxMap};
 use std::fmt::Write;
 use std::hash::{BuildHasher, BuildHasherDefault};
 
@@ -43,6 +43,7 @@ pub struct Table { ents: Vec<Ent>, index: FxMap<u64, u32>, pub bad: bool }
 
 impl Table {
     pub fn len(&self) -> usize { self.ents.len() }
+    pub fn is_empty(&self) -> bool { self.ents.is_empty() }
     /// a real as stored; a number that is not finite marks the table bad (and is written as 0)
     pub fn r(&mut self, x: f64) -> R {
         if !x.is_finite() { self.bad = true; return 0; }
@@ -68,9 +69,9 @@ impl Table {
         const CHUNK: usize = 2048;
         let parts = brep::par::map(self.ents.len().div_ceil(CHUNK), workers, |c| {
             let mut s = String::with_capacity(CHUNK * 64);
-            for i in c * CHUNK..((c + 1) * CHUNK).min(self.ents.len()) {
+            for (i, e) in self.ents.iter().enumerate().take(((c + 1) * CHUNK).min(self.ents.len())).skip(c * CHUNK) {
                 let _ = write!(s, "#{}=", i + 1);
-                text(&self.ents[i], &mut s);
+                text(e, &mut s);
                 s.push_str(";\n");
             }
             s

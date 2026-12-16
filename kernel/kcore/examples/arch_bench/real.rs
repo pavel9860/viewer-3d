@@ -14,7 +14,7 @@ fn ply_positions(path: &str) -> Vec<f32> {
     let head = std::str::from_utf8(&b[..he]).unwrap();
     assert!(head.contains("property float x\nproperty float y\nproperty float z\nelement face"), "unexpected vertex layout in {path}");
     let nv: usize = head.lines().find(|l| l.starts_with("element vertex")).unwrap().split_whitespace().nth(2).unwrap().parse().unwrap();
-    b[he..he + nv * 12].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    b[he..he + nv * 12].as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
 fn tri_hit(o: [f32; 3], d: [f32; 3], t: &[f32]) -> f32 {

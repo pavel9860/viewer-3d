@@ -140,7 +140,7 @@ pub(super) fn boundary_events(w: &Body, tr: &Trim, s: &dyn Surf, other: &dyn Sur
 /// SSI of two faces restricted to both, with boundary events
 pub(super) fn pair_pieces(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id<Face>) -> Vec<Piece> {
     let (sa, sb) = (w.faces.get(fa).surface.as_ref(), w.faces.get(fb).surface.as_ref());
-    if sa.analytic().zip(sb.analytic()).map_or(false, |(a, b)| crate::ssi_analytic::coincident(a, b, weld)) { return imprint(w, trims, weld, fa, fb); }
+    if sa.analytic().zip(sb.analytic()).is_some_and(|(a, b)| crate::ssi_analytic::coincident(a, b, weld)) { return imprint(w, trims, weld, fa, fb); }
     // only the parts under the faces matter: intersect the surfaces over the faces' parameter boxes
     let (wa, wb) = (window(sa, &trims[fa.ix()]), window(sb, &trims[fb.ix()]));
     let t0 = crate::clock::Instant::now();
@@ -188,7 +188,7 @@ pub(super) fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id
         let mut pts = c.pts;
         let mut ev = vec![vec![]; pts.len()];
         for (k, (f, s, other)) in [(fa, sa, sb), (fb, sb, sa)].into_iter().enumerate() {
-            if c.own.map_or(false, |o| o.1 == k) { continue; }
+            if c.own.is_some_and(|o| o.1 == k) { continue; }
             boundary_events(w, &trims[f.ix()], s, other, weld, c.sag, c.own.map(|o| o.0), &mut pts, &mut ev);
         }
         let along = c.crv.as_deref().map(|k| along_events(w, trims, weld, c.sag, [fa, fb], k, &mut pts, &mut ev)).unwrap_or_default();
@@ -223,7 +223,7 @@ pub(super) fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id
             match start {
                 Some(s) if s > 0 => {
                     let mut e0 = std::mem::take(&mut ev[0]);
-                    e0.extend(ev[n].drain(..));
+                    e0.append(&mut ev[n]);
                     ev[0] = e0;
                     pts.pop(); ev.pop();
                     pts.rotate_left(s); ev.rotate_left(s); seg_in.rotate_left(s);
@@ -242,8 +242,8 @@ pub(super) fn restrict(w: &Body, trims: &[Trim], weld: f64, fa: Id<Face>, fb: Id
             // boundary is below model resolution; the run ends at the event
             let (mut i0, mut i1) = (k0, k);
             let arc = |a: usize, b: usize| pts[a..=b].windows(2).map(|q| norm(sub(q[1], q[0]))).sum::<f64>();
-            if ev[i0].is_empty() { if let Some(j) = (i0 + 1..i1).find(|&j| !ev[j].is_empty()) { if arc(i0, j) <= weld { i0 = j; } } }
-            if ev[i1].is_empty() { if let Some(j) = (i0 + 1..i1).rev().find(|&j| !ev[j].is_empty()) { if arc(j, i1) <= weld { i1 = j; } } }
+            if ev[i0].is_empty() && let Some(j) = (i0 + 1..i1).find(|&j| !ev[j].is_empty()) && arc(i0, j) <= weld { i0 = j; }
+            if ev[i1].is_empty() && let Some(j) = (i0 + 1..i1).rev().find(|&j| !ev[j].is_empty()) && arc(j, i1) <= weld { i1 = j; }
             out.push(Piece { f: [fa, fb], pts: pts[i0..=i1].to_vec(), ev: ev[i0..=i1].to_vec(), closed: false, crv: c.crv.clone(), tangent: touching(&pts[i0..=i1]) });
         }
     }
@@ -264,7 +264,7 @@ pub(super) fn along_events(w: &Body, trims: &[Trim], weld: f64, sag: f64, faces:
             // along the whole edge: every sample and the edge's own point between consecutive samples (an edge that only
             // touches the curve at some samples fails between them)
             let mid = |i: usize| w.edges.get(it.e).curve.as_deref().map(|c| c.point(0.5 * (it.t[i] + it.t[i + 1])));
-            if !of_face[k].contains(&it.e) && it.p.iter().all(|&q| on_crv(q)) && (0..n - 1).all(|i| mid(i).map_or(true, |q| on_crv(q))) {
+            if !of_face[k].contains(&it.e) && it.p.iter().all(|&q| on_crv(q)) && (0..n - 1).all(|i| mid(i).is_none_or(&on_crv)) {
                 of_face[k].push(it.e);
                 if !edges.iter().any(|x| x.0 == it.e) { edges.push((it.e, [it.p[0], it.p[n - 1]])); }
             }

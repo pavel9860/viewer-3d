@@ -63,7 +63,7 @@ pub fn ders_to(i: usize, u: f64, p: usize, k: &[f64], nd: usize) -> [[f64; MAXP 
             }
         }
         let mut f = p as f64;
-        for kk in 1..=nd { for j in 0..=p { out[kk][j] *= f; } f *= (p - kk) as f64; }
+        #[allow(clippy::needless_range_loop)] for kk in 1..=nd { #[allow(clippy::needless_range_loop)] for j in 0..=p { out[kk][j] *= f; } f *= (p - kk) as f64; }
         out
     }
     if p < 4 { go::<4>(i, u, p, k, nd) } else if p < 8 { go::<8>(i, u, p, k, nd) } else { go::<{ MAXP + 1 }>(i, u, p, k, nd) }
@@ -243,7 +243,7 @@ pub struct PolyC { pub p: Vec<V>, pub s: Vec<f64> }
 impl PolyC {
     pub fn new(pts: Vec<V>) -> Self {
         let mut p: Vec<V> = Vec::with_capacity(pts.len());
-        for q in pts { if p.last().map_or(true, |l| norm(sub(q, *l)) > 0.0) { p.push(q); } }
+        for q in pts { if p.last().is_none_or(|l| norm(sub(q, *l)) > 0.0) { p.push(q); } }
         let mut s = vec![0.0];
         for w in p.windows(2) { s.push(s[s.len() - 1] + norm(sub(w[1], w[0]))); }
         PolyC { p, s }

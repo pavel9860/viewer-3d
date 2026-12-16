@@ -162,9 +162,6 @@ impl Curve3 {
     }
 }
 
-/// first and second surface derivatives by central differences of `f` on one 3x3 stencil (step 1e-5 of the
-/// parameter's scale: truncation ~h^2 for both orders, rounding ~eps/h^2 ~ 1e-6 relative for the second)
-
 /// p = o + u U + v V
 pub struct CgmPlane { pub o: V, pub u: V, pub v: V }
 /// p = o + r (cos a X + sin a Y) + v Z, a = u / su, Z = X x Y
@@ -580,7 +577,7 @@ impl Model {
             if r.k != b.len() { return Err(format!("{} bytes after the tolerance section", b.len() - r.k)); }
             m.tol = vec![0.0; m.edges.len()];
             let mut last = None;
-            for row in rows.chunks_exact(12) {
+            for row in rows.as_chunks::<12>().0 {
                 let e = u32::from_le_bytes(row[..4].try_into().unwrap()) as usize;
                 let t = f64::from_le_bytes(row[4..].try_into().unwrap());
                 if e >= m.edges.len() || last.is_some_and(|l| l >= e) { return Err("tolerance edge out of range or not increasing".into()); }
@@ -762,7 +759,7 @@ mod tests {
         let a = [0.0, 0.0, 0.0, 2.0, 3.0, 4.0];
         let mut p = vec![2.0, 0.0, 1.0];
         p.extend_from_slice(&a); p.extend_from_slice(&a);
-        p.extend(std::iter::repeat(0.0).take(24));
+        p.extend(std::iter::repeat_n(0.0, 24));
         p.extend_from_slice(&[0.0, 1.0, 0.0, 1.0]);
         let s = m.surface_from(11, &p).unwrap();
         assert!(close(s.ev(0.4, 0.0).p, [0.0; 3]) && close(s.ev(0.4, 1.0).p, [2.0, 3.0, 4.0]) && close(s.ev(0.4, 2.0).p, [4.0, 6.0, 8.0]));

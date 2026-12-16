@@ -29,7 +29,7 @@ impl<T: Clone> Arena<T> {
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
     pub fn push(&mut self, v: T) -> Id<T> {
-        if self.len % CHUNK == 0 { self.chunks.push(Arc::new(Vec::with_capacity(CHUNK))); }
+        if self.len.is_multiple_of(CHUNK) { self.chunks.push(Arc::new(Vec::with_capacity(CHUNK))); }
         Arc::make_mut(self.chunks.last_mut().unwrap()).push(v);
         self.len += 1;
         Id::new(self.len - 1)
@@ -121,22 +121,6 @@ impl Body {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn clone_shares_chunks_and_edit_copies_only_the_touched_chunk() {
-        let mut a: Arena<Vertex> = Arena::default();
-        for i in 0..10 * CHUNK { a.push(Vertex { p: [i as f64, 0.0, 0.0], tol: 0.0 }); }
-        let mut b = a.clone();
-        assert_eq!(b.shared_chunks(&a), 10);
-        b.get_mut(Id::new(3 * CHUNK + 5)).p[1] = 1.0;
-        assert_eq!(b.shared_chunks(&a), 9);
-        assert_eq!(a.get(Id::new(3 * CHUNK + 5)).p[1], 0.0);
-        assert_eq!(b.get(Id::new(3 * CHUNK + 5)).p[1], 1.0);
-    }
-}
-
 /// union-find over 0..n; the smaller root wins (deterministic)
 pub struct Dsu(Vec<u32>);
 impl Dsu {
@@ -166,4 +150,20 @@ pub fn window(b: &Body, f: Id<Face>) -> Option<[f64; 4]> {
     if !bb.iter().all(|x| x.is_finite()) { return None; }
     let (pu, pv) = (0.05 * (bb[1] - bb[0]) + 1e-9, 0.05 * (bb[3] - bb[2]) + 1e-9);
     Some([bb[0] - pu, bb[1] + pu, bb[2] - pv, bb[3] + pv])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clone_shares_chunks_and_edit_copies_only_the_touched_chunk() {
+        let mut a: Arena<Vertex> = Arena::default();
+        for i in 0..10 * CHUNK { a.push(Vertex { p: [i as f64, 0.0, 0.0], tol: 0.0 }); }
+        let mut b = a.clone();
+        assert_eq!(b.shared_chunks(&a), 10);
+        b.get_mut(Id::new(3 * CHUNK + 5)).p[1] = 1.0;
+        assert_eq!(b.shared_chunks(&a), 9);
+        assert_eq!(a.get(Id::new(3 * CHUNK + 5)).p[1], 0.0);
+        assert_eq!(b.get(Id::new(3 * CHUNK + 5)).p[1], 1.0);
+    }
 }

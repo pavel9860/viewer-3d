@@ -46,13 +46,13 @@ fn part_bound_by(nv: usize, pos: impl Fn(usize) -> [f64; 3], ep: &[f32]) -> Clus
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
     let mut grow = |p: [f64; 3]| for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); };
     for i in 0..nv { grow(pos(i)); }
-    for q in ep.chunks_exact(3) { grow([q[0] as f64, q[1] as f64, q[2] as f64]); }
+    for q in ep.as_chunks::<3>().0 { grow([q[0] as f64, q[1] as f64, q[2] as f64]); }
     if lo[0] > hi[0] { return Cluster { cos: -1.0, sin: 1.0, ..Cluster::default() }; }
     let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
     let mut r2: f64 = 0.0;
     let mut far = |p: [f64; 3]| { let d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]]; r2 = r2.max(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); };
     for i in 0..nv { far(pos(i)); }
-    for q in ep.chunks_exact(3) { far([q[0] as f64, q[1] as f64, q[2] as f64]); }
+    for q in ep.as_chunks::<3>().0 { far([q[0] as f64, q[1] as f64, q[2] as f64]); }
     Cluster { c, rad: crate::own_sqrt(r2) * (1.0 + 1e-9) + 1e-12, cos: -1.0, sin: 1.0, ..Cluster::default() }
 }
 
@@ -103,7 +103,7 @@ pub fn bin_scene(parts: &[Part], insts: &[Inst], mine: &[u32], caches: &mut [Vtx
             }
             ks[..nk].sort_unstable();
         }
-        for k in 0..if sorted { nk } else { mine.len() } {
+        #[allow(clippy::needless_range_loop)] for k in 0..if sorted { nk } else { mine.len() } {
             let slot = if sorted { (ks[k] & 0xffff_ffff) as usize } else { k };
             let (inst, part) = (&insts[mine[slot] as usize], &parts[insts[mine[slot] as usize].part as usize]);
             if !sorted {

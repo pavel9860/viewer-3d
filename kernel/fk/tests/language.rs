@@ -12,7 +12,7 @@ static HEAVY: Mutex<()> = Mutex::new(());
 
 fn go(src: &str) -> Run { let _g = HEAVY.lock().unwrap_or_else(|e| e.into_inner()); run(src, &mut Memo::new(), 2) }
 fn arg_value(r: &Run, name: &str) -> Value {
-    for it in &r.graph.items { if let Item::Let { name: n, arg, .. } = it { if n == name { return (*r.eval.arg(arg)).clone(); } } }
+    for it in &r.graph.items { if let Item::Let { name: n, arg, .. } = it && n == name { return (*r.eval.arg(arg)).clone(); } }
     panic!("no binding {name}");
 }
 fn num(r: &Run, name: &str) -> f64 { match arg_value(r, name) { Value::Num(x) => x, v => panic!("{name} is {v:?}: {:?}", r.diags) } }

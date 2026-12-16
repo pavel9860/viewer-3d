@@ -120,8 +120,8 @@ pub fn merge(stored: Option<Stored>, breps: &[Brep], tree: &str, levels: usize, 
     let mut errs_by_part: Vec<(Vec<f64>, f64)> = vec![];   // (errors of the levels in world units, scale)
     let (mut chord, mut face_next, mut tri_next) = (0f64, 0u32, 0u32);
     let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    if let Some(s) = &stored {
-        if !s.tri.is_empty() {
+    if let Some(s) = &stored
+        && !s.tri.is_empty() {
             let m = brep::tess::Mesh {
                 pos: s.pos.chunks(3).map(|c| [c[0] as f64, c[1] as f64, c[2] as f64]).collect(),
                 tri: s.tri.chunks(3).map(|c| [c[0], c[1], c[2]]).collect(),
@@ -139,7 +139,6 @@ pub fn merge(stored: Option<Stored>, breps: &[Brep], tree: &str, levels: usize, 
             face_next = s.faces.max(s.face.iter().map(|&f| f + 1).max().unwrap_or(0));
             tri_next = m.tri.len() as u32;
         }
-    }
     let mut counts = vec![];
     let (mut text, mut fails) = (tree.to_string(), vec![]);
     for (k, b) in breps.iter().enumerate() {

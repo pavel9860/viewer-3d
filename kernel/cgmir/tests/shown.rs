@@ -39,7 +39,7 @@ fn key_path(key: &str) -> Option<PathBuf> {
 
 fn field(json: &str, key: &str) -> Option<f64> {
     let at = json.find(&format!("\"{key}\":"))? + key.len() + 3;
-    json[at..].split(|c| c == ',' || c == '}').next()?.parse().ok()
+    json[at..].split([',', '}']).next()?.parse().ok()
 }
 
 /// the displayed shells' area against the area of the stored tessellation, within 5 % (CATIA's mesh is coarser than ours)

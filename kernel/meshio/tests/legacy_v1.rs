@@ -22,7 +22,7 @@ impl R<'_> {
         Ok((PartLevel { pos, tri, face, nrm: vec![] }, f + 4 * nt))
     }
     fn corners(&self, o: usize, nt: usize) -> Result<Vec<Corner>, String> {
-        (0..nt).map(|t| { let mut c = [[0f32; 3]; 3]; for k in 0..3 { for a in 0..3 { c[k][a] = self.i16(o + 18 * t + 6 * k + 2 * a)? as f32 / 32767.0; } } Ok(c) }).collect()
+        (0..nt).map(|t| { let mut c = [[0f32; 3]; 3]; #[allow(clippy::needless_range_loop)] for k in 0..3 { #[allow(clippy::needless_range_loop)] for a in 0..3 { c[k][a] = self.i16(o + 18 * t + 6 * k + 2 * a)? as f32 / 32767.0; } } Ok(c) }).collect()
     }
     fn edges(&self, o: usize) -> Result<(Vec<MeshEdge>, usize), String> {
         let (np, ne) = (self.u(o)? as usize, self.u(o + 4)? as usize);

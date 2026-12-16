@@ -390,7 +390,7 @@ fn ir_file(f: &str, out: Option<&String>) -> usize {
     let t = Instant::now();
     let w = match cgm_write::write(&im.body, &cgm_write::Options::default()) { Ok(w) => w, Err(e) => { println!("{:<26} write failed: {e}", base(f)); return 1 } };
     let wr = ms(t);
-    if let Some(o) = out { if let Err(e) = std::fs::write(o, &w.bytes) { println!("{o}: {e}"); return 1; } }
+    if let Some(o) = out && let Err(e) = std::fs::write(o, &w.bytes) { println!("{o}: {e}"); return 1; }
     let tr = Instant::now();
     let m = match Model::read(&w.bytes) { Ok(m) => m, Err(e) => { println!("{:<26} read back failed: {e}", base(f)); return 1 } };
     let rd = ms(tr);

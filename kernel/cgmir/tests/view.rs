@@ -42,8 +42,7 @@ fn stored_and_brep_parts_are_one_file_with_levels_normals_and_edges() {
         Brep { ir: CUBE.to_vec(), world: world([0., 5., 0.], 2.0, true), warning: "b: exact B-rep only".into() },
         Brep { ir: b"not an ir".to_vec(), world: world([0.; 3], 1.0, false), warning: "c: exact B-rep only".into() },
     ];
-    let tree = TREE.replace("@WARN@", "@WARN@");
-    let m = merge(Some(stored), &breps[..2], &tree.replace(",{\"tri\":[@T1@,@N1@],\"face\":[@F1@,@M1@]}", &format!(",{{\"tri\":[@T1@,@N1@],\"face\":[@F1@,@M1@]}}")), 3, cgmir::view::DENSITY, 1);
+    let m = merge(Some(stored), &breps[..2], TREE, 3, cgmir::view::DENSITY, 1);
     let d = meshio::kins2::read(&m.bytes).unwrap();
     assert_eq!((d.parts, d.insts, d.levels), (3, 3, 4));
     assert_eq!(d.chunks[0][0].nt, 1);                      // the stored triangle

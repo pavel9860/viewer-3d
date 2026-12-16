@@ -69,7 +69,7 @@ fn collinear_runs_stay_conforming() {
     // points o + t d as a straight p-curve gives them (not exactly collinear in floating point)
     let run = |a: [f64; 2], b: [f64; 2], n: usize| (0..n).map(move |k| { let t = 0.1 + 0.7 * k as f64 / n as f64; let d = [(b[0] - a[0]) / 0.7, (b[1] - a[1]) / 0.7]; let o = [a[0] - 0.1 * d[0], a[1] - 0.1 * d[1]]; [o[0] + t * d[0], o[1] + t * d[1]] });
     let rect: Vec<[f64; 2]> = run([0.0, 0.0], [12.5, 0.0], 8).chain(run([12.5, 0.0], [12.5, 1.8], 5)).chain(run([12.5, 1.8], [0.0, 1.8], 8)).chain(run([0.0, 1.8], [0.0, 0.0], 5)).collect();
-    conforming("rectangle", &[rect.clone()]);
+    conforming("rectangle", std::slice::from_ref(&rect));
     // with a square hole whose sides are also runs
     let hole: Vec<[f64; 2]> = run([2.0, 0.5], [2.0, 1.2], 3).chain(run([2.0, 1.2], [4.0, 1.2], 4)).chain(run([4.0, 1.2], [4.0, 0.5], 3)).chain(run([4.0, 0.5], [2.0, 0.5], 4)).collect();
     conforming("rectangle with hole", &[rect, hole]);

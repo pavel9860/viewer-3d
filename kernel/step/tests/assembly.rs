@@ -150,7 +150,7 @@ fn placed_mesh_bakes_each_instance_once_tessellated() {
     for e in &m.edges { assert!(e.faces[0] < 3 && e.faces[1] == u32::MAX); }
     // the world vertices: instance transforms applied to (0,0,0) (2,0,0) (0,2,0)
     let world = |i: usize| m.tri[i].map(|v| { let p = m.pos[v as usize]; let q = mulv(p, pl.diag); addv(q, pl.off) });
-    let mut got: Vec<V> = (0..3).flat_map(|i| world(i)).map(|p| p.map(|x| (x * 1e9).round() / 1e9)).collect();
+    let mut got: Vec<V> = (0..3).flat_map(world).map(|p| p.map(|x| (x * 1e9).round() / 1e9)).collect();
     got.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let a_s = rz(std::f64::consts::FRAC_PI_2, [10.0, 0.0, 0.0]);
     let mut want: Vec<V> = [a_s.after(&rz(0.0, [0.0, 0.0, 3.0])), a_s.after(&rz(0.0, [4.0, 0.0, 0.0])), rz(0.0, [0.0, 5.0, 0.0])].iter()
@@ -163,7 +163,7 @@ fn placed_mesh_bakes_each_instance_once_tessellated() {
     for t in 0..3 {
         let p = |k: usize| m.pos[m.tri[t][k] as usize];
         let g = unit(cross(sub(p(1), p(0)), sub(p(2), p(0))));
-        for c in 0..3 { assert!(dot(g, m.nrm[t][c].map(|x| x as f64)) > 0.999999); }
+        for n in m.nrm[t] { assert!(dot(g, n.map(|x| x as f64)) > 0.999999); }
     }
 }
 
@@ -200,7 +200,7 @@ fn mapped_items_place_and_mirror() {
     for t in 0..2 {
         let p = |k: usize| pl.mesh.pos[pl.mesh.tri[t][k] as usize];
         let g = unit(cross(sub(p(1), p(0)), sub(p(2), p(0))));
-        for c in 0..3 { assert!(dot(g, pl.mesh.nrm[t][c].map(|x| x as f64)) > 0.999999, "triangle {t}: winding {g:?} vs normal {:?}", pl.mesh.nrm[t][c]); }
+        for n in pl.mesh.nrm[t] { assert!(dot(g, n.map(|x| x as f64)) > 0.999999, "triangle {t}: winding {g:?} vs normal {n:?}"); }
     }
 }
 

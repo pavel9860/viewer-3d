@@ -288,7 +288,7 @@ pub fn sew(b: &mut Body, tol: f64) -> SewStats {
     let by_dir = |ccw: &mut HashMap<u32, bool>, e: usize| -> bool {
         let f = Id::new(face_of[e] as usize);
         let up = *ccw.entry(f.0).or_insert_with(|| crate::mesh::face_trim(b, f).polygons().iter().map(|p| crate::trim::area(p)).sum::<f64>() >= 0.0);
-        let sense = b.face_coedges(f).find(|ce| ce.edge.ix() == e).map_or(true, |ce| ce.sense);
+        let sense = b.face_coedges(f).find(|ce| ce.edge.ix() == e).is_none_or(|ce| ce.sense);
         sense == up
     };
     // `strict`: only edges whose faces are already joined; `check`: only pairs that agree with the turns so far
@@ -309,7 +309,7 @@ pub fn sew(b: &mut Body, tol: f64) -> SewStats {
         taken[j] = true;
         repl[j] = Some((i, !same));
         if crate::debug("sewpairs") && (face_of[i] != NONE && face_of[j] != NONE) { let src = |e: usize| b.faces.get(Id::new(face_of[e] as usize)).origin.src; if matches!(src(i), 9983 | 23303) || matches!(src(j), 9983 | 23303) { eprintln!("pair faces #{} #{} (strict {strict}, check {check})", src(i), src(j)); } }
-        if let Some((ri, pi, rj, pj, n)) = rel { if ri != rj { turn.join(ri, rj, pi ^ pj ^ n); } }
+        if let Some((ri, pi, rj, pj, n)) = rel && ri != rj { turn.join(ri, rj, pi ^ pj ^ n); }
         if face_of[i] != NONE && face_of[j] != NONE { fs.union(face_of[i], face_of[j]); }
         st.edges_merged += 1;
     };
