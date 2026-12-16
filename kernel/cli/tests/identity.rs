@@ -36,7 +36,7 @@ fn bodies() -> Vec<(&'static str, brep::topo::Body)> {
         ("block", block([0.5, 0.25, 0.125], [1.0, 2.0, 0.5])),
         ("cylinder", cylinder([0.0, 0.0, 1.0], 2.0, 3.0, X, Y, Z)),
         ("sphere", sphere([1.0, 0.5, 0.25], 2.5).unwrap()),
-        // no torus: its tessellation hits the triangle budget (200000 triangles, minutes), a known open defect
+        ("torus", brep::make::torus([0.5, 0.0, 0.25], 3.0, 1.0, X, Y, Z).unwrap()),
         ("pointed_cone", cone([0.0; 3], 2.0, 0.0, 3.0, X, Y, Z).unwrap()),
         ("frustum", cone([0.0; 3], 2.0, 1.0, 3.0, X, Y, Z).unwrap()),
         ("drilled_plate", drilled),

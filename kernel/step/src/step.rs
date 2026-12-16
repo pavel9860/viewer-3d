@@ -355,6 +355,21 @@ fn vertex_box(e: &Model, u: &UnitTable) -> R<(V, V)> {
     Ok((lo, hi))
 }
 
+/// the largest radius of the circles, ellipses and quadric surfaces, in millimetres (a torus: both radii), 0 if there are none
+fn radius_extent(e: &Model, u: &UnitTable) -> R<f64> {
+    let mut best = 0.0f64;
+    for (name, radii) in [("CIRCLE", &[2][..]), ("ELLIPSE", &[2, 3]), ("CYLINDRICAL_SURFACE", &[2]), ("SPHERICAL_SURFACE", &[2]), ("CONICAL_SURFACE", &[2]), ("TOROIDAL_SURFACE", &[2, 3])] {
+        let Some(ty) = e.ty(name) else { continue };
+        for ent in e.ents().iter().filter(|x| x.ty == ty) {
+            let mm = if u.is_mixed() { u.at(e.slot(ent.id)).0 } else { u.global.0 };
+            let a = e.args_of(ent);
+            let sum = radii.iter().map(|&k| a.num(k).map(f64::abs)).sum::<R<f64>>().map_err(|x| x.located(ent.at as usize))?;
+            best = best.max(sum * mm);
+        }
+    }
+    Ok(best)
+}
+
 /// edge geometry computed per EDGE_CURVE: curve and the parameters at its start and end vertex
 struct EdgeBuild { curve: Option<Box<dyn Crv>>, t: [f64; 2], missing: Option<String> }
 
@@ -434,7 +449,12 @@ pub fn import_with(path: &str, workers: usize) -> std::io::Result<Import> {
 pub fn model(raw: &[u8], workers: usize) -> R<(M, f64)> {
     let e = parse(raw, workers)?;
     let u = UnitTable::read(&e);
-    let (lo, hi) = vertex_box(&e, &u)?;
+    let (mut lo, mut hi) = vertex_box(&e, &u)?;
+    // a body whose vertices coincide (a full torus has one) has no vertex box to normalize by: its size comes from the radii
+    if lo[0] <= hi[0] && norm(sub(hi, lo)) <= 1e-9 {
+        let r = radius_extent(&e, &u)?;
+        if r > 0.0 { let c = mulv(addv(lo, hi), 0.5); lo = sub(c, [r; 3]); hi = addv(c, [r; 3]); }
+    }
     let diag = norm(sub(hi, lo)).max(1e-9);
     let tol = if u.global.2 > 0.0 { u.global.2 } else { model_tolerance(&e, &u).unwrap_or(1e-6) };
     Ok((M { e, sc: 1.0 / diag, off: mulv(addv(lo, hi), 0.5), diag, unit: 1.0, u }, tol))
