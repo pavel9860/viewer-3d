@@ -110,15 +110,69 @@ pub fn seg_dist(a: P2, b: P2, c: P2, d: P2) -> f64 {
     pt_seg(a, c, d).min(pt_seg(b, c, d)).min(pt_seg(c, a, b)).min(pt_seg(d, a, b))
 }
 
-/// a parameter direction without a period whose two range ends are the same curve (a seam); sampled at three places
-fn closed_unperiodic(s: &dyn Surf, per: [f64; 2]) -> bool {
+/// the parameter directions without a period whose two range ends are the same curve (a seam); sampled at three places
+fn closed_dirs(s: &dyn Surf) -> [bool; 2] {
     let d = s.dom();
     let size = norm(sub(s.point(d[0], d[2]), s.point(0.5 * (d[0] + d[1]), 0.5 * (d[2] + d[3]))));
-    (0..2).any(|k| per[k] == 0.0 && [0.25, 0.5, 0.75].iter().all(|f| {
+    let per = [s.per_u(), s.per_v()];
+    [0, 1].map(|k| !per[k] && [0.25, 0.5, 0.75].iter().all(|f| {
         let w = d[2 - 2 * k] + f * (d[3 - 2 * k] - d[2 - 2 * k]);
         let at = |x: f64| if k == 0 { s.point(x, w) } else { s.point(w, x) };
         norm(sub(at(d[2 * k]), at(d[2 * k + 1]))) <= 1e-6 * size
     }))
+}
+
+/// a closed surface without a period (a spline whose range ends meet in a seam) seen as periodic across the seam: its
+/// loops then wrap and unwrap as on a cylinder. It evaluates at the parameter reduced into the range. Where the other
+/// parameter has a degenerate end (all of it one point: the tip of a cone), that end is a pole, which the meshing
+/// knows only at the ends of v: a surface closed in v with such an end in u is seen with u and v exchanged (its
+/// normal then points the other way: `flipped`).
+pub struct Seam<'a> { s: &'a dyn Surf, per: [f64; 2], swap: bool, poles: [bool; 2] }
+impl<'a> Seam<'a> {
+    pub fn of(s: &'a dyn Surf) -> Option<Seam<'a>> {
+        let (c, d) = (closed_dirs(s), s.dom());
+        if !c[0] && !c[1] { return None; }
+        let size = norm(sub(s.point(d[0], d[2]), s.point(0.5 * (d[0] + d[1]), 0.5 * (d[2] + d[3]))));
+        // the end of the range of direction k at which the other parameter changes nothing
+        let degenerate = |k: usize, hi: bool| {
+            let at = d[2 * k + hi as usize];
+            let pt = |f: f64| { let w = d[2 - 2 * k] + f * (d[3 - 2 * k] - d[2 - 2 * k]); if k == 0 { s.point(at, w) } else { s.point(w, at) } };
+            let p0 = pt(0.0);
+            [0.2, 0.4, 0.6, 0.8, 1.0].iter().all(|&f| norm(sub(pt(f), p0)) <= 1e-6 * size)
+        };
+        // a surface periodic in one direction and closed in the other (a revolution of a circle) is left to the sheet
+        // choice of its own parametrization: its two covers of one point (a profile circle centred on the axis) tie
+        if s.per_u() || s.per_v() { return None; }
+        let per = [if c[0] { d[1] - d[0] } else { 0.0 }, if c[1] { d[3] - d[2] } else { 0.0 }];
+        if c[0] { return Some(Seam { s, per, swap: false, poles: if c[1] { [false; 2] } else { [degenerate(1, false), degenerate(1, true)] } }); }
+        let (lo, hi) = (degenerate(0, false), degenerate(0, true));
+        if lo || hi { return Some(Seam { s, per: [per[1], 0.0], swap: true, poles: [lo, hi] }); }
+        Some(Seam { s, per, swap: false, poles: [false; 2] })
+    }
+    /// the normal of this view is the reverse of the surface's
+    pub fn flipped(&self) -> bool { self.swap }
+    fn red(&self, u: f64, v: f64) -> (f64, f64) {
+        let (u, v) = if self.swap { (v, u) } else { (u, v) };
+        let d = self.s.dom();
+        let per = if self.swap { [0.0, self.per[0]] } else { self.per };
+        let r = |x: f64, k: usize| if per[k] > 0.0 && (x < d[2 * k] || x > d[2 * k + 1]) { d[2 * k] + (x - d[2 * k]).rem_euclid(per[k]) } else { x };
+        (r(u, 0), r(v, 1))
+    }
+    fn exch(&self, d: D2) -> D2 { if self.swap { D2 { p: d.p, u: d.v, v: d.u, uu: d.vv, uv: d.uv, vv: d.uu } } else { d } }
+}
+impl Surf for Seam<'_> {
+    fn ev(&self, u: f64, v: f64) -> D2 { let (u, v) = self.red(u, v); self.exch(self.s.ev(u, v)) }
+    fn ev1(&self, u: f64, v: f64) -> D2 { let (u, v) = self.red(u, v); self.exch(self.s.ev1(u, v)) }
+    fn point(&self, u: f64, v: f64) -> V { let (u, v) = self.red(u, v); self.s.point(u, v) }
+    fn dom(&self) -> [f64; 4] { let d = self.s.dom(); if self.swap { [d[2], d[3], d[0], d[1]] } else { d } }
+    fn per_u(&self) -> bool { self.per[0] > 0.0 }
+    fn per_v(&self) -> bool { self.per[1] > 0.0 }
+    fn periods(&self) -> [f64; 2] { self.per }
+    fn poles(&self) -> [bool; 2] { self.poles }
+    fn implicit(&self, p: V) -> Option<f64> { self.s.implicit(p) }
+    fn uv_of(&self, p: V) -> [f64; 2] { let q = self.s.uv_of(p); if self.swap { [q[1], q[0]] } else { q } }
+    fn cells(&self) -> [usize; 2] { let c = self.s.cells(); if self.swap { [c[1], c[0]] } else { c } }
+    fn kind(&self) -> SurfKind<'_> { self.s.kind() }
 }
 
 impl Trim {
@@ -171,7 +225,7 @@ impl Trim {
             let walk_tol = sag(e).min(1e-4);
             // the loop's first point may lie on a seam of a closed surface that is not periodic (the same point at both
             // ends of its range): then it takes the end its neighbour on this edge is next to
-            if prev.is_none() && p.len() > 1 && closed_unperiodic(s, t.per) {
+            if prev.is_none() && p.len() > 1 && closed_dirs(s).iter().any(|&c| c) {
                 let w1 = t.unwrap(None, t.uv_near_tol(s, p[1], None, walk_tol));
                 let (g, n) = (t.unwrap(None, t.uv_near_tol(s, p[0], None, walk_tol)), t.unwrap(Some(w1), t.uv_near_tol(s, p[0], Some(w1), walk_tol)));
                 if (0..2).any(|k| t.per[k] == 0.0 && (g[k] - n[k]).abs() > 0.5 * (d[2 * k + 1] - d[2 * k])) { prev = Some(w1); }

@@ -721,3 +721,155 @@ fn a_sphere_cap_bounded_by_one_circle_meshes_to_the_pole() {
     assert!((area - exact).abs() < 0.01 * exact, "area {area} of {exact}");
     assert!(flux > 0.0, "facets face inward: flux {flux}");
 }
+
+/// a closed B-spline surface that is not periodic: the side of a cylinder as a rational quadratic circle (u, ends meeting in a
+/// seam) swept along z (v, degree 1); `rows` of control points per circle point
+fn spline_tube(f: &mut File, r: f64, h: f64) -> u32 {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let ring = [[r, 0.0], [r, r], [0.0, r], [-r, r], [-r, 0.0], [-r, -r], [0.0, -r], [r, -r], [r, 0.0]];
+    let rows: Vec<String> = ring.iter().map(|q| format!("(#{},#{})", f.point([q[0], q[1], 0.0]), f.point([q[0], q[1], h]))).collect();
+    let ws: Vec<String> = (0..9).map(|i| { let x = if i % 2 == 1 { w } else { 1.0 }; format!("({x:?},{x:?})") }).collect();
+    f.add(&format!("(BOUNDED_SURFACE() B_SPLINE_SURFACE(2,1,({}),.UNSPECIFIED.,.F.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(2,2),(0.,1.,2.,3.,4.),(0.,1.),.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(({})) REPRESENTATION_ITEM('') SURFACE())", rows.join(","), ws.join(",")))
+}
+
+/// the circle of radius `r` about the z axis at height `z`, as a closed edge from the vertex at angle `a` as one loop
+fn circle_bound(f: &mut File, r: f64, z: f64, a: f64, along: bool) -> u32 {
+    let v = { let p = f.point([r * a.cos(), r * a.sin(), z]); f.add(&format!("VERTEX_POINT('',#{p})")) };
+    let ax = frame(f, [0.0, 0.0, z]);
+    let c = f.add(&format!("CIRCLE('',#{ax},{r:?})"));
+    let e = f.add(&format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)"));
+    let oe = f.add(&format!("ORIENTED_EDGE('',*,*,#{e},.{}.)", if along { "T" } else { "F" }));
+    let lp = f.add(&format!("EDGE_LOOP('',(#{oe}))"));
+    f.add(&format!("FACE_OUTER_BOUND('',#{lp},.T.)"))
+}
+
+/// the side of a spline tube between two circles, closed but not periodic in u: its loops run from seam to seam (or cross the
+/// seam half way), and the face is the whole strip between them whichever angle their vertices are at
+#[test]
+fn a_closed_non_periodic_spline_tube_between_two_circles_meshes_its_whole_side() {
+    let (r, h) = (5.0, 8.0);
+    for angle in [0.0, std::f64::consts::FRAC_PI_2, 4.0] {
+        let mut f = File::new();
+        let ctx = mm_file(&mut f);
+        let (b0, b1) = (circle_bound(&mut f, r, 0.0, angle, true), circle_bound(&mut f, r, h, angle + 1.0, false));
+        let tube = spline_tube(&mut f, r, h);
+        let face = f.add(&format!("ADVANCED_FACE('',(#{b0},#{b1}),#{tube},.T.)"));
+        let sh = f.add(&format!("OPEN_SHELL('',(#{face}))"));
+        f.rep(&[sh], ctx);
+        let (area, flux, empty) = mesh_area_and_flux(&f, r);
+        let exact = 2.0 * std::f64::consts::PI * r * h;
+        assert_eq!(empty, 0, "angle {angle}");
+        assert!((area - exact).abs() < 0.01 * exact, "angle {angle}: area {area} of {exact}");
+        assert!(flux > 0.0, "angle {angle}: facets face inward, flux {flux}");
+    }
+}
+
+/// the loop of a cone side between the apex (`apex_z`, on the z axis, its vertex `slack` past it) and the rim circle of radius `r` in
+/// the plane z = 0: the rim circle clockwise seen from +z (the face lies below it), then the seam line down and back up
+fn apex_loop(f: &mut File, r: f64, apex_z: f64, slack: f64) -> u32 {
+    let rim = { let p = f.point([r, 0.0, 0.0]); f.add(&format!("VERTEX_POINT('',#{p})")) };
+    let tip = { let p = f.point([0.0, 0.0, apex_z - slack]); f.add(&format!("VERTEX_POINT('',#{p})")) };
+    let ax = frame(f, [0.0; 3]);
+    let circle = f.add(&format!("CIRCLE('',#{ax},{r:?})"));
+    let rim_e = f.add(&format!("EDGE_CURVE('',#{rim},#{rim},#{circle},.T.)"));
+    let (a, d) = (f.point([r, 0.0, 0.0]), f.dir([-r, 0.0, apex_z]));
+    let vec = f.add(&format!("VECTOR('',#{d},1.)"));
+    let line = f.add(&format!("LINE('',#{a},#{vec})"));
+    let seam = f.add(&format!("EDGE_CURVE('',#{rim},#{tip},#{line},.T.)"));
+    // the way back is its own edge: the apex vertex starts it, so the samples that bound a cone include the apex
+    let (a2, d2) = (f.point([0.0, 0.0, apex_z]), f.dir([r, 0.0, -apex_z]));
+    let vec2 = f.add(&format!("VECTOR('',#{d2},1.)"));
+    let line2 = f.add(&format!("LINE('',#{a2},#{vec2})"));
+    let back = f.add(&format!("EDGE_CURVE('',#{tip},#{rim},#{line2},.T.)"));
+    let items: Vec<String> = [(rim_e, "F"), (seam, "T"), (back, "T")].iter().map(|&(e, s)| { let o = f.add(&format!("ORIENTED_EDGE('',*,*,#{e},.{s}.)")); format!("#{o}") }).collect();
+    let lp = f.add(&format!("EDGE_LOOP('',({}))", items.join(",")));
+    f.add(&format!("FACE_OUTER_BOUND('',#{lp},.T.)"))
+}
+
+/// a cone side bounded by its rim and a seam line to the apex and back: the apex vertex lies a hair past the apex (the samples reach
+/// -1e-12 along the axis), which is the apex all the same: it is a pole of the parametrization and the loop closes through it
+#[test]
+fn a_cone_whose_apex_vertex_is_a_hair_past_it_meshes_to_the_apex() {
+    let (r, apex_z) = (3.0, -3.0);
+    let mut f = File::new();
+    let ctx = mm_file(&mut f);
+    let fb = apex_loop(&mut f, r, apex_z, 1e-12);
+    let ax = frame(&mut f, [0.0; 3]);
+    let cone = f.add(&format!("CONICAL_SURFACE('',#{ax},{r:?},0.7853981633974483)"));
+    let face = f.add(&format!("ADVANCED_FACE('',(#{fb}),#{cone},.T.)"));
+    let sh = f.add(&format!("OPEN_SHELL('',(#{face}))"));
+    f.rep(&[sh], ctx);
+    let (area, flux, empty) = mesh_area_and_flux(&f, r);
+    // the lateral area of the cone: the slant length times half the rim circle
+    let exact = std::f64::consts::PI * r * (r * r + apex_z * apex_z).sqrt();
+    assert_eq!(empty, 0);
+    assert!((area - exact).abs() < 0.01 * exact, "area {area} of {exact}");
+    assert!(flux > 0.0, "facets face inward: flux {flux}");
+}
+
+/// a cone as a B-spline surface closed in v (the circle), its u running from the apex row (nine equal points) to the rim: the
+/// apex end is a degenerate edge of the parameter square, a pole the tessellation must close the loop through
+#[test]
+fn a_spline_cone_closed_round_with_a_collapsed_end_meshes_to_its_apex() {
+    let (r, apex_z) = (3.0, -3.0);
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    // clockwise seen from +z, so that du x dv points outward
+    let ring = [[r, 0.0], [r, -r], [0.0, -r], [-r, -r], [-r, 0.0], [-r, r], [0.0, r], [r, r], [r, 0.0]];
+    let mut f = File::new();
+    let ctx = mm_file(&mut f);
+    let apex = f.point([0.0, 0.0, apex_z]);
+    let rows: Vec<String> = [(0, true), (1, false)].iter().map(|&(_, tip)| {
+        let pts: Vec<String> = ring.iter().map(|q| if tip { format!("#{apex}") } else { format!("#{}", f.point([q[0], q[1], 0.0])) }).collect();
+        format!("({})", pts.join(","))
+    }).collect();
+    let ws: Vec<String> = (0..2).map(|_| format!("({})", (0..9).map(|i| format!("{:?}", if i % 2 == 1 { w } else { 1.0 })).collect::<Vec<_>>().join(","))).collect();
+    let surf = f.add(&format!("(BOUNDED_SURFACE() B_SPLINE_SURFACE(1,2,({}),.UNSPECIFIED.,.F.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS((2,2),(3,2,2,2,3),(0.,1.),(0.,1.,2.,3.,4.),.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(({})) REPRESENTATION_ITEM('') SURFACE())", rows.join(","), ws.join(",")));
+    let fb = apex_loop(&mut f, r, apex_z, 0.0);
+    let face = f.add(&format!("ADVANCED_FACE('',(#{fb}),#{surf},.T.)"));
+    let sh = f.add(&format!("OPEN_SHELL('',(#{face}))"));
+    f.rep(&[sh], ctx);
+    let (area, flux, empty) = mesh_area_and_flux(&f, r);
+    let exact = std::f64::consts::PI * r * (r * r + apex_z * apex_z).sqrt();
+    assert_eq!(empty, 0);
+    assert!((area - exact).abs() < 0.01 * exact, "area {area} of {exact}");
+    assert!(flux > 0.0, "facets face inward: flux {flux}");
+}
+
+/// a flat ruled strip between two cubic splines whose parametrization is far from uniform (the parameter ranges are tens of times
+/// the strip's width, the control polygons double back): the strip folds over itself, and a facet's orientation there is no
+/// measure of its error. Its mesh stays within the triangle budget, with no face reported as not meeting the chord.
+#[test]
+fn a_flat_folded_spline_strip_does_not_exhaust_the_triangle_budget() {
+    let row0 = [[21.27, 3.568], [20.40, 3.321], [18.42, 5.557], [13.03, 12.90], [1.470, 10.28], [-4.560, 9.389], [-7.551, 8.245]];
+    let row1 = [[21.27, -1.867], [19.36, -2.469], [13.20, -3.483], [15.47, 9.121], [1.470, 5.587], [-4.560, 4.600], [-7.551, 3.329]];
+    let (mults, knots) = ("(4,1,1,1,4)", "(-34.5,-28.5,-21.4,-9.75,0.)");
+    let mut f = File::new();
+    let ctx = mm_file(&mut f);
+    let pts = |f: &mut File, row: &[[f64; 2]; 7]| -> Vec<u32> { row.iter().map(|q| f.point([q[0], q[1], 0.0])).collect() };
+    let (p0, p1) = (pts(&mut f, &row0), pts(&mut f, &row1));
+    let list = |p: &[u32]| p.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(",");
+    let surf = f.add(&format!("B_SPLINE_SURFACE_WITH_KNOTS('',1,3,(({}),({})),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),{mults},(0.,10.44),{knots},.UNSPECIFIED.)", list(&p0), list(&p1)));
+    let curve = |f: &mut File, p: &[u32]| f.add(&format!("B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,{mults},{knots},.UNSPECIFIED.)", list(p)));
+    let (c0, c1) = (curve(&mut f, &p0), curve(&mut f, &p1));
+    let vert = |f: &mut File, p: u32| f.add(&format!("VERTEX_POINT('',#{p})"));
+    let (v00, v06, v10, v16) = (vert(&mut f, p0[0]), vert(&mut f, p0[6]), vert(&mut f, p1[0]), vert(&mut f, p1[6]));
+    let line = |f: &mut File, a: u32, va: u32, vb: u32| {
+        let d = f.dir([0.0, 1.0, 0.0]);
+        let vec = f.add(&format!("VECTOR('',#{d},1.)"));
+        let l = f.add(&format!("LINE('',#{a},#{vec})"));
+        f.add(&format!("EDGE_CURVE('',#{va},#{vb},#{l},.T.)"))
+    };
+    let (e_start, e_end) = (line(&mut f, p0[0], v00, v10), line(&mut f, p1[6], v16, v06));
+    let (e0, e1) = (f.add(&format!("EDGE_CURVE('',#{v00},#{v06},#{c0},.T.)")), f.add(&format!("EDGE_CURVE('',#{v10},#{v16},#{c1},.T.)")));
+    let items: Vec<String> = [(e_start, "T"), (e1, "T"), (e_end, "T"), (e0, "F")].iter().map(|&(e, s)| { let o = f.add(&format!("ORIENTED_EDGE('',*,*,#{e},.{s}.)")); format!("#{o}") }).collect();
+    let lp = f.add(&format!("EDGE_LOOP('',({}))", items.join(",")));
+    let fb = f.add(&format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
+    let face = f.add(&format!("ADVANCED_FACE('',(#{fb}),#{surf},.T.)"));
+    let sh = f.add(&format!("OPEN_SHELL('',(#{face}))"));
+    f.rep(&[sh], ctx);
+    let im = from_bytes_in(&f.bytes(), 1, Units::Model).unwrap();
+    let faces: Vec<_> = im.body.faces.iter().map(|(i, _)| i).collect();
+    let (mesh, st) = brep::tess::tessellate(&im.body, &faces, &brep::tess::Opts { chord: 0.03, max_tris: 30_000, ..Default::default() }, 1);
+    assert_eq!(st.coarse, 0, "{} triangles", mesh.tri.len());
+    assert!(mesh.tri.len() < 30_000);
+}

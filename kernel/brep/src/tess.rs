@@ -11,7 +11,7 @@ use crate::fxhash::FxMap;
 use crate::par;
 use crate::topo::*;
 use crate::tri::triangulate_src;
-use crate::trim::{Trim, P2};
+use crate::trim::{Seam, Trim, P2};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Opts {
@@ -222,7 +222,8 @@ fn wrap_pairs(tr: &Trim, sf: &dyn Surf, ev: &dyn Fn(P2) -> D2, fi: u32, chord: f
 
 fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
     let fc = b.faces.get(f);
-    let s = fc.surface.as_ref();
+    let sw = Seam::of(fc.surface.as_ref());
+    let s: &dyn Surf = sw.as_ref().map_or(fc.surface.as_ref(), |x| x);
     // ring points and their keys (the ring of a loop is its items' points without each item's last point)
     let mut rings: Vec<Vec<P2>> = vec![];
     let mut rkeys: Vec<Vec<(Key, V)>> = vec![];
@@ -265,6 +266,7 @@ fn face_mesh(b: &Body, fi: u32, f: Id<Face>, o: &Opts, tr: &Trim) -> FaceMesh {
         if cw { rkeys[0].reverse(); }
     }
     if crate::debug_face() == Some(b.faces.get(f).origin.src) {
+        eprintln!("surface dom {:?} per {:?} poles {:?} sense {}", s.dom(), s.periods(), s.poles(), tr.sg);
         for l in &tr.loops { for it in l { eprintln!("item edge #{} sense {} uv {:?} p {:?}", b.edges.get(it.e).origin.src, it.sense, it.uv, it.p); } }
         for r in &rings { eprintln!("ring {}", r.iter().map(|q| format!("{:e} {:e}", q[0], q[1])).collect::<Vec<_>>().join(";")); }
     }
@@ -319,7 +321,7 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     // each face's trim at the current edge tolerances: meshing reuses the last one built (a face is rebuilt only when
     // one of its edges was refined)
     let mut trims: Vec<Option<Trim>> = faces.iter().map(|_| None).collect();
-    let build = |i: usize, sag: &FxMap<Id<Edge>, f64>| { let fc = b.faces.get(faces[i]); Trim::with_edge_sag(b, fc.surface.as_ref(), fc.sense, &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.edge_chord())) };
+    let build = |i: usize, sag: &FxMap<Id<Edge>, f64>| { let fc = b.faces.get(faces[i]); let sw = Seam::of(fc.surface.as_ref()); Trim::with_edge_sag(b, sw.as_ref().map_or(fc.surface.as_ref(), |x| x as &dyn Surf), fc.sense != sw.as_ref().map_or(false, |x| x.flipped()), &b.face_loops(faces[i]), &|e| sag.get(&e).copied().unwrap_or(o.edge_chord())) };
     // the violation each edge showed when last refined, per kind (crossing pairs; bent distance): an edge is refined
     // again only while its violation keeps falling (a face whose edges lie farther off its surface than the chord, or
     // whose loops touch, would otherwise be refined to the round limit for nothing)
@@ -327,8 +329,11 @@ pub fn tessellate(b: &Body, faces: &[Id<Face>], o: &Opts, workers: usize) -> (Me
     for _ in 0..8 {
         let built: Vec<(Trim, Vec<(bool, Id<Edge>, f64)>)> = par::map(todo.len(), workers, |j| {
             let t = build(todo[j], &sag);
+            let fs = b.faces.get(faces[todo[j]]).surface.as_ref();
+            let sw = Seam::of(fs);
+            let sd: &dyn Surf = sw.as_ref().map_or(fs, |x| x);
             let mut v: Vec<(bool, Id<Edge>, f64)> = t.crossing_edges().into_iter().map(|(e, n)| (true, e, n as f64)).collect();
-            v.extend(t.bent_edges(b.faces.get(faces[todo[j]]).surface.as_ref(), o.chord).into_iter().map(|(e, d)| (false, e, d)));
+            v.extend(t.bent_edges(sd, o.chord).into_iter().map(|(e, d)| (false, e, d)));
             (t, v)
         });
         let mut now: FxMap<(bool, Id<Edge>), f64> = FxMap::default();

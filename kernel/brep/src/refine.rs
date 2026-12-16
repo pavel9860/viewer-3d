@@ -286,6 +286,7 @@ pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P
     if !o.flat { m.legalize(all, &mut touched, None, &vm); }
     m.flips = flips;
     let mut queue: VecDeque<usize> = (0..m.tri.len()).collect();
+    let mut folded_left = 2000 + 8 * m.tri.len() as i64;
     let mut out = Outcome::default();
     while let Some(t) = queue.pop_front() {
         let x = m.tri[t];
@@ -325,7 +326,10 @@ pub fn refine_with(ev: &dyn Fn(P2) -> D2, ev1: &dyn Fn(P2) -> D2, uv: &mut Vec<P
         // an error that cannot be measured (the surface does not evaluate there) is no reason to refine: the face is
         // reported coarse instead of filling with points
         if worst.is_nan() || ec.is_nan() { out.coarse = true; continue; }
-        let folded = !sliver_t && m.folded(t);
+        let folded = !sliver_t && folded_left > 0 && m.folded(t);
+        // a triangle refined for its orientation alone: a surface whose parametrization doubles back (a flat ruled strip
+        // between two curves that cross) turns facets over at every scale, so these refinements are limited
+        if folded && same == NONE && worst <= o.chord && ec <= o.chord.max(fixed) { folded_left -= 1; }
         if same == NONE && worst <= o.chord && ec <= o.chord.max(fixed) && !folded { continue; }
         if m.tri.len() + 2 > o.max_tris { out.coarse = true; break; }
         touched.clear();

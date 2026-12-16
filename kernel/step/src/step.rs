@@ -228,6 +228,9 @@ pub fn surface(m: &M, id: u32, pts: &[V]) -> R<Option<(Box<dyn Surf>, &'static s
             if t.abs() < 1e-12 { return Ok(None); }
             let apex = sub(o, mulv(z, r / t));
             let (lo, hi) = range(apex, z);
+            // an end of the samples within rounding of the apex is at it (a boundary through the apex samples to -1e-17, say)
+            let snap = |x: f64| if x.abs() <= 1e-9 * scale { 0.0 } else { x };
+            let (lo, hi) = (snap(lo), snap(hi));
             // a range reaching the apex ends there exactly: the apex is a pole of the parametrization (`Cone::poles`)
             // a range on both sides of the apex covers both nappes (Part 42 lets the radius R + v tan go negative)
             let (v0, v1) = (if lo >= 0.0 { (lo - margin).max(0.0) } else { lo - margin }, if hi <= 0.0 { (hi + margin).min(0.0) } else { hi + margin });
