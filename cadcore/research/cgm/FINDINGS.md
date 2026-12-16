@@ -37,6 +37,15 @@ compact dialect bodies (56 B-rep-only parts); fixed dialect framing (30); sheet-
   that have one) lists the CGM bodies CATIA displays: lists 0 and 1 (5-list form: origin planes +
   results in list 0; 3-list form: results in list 1, planes in list 2). IR v2 has a body table
   (bodies share unchanged shells across versions).
+- Shown bodies, corrected 2026-12-16 (494 CATParts with a stored tessellation and a B-rep, area of the displayed shells against the
+  stored mesh, within 5 %: 471 with lists 0 and 1 and no reference planes, 489 with the rule below): CATIA displays the solids AND the sheets
+  of the bodies in lists 0, 1 and 2 (3-list form: list 1 solids, list 2 sheets; 5-list form: list 0); lists 3 and 4 and bodies only named
+  by the header roots are history. Reference planes (origin planes, axis-system planes: sheets of plane faces 1e6 to 2e7 across, always
+  listed) are not drawn. The 5 left are not shown-body cases: two have
+  faces the decoder skips (14 and 2: 22 % under, none meshed), one is too large to mesh here (202 solids), one agrees at a finer sag
+  (area 201884 at 1e-4 of the diagonal against the stored 201921; 190885 at 1e-3: the thread ripples are under the sag), one has a
+  stored mesh of 272 triangles (exact area 58.3, stored 54.5: the stored mesh is the coarse one). Implemented as
+  `cgmir::cgm_mesh::displayed_shells`.
 - New surfaces: cone 202 (angle u/su, slant v), extrusion 210 (profile p-curve + direction),
   offset 214 (refs[1] base + d along unit(Su x Sv); all 614 checked points), 242/244 carriers.
 - Compact dialect: type codes are one fixed enumeration (cgm.cpp compact_class). 2009Fall bodies

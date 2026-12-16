@@ -1,7 +1,7 @@
 //! A CGM IR as triangles for the viewer: the shown shells tessellated at 1e-3 of the solids' diagonal (the density `cgm` uses, the
 //! one the mesh hashes are made at; the density is chosen under T2.7), grouped by face.
 use crate::cgm::Model;
-use crate::cgm_mesh::{edge_bbox, shown_shells, tessellate_with};
+use crate::cgm_mesh::{displayed_shells, edge_bbox, tessellate_with};
 use brep::tess::{Density, SAG_REL};
 
 /// the density the viewer meshes B-rep parts at unless asked otherwise: `SAG_REL` of the diagonal, the edges at the faces' tolerance (what
@@ -13,20 +13,17 @@ pub const DENSITY: Density = Density { sag_rel: SAG_REL, edge_ratio: 1.0 };
 pub struct Geometry { pub pos: Vec<f32>, pub tri: Vec<u32>, pub face_tris: Vec<u32>, pub failed: usize }
 
 /// the shown shells of an IR tessellated: the mesh and its sag
-fn tessellated(ir: &[u8], d: Density, workers: usize) -> Result<(crate::cgm_mesh::Mesh, f64), String> {
+pub(crate) fn tessellated(ir: &[u8], d: Density, workers: usize) -> Result<(crate::cgm_mesh::Mesh, f64), String> {
     let m = Model::read(ir)?;
     let solids: Vec<usize> = (0..m.shells.len()).filter(|&i| m.shells[i].solid).collect();
     let size = |shells: &[usize]| { let b = edge_bbox(&m, shells); ((b[3] - b[0]).powi(2) + (b[4] - b[1]).powi(2) + (b[5] - b[2]).powi(2)).sqrt() };
     // the tolerance is relative to the solids' size; a part of surfaces only (no solids) takes the size of its shells
-    let all: Vec<usize> = (0..m.shells.len()).collect();
-    let diag = if solids.is_empty() { size(&all) } else { size(&solids) };
+    let shown = displayed_shells(&m);
+    let diag = if solids.is_empty() { size(&shown) } else { size(&solids) };
     let sag = d.sag_rel * if diag.is_finite() && diag > 0.0 { diag } else { 1.0 };
     let tessellate = |m: &Model, sag: f64, shells: &[usize], workers: usize| tessellate_with(m, sag, d.edge_ratio, shells, workers);
-    // the solids the part shows; a part of surfaces only shows its sheets, then all its shells
-    let mut mesh = tessellate(&m, sag, &shown_shells(&m, false), workers);
-    if mesh.tris.is_empty() { mesh = tessellate(&m, sag, &shown_shells(&m, true), workers); }
-    // a part whose bodies are not listed as shown (surfaces only): every shell it has
-    if mesh.tris.is_empty() { mesh = tessellate(&m, sag, &all, workers); }
+    // what CATIA displays: the solids and sheets of the shown bodies without the reference planes (cgm_mesh::displayed_shells)
+    let mesh = tessellate(&m, sag, &shown, workers);
     Ok((mesh, sag))
 }
 

@@ -402,7 +402,7 @@ pub struct Face { pub surface: usize, pub sense: i32, pub loops: Vec<std::ops::R
 /// `solid`: bounds a volume; otherwise a sheet (open surfaces, reference planes)
 pub struct Shell { pub id: u32, pub solid: bool, pub faces: Vec<(usize, i32)> }
 /// a CGM body (versions of a body share unchanged shells); `flags` bit 0: named by the stream
-/// header's roots, bit 1 + j: listed in list j of the part's CATSeeBodyCont
+/// header's roots, bit 1 + j: listed in list j of the part's CATSeeBodyCont (`cgm_mesh::SHOWN_LISTS`: lists 0 to 2 are displayed)
 pub struct Body { pub id: u32, pub flags: u32, pub shells: Vec<usize> }
 pub struct Skip { pub id: u32, pub kind: u32, pub why: String }
 

@@ -188,16 +188,45 @@ pub fn vertex_points(m: &Model, coedges: &[usize], tol: f64) -> HashMap<usize, V
 /// edge samples: parameters as fractions of the first coedge's range, and mesh point indices
 struct EdgeSamples { f: Vec<f64>, idx: Vec<u32> }
 
-/// the shells a part shows: those of the bodies in the first two lists of its CATSeeBodyCont
-/// (solids, and sheets when `sheets`), or every solid when the part lists none. Corpus check against
-/// CATIA's stored tessellation: the shown body is in list 0 (5-list form, with the origin planes) or
-/// list 1 (3-list form; list 2 then holds the origin planes).
+/// Bit mask of `Body::flags`: the bodies listed in the first three lists of the part's CATSeeBodyCont. Corpus check against CATIA's stored
+/// tessellation (494 CATParts with both): the displayed bodies are in list 0 (5-list form, with the reference planes), list 1 (3-list
+/// form: solids) or list 2 (3-list form: the sheets, the reference planes among them); lists 3 and 4 add bodies the file does not
+/// draw. A body only named by the stream header's roots (flag bit 0) is a history version, shown or not as the lists say.
+pub const SHOWN_LISTS: u32 = 0b1110;
+
+/// the shells of the bodies listed as shown (solids, and sheets when `sheets`), or every solid when the part lists none; `displayed_shells`
+/// is what CATIA draws
 pub fn shown_shells(m: &Model, sheets: bool) -> Vec<usize> {
-    let listed: Vec<&Body> = m.bodies.iter().filter(|b| b.flags & 0b110 != 0).collect();
+    let listed: Vec<&Body> = m.bodies.iter().filter(|b| b.flags & SHOWN_LISTS != 0).collect();
     let mut out: Vec<usize> = if listed.is_empty() { (0..m.shells.len()).filter(|&i| m.shells[i].solid).collect() } else { listed.iter().flat_map(|b| b.shells.iter().copied()).filter(|&i| m.shells[i].solid || sheets).collect() };
     out.sort();
     out.dedup();
     out
+}
+
+/// A sheet CATIA keeps as a reference plane (an origin plane, a plane of an axis system): faces that are all planes, cut at a size no
+/// part has (the corpus: 1e6 in an axis system's three planes, 2e6 and 2e7 in the origin planes; the largest real plane sheet is 2.4e5).
+/// CATIA lists them with the shown bodies (list 0 of the 5-list form) but draws them as symbols, never as geometry.
+pub fn is_reference_plane(m: &Model, shell: usize) -> bool {
+    const PLANE: u32 = 1;
+    const SIZE: f64 = 1e6;
+    let sh = &m.shells[shell];
+    if sh.solid || sh.faces.is_empty() || sh.faces.iter().any(|&(f, _)| m.surface_kinds[m.faces[f].surface] != PLANE) { return false; }
+    let b = edge_bbox(m, &[shell]);
+    let mut e = [b[3] - b[0], b[4] - b[1], b[5] - b[2]];
+    e.sort_by(|a, b| a.total_cmp(b));
+    e[1] >= SIZE
+}
+
+/// The shells CATIA displays for a part (CATSeeBodyCont, T6.4): the solids and the sheets of the shown bodies, without the reference
+/// planes (a part may list nothing but reference planes: nothing is shown). A part that lists no body shows its solids, else every shell
+/// it has but the reference planes (surfaces only).
+pub fn displayed_shells(m: &Model) -> Vec<usize> {
+    let keep = |v: Vec<usize>| -> Vec<usize> { v.into_iter().filter(|&i| !is_reference_plane(m, i)).collect() };
+    if m.bodies.iter().any(|b| b.flags & SHOWN_LISTS != 0) { return keep(shown_shells(m, true)); }
+    let solids = shown_shells(m, false);
+    if !solids.is_empty() { return solids; }
+    keep((0..m.shells.len()).collect())
 }
 
 /// bounding box of the shells' edges (each coedge's ends and middle): the part's size, for a tolerance relative to

@@ -1,12 +1,13 @@
-//! cgm IR... [--sag S] [--edge-ratio R] [--quality] [--sheets] [--all-solids] [--bodies] [--stl OUT.stl] [--out DIR]
+//! cgm IR... [--sag S] [--edge-ratio R] [--quality] [--sheets] [--all-solids] [--bodies] [--shells] [--stl OUT.stl] [--out DIR]
 //!
 //! Meshes CATIA CGM B-reps (IR from `cadcli cgm PART OUT`) and prints one JSON line per part:
 //! faces, left-out faces, triangles, area, volume, closure. By default the shells the part shows
-//! (`cgm_mesh::shown_shells`); `--all-solids` meshes every solid; `--bodies` prints one line per body
+//! (`cgm_mesh::displayed_shells`: the solids and sheets of the shown bodies, no reference planes; `--sheets`: the old
+//! `shown_shells` with all sheets); `--all-solids` meshes every solid; `--bodies` prints one line per body
 //! with the volume of its solids and its flags instead. `--out DIR` also writes DIR/NAME.kin2, the viewer's display file
 //! (`meshio::kins2`) with detail levels, per-corner surface normals and the B-rep edges, as the STEP path does.
 use cgmir::cgm::Model;
-use cgmir::cgm_mesh::{shown_shells, stats, tessellate};
+use cgmir::cgm_mesh::{displayed_shells, shown_shells, stats, tessellate};
 use std::io::Write;
 use std::time::Instant;
 
@@ -34,6 +35,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut files = vec![];
     let (mut sag_rel, mut stl, mut sheets, mut all, mut bodies, mut out) = (brep::tess::SAG_REL, None, false, false, false, None);
+    let mut shells_mode = false;
     let (mut edge_ratio, mut quality) = (1.0f64, false);
     let mut i = 0;
     while i < args.len() {
@@ -46,11 +48,12 @@ fn main() {
             "--sheets" => sheets = true,
             "--all-solids" => all = true,
             "--bodies" => bodies = true,
+            "--shells" => shells_mode = true,
             f => files.push(f.to_string()),
         }
         i += 1;
     }
-    if files.is_empty() { eprintln!("usage: cgm IR... [--sag S] [--edge-ratio R] [--quality] [--sheets] [--all-solids] [--bodies] [--stl OUT.stl] [--out DIR]"); std::process::exit(2); }
+    if files.is_empty() { eprintln!("usage: cgm IR... [--sag S] [--edge-ratio R] [--quality] [--sheets] [--all-solids] [--bodies] [--shells] [--stl OUT.stl] [--out DIR]"); std::process::exit(2); }
     let mut bad = 0;
     for f in &files {
         let t0 = Instant::now();
@@ -60,9 +63,23 @@ fn main() {
         };
         let solids: Vec<usize> = (0..m.shells.len()).filter(|&i| m.shells[i].solid).collect();
         // sag relative to the size of the solids' edge end points
-        let b = cgmir::cgm_mesh::edge_bbox(&m, &solids);
+        let b = cgmir::cgm_mesh::edge_bbox(&m, &if solids.is_empty() { displayed_shells(&m) } else { solids.clone() });
         let diag = ((b[3] - b[0]).powi(2) + (b[4] - b[1]).powi(2) + (b[5] - b[2]).powi(2)).sqrt();
         let sag = sag_rel * if diag.is_finite() && diag > 0.0 { diag } else { 1.0 };
+        if shells_mode {
+            // one line per shell: the bodies that list it (id:flags), solid or sheet, faces, mesh area and box, surface kinds
+            for (si, sh) in m.shells.iter().enumerate() {
+                let t1 = Instant::now();
+                let st = stats(&tessellate(&m, sag, &[si], WORKERS));
+                let ms = t1.elapsed().as_secs_f64() * 1e3;
+                let owners: Vec<String> = m.bodies.iter().filter(|bd| bd.shells.contains(&si)).map(|bd| format!("{}:{}", bd.id, bd.flags)).collect();
+                let mut kinds: Vec<u32> = sh.faces.iter().map(|&(f, _)| m.surface_kinds[m.faces[f].surface]).collect();
+                kinds.sort();
+                kinds.dedup();
+                println!("{{\"shell\":{si},\"id\":{},\"solid\":{},\"bodies\":{:?},\"faces\":{},\"area\":{},\"volume\":{},\"bbox\":[{}],\"kinds\":{:?},\"ms\":{:.0}}}", sh.id, sh.solid, owners, sh.faces.len(), num(st.area), num(st.volume), st.bbox.map(num).join(","), kinds, ms);
+            }
+            continue;
+        }
         if bodies {
             for bd in &m.bodies {
                 let sh: Vec<usize> = bd.shells.iter().copied().filter(|&i| m.shells[i].solid).collect();
@@ -72,7 +89,7 @@ fn main() {
             continue;
         }
         if brep::debug("gaps") { for (k, (n, g)) in cgmir::cgm_mesh::edge_gaps(&m) { eprintln!("{f}: gap (surface, p-curve) {:?} x {:?}: {n} edges, max {:.1e} of diag", k[0], k[1], g / sag * sag_rel); } }
-        let shells = if all { solids.clone() } else { shown_shells(&m, sheets) };
+        let shells = if all { solids.clone() } else if sheets { shown_shells(&m, true) } else { displayed_shells(&m) };
         let tq = Instant::now();
         let mesh = cgmir::cgm_mesh::tessellate_with(&m, sag, edge_ratio, &shells, WORKERS);
         let tq = tq.elapsed().as_secs_f64() * 1e3;
