@@ -205,7 +205,7 @@ Open beyond the task list: T0.5 `preview_test` middle click not reproducible (20
 Baseline failures (not regressions): `cargo test` none (2026-12-15); `ctest` `corpus` (15 overwritten CATParts, U5) and `perf` (timing under load); `render_test` time budgets on a loaded host. Node tests (`files_test`, `pool_test`, `scene_test`, `pick_test`) use git-ignored fixtures in `kernel/web/fixtures/` and `kernel/web/meshes/`. CI never ran on GitHub.
 
 Rules:
-- Push only `git push origin main:refs/heads/phase0-cleanup`; never to `main`, no tags.
+- Push to `main` is allowed (2026-12-16); no tags. Agents: max 16 GB RAM and 6 workers in total (`systemd-run --user --scope -p MemoryMax=...`), temp files only in their own scratch folder, deleted when done.
 - Test server: `PORT=18431 python3 kernel/web/serve.py`, stop with `fuser -k 18431/tcp` (never `pkill -f`; port 8765 is another project). Browser tests: `preview_test.html`, `files_ui_test.html`, `present_test.html`, `gl_instanced_test.html`, `pick_test.html`.
 - Emscripten 7.0.0 in `~/emsdk` (`source ~/emsdk/emsdk_env.sh`); rebuild the git-ignored WASM outputs (`web/k.wasm`, `kbrep.wasm`, `cadcore.wasm`, `cadcore.js`) after pulling.
 - `tools/private_guard.py` (git hooks) refuses sample and file names in commits: use neutral names.
