@@ -27,8 +27,11 @@ const PATHS = {
   fly: `<path ${S} d="M3 13l18-9-6 17-3-7z M12 14l9-10"/>`,
   examine: `<ellipse ${S} cx="12" cy="12" rx="9" ry="4" transform="rotate(-25 12 12)"/><circle ${S} cx="12" cy="12" r="2.4" fill="currentColor"/>`,
   // spec-tree symbols
-  product: `<path ${S} d="M4 7h16v12H4zM8 7V4h8v3"/>`,
-  part: `<path ${S} d="M12 3l8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 4.5 8-4.5M12 12v9"/>`,
+  // Product: an assembly of two cubes under a frame; Part: one cube with a tag; Body: a solid block; Geometrical set: a folder with a curve and a point
+  product: `<path ${S} d="M3 9l5-2.5 5 2.5v5.5l-5 2.5-5-2.5z M3 9l5 2.5 5-2.5 M8 11.5V17"/><path ${S} stroke="${ACC}" d="M13 13l4-2 4 2v4.5l-4 2-4-2z M13 13l4 2 4-2 M17 15v4.5"/>`,
+  part: `<path ${S} d="M12 3l8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 4.5 8-4.5M12 12v9"/><path ${S} stroke="${ACC}" d="M12 3l8 4.5-8 4.5-8-4.5z" fill="${ACC}" fill-opacity=".3"/>`,
+  body: `<path ${S} d="M4 9l8-4 8 4v8l-8 4-8-4z M4 9l8 4 8-4 M12 13v8" fill="currentColor" fill-opacity=".18"/>`,
+  geoset: `<path ${S} d="M3 7h6l2 2h10v10H3z"/><path ${S} stroke="${ACC}" d="M6 16c3-6 6 2 9-4"/><circle ${S} stroke="${ACC}" cx="16.5" cy="12" r="1.2"/>`,
   instance: `<path ${S} d="M5 6h10v10H5z M9 10h10v10H9z"/>`,
   // Selection filter: a pointer arrow; selection trap: a dashed rectangle with a pointer
   select: `<path ${S} d="M6 3l12 8-5.2 1.2L10 18z"/>`,

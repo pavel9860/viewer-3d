@@ -38,7 +38,7 @@ const VIEW_NAMES = { iso: 'Isometric View', front: 'Front View', back: 'Back Vie
 
 const S = {
   look: newLook(0), fileColors: true, model: null, name: '', inst: [], view: N.newView(), style: 'half', custom: { edges: true, smooth: 'half', fill: true },
-  hidden: null, selected: null, mv: 0, hv: 0, savedViews: [], info: null, warnings: [], nodeWarnings: [], tool: null, normalMode: false, zoomArea: false, animate: true, anim: null, dirty: false, busy: 0, idle: null, treeShown: true, compass: true, triad: true,
+  hidden: null, selected: new Uint8Array(0), node: null, treeZoom: 1, cmdTip: '', mv: 0, hv: 0, savedViews: [], info: null, warnings: [], nodeWarnings: [], tool: null, normalMode: false, zoomArea: false, animate: true, anim: null, dirty: false, busy: 0, idle: null, treeShown: true, compass: true, triad: true,
   section: { on: false, n: [0, 0, 1], d: 0, caps: true, curves: true, key: 0 }, secPick: false, secMove: false,
 };
 const mouse = new N.Mouse();
@@ -68,7 +68,7 @@ let popup = null;
 function dropPopup() { if (popup) { popup.remove(); popup = null; } }
 function closePopup() { dropPopup(); for (const x of document.querySelectorAll('#menubar .open')) x.classList.remove('open'); }
 /** a menu at (x, y); items: { label, act, key, checked, disabled, sep, head } (a function for a dynamic state) */
-function showMenu(items, x, y, up = false) {
+function showMenu(items, x, y, up = false, left = false) {
   dropPopup();
   const p = el('div', 'popup');
   for (const it of items) {
@@ -82,7 +82,7 @@ function showMenu(items, x, y, up = false) {
   }
   document.body.append(p);
   const w = p.offsetWidth, h = p.offsetHeight;
-  p.style.left = Math.max(2, Math.min(x, innerWidth - w - 2)) + 'px';
+  p.style.left = Math.max(2, Math.min(left ? x - w : x, innerWidth - w - 2)) + 'px';
   p.style.top = Math.max(2, up ? y - h : Math.min(y, innerHeight - h - 2)) + 'px';
   popup = p;
   return p;
@@ -109,20 +109,34 @@ function setLook(ids, { color, alpha } = {}) {
 }
 /** back to the file's or default colour and full opacity (no ids: every instance) */
 function resetLook(ids) { setLook(ids || S.inst.map((_, i) => i), { color: null, alpha: 1 }); }
-function propertiesDialog() {
-  const ids = selectedIds();
-  if (!ids.length) return msg('Select an object first', true);
-  const i0 = ids[0], ov = S.look.ov, own = ov[4 * i0] >= 0, hex = c => '#' + [0, 1, 2].map(k => Math.round(c[k] * 255).toString(16).padStart(2, '0')).join('');
+/** Edit > Properties: the node's data (name, type, path, file, release / format, counts, visibility, warnings, file properties) and the colour and transparency of its instances */
+function propertiesDialog(node) {
+  if (!(node && node.kids)) node = currentNode();
+  const ids = node ? instsOf(node) : selectedIds();
+  if (!node && !ids.length) return msg('Select an object first', true);
+  const i0 = ids[0], ov = S.look.ov, own = ids.length && ov[4 * i0] >= 0, hex = c => '#' + [0, 1, 2].map(k => Math.round(c[k] * 255).toString(16).padStart(2, '0')).join('');
   const b = el('div');
-  b.innerHTML = `<div>${ids.length} object${ids.length > 1 ? 's' : ''}: ${S.inst[i0].name || ''}</div>
+  let html = '';
+  if (node) {
+    const pr = Object.fromEntries((node.props || []).map(([k, v]) => [String(k).toLowerCase(), String(v)]));
+    const tri = ids.reduce((a, i) => a + S.inst[i].tri[1], 0), hid = ids.length && S.hidden ? ids.filter(i => S.hidden[i]).length : 0;
+    const nw = (node.warnings || []).concat(node._parent ? [] : S.warnings || []);
+    const rows = [['Name', node.name], ['Type', KINDS[node._kind]], ['Path', nodePath(node)], ['File', pr.file || pr.path || S.name], ['Release / format', pr.release || pr.version || S.info.format],
+      ['Instances', ids.length], ['Triangles', tri.toLocaleString('en-US')], ['Visibility', !ids.length ? 'no geometry' : hid === 0 ? 'shown' : hid === ids.length ? 'hidden' : `${hid} of ${ids.length} hidden`],
+      ...(node.props || []).filter(([k]) => !/^(file|path|release|version|kind|type|node kind)$/i.test(k)).map(([k, v]) => [k, v]), ['Warnings', nw.length ? nw.join('; ') : 'none']];
+    html += '<table class="prt">' + rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('') + '</table>';
+  }
+  if (ids.length) html += `<div>${ids.length} object${ids.length > 1 ? 's' : ''}: ${esc(S.inst[i0].name || '')}</div>
     <label><input type="checkbox" id="pr-own" ${own ? 'checked' : ''}> Own colour <input type="color" id="pr-col" value="${own ? hex(ov.subarray(4 * i0, 4 * i0 + 3)) : '#d2d2ff'}"></label>
     <label>Transparency <input type="range" id="pr-tr" min="0" max="95" value="${Math.round((1 - ov[4 * i0 + 3]) * 100)}"> <span id="pr-trv"></span></label>`;
-  const tv = b.querySelector('#pr-trv'), tr = b.querySelector('#pr-tr'); tr.oninput = () => { tv.textContent = tr.value + ' %'; }; tr.oninput();
+  b.innerHTML = html;
+  const tr = b.querySelector('#pr-tr');
+  if (tr) { const tv = b.querySelector('#pr-trv'); tr.oninput = () => { tv.textContent = tr.value + ' %'; }; tr.oninput(); }
   const apply = () => {
     const h = b.querySelector('#pr-col').value, c = [1, 3, 5].map(k => parseInt(h.slice(k, k + 2), 16));
     setLook(ids, { color: b.querySelector('#pr-own').checked ? c : null, alpha: 1 - tr.value / 100 }); msg('Properties applied');
   };
-  dialog('Properties', b, [['OK', apply], ['Reset', () => { resetLook(ids); msg('Colour and transparency reset'); }], ['Cancel']]);
+  dialog('Properties', b, ids.length ? [['OK', apply], ['Reset', () => { resetLook(ids); msg('Colour and transparency reset'); }], ['Cancel']] : [['OK']]);
 }
 
 // ---- drawing ------------------------------------------------------------------------------------------------------
@@ -387,32 +401,78 @@ ondrop = async e => {
 // ---- the specification tree -----------------------------------------------------------------------------------------
 let treeRoot = null, rowOf = new Map();
 function instsOf(n) { if (!n._i) n._i = [...(n.inst >= 0 ? [n.inst] : []), ...n.kids.flatMap(instsOf)]; return n._i; }
+/** the kind of a node (the file's `kind`/`type` property when a writer gives one): product, part, body or geoset; else from the shape of the tree */
+const KINDS = { product: 'Product', part: 'Part', body: 'Body', geoset: 'Geometrical Set' };
+function nodeKind(n, parent) {
+  const pr = Object.fromEntries((n.props || []).map(([k, v]) => [String(k).toLowerCase(), String(v)]));
+  const t = (pr.kind || pr.type || pr['node kind'] || '').toLowerCase().replace(/[^a-z]/g, '');
+  if (/^(product|assembly)$/.test(t)) return 'product'; if (t === 'part') return 'part'; if (t === 'body' || t === 'partbody') return 'body';
+  if (/^(geometricalset|geometricset|geoset|set|hybridbody)$/.test(t)) return 'geoset';
+  if (n.kids.length) return n.inst >= 0 ? 'part' : 'product';
+  return !parent ? 'body' : parent._kind === 'part' ? 'body' : 'part';
+}
+const nodePath = n => { const out = []; for (let x = n; x; x = x._parent) out.unshift(x.name); return out.join(' / '); };
+let nodeUi = new Map();   // node -> { car, kids, row, depth }
 function buildTree(root) {
-  treeRoot = root; rowOf = new Map();
+  treeRoot = root; rowOf = new Map(); nodeUi = new Map(); S.node = null;
   const host = $('tree'); host.innerHTML = '';
-  const build = (n, depth, open) => {
+  const inner = el('div'); inner.id = 'treein'; inner.style.zoom = S.treeZoom;
+  const build = (n, depth, open, parent) => {
+    n._parent = parent || null; n._kind = nodeKind(n, parent);
     const wrap = el('div'), row = el('div', 'row'), has = n.kids.length > 0;
     row.style.paddingLeft = 4 + depth * 14 + 'px';
     const car = el('span', 'caret' + (has ? (open ? ' open' : '') : ' none'), icon('caret', 10));
-    row.append(car, el('span', '', icon(n.kids.length ? (depth === 0 ? 'product' : 'product') : (n.inst >= 0 ? 'part' : 'instance'), 15).replace('<svg', '<svg class="ic"')));
+    const ic = el('span', 'kind', icon(n._kind, 15).replace('<svg', '<svg class="ic"')); ic.dataset.kind = n._kind;
+    row.append(car, ic);
     const label = n.name.length > 70 ? n.name.slice(0, 34) + '...' + n.name.slice(-30) : n.name;
     const lb = el('span', '', label.replace(/</g, '&lt;')); lb.title = n.name; row.append(lb);
     const kids = el('div', 'kids' + (open ? ' open' : ''));
-    car.onclick = e => { e.stopPropagation(); if (!has) return; const o = kids.classList.toggle('open'); car.classList.toggle('open', o); };
-    row.onclick = e => { select(instsOf(n), e.ctrlKey || e.metaKey ? true : e.shiftKey ? 'add' : false); };
+    nodeUi.set(n, { car, kids, row, depth });
+    car.onclick = e => { e.stopPropagation(); if (has) setOpen(n, !kids.classList.contains('open')); };
+    row.onclick = e => { S.node = n; select(instsOf(n), e.ctrlKey || e.metaKey ? true : e.shiftKey ? 'add' : false); S.node = n; if (!instsOf(n).length) msg(`${KINDS[n._kind]}: ${n.name}`); };
     row.ondblclick = () => { if (has) car.onclick(new Event('x')); else zoomTo(instsOf(n)); };
     row.oncontextmenu = e => {
-      e.preventDefault();
-      if (!instsOf(n).every(i => S.selected[i])) select(instsOf(n), false);
-      showMenu([{ label: 'Properties...', act: propertiesDialog }, { label: 'Reset colour and transparency', act: () => resetLook(instsOf(n)) }, { sep: 1 }, { label: 'Hide', act: () => setHiddenOf(instsOf(n), true) }, { label: 'Show', act: () => setHiddenOf(instsOf(n), false) }, { label: 'Hide others', act: hideOthers }, { sep: 1 }, { label: 'Zoom to', act: () => zoomTo(instsOf(n)) }, { label: 'Show all', act: showAll }], e.clientX, e.clientY);
+      e.preventDefault(); S.node = n;
+      if (instsOf(n).length && !instsOf(n).every(i => S.selected[i])) { select(instsOf(n), false); S.node = n; }
+      showMenu(treeMenu(n), e.clientX, e.clientY);
     };
     rowOf.set(n, row);
     wrap.append(row);
-    if (has) { for (const k of n.kids) kids.append(build(k, depth + 1, depth < 1)); wrap.append(kids); }
+    if (has) { for (const k of n.kids) kids.append(build(k, depth + 1, depth < 1, n)); wrap.append(kids); }
     return wrap;
   };
-  host.append(build(root, 0, true));
+  inner.append(build(root, 0, true, null)); host.append(inner);
   paintTree();
+}
+const treeMenu = n => [
+  { label: 'Properties...', act: () => propertiesDialog(n) }, { label: 'Reset colour and transparency', disabled: !instsOf(n).length, act: () => resetLook(instsOf(n)) }, { sep: 1 },
+  { label: 'Hide', disabled: !instsOf(n).length, act: () => setHiddenOf(instsOf(n), true) }, { label: 'Show', disabled: !instsOf(n).length, act: () => setHiddenOf(instsOf(n), false) }, { label: 'Hide others', disabled: !instsOf(n).length, act: hideOthers }, { sep: 1 },
+  { label: 'Zoom to', disabled: !instsOf(n).length, act: () => zoomTo(instsOf(n)) }, { label: 'Expand all below', disabled: !n.kids.length, act: () => expandBelow(n, true) }, { label: 'Collapse below', disabled: !n.kids.length, act: () => expandBelow(n, false) },
+];
+/** open or close one node's branch */
+function setOpen(n, open) { const u = nodeUi.get(n); if (!u || !n.kids.length) return; u.kids.classList.toggle('open', open); u.car.classList.toggle('open', open); }
+function expandBelow(n, open) { setOpen(n, open); for (const k of n.kids) expandBelow(k, open); }
+/** CATIA's Expand First Level / Second Level / All Levels: nodes above `levels` are open, the rest closed (Infinity: all); 0 collapses the tree */
+function expandLevels(levels) {
+  if (!treeRoot) return;
+  const go = (n, d) => { setOpen(n, d < levels); n.kids.forEach(k => go(k, d + 1)); };
+  go(treeRoot, 0); msg(levels === 0 ? 'Tree collapsed' : levels === Infinity ? 'Tree expanded: all levels' : `Tree expanded: ${levels} level${levels > 1 ? 's' : ''}`);
+}
+/** the rows that show: a row is visible when every ancestor is open */
+const treeOpenCount = () => [...nodeUi].filter(([n]) => { for (let p = n._parent; p; p = p._parent) if (!nodeUi.get(p).kids.classList.contains('open')) return false; return true; }).length;
+function treeZoom(f) { S.treeZoom = Math.max(0.5, Math.min(3, f === 1 ? 1 : S.treeZoom * f)); const t = $('treein'); if (t) t.style.zoom = S.treeZoom; msg(`Tree zoom ${Math.round(S.treeZoom * 100)} %`); }
+// the tree: Ctrl + wheel zooms it, the middle button drags it (the wheel alone scrolls it)
+$('tree').addEventListener('wheel', e => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); treeZoom(e.deltaY < 0 ? 1.1 : 1 / 1.1); } }, { passive: false });
+let treePan = null;
+$('tree').addEventListener('mousedown', e => { if (e.button === 1) { e.preventDefault(); e.stopPropagation(); treePan = { x: e.clientX, y: e.clientY }; } });
+addEventListener('mousemove', e => { if (!treePan) return; const t = $('tree'); t.scrollLeft -= e.clientX - treePan.x; t.scrollTop -= e.clientY - treePan.y; treePan = { x: e.clientX, y: e.clientY }; });
+addEventListener('mouseup', e => { if (e.button === 1) treePan = null; });
+/** the node the Properties command describes: the clicked node while its instances are the selection, else the leaf of a single selected instance */
+function currentNode() {
+  const ids = selectedIds();
+  if (S.node && instsOf(S.node).length && instsOf(S.node).length === ids.length && instsOf(S.node).every(i => S.selected[i])) return S.node;
+  if (ids.length === 1) return [...rowOf.keys()].find(n => n.inst === ids[0]) || null;
+  return null;
 }
 function paintTree() {
   if (!treeRoot) return;
@@ -536,6 +596,16 @@ function toggleTool(t) { S.tool = S.tool === t ? null : t; mouse.leftRotates = !
 function normalView() {
   S.normalMode = !S.normalMode; cv.style.cursor = S.normalMode ? 'crosshair' : '';
   syncToolbar(); msg(S.normalMode ? 'Normal View: click a face' : 'Select an object or a command');
+}
+const SHORTCUTS = [
+  ['File', 'Ctrl+O', 'Open files'], ['File', 'I', 'Notes and file information'],
+  ['Edit', 'Ctrl+A', 'Select all'], ['Edit', 'Esc', 'Clear selection; end a command, a menu or a dialog'], ['Edit', 'Alt+Enter', 'Properties of the selection or the tree node'], ['Edit', 'H', 'Hide / Show the selection'], ['Edit', 'Enter', 'Close a polygon trap'],
+  ['View', 'F', 'Fit All In'], ['View', 'Z', 'Zoom Area'], ['View', 'N', 'Normal View'], ['View', 'S', 'Next render style'],
+  ['View', '1 2 3 4 5 6', 'Front, Back, Top, Bottom, Left, Right view'], ['View', '7', 'Isometric view'],
+  ['Tree', 'Ctrl+wheel', 'Tree zoom'], ['Tree', 'Middle drag', 'Pan the tree'], ['Tree', 'Double click', 'Expand or collapse a branch; on a leaf: zoom to it'], ['Help', '?', 'This list'],
+];
+function helpShortcuts() {
+  dialog('Keyboard shortcuts', '<table class="prt">' + SHORTCUTS.map(([g, k, d]) => `<tr><td>${g}</td><td><b>${esc(k)}</b></td><td>${esc(d)}</td></tr>`).join('') + '</table>');
 }
 const optionsDialog = () => {
   const o = $('optionsbody'); o.hidden = false;
@@ -683,18 +753,20 @@ function syncSection() {
   P.querySelector('#sec-off').value = k.on && S.model ? +sectionFile().toPrecision(7) : 0;
   P.querySelector('#sec-caps').checked = k.caps; P.querySelector('#sec-curves').checked = k.curves;
   P.querySelector('#sec-move').classList.toggle('act', S.secMove); P.querySelector('#sec-face').classList.toggle('act', S.secPick);
+  syncStatus();
   for (const id of ['sec-off', 'sec-m', 'sec-p', 'sec-flip', 'sec-move', 'sec-off-btn']) P.querySelector('#' + id).disabled = !k.on;
 }
 
 // ---- menus and toolbar --------------------------------------------------------------------------------------------------
 const noModel = () => !S.model;
 const MENUS = {
-  Start: [{ label: 'Viewer', checked: true }, { sep: 1 }, { label: 'Mechanical Design', disabled: true }, { label: 'Shape', disabled: true }, { label: 'Analysis & Simulation', disabled: true }],
+  Start: [{ label: 'Viewer', checked: true, act: () => msg('Workbench: Viewer (examine, select, section, measure; no editing)') }, { sep: 1 }, { label: 'Mechanical Design', disabled: true }, { label: 'Shape', disabled: true }, { label: 'Analysis & Simulation', disabled: true }],
   File: [
     { label: 'Open...', key: 'Ctrl+O', act: () => $('pickfiles').click() }, { label: 'Open folder...', act: () => $('pickdir').click() },
     { sep: 1 }, { label: 'Notes and file information', key: 'I', disabled: () => !S.info, checked: () => $('notes').classList.contains('on'), act: toggleNotes }, { label: 'Save picture (PNG)...', disabled: noModel, act: pictureDialog },
   ],
   Edit: [
+    { label: 'Select all', key: 'Ctrl+A', disabled: noModel, act: () => select(S.inst.map((_, i) => i), false) },
     { label: 'Clear selection', key: 'Esc', disabled: () => !sel.count(), act: () => select([], false) },
     { head: 'Selection filter' }, ...FILTERS.map(f => ({ label: f[0].toUpperCase() + f.slice(1), checked: () => sel.filter === f, disabled: noModel, act: () => sel.setFilter(f) })),
     { head: 'Selection trap' }, ...Object.entries(TRAPS).map(([k, v]) => ({ label: v, checked: () => sel.trap === k, disabled: noModel, act: () => { sel.setTrap(sel.trap === k ? null : k); syncToolbar(); } })),
@@ -707,16 +779,21 @@ const MENUS = {
     { label: 'Normal View', key: 'N', disabled: noModel, checked: () => S.normalMode, act: normalView }, { sep: 1 }, { head: 'Render Style' },
     ...Object.entries(STYLES).map(([k, v]) => ({ label: v.label, checked: () => S.style === k, disabled: noModel, act: () => setStyle(k) })),
     { sep: 1 }, { label: 'Saved Views...', disabled: noModel, act: viewsDialog }, { head: 'Named Views' }, ...Object.entries(VIEW_NAMES).map(([k, v], i) => ({ label: v, key: String(k === 'iso' ? 7 : ['front', 'back', 'top', 'bottom', 'left', 'right'].indexOf(k) + 1), disabled: noModel, act: () => setView(k) })),
-    { sep: 1 }, { label: 'Specification tree', checked: () => S.treeShown, act: () => { S.treeShown = !S.treeShown; $('main').classList.toggle('notree', !S.treeShown); redraw(); } },
+    { sep: 1 }, { label: 'Hide / Show', key: 'H', disabled: noModel, act: hideShow }, { label: 'Swap visible space', disabled: noModel, act: swapVisible },
+    { sep: 1 }, { head: 'Specification tree' },
+    { label: 'Expand first level', disabled: () => !treeRoot || !S.treeShown, act: () => expandLevels(1) }, { label: 'Expand second level', disabled: () => !treeRoot || !S.treeShown, act: () => expandLevels(2) },
+    { label: 'Expand all levels', disabled: () => !treeRoot || !S.treeShown, act: () => expandLevels(Infinity) }, { label: 'Collapse tree', disabled: () => !treeRoot || !S.treeShown, act: () => expandLevels(0) },
+    { label: 'Tree zoom in', key: 'Ctrl+wheel', disabled: () => !treeRoot || !S.treeShown, act: () => treeZoom(1.2) }, { label: 'Tree zoom out', disabled: () => !treeRoot || !S.treeShown, act: () => treeZoom(1 / 1.2) }, { label: 'Tree zoom 100 %', disabled: () => !treeRoot || !S.treeShown, act: () => treeZoom(1) },
+    { sep: 1 }, { label: 'Show specification tree', checked: () => S.treeShown, act: () => { S.treeShown = !S.treeShown; $('main').classList.toggle('notree', !S.treeShown); redraw(); } },
     { label: 'Animate view changes', checked: () => S.animate, act: () => { S.animate = !S.animate; if (!S.animate) finishAnim(); } },
     { label: 'Colours from the file', checked: () => S.fileColors, disabled: noModel, act: () => { S.fileColors = !S.fileColors; redraw(); } },
     { label: 'Compass', checked: () => S.compass, act: () => { S.compass = !S.compass; $('compass').style.display = S.compass ? '' : 'none'; } },
     { label: 'Axis triad', checked: () => S.triad, act: () => { S.triad = !S.triad; $('triad').style.display = S.triad ? '' : 'none'; } },
   ],
-  Insert: [{ label: 'Nothing to insert: this is a viewer', disabled: true }],
+  Insert: [{ label: 'Existing Component...', disabled: true }, { label: 'New Part', disabled: true }, { label: 'Geometrical Set', disabled: true }, { sep: 1 }, { head: 'The Viewer workbench does not edit' }],
   Tools: [{ label: 'Sectioning...', disabled: noModel, checked: () => S.section.on, act: () => (S.section.on ? sectionOff() : sectionPlane(2)) }, { sep: 1 }, { label: 'Options...', act: optionsDialog }, { label: 'Customize View...', disabled: noModel, act: () => setStyle('custom') }, { label: 'Save picture (PNG)...', disabled: noModel, act: pictureDialog }],
-  Window: [{ label: () => S.name ? base(S.name) : '(no document)', checked: true, disabled: true }],
-  Help: [{ label: 'Mouse controls and keys', act: helpMouse }, { label: 'About', act: () => dialog('About', 'Mesh preview: a viewer for the kernel\'s display files and for the files cadcore decodes.<br>Own code; the look follows the common CAD viewing conventions.') }],
+  Window: [{ label: 'Tile Horizontally', disabled: true }, { label: 'Tile Vertically', disabled: true }, { label: 'Cascade', disabled: true }, { sep: 1 }, { label: () => S.name ? base(S.name) : '(no document)', checked: true, disabled: true }],
+  Help: [{ label: 'Shortcuts...', key: '?', act: helpShortcuts }, { label: 'Mouse controls', act: helpMouse }, { label: 'About', act: () => dialog('About', 'Mesh preview: a viewer for the kernel\'s display files and for the files cadcore decodes.<br>Own code; the look follows the common CAD viewing conventions.') }],
 };
 function buildMenubar() {
   const bar = $('menubar');
@@ -741,26 +818,37 @@ const TB = [
   { id: 'iso', icon: 'cube', tip: 'Isometric View (7)', act: () => setView('iso') },
   { id: 'quick', icon: 'cube', tip: 'Quick View (standard views)', dd: () => Object.entries(VIEW_NAMES).map(([k, v]) => ({ label: v, disabled: noModel, act: () => setView(k) })) },
   { id: 'mode', icon: 'shade', tip: 'View Mode', dd: () => Object.entries(STYLES).map(([k, v]) => ({ label: v.short || v.label, checked: S.style === k, disabled: noModel, act: () => setStyle(k) })) },
-  { sep: 1 },
-  { id: 'section', icon: 'section', tip: 'Sectioning: a plane through the model (drop-down: the plane, a picked face, flip, move)', dd: () => sectionMenu() },
-  { id: 'hide', icon: 'eye', tip: 'Hide / Show (H)', act: hideShow },
-  { id: 'swap', icon: 'swap', tip: 'Swap visible space', act: swapVisible },
-  { sep: 1 },
-  { id: 'filter', icon: 'select', tip: 'Selection filter (what a click picks)', dd: () => FILTERS.map(f => ({ label: f[0].toUpperCase() + f.slice(1), checked: sel.filter === f, disabled: noModel, act: () => sel.setFilter(f) })) },
-  { id: 'trap', icon: 'trap', tip: 'Selection trap: rectangle, polygon or freehand (Esc ends)', dd: () => Object.entries(TRAPS).map(([k, v]) => ({ label: v, checked: sel.trap === k, disabled: noModel, act: () => { sel.setTrap(sel.trap === k ? null : k); syncToolbar(); } })) },
+  { sep: 1, dock: 'right' },
+  { dock: 'right', id: 'section', icon: 'section', tip: 'Sectioning: a plane through the model (drop-down: the plane, a picked face, flip, move)', dd: () => sectionMenu() },
+  { dock: 'right', id: 'hide', icon: 'eye', tip: 'Hide / Show (H)', act: hideShow },
+  { dock: 'right', id: 'swap', icon: 'swap', tip: 'Swap visible space', act: swapVisible },
+  { sep: 1, dock: 'right' },
+  { dock: 'right', id: 'filter', icon: 'select', tip: 'Selection filter (what a click picks)', dd: () => FILTERS.map(f => ({ label: f[0].toUpperCase() + f.slice(1), checked: sel.filter === f, disabled: noModel, act: () => sel.setFilter(f) })) },
+  { dock: 'right', id: 'trap', icon: 'trap', tip: 'Selection trap: rectangle, polygon or freehand (Esc ends)', dd: () => Object.entries(TRAPS).map(([k, v]) => ({ label: v, checked: sel.trap === k, disabled: noModel, act: () => { sel.setTrap(sel.trap === k ? null : k); syncToolbar(); } })) },
 ];
 function buildToolbar() {
-  const bar = $('vtb');
   for (const t of TB) {
+    const bar = $(t.dock === 'right' ? 'rtb' : 'vtb'), right = t.dock === 'right';
     if (t.sep) { bar.append(el('div', 'sep')); continue; }
     const b = el('button', 'tb', icon(t.icon, 22) + (t.dd ? '<span class="dd">&#9660;</span>' : ''));
     b.id = t.id; b.title = t.tip; b.disabled = !!t.disabled;
     b.onmousedown = e => e.stopPropagation();
-    b.onclick = t.dd ? () => { const r = b.getBoundingClientRect(); popup && popup._for === t.id ? closePopup() : (showMenu(t.dd(), r.left, r.top, true)._for = t.id); } : t.act;
+    b.onclick = t.dd ? () => { const r = b.getBoundingClientRect(); popup && popup._for === t.id ? closePopup() : (showMenu(t.dd(), right ? r.left : r.left, right ? r.top : r.top, !right, right)._for = t.id); } : t.act;
     bar.append(b);
   }
 }
-function syncToolbar() { for (const [id, on] of [['pan', S.tool === 'pan'], ['rotate', S.tool === 'rotate'], ['normal', S.normalMode], ['zarea', S.zoomArea], ['trap', !!sel.trap], ['section', S.section.on]]) $(id).classList.toggle('on', on); }
+/** the status bar's prompt for the active command (what to do next); empty when no command is active */
+function cmdPrompt() {
+  if (S.secPick) return ['Section', 'click a face to place the plane on it (Esc cancels)'];
+  if (S.secMove) return ['Section: Move', 'drag with the left button to move the plane (Esc ends)'];
+  if (S.zoomArea) return ['Zoom Area', 'drag a rectangle to zoom to (Esc cancels)'];
+  if (S.normalMode) return ['Normal View', 'click a face to look at it head-on (Esc cancels)'];
+  if (sel.trap) return [TRAPS[sel.trap], sel.trap === 'poly' ? 'click the corners, double click or Enter closes (Esc ends)' : 'drag to draw the trap (Esc ends)'];
+  if (S.tool) return [S.tool === 'pan' ? 'Pan' : 'Rotate', 'drag with the left button (Esc ends)'];
+  return null;
+}
+function syncStatus() { const c = cmdPrompt(); $('cmd').textContent = c ? c[0] : ''; $('cmd').title = c ? c[1] : ''; if (c && !S.cmdOn) msg(c[1]); S.cmdOn = !!c; }
+function syncToolbar() { syncStatus();  for (const [id, on] of [['pan', S.tool === 'pan'], ['rotate', S.tool === 'rotate'], ['normal', S.normalMode], ['zarea', S.zoomArea], ['trap', !!sel.trap], ['section', S.section.on]]) $(id).classList.toggle('on', on); }
 
 // ---- the mouse and keys ------------------------------------------------------------------------------------------------
 function gesture(g, e) {
@@ -851,6 +939,8 @@ onkeydown = e => {
   if (e.key === 'Escape') { if (modalClose) modalClose(); else if (popup) closePopup(); else if (S.secPick || S.secMove) { S.secPick = false; S.secMove = false; cv.style.cursor = ''; syncSection(); } else if (sel.cancel()) { /* a selection gesture ended */ } else if (S.zoomArea) zoomAreaMode(); else if (S.normalMode) normalView(); else if (S.tool) toggleTool(S.tool); else if (sel.trap) { sel.setTrap(null); syncToolbar(); } else select([], false); return; }
   if (e.key === 'Enter' && sel.closePoly()) return;
   if (e.key === 'Enter' && e.altKey) { e.preventDefault(); if (S.model && selectedIds().length) propertiesDialog(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); if (S.model) select(S.inst.map((_, i) => i), false); return; }
+  if (e.key === '?') { helpShortcuts(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('pickfiles').click(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase(), v = { 1: 'front', 2: 'back', 3: 'top', 4: 'bottom', 5: 'left', 6: 'right', 7: 'iso' }[k];
@@ -899,6 +989,6 @@ if (Q.get('compass') === '0') { S.compass = false; $('compass').style.display = 
 if (Q.get('triad') === '0') { S.triad = false; $('triad').style.display = 'none'; }
 if (STYLES[Q.get('mode')]) S.style = Q.get('mode');
 if (!R) failure('WebGL 2', 'this browser has no WebGL 2: the viewer cannot draw');
-window.__app = { sectionPlane, sectionAt, sectionOff, sectionOffset, sectionFlip, sectionMove, setSectionOptions, sectionPick, sectionFile, sectionInfo: () => R.sectionInfo(), setLook, resetLook, propertiesDialog, S, sel, goTo, finishAnim, cancelAnim, viewAlongAxis, zoomAreaMode, normalView, compassAt, get compassTips() { return compassTips; }, get compassPlanes() { return compassPlanes; }, frame, capturePng, views, renderNotes, toggleNotes, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
+window.__app = { MENUS, TB, SHORTCUTS, expandLevels, setOpen, treeZoom, treeOpenCount, currentNode, nodeUi: () => nodeUi, helpShortcuts, syncStatus, closePopup, showMenu, sectionPlane, sectionAt, sectionOff, sectionOffset, sectionFlip, sectionMove, setSectionOptions, sectionPick, sectionFile, sectionInfo: () => R.sectionInfo(), setLook, resetLook, propertiesDialog, S, sel, goTo, finishAnim, cancelAnim, viewAlongAxis, zoomAreaMode, normalView, compassAt, get compassTips() { return compassTips; }, get compassPlanes() { return compassPlanes; }, frame, capturePng, views, renderNotes, toggleNotes, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
 window.__view = () => S.view; // for tests
 if (Q.get('url')) { const t = performance.now(); decoderReady.then(() => fetch(Q.get('url'))).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); const b = await r.arrayBuffer(); window.__fetch = performance.now() - t; return openBuffer(b, Q.get('url'), '', { readMs: window.__fetch }); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }

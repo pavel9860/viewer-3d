@@ -10,9 +10,11 @@
   #app { display: grid; height: 100vh; grid-template-rows: 24px 1fr 38px 22px; grid-template-columns: 1fr }
   #menubar { display: flex; background: var(--panel); border-bottom: 1px solid var(--line); position: relative; z-index: 20 }
   #menubar > div { padding: 4px 10px; cursor: default } #menubar > div:hover, #menubar > div.open { background: var(--hover) }
-  #main { display: grid; grid-template-columns: 250px 1fr; min-height: 0 }
-  #main.notree { grid-template-columns: 0 1fr } #main.notree #tree { display: none }
-  #tree { background: var(--tree); border-right: 1px solid var(--line); overflow: auto; padding: 4px 0; min-width: 0 }
+  #main { display: grid; grid-template-columns: 250px 1fr 40px; min-height: 0 }
+  #main.notree { grid-template-columns: 0 1fr 40px }
+  #rtb { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 2px; background: var(--panel); border-left: 1px solid var(--line); overflow: auto }
+  #rtb .sep { height: 1px; width: 26px; background: var(--line); margin: 5px 0 } #main.notree #tree { display: none }
+  #treein { transform-origin: 0 0 } #tree { background: var(--tree); border-right: 1px solid var(--line); overflow: auto; padding: 4px 0; min-width: 0 }
   #tree .row { display: flex; align-items: center; gap: 3px; padding: 1px 4px 1px 0; white-space: nowrap; cursor: default; height: 20px }
   #tree .row:hover { background: var(--hover) } #tree .row.sel { background: var(--sel) } #tree .row.hid { color: var(--dim); font-style: italic }
   #tree .caret { width: 14px; height: 14px; display: inline-grid; place-items: center; transition: transform .1s } #tree .caret svg { width: 10px; height: 10px }
@@ -34,8 +36,9 @@
   button.tb:hover:not(:disabled) { background: var(--hover); border-color: #8fb0dc } button.tb.on { background: #f2cf9a; border-color: #c08a3a } button.tb:disabled { color: #aaa; cursor: default }
   button.tb .dd { font-size: 8px; margin-left: 1px }
   #status { display: flex; justify-content: space-between; align-items: center; padding: 0 8px; background: var(--panel2); border-top: 1px solid var(--line) }
+  #status #cmd { font-weight: 600; margin-right: 10px; white-space: nowrap } #status #cmd:empty { display: none } #status #msg { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #status #wb { margin-left: 14px; padding: 0 8px; border-left: 1px solid var(--line); font-weight: 600 } #status #stat { margin-left: 14px }
   #status.err #msg { color: var(--err); font-weight: 600 } #stat { color: #444 }
-  .popup { position: fixed; background: #f8f8f8; border: 1px solid #8a8a8a; box-shadow: 2px 3px 6px #0004; z-index: 50; min-width: 190px; padding: 2px 0 }
+  .popup { position: fixed; background: #f8f8f8; border: 1px solid #8a8a8a; box-shadow: 2px 3px 6px #0004; z-index: 50; min-width: 190px; padding: 2px 0; max-height: calc(100vh - 6px); overflow-y: auto }
   .popup .it { display: flex; align-items: center; padding: 3px 10px 3px 22px; position: relative; cursor: default; white-space: nowrap; gap: 14px; justify-content: space-between }
   .popup .it:hover:not(.dis) { background: var(--hover) } .popup .it.dis { color: #a5a5a5 } .popup .it.chk::before { content: "\2713"; position: absolute; left: 7px }
   .popup .it .k { color: #777; font-size: 11px } .popup .sep { height: 1px; background: #cfcfcf; margin: 3px 0 }
@@ -59,6 +62,7 @@
   #notes li .p { display: block; color: #666; font-size: 11px } #notes .none { color: #666 }
   .dlg .row2 { display: flex; gap: 6px; align-items: center; margin: 4px 0 } .dlg input[type=text], .dlg input[type=number] { font: inherit; padding: 2px 4px } .dlg input[type=number] { width: 80px }
   .dlg .vlist { margin: 6px 0; border: 1px solid #bbb; background: #fff; min-height: 40px; max-height: 220px; overflow: auto } .dlg .vlist .v { display: flex; gap: 6px; padding: 2px 6px; align-items: center } .dlg .vlist .v span { flex: 1 } .dlg .vlist .v:hover { background: var(--hover) }
+  table.prt { border-collapse: collapse; width: 100%; margin-bottom: 8px } table.prt td { padding: 1px 8px 1px 0; vertical-align: top; word-break: break-word } table.prt td:first-child { color: #666; white-space: nowrap }
   input[type=file] { display: none }
 </style>
 <div id="app">
@@ -75,9 +79,10 @@
       <div id="notes" aria-label="Notes and file information"></div>
       <div id="drop">Open a CAD file: File &gt; Open, or drop files or a folder here<br>(.kin2, STEP, CATProduct with its CATParts, STL, OBJ, ...)</div>
     </div>
+    <div id="rtb"></div>
   </div>
   <div id="vtb"></div>
-  <div id="status"><span id="msg">Select an object or a command</span><span id="stat"></span></div>
+  <div id="status"><span id="cmd"></span><span id="msg">Select an object or a command</span><span id="stat"></span><span id="wb" title="Workbench">Viewer</span></div>
 </div>
 <input type="file" id="pickfiles" multiple>
 <input type="file" id="pickdir" webkitdirectory>

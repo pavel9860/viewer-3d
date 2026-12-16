@@ -795,6 +795,199 @@ for (const file of ['meshes/assembly.kin2', 'meshes/part.kin2']) {
   }
 }
 
+// ---- T4.1 shell: every menu item and toolbar button works or is visibly disabled; docks; status prompts; shortcuts
+for (const url of ['preview.html?anim=0', 'preview.html?url=meshes/assembly.kin2&anim=0']) {
+  const tag = 'T4.1 ' + (url.includes('url') ? 'with a file' : 'no file') + ': ';
+  f.src = url; await new Promise(r => f.onload = r);
+  if (url.includes('url')) for (let i = 0; i < 200 && !(f.contentWindow.__first && f.contentWindow.__first.name); i++) await sleep(50);
+  await sleep(300);
+  const w = f.contentWindow, d = w.document, A = w.__app, S = A.S;
+  if (url.includes('url')) for (let i = 0; i < 200 && S.refining; i++) await sleep(50);
+  const esc = () => { for (let i = 0; i < 3; i++) w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' })); };
+  const sig = () => JSON.stringify([d.getElementById('msg').textContent, d.getElementById('modal').className, d.getElementById('notes').className, d.getElementById('secpanel').className, S.style, S.treeShown, S.animate, S.fileColors, S.compass, S.triad, S.zoomArea, S.normalMode, S.tool, S.section.on, A.sel.trap, A.sel.filter, S.hidden && S.hidden.join(''), S.selected && S.selected.join(''), A.treeOpenCount(), S.treeZoom]);
+  const titles = [...d.querySelectorAll('#menubar > div')];
+  check(same(titles.map(t => t.textContent), ['Start', 'File', 'Edit', 'View', 'Insert', 'Tools', 'Window', 'Help']), tag + 'menu bar titles');
+  if (url.includes('url')) { A.select([0], false); }
+  let total = 0, live = 0, off = 0;
+  for (const [mi, t] of titles.entries()) {
+    const items = A.MENUS[t.textContent].filter(i => !i.sep && !i.head);
+    t.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+    const els = [...d.querySelectorAll('.popup .it')];
+    check(els.length === items.length, tag + `${t.textContent}: the popup lists ${items.length} items (${els.length})`);
+    for (const [k, it] of items.entries()) {
+      total++;
+      const dis = typeof it.disabled === 'function' ? it.disabled() : !!it.disabled, name = `${t.textContent} > ${els[k] ? els[k].firstChild.textContent : it.label}`;
+      check(els[k] && els[k].classList.contains('dis') === dis, tag + name + ': disabled state is shown');
+      if (dis) { off++; continue; }
+      check(typeof it.act === 'function', tag + name + ': enabled, so it has an action');
+      if (/^Open/.test(it.label)) { live++; continue; }
+      d.getElementById('msg').textContent = ''; esc();
+      const before = sig();
+      els[k].click();
+      const after = sig();
+      check(before !== after, tag + name + ': does something');
+      live++;
+      esc(); await sleep(10);
+      // reopen this menu for the next item
+      t.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+      if (!d.querySelector('.popup')) t.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+      els.length = 0; els.push(...d.querySelectorAll('.popup .it'));
+    }
+    esc();
+  }
+  check(total > 40 && live > (url.includes('url') ? 20 : 5) && off > 3, tag + `${total} menu items: ${live} work, ${off} visibly disabled`);
+  // toolbars: bottom and right dock; each button is disabled or has an action
+  const bt = [...d.querySelectorAll('#vtb button')], rt = [...d.querySelectorAll('#rtb button')];
+  check(bt.length >= 8 && rt.length >= 4 && A.TB.every(x => x.sep || d.getElementById(x.id)), tag + `toolbars: ${bt.length} at the bottom, ${rt.length} at the right`);
+  const rr = d.getElementById('rtb').getBoundingClientRect(), vr = d.getElementById('vp').getBoundingClientRect(), br = d.getElementById('vtb').getBoundingClientRect();
+  check(rr.left >= vr.right - 1 && rr.height > 100 && br.top >= vr.bottom - 1, tag + 'the right toolbar is docked right of the view and the bottom one below it');
+  check(A.TB.every(x => x.sep || x.disabled || x.act || x.dd) && A.TB.filter(x => x.disabled).every(x => d.getElementById(x.id).disabled), tag + 'every toolbar button works or is disabled');
+  // status bar: workbench name, and the prompt of the active command
+  check(d.getElementById('wb').textContent === 'Viewer', tag + 'the status bar names the workbench');
+  if (url.includes('url')) {
+    d.getElementById('zarea').click();
+    check(d.getElementById('cmd').textContent === 'Zoom Area' && /rectangle/.test(d.getElementById('msg').textContent), tag + 'status prompt of Zoom Area: ' + d.getElementById('msg').textContent);
+    esc();
+    check(d.getElementById('cmd').textContent === '', tag + 'the prompt ends with the command');
+    d.getElementById('pan').click();
+    check(d.getElementById('cmd').textContent === 'Pan', tag + 'status prompt of Pan');
+    d.getElementById('pan').click();
+    A.sel.setTrap('poly'); A.syncStatus();
+    check(/Polygon/.test(d.getElementById('cmd').textContent) && /Enter/.test(d.getElementById('msg').textContent), tag + 'status prompt of the polygon trap');
+    A.sel.setTrap(null); A.syncStatus();
+  }
+  // Help > Shortcuts lists every shortcut
+  A.helpShortcuts();
+  const sc = d.querySelector('#modal').textContent;
+  check(A.SHORTCUTS.length >= 15 && A.SHORTCUTS.every(([, k, t]) => sc.includes(k) && sc.includes(t)), tag + 'Help > Shortcuts lists every key');
+  esc();
+  check(!d.getElementById('modal').classList.contains('on'), tag + 'Escape closes the dialog');
+  if (url.includes('url')) {
+    // the listed keys do what they say
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'a', ctrlKey: true }));
+    check(S.selected.every(x => x), tag + 'Ctrl+A selects all');
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+    check(S.selected.every(x => !x), tag + 'Esc clears');
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: '?' }));
+    check(d.getElementById('modal').classList.contains('on'), tag + '? opens the shortcuts');
+    esc();
+  }
+}
+// ---- T4.2 specification tree: kinds and icons, expand / collapse / all levels, tree zoom and pan, hide / show / swap, properties
+{
+  const w = await load('preview.html?url=meshes/assembly.kin2&anim=0'), d = w.document, A = w.__app, S = A.S, cv = d.getElementById('c');
+  for (let i = 0; i < 200 && S.refining; i++) await sleep(50);
+  const rows = () => [...d.querySelectorAll('#tree .row')], nodes = [...A.nodeUi().keys()];
+  check(rows().length === nodes.length && rows().every(r => ['product', 'part', 'body', 'geoset'].includes(r.querySelector('.kind').dataset.kind) && r.querySelector('.kind svg')), 'T4.2 every tree row has a kind icon');
+  const kindOf = r => r.querySelector('.kind').dataset.kind;
+  check(kindOf(rows()[0]) === 'product' && rows().some(r => kindOf(r) === 'part'), 'T4.2 the root is a product, leaves are parts');
+  check(new Set(rows().map(r => r.querySelector('.kind svg').innerHTML)).size >= 2, 'T4.2 product and part icons differ');
+  const inner = d.getElementById('treein');
+  // expand and collapse
+  A.expandLevels(0);
+  check(A.treeOpenCount() === 1, 'T4.2 Collapse tree: only the root row shows');
+  const root = d.querySelector('#tree .row .caret');
+  root.click();
+  check(A.treeOpenCount() > 1 && root.classList.contains('open'), 'T4.2 a click on the branch caret expands it');
+  root.click();
+  check(A.treeOpenCount() === 1 && !root.classList.contains('open'), 'T4.2 and collapses it');
+  A.expandLevels(1);
+  const n1 = A.treeOpenCount();
+  A.expandLevels(Infinity);
+  const nAll = A.treeOpenCount();
+  check(n1 > 1 && nAll === nodes.length && nAll >= n1, `T4.2 expand first level (${n1} rows) and all levels (${nAll} of ${nodes.length})`);
+  const vm = lab => { d.querySelectorAll('#menubar > div')[3].dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true })); const it = [...d.querySelectorAll('.popup .it')].find(i => i.textContent.startsWith(lab)); it.click(); };
+  vm('Collapse tree'); check(A.treeOpenCount() === 1, 'T4.2 View > Specification tree > Collapse tree');
+  vm('Expand all levels'); check(A.treeOpenCount() === nodes.length, 'T4.2 View > Expand all levels');
+  vm('Expand first level'); check(A.treeOpenCount() === n1, 'T4.2 View > Expand first level');
+  // a branch deeper down: Expand all below / Collapse below from its context menu
+  const br = nodes.find(n => n.kids.length && n._parent && n._parent._parent === null && n.kids.some(k => k.kids.length)) || nodes.find(n => n.kids.length && n._parent);
+  if (br) {
+    A.expandLevels(1);
+    const row = A.nodeUi().get(br).row;
+    row.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }));
+    [...d.querySelectorAll('.popup .it')].find(i => i.textContent === 'Expand all below').click();
+    check(A.nodeUi().get(br).kids.classList.contains('open') && br.kids.every(k => !k.kids.length || A.nodeUi().get(k).kids.classList.contains('open')), 'T4.2 context menu: Expand all below');
+    row.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }));
+    [...d.querySelectorAll('.popup .it')].find(i => i.textContent === 'Collapse below').click();
+    check(!A.nodeUi().get(br).kids.classList.contains('open'), 'T4.2 context menu: Collapse below');
+  }
+  A.expandLevels(Infinity);
+  // tree zoom (Ctrl + wheel) and pan (middle drag)
+  const tr = d.getElementById('tree'), z0 = S.treeZoom, h0 = inner.getBoundingClientRect().height;
+  tr.dispatchEvent(new w.WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 }));
+  check(S.treeZoom > z0 && inner.getBoundingClientRect().height > h0 * 1.05, 'T4.2 Ctrl + wheel zooms the tree in');
+  tr.dispatchEvent(new w.WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: 100 }));
+  check(Math.abs(S.treeZoom - z0) < 1e-9, 'T4.2 and out');
+  A.treeZoom(2);
+  check(tr.scrollHeight > tr.clientHeight, 'T4.2 a zoomed tree scrolls');
+  const sy = tr.scrollTop;
+  tr.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1, clientX: 100, clientY: 200 }));
+  w.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientX: 100, clientY: 140 }));
+  w.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true, button: 1, clientX: 100, clientY: 140 }));
+  check(tr.scrollTop > sy, 'T4.2 a middle-button drag pans the tree');
+  A.treeZoom(1);
+  check(S.treeZoom === 1, 'T4.2 tree zoom back to 100 %');
+  // hide / show / swap change the picture; showing again restores the exact bytes
+  const canvasPx = () => { A.frame(); const px = new Uint8Array(cv.width * cv.height * 4); A.R.gl.readPixels(0, 0, cv.width, cv.height, A.R.gl.RGBA, A.R.gl.UNSIGNED_BYTE, px); return px; };
+  const diff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++; return n; };
+  A.setView('iso'); A.select([], false);
+  const p0 = canvasPx();
+  const big = nodes.find(n => !n.kids.length && n.inst >= 0 && n._parent && n._parent._parent === null) || nodes.find(n => !n.kids.length && n.inst >= 0);
+  const bigRow = A.nodeUi().get(big).row;
+  // find the instance whose hiding changes the picture most
+  let best = 0, bestD = 0;
+  for (let i = 0; i < S.inst.length; i++) { A.select([i], false); A.hideShow(); const dd = diff(p0, canvasPx()); A.showAll(); if (dd > bestD) { bestD = dd; best = i; } }
+  const leafOf = [...A.nodeUi().keys()].find(n => n.inst === best);
+  A.nodeUi().get(leafOf).row.click();
+  check(S.selected[best] === 1, 'T4.2 tree row selects the instance');
+  A.hideShow();
+  const pH = canvasPx();
+  check(S.hidden[best] === 1 && A.nodeUi().get(leafOf).row.classList.contains('hid') && diff(p0, pH) > 100, `T4.2 hide changes the picture (${diff(p0, pH)} bytes) and greys the row`);
+  A.showAll();
+  check(diff(p0, canvasPx()) === 0 && !A.nodeUi().get(leafOf).row.classList.contains('hid'), 'T4.2 show restores the exact bytes');
+  // hide from the tree's context menu and show again
+  A.nodeUi().get(leafOf).row.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }));
+  [...d.querySelectorAll('.popup .it')].find(i => i.textContent === 'Hide').click();
+  check(S.hidden && S.hidden[best] === 1 && diff(p0, canvasPx()) > 100, 'T4.2 tree menu Hide changes the picture');
+  A.nodeUi().get(leafOf).row.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }));
+  [...d.querySelectorAll('.popup .it')].find(i => i.textContent === 'Show').click();
+  A.select([], false);
+  check(diff(p0, canvasPx()) === 0, 'T4.2 tree menu Show restores the exact bytes');
+  // swap visible space (View menu): the hidden half is shown, the shown half hidden; twice = the original
+  A.select([best], false); A.hideShow();
+  const pHid = canvasPx();
+  vm('Swap visible space');
+  const pSwap = canvasPx();
+  check(S.hidden && S.hidden[best] === 0 && S.hidden.reduce((a, b) => a + b, 0) === S.inst.length - 1 && diff(pHid, pSwap) > 100, `T4.2 View > Swap visible space shows only the hidden one (${diff(pHid, pSwap)} bytes differ)`);
+  vm('Swap visible space');
+  check(diff(pHid, canvasPx()) === 0, 'T4.2 swapping twice restores the exact bytes');
+  vm('Hide / Show');
+  A.showAll();
+  check(diff(p0, canvasPx()) === 0, 'T4.2 show all: the exact original bytes');
+  // properties of tree nodes: name, type, file, release / format, warnings
+  const open = () => d.querySelector('#modal .dlg');
+  A.nodeUi().get(leafOf).row.click();
+  d.querySelectorAll('#menubar > div')[2].dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+  [...d.querySelectorAll('.popup .it')].find(i => i.textContent.startsWith('Properties')).click();
+  let tx = open() ? open().textContent : '';
+  check(tx.includes(leafOf.name) && /Type\s*Part/.test(tx) && tx.includes('meshes/assembly.kin2') && tx.includes(S.info.format) && /Warnings\s*none/.test(tx) && /Instances\s*1/.test(tx), 'T4.2 Edit > Properties on a leaf row shows name, type, file, format, warnings: ' + tx.slice(0, 200));
+  check(!!open().querySelector('#pr-own') && !!open().querySelector('#pr-tr'), 'T4.2 the colour and transparency fields stay');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  A.nodeUi().get(nodes[0]).row.click();
+  A.nodeUi().get(nodes[0]).row.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }));
+  [...d.querySelectorAll('.popup .it')].find(i => i.textContent.startsWith('Properties')).click();
+  tx = open() ? open().textContent : '';
+  check(/Type\s*Product/.test(tx) && tx.includes(nodes[0].name) && new RegExp('Instances\\s*' + S.inst.length).test(tx), 'T4.2 tree menu Properties on the root: product, all instances: ' + tx.slice(0, 160));
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  // a node's own warnings and file properties are listed
+  leafOf.warnings = ['colour table ignored']; leafOf.props = [['Product id', 'P-7']];
+  A.propertiesDialog(leafOf);
+  tx = open().textContent;
+  check(tx.includes('colour table ignored') && /Product id\s*P-7/.test(tx), 'T4.2 Properties lists the node warnings and properties');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+}
+
 document.getElementById('out').textContent = fails.length ? 'FAILED\n' + fails.join('\n') : 'ALL PASS';
 window.__done = true; window.__hover = window.__hoverCost;
 </script>
