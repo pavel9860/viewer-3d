@@ -406,9 +406,17 @@ for (const file of ['meshes/assembly.kin2', 'meshes/part.kin2']) {
   const CR = await createLodRenderer(A.S.model), cam = A.N.toGl(A.S.view);
   const fr = await CR.render(cam, W, H, { edges: true, keepDepth: true, level: 0 });
   let tot = 0, agree = 0, bgOnly = 0, hits = [];
-  for (let y = 1; y < H; y += 7) for (let x = 2; x < W; x += 9) {
+  // A synthetic mouse event carries integer client coordinates, so only a device pixel whose client position is a whole number
+  // reaches the page as the pixel meant (at a ratio of 2 an odd pixel lands one row or column off). The pixels used for clicks are
+  // those, and ones inside a face (the same face 2 px around), so a click is not decided by a silhouette pixel.
+  const whole = (x, y) => { const p = at(x, y); return Number.isInteger(p.clientX) && Number.isInteger(p.clientY); };
+  for (let y = 2; y < H; y += 8) for (let x = 2; x < W; x += 10) {
     const g = sel.faceAt(x, y), c = CR.pick(fr, cam, x, y, 6), cf = c ? c.face : -1;
-    tot++; if (g === cf) { agree++; if (g >= 0 && hits.length < 400) hits.push([x, y, g]); } else if ((g < 0) !== (cf < 0)) bgOnly++;
+    tot++;
+    if (g === cf) {
+      agree++;
+      if (g >= 0 && hits.length < 400 && whole(x, y) && [[2, 0], [-2, 0], [0, 2], [0, -2]].every(([dx, dy]) => sel.faceAt(x + dx, y + dy) === g)) hits.push([x, y, g]);
+    } else if ((g < 0) !== (cf < 0)) bgOnly++;
   }
   check(tot > 1000 && agree / tot >= 0.985, tag + `the id pass equals the CPU pick on ${agree} of ${tot} pixels (${bgOnly} background/model differences)`);
   check(hits.length > 50, tag + 'the model covers enough pixels to test');
