@@ -49,18 +49,30 @@ jobs:
           components: rust-src
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: kernel/wasm
+          workspaces: |
+            kernel
+            kernel/wasm
       - run: sh kernel/wasm/build.sh
       - run: sh kernel/wasm-brep/build.sh
+      # identity: the native side writes synthetic inputs and hashes (1 vs 4 workers and chunks checked there), node runs the WASM on them
+      - run: cd kernel && IDENTITY_OUT="$RUNNER_TEMP/identity" cargo +nightly test --release -p cli --test identity
+      - run: node kernel/wasm-brep/identity.mjs kernel/web/kbrep.wasm "$RUNNER_TEMP/identity"
+      - run: node kernel/wasm/identity.mjs kernel/web/k.wasm "$RUNNER_TEMP/identity"
 
   cadcore-wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
       - uses: mymindstorm/setup-emsdk@v14
       - run: emcmake cmake -S cadcore -B cadcore/build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release -DCADCORE_TESTS=OFF
       - run: cmake --build cadcore/build-wasm
+      # identity: the native cadcli decodes the generated parts on 1 and 4 threads, node decodes them in WASM and compares
+      - run: cmake -S cadcore -B cadcore/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - run: cmake --build cadcore/build --target cadcli
+      - run: sh cadcore/tools/identity_vectors.sh cadcore/build/cadcli "$RUNNER_TEMP/identity"
+      - run: node cadcore/wasm/identity.mjs cadcore/build-wasm/cadcore.js "$RUNNER_TEMP/identity"
 
   python:
     runs-on: ubuntu-latest

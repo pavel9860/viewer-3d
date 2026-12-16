@@ -1,7 +1,7 @@
 // cadcli — command line front end.
 //
 //   cadcli info FILE...            decode, print one JSON line per file
-//   cadcli gen OUT_DIR             write every canonical test part in every format
+//   cadcli gen OUT_DIR [--small]   write every canonical test part in every format (--small: without the dense models)
 //   cadcli corpus DIR... [--json]  decode every file with a known extension, report per format;
 //                                  files under */invalid/* or *MUSTFAIL* are expected to fail
 //   cadcli compare A B TOL         match world triangles (or points) of A and B within TOL
@@ -132,8 +132,10 @@ static int cmd_info(int argc, char** argv) {
 static int cmd_gen(int argc, char** argv) {
     if (argc < 3) return 2;
     fs::path out = argv[2];
+    const bool small = argc > 3 && std::string_view(argv[3]) == "--small";  // without the dense models (154 MB -> a few MB)
     int n = 0;
-    for (const auto& m : testgen::canonical_models())
+    for (const auto& m : testgen::canonical_models()) {
+        if (small && m.name.rfind("dense", 0) == 0) continue;
         for (const auto& v : testgen::variants()) {
             if (v.id.rfind("catpart", 0) == 0 && !m.instances.empty()) continue;
             if (v.id == "catpart-r17-counts" && m.name == "dense_cylinder35k") continue;  // not representable with u16 counts
@@ -144,6 +146,7 @@ static int cmd_gen(int argc, char** argv) {
                 ++n;
             }
         }
+    }
     std::printf("wrote %d files to %s\n", n, out.string().c_str());
     return 0;
 }
