@@ -29,6 +29,18 @@ function indexFor(dir) {
   indexes.set(dir, idx);
   return idx;
 }
+// Every file under the folder, in path order (what the page's file lister gives).
+const listings = new Map();
+function listFor(dir) {
+  if (!listings.has(dir)) {
+    const out = [];
+    const walk = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = resolve(d, e.name); if (e.isDirectory()) walk(p); else out.push(p); } };
+    walk(dir);
+    out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    listings.set(dir, out);
+  }
+  return listings.get(dir);
+}
 for (const f of files) {
   const dir = dirname(f);
   const resolver = (p) => {
@@ -38,7 +50,7 @@ for (const f of files) {
   };
   const locator = (id) => indexFor(dir).get(id) ?? null;
   try {
-    const s = mod.decode(new Uint8Array(readFileSync(f)), basename(f), resolver, null, locator);
+    const s = mod.decode(new Uint8Array(readFileSync(f)), basename(f), resolver, () => listFor(dir), locator);
     if (process.env.DUMP) for (const w of s.warnings()) console.error("W", w);
     if (process.env.DUMP) for (let i = 0; i < s.nodeCount(); i++) { const m = s.nodeMeshes(i); console.error(i, s.nodeName(i), "meshes", [...m].map((k) => s.meshIndices(k).length / 3).join(","), Array.from(s.nodeTransform(i)).filter((_, j) => j > 11 && j < 15).join(" ")); };
     console.log(`${s.hash()}\t${s.warnings().length}\t${f}`);

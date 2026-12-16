@@ -121,6 +121,20 @@ cadcore::DecodeOptions options_for(const fs::path& file, unsigned threads) {
     };
     std::vector<fs::path> roots = g_roots;
     if (roots.empty()) roots = {dir.empty() ? fs::path(".") : dir};
+    // The files under the roots (CGR shapes of a CATProduct are found by looking through them), in path order.
+    o.list_resources = [roots]() {
+        std::vector<std::string> out;
+        for (const fs::path& root : roots) {
+            std::error_code ec;
+            for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+                if (ec) break;
+                if (it->is_regular_file(ec)) out.push_back(fs::absolute(it->path(), ec).lexically_normal().string());
+            }
+        }
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return out;
+    };
     o.locate_document = [roots](std::string_view id) -> std::optional<std::string> {
         std::string p = locate(roots, std::string(id));
         if (p.empty()) return std::nullopt;

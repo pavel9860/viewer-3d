@@ -1,5 +1,6 @@
 #include "formats/catia/document.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 #include "cadcore/catia.hpp"
@@ -43,6 +44,52 @@ std::optional<Uuid> document_uuid(ByteView f) {
     }
     if (count != 1) return std::nullopt;
     return found;
+}
+
+std::optional<Uuid> root_storage_id(ByteView f) {
+    if (f.size < 32 || std::memcmp(f.data, "V5_CFV2", 7) != 0) return std::nullopt;
+    const std::size_t off = load_be<std::uint32_t>(f.data + 8), len = load_be<std::uint32_t>(f.data + 12);
+    if (off > f.size || len > f.size - off) return std::nullopt;
+    const std::uint8_t* c = f.data + off;
+    auto hexv = [](std::uint8_t hi, std::uint8_t lo, std::uint8_t& out) {
+        auto d = [](std::uint8_t ch) { return ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : -1; };
+        if (d(hi) < 0 || d(lo) < 0) return false;
+        out = std::uint8_t(d(hi) * 16 + d(lo));
+        return true;
+    };
+    std::optional<Uuid> found;
+    int count = 0;
+    constexpr std::size_t kNeed = 4 + 64;  // u32be name length 68 (its last byte reads 'D'), UTF-16BE '.', then 32 x (00 hex)
+    for (std::size_t i = 0; i + kNeed <= len; ++i) {
+        if (c[i] != 0 || c[i + 1] != 'D' || c[i + 2] != 0 || c[i + 3] != '.') continue;  // 00 44 | 00 2e
+        Uuid u;
+        bool ok = true;
+        for (std::size_t k = 0; k < 16 && ok; ++k) {
+            const std::uint8_t* h = c + i + 4 + k * 4;
+            ok = h[0] == 0 && h[2] == 0 && hexv(h[1], h[3], u[k]);
+        }
+        if (ok) { found = u; ++count; }
+    }
+    return count == 1 ? found : std::nullopt;
+}
+
+std::map<std::uint64_t, std::string> match_shape_links(const std::set<std::uint64_t>& links, const Uuid& self, const std::vector<ShapeCgr>& cgrs, std::string& why) {
+    std::map<std::uint64_t, std::string> out;
+    if (links.empty()) return out;
+    std::vector<std::pair<unsigned, std::string>> mine;
+    for (const ShapeCgr& c : cgrs)
+        if (std::equal(c.id.begin(), c.id.begin() + 8, self.begin())) mine.emplace_back(unsigned(c.id[12]) | unsigned(c.id[13]) << 8, c.path);
+    std::sort(mine.begin(), mine.end());
+    bool consecutive = *links.rbegin() - *links.begin() + 1 == links.size();
+    for (std::size_t i = 1; i < mine.size(); ++i) consecutive = consecutive && mine[i].first == mine[i - 1].first + 1;
+    if (mine.empty()) why = "no CGR file of the same session found";
+    else if (mine.size() != links.size() || !consecutive)
+        why = std::to_string(links.size()) + " shape link(s) but " + std::to_string(mine.size()) + " CGR file(s) of the same session, not consecutive or not as many: not matched";
+    else {
+        std::size_t k = 0;
+        for (const std::uint64_t a : links) out.emplace(a, mine[k++].second);
+    }
+    return out;
 }
 
 Uuid link_target(ByteView blob, std::size_t at) {

@@ -9,6 +9,12 @@
 // PRDBAGREP object listed in its `_BagRepsList`; an instance without one is unplaced (identity).
 // Linked documents are found by the UUID of their CATProdCont row, among the files that
 // DecodeOptions::list_resources offers.
+// A reference's shape (PRDREP `_Shapes`, a link without a document blob: {a <index>, n <id>}) is a CGR document of the same
+// folder. The file does not name it; what is established (one product with 24 CGRs, three of them confirmed by the
+// reference name): the CGRs saved with the product share bytes 0..7 of their root storage name with it and are numbered by a
+// counter (u16 at bytes 12..13), and the link indices of the product's shapes run in the same order with the same step. The
+// k-th smallest link index is therefore the k-th CGR by counter, when the number of distinct link indices equals the number of
+// those CGRs and both are consecutive; otherwise the links are reported as unresolved.
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -69,6 +75,23 @@ struct Context {
     // decoded afterwards in parallel and moved into their nodes in this order.
     struct Part { std::uint32_t node; std::string path; Scene scene; };
     std::vector<std::unique_ptr<Part>> parts;
+    // CGR files of the listing with their root storage names (read on first use), and the nodes made for them.
+    struct Cgr { std::string path; Uuid id; };
+    bool cgr_indexed = false;
+    std::vector<Cgr> cgrs;
+    std::map<std::string, std::uint32_t> cgr_node;
+
+    void index_cgrs() {
+        if (cgr_indexed) return;
+        cgr_indexed = true;
+        if (!options.list_resources || !options.load_resource) return;
+        for (const std::string& path : options.list_resources()) {
+            if (lower_ext(path) != "cgr") continue;
+            const auto bytes = options.load_resource(path);
+            if (!bytes) continue;
+            if (const auto u = catia::root_storage_id(ByteView(bytes->data(), bytes->size()))) cgrs.push_back({path, *u});
+        }
+    }
 
     void index() {
         if (indexed) return;
@@ -94,6 +117,15 @@ std::uint32_t add_node(Scene& s, std::string name, const Matrix4& t = kIdentity)
 }
 
 std::uint32_t decode_product(ByteView data, const std::string& label, Context& ctx);
+
+// The node of a CGR document, made on first use; the file is decoded later with the other parts.
+std::uint32_t cgr_document_node(const std::string& path, Context& ctx) {
+    if (const auto it = ctx.cgr_node.find(path); it != ctx.cgr_node.end()) return it->second;
+    const std::uint32_t node = add_node(ctx.scene, path);
+    ctx.parts.push_back(std::make_unique<Context::Part>(Context::Part{node, path, {}}));
+    ctx.cgr_node.emplace(path, node);
+    return node;
+}
 
 // Node for a linked document, decoding it on first use.
 std::uint32_t document_node(const Uuid& uuid, const std::string& instance, Context& ctx) {
@@ -385,14 +417,15 @@ std::uint32_t decode_product(ByteView data, const std::string& label, Context& c
         }
     }
 
-    // A reference may carry its own shape: _BagRepsList -> PRDBAGREP, _Reps -> PRDREP whose
-    // _Shapes link names the shape document. Those links are indices without a document blob,
-    // and no table in the file maps them to a document yet; such shapes are reported, not dropped
-    // silently.
+    // A reference may carry its own shape: _BagRepsList -> PRDBAGREP, _Reps -> PRDREP whose _Shapes link names the shape
+    // document by an index (see the top of this file): CGR documents of the folder, matched by order.
+    struct Shape { std::uint32_t node; std::set<std::uint64_t> links; };
+    std::vector<Shape> shapes;
+    std::set<std::uint64_t> shape_links;
     for (const auto& [id, node] : ref_node) {
         const Object* ref = s.by_id(id);
         if (!ref || !scene.nodes[node].children.empty()) continue;
-        std::size_t shapes = 0;
+        Shape sh{node, {}};
         for (const auto& rel : catia::relations(s, *ref)) {
             if (s.name(rel.attr) != "_BagRepsList") continue;
             for (const std::uint32_t b : rel.objects)
@@ -401,11 +434,35 @@ std::uint32_t decode_product(ByteView data, const std::string& label, Context& c
                         if (s.name(r2.attr) == "_Reps")
                             for (const std::uint32_t rp : r2.objects)
                                 if (const Object* rep = s.by_id(rp))
-                                    if (const catia::Chunk* sh = s.find(*rep, "_Shapes"); sh && !sh->value.links.empty()) ++shapes;
+                                    if (const catia::Chunk* c = s.find(*rep, "_Shapes"))
+                                        for (const auto& l : c->value.links) { sh.links.insert(l.a); shape_links.insert(l.a); }
         }
-        if (shapes)
-            scene.warnings.push_back("reference '" + scene.nodes[node].name + "': " + std::to_string(shapes) +
-                                     " shape representation link(s) without a document link (not resolved, geometry missing)");
+        if (!sh.links.empty()) shapes.push_back(std::move(sh));
+    }
+    if (!shapes.empty()) {
+        // The CGRs saved with this document, in counter order.
+        std::map<std::uint64_t, std::string> by_link;
+        std::string why;
+        const auto self_id = catia::root_storage_id(data);
+        if (!self_id) why = "the document has no root storage name";
+        else if (!ctx.options.list_resources || !ctx.options.load_resource) why = "no file listing available";
+        else {
+            ctx.index_cgrs();
+            std::vector<catia::ShapeCgr> cgrs;
+            for (const auto& c : ctx.cgrs) cgrs.push_back({c.id, c.path});
+            by_link = catia::match_shape_links(shape_links, *self_id, cgrs, why);
+        }
+        for (const Shape& sh : shapes) {
+            std::size_t missing = 0;
+            for (const std::uint64_t a : sh.links) {
+                const auto it = by_link.find(a);
+                if (it == by_link.end()) { ++missing; continue; }
+                scene.nodes[sh.node].children.push_back(cgr_document_node(it->second, ctx));
+            }
+            if (missing)
+                scene.warnings.push_back("reference '" + scene.nodes[sh.node].name + "': " + std::to_string(missing) +
+                                         " shape representation link(s) not resolved (" + why + "), geometry missing");
+        }
     }
 
     // The document's product is its first reference; others nothing instantiates are kept
@@ -439,7 +496,8 @@ Scene decode(ByteView d, const DecodeOptions& options) {
                 return;
             }
             try {
-                part->scene = catpart().decode(ByteView(bytes->data(), bytes->size()), options);
+                const Decoder& dec = lower_ext(part->path) == "cgr" ? cgr() : catpart();
+                part->scene = dec.decode(ByteView(bytes->data(), bytes->size()), options);
             } catch (const DecodeError& e) {
                 fail(e.code(), part->path + ": " + e.message(), e.offset());
             }
@@ -449,6 +507,9 @@ Scene decode(ByteView d, const DecodeOptions& options) {
         const auto base = std::uint32_t(scene.meshes.size());
         for (auto& m : p->scene.meshes) scene.meshes.push_back(std::move(m));
         for (std::uint32_t i = base; i < scene.meshes.size(); ++i) scene.nodes[p->node].meshes.push_back(i);
+        const auto pbase = std::uint32_t(scene.polylines.size());
+        for (auto& l : p->scene.polylines) scene.polylines.push_back(std::move(l));
+        for (std::uint32_t i = pbase; i < scene.polylines.size(); ++i) scene.nodes[p->node].polylines.push_back(i);
         for (auto& b : p->scene.brep_parts) {
             b.node = p->node;
             b.warning = p->path + ": " + b.warning;
