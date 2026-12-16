@@ -27,7 +27,7 @@ const evs = w => ({
 
 // ---- gestures on a single part (one instance)
 {
-  const w = await load('preview.html?url=meshes/part.kin2'), d = w.document, cv = d.getElementById('c'), { ev } = evs(w);
+  const w = await load('preview.html?url=meshes/part.kin2&anim=0'), d = w.document, cv = d.getElementById('c'), { ev } = evs(w);
   const rc = cv.getBoundingClientRect(), cx = rc.left + rc.width / 2, cy = rc.top + rc.height / 2;
   const V = () => structuredClone(w.__view());
   let v0 = V();
@@ -113,6 +113,136 @@ const evs = w => ({
   w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
 }
 
+// ---- T4.3 navigation: standard views, animation, fit all, zoom area, normal view, compass
+{
+  const w = await load('preview.html?url=meshes/part.kin2&anim=0'), d = w.document, cv = d.getElementById('c'), { ev } = evs(w), A = w.__app, N = A.N;
+  const V = () => A.S.view, asp = () => cv.clientWidth / cv.clientHeight;
+  const tag = 'nav: ';
+  check(A.S.animate === false, tag + '?anim=0 switches the animation off');
+  // standard views: the exact end camera, from any view
+  A.S.view = N.rotate(N.rotate(V(), 0.4, -0.9), 1.1, 0.3);
+  for (const name of Object.keys(N.VIEWS)) {
+    await A.setView(name);
+    check(same(V().r, N.lookFrom(N.VIEWS[name])) && same(V().c, [0, 0, 0]) && same(V().pan, [0, 0]) && V().dist === N.fitDist(asp()), tag + `${name} view: exact end camera`);
+  }
+  // View menu and toolbar offer them
+  const titles = [...d.querySelectorAll('#menubar > div')];
+  titles[3].dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+  const items = [...d.querySelectorAll('.popup .it')].map(i => i.textContent);
+  for (const n of ['Isometric View', 'Front View', 'Back View', 'Left View', 'Right View', 'Top View', 'Bottom View', 'Fit All In', 'Zoom Area', 'Normal View', 'Animate view changes']) check(items.some(t => t.startsWith(n)), tag + `View menu has ${n}`);
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  d.getElementById('quick').click();
+  check([...d.querySelectorAll('.popup .it')].length === 7, tag + 'Quick View drop-down lists the 7 standard views');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  d.getElementById('iso').click();
+  check(same(V().r, N.lookFrom(N.VIEWS.iso)), tag + 'the toolbar Isometric button');
+  check(d.getElementById('zarea') && d.getElementById('normal'), tag + 'toolbar has Zoom Area and Normal View');
+  // fit all contains the scene box
+  A.S.view = N.zoomAt(N.pan(N.rotate(V(), 0.5, 0.8), 80, -40, cv.clientWidth, cv.clientHeight), 0.3, 0.2, 0.1, asp());
+  await A.fitAll();
+  {
+    const { V: P, nt } = A.S.model, lo = [1e30, 1e30, 1e30], hi = [-1e30, -1e30, -1e30];
+    for (let i = 0; i < P.length; i += 3) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], P[i + a]); hi[a] = Math.max(hi[a], P[i + a]); }
+    const g = N.toGl(V()); let m = 0;
+    for (let c = 0; c < 8; c++) { const p = [c & 1 ? hi[0] : lo[0], c & 2 ? hi[1] : lo[1], c & 4 ? hi[2] : lo[2]], q = N.apply(g.r, p).map((x, i) => x + g.t[i]); m = Math.max(m, Math.abs(q[0] / (-q[2] * N.TAN_HALF * asp())), Math.abs(q[1] / (-q[2] * N.TAN_HALF))); }
+    check(m <= 1 + 1e-9, tag + `fit all: the scene box is inside the window (largest |ndc| ${m.toFixed(3)})`);
+  }
+  // zoom area: drag a rectangle with the command on; the rectangle fills the window
+  A.S.view = N.fitAll({ ...N.newView(), r: N.lookFrom(N.VIEWS.front) }, asp());
+  const rc = cv.getBoundingClientRect(), v0 = structuredClone(V());
+  d.getElementById('zarea').click();
+  check(A.S.zoomArea && d.getElementById('zarea').classList.contains('on'), tag + 'Zoom Area command is on');
+  const X0 = Math.round(rc.left + rc.width * 0.3), Y0 = Math.round(rc.top + rc.height * 0.35), X1 = Math.round(rc.left + rc.width * 0.6), Y1 = Math.round(rc.top + rc.height * 0.5); // mouse event coordinates are integers
+  ev('mousedown', { x: X0, y: Y0, b: 0, bs: 1 }); ev('mousemove', { x: X1, y: Y1, bs: 1 }, w);
+  check(d.getElementById('zrect').style.display === 'block', tag + 'the rectangle is drawn while dragging');
+  ev('mouseup', { x: X1, y: Y1, b: 0 }, w);
+  {
+    const nx = x => 2 * (x - rc.left) / rc.width - 1, ny = y => 1 - 2 * (y - rc.top) / rc.height;
+    const want = N.zoomRect(v0, nx(X0), ny(Y0), nx(X1), ny(Y1), asp());
+    check(same(V(), want) && !A.S.zoomArea, tag + 'zoom area ends at the framed view and the command ends');
+    // the rectangle's points on the old centre plane are now at the window's edge and middle
+    const g0 = N.toGl(v0), zc = N.apply(v0.r, v0.c)[2] + g0.t[2];
+    const wp = (x, y) => N.apply(N.transpose(v0.r), [x * N.TAN_HALF * asp() * -zc - g0.t[0], y * N.TAN_HALF * -zc - g0.t[1], zc - g0.t[2]]);
+    const g1 = N.toGl(V()), pr = p => { const q = N.apply(g1.r, p).map((x, i) => x + g1.t[i]); return [q[0] / (-q[2] * N.TAN_HALF * asp()), q[1] / (-q[2] * N.TAN_HALF)]; };
+    const a = pr(wp(nx(X0), ny(Y0))), b = pr(wp(nx(X1), ny(Y1)));
+    check(Math.abs(Math.max(Math.abs(a[0]), Math.abs(b[0]), Math.abs(a[1]), Math.abs(b[1])) - 1) < 1e-9 && Math.abs(a[0] + b[0]) < 1e-9 && Math.abs(a[1] + b[1]) < 1e-9, tag + `zoom area: the rectangle fills the window, centred (${a.map(x => x.toFixed(3))} / ${b.map(x => x.toFixed(3))})`);
+  }
+  // normal view on a picked face: along the face normal at the point under the cursor
+  A.S.view = N.fitAll({ ...N.newView(), r: N.lookFrom([1, -2, 1.5]) }, asp());
+  let hitAt = null;
+  for (let fy = 0.3; fy <= 0.7 && !hitAt; fy += 0.05) for (let fx = 0.3; fx <= 0.7 && !hitAt; fx += 0.05) {
+    const cx = rc.left + rc.width * fx, cy = rc.top + rc.height * fy, r = N.ray(V(), 2 * (cx - rc.left) / rc.width - 1, 1 - 2 * (cy - rc.top) / rc.height, asp()), h = N.raycast(A.S.model, r.o, r.d);
+    if (h) hitAt = { cx, cy, h };
+  }
+  check(hitAt, tag + 'a face is under the cursor for the normal view test');
+  if (hitAt) {
+    const vb = structuredClone(V());
+    d.getElementById('normal').click();
+    ev('mousedown', { x: hitAt.cx, y: hitAt.cy, b: 0, bs: 1 }); ev('mouseup', { x: hitAt.cx, y: hitAt.cy, b: 0 }, w);
+    const e = [V().r[6], V().r[7], V().r[8]], n = hitAt.h.n;
+    check(Math.abs(e[0] * n[0] + e[1] * n[1] + e[2] * n[2] - 1) < 1e-9, tag + 'normal view: the camera looks along the picked face normal');
+    check(!A.S.normalMode && same(V().c, vb.c) && V().dist === vb.dist, tag + 'normal view ends the command, keeps centre and distance');
+  }
+  // compass: tips, planes, drag, snap
+  const cp = d.getElementById('compass'), cr = cp.getBoundingClientRect();
+  const at = (x, y) => ({ x: Math.round(cr.left + x * cr.width / 92), y: Math.round(cr.top + y * cr.height / 92) });
+  const cev = (t, p, tgt) => (tgt || cp).dispatchEvent(new w.MouseEvent(t, { bubbles: true, clientX: p.x, clientY: p.y, button: 0, buttons: t === 'mouseup' ? 0 : 1 }));
+  A.S.view = N.fitAll({ ...N.newView(), r: N.lookFrom([1, -2, 1.5]) }, asp()); A.S.view = { ...A.S.view }; w.__app.S.view.r = N.lookFrom([1, -2, 1.5]); A.frame();
+  check(A.compassTips.length === 3 && A.compassPlanes.length === 3, tag + 'the compass has 3 axis tips and 3 plane squares');
+  for (const t of A.compassTips) {
+    A.S.view = { ...V(), r: N.lookFrom([1, -2, 1.5]) }; A.frame();
+    const tip = A.compassTips.find(x => x.k === t.k), p = at(tip.x, tip.y);
+    cev('mousedown', p); cev('mouseup', p, w);
+    const e = [V().r[6], V().r[7], V().r[8]];
+    check(Math.abs(e[t.k] - 1) < 1e-9, tag + `compass: click the ${'XYZ'[t.k]} tip, the view looks along +${'XYZ'[t.k]}`);
+  }
+  for (const k of [0, 1, 2]) {
+    A.S.view = { ...V(), r: N.lookFrom([1, -1, 1]) }; A.frame();
+    const pl = A.compassPlanes.find(x => x.k === k);
+    let c = null; // a point of the square that is a click target of this plane (squares overlap near the origin)
+    for (let i = 1; i < 10 && !c; i++) for (let j = 1; j < 10 && !c; j++) {
+      const u = i / 10, v = j / 10, q = pl.poly, x = q[0][0] + u * (q[1][0] - q[0][0]) + v * (q[3][0] - q[0][0]), y = q[0][1] + u * (q[1][1] - q[0][1]) + v * (q[3][1] - q[0][1]);
+      if (A.compassAt(Math.round(x), Math.round(y)).plane === k) c = [Math.round(x), Math.round(y)];
+    }
+    check(c, tag + `compass: the ${'YZ XZ XY'.split(' ')[k]} plane is a click target`);
+    if (!c) continue;
+    const p = at(c[0], c[1]);
+    cev('mousedown', p); cev('mouseup', p, w);
+    const e = [V().r[6], V().r[7], V().r[8]];
+    check(Math.abs(Math.abs(e[k]) - 1) < 1e-9, tag + `compass: click the ${'YZ XZ XY'.split(' ')[k]} plane, the view is normal to it`);
+  }
+  // drag a tip: the view turns about that world axis (the axis keeps its place in camera space)
+  A.S.view = { ...V(), r: N.lookFrom([1, -2, 1.5]) }; A.frame();
+  {
+    const tip = A.compassTips.find(x => x.k === 2), p = at(tip.x, tip.y), r0 = V().r.slice(), z0 = N.apply(r0, [0, 0, 1]);
+    cev('mousedown', p); cev('mousemove', { x: p.x + 25, y: p.y }, w); cev('mousemove', { x: p.x + 40, y: p.y + 3 }, w); cev('mouseup', { x: p.x + 40, y: p.y + 3 }, w);
+    const z1 = N.apply(V().r, [0, 0, 1]);
+    check(!same(V().r, r0) && z1.every((q, i) => Math.abs(q - z0[i]) < 1e-9), tag + 'compass: dragging the Z tip turns the view about Z');
+  }
+  // drag on the compass's free area: a free turn, and a drag that ends near an axis snaps to the view along it
+  A.S.view = { ...V(), r: N.lookFrom([1, -2, 1.5]) }; A.frame();
+  { const r0 = V().r.slice(), p = at(5, 5); check(A.compassAt(5, 5).tip === undefined && A.compassAt(5, 5).plane === undefined, tag + 'the compass corner is free area'); cev('mousedown', p); cev('mousemove', { x: p.x + 20, y: p.y }, w); cev('mouseup', { x: p.x + 20, y: p.y }, w); check(!same(V().r, r0), tag + 'compass: a drag on free area turns the view'); }
+  A.S.view = { ...V(), r: N.lookFrom([0.03, 0.02, 1]) }; A.frame();
+  { const p = at(5, 5); cev('mousedown', p); cev('mousemove', { x: p.x + 5, y: p.y }, w); cev('mouseup', { x: p.x + 5, y: p.y }, w); check(same(V().r, N.lookFrom([0, 0, 1])), tag + 'compass: a drag that ends within 5 degrees of an axis snaps to the view along it'); }
+  // animation: on, the view goes there over ~300 ms and ends exactly on the target; Esc-free: a new gesture cancels it
+  A.S.animate = true; A.S.view = N.fitAll({ ...N.newView(), r: N.lookFrom([1, -2, 1.5]) }, asp());
+  const start = structuredClone(V()), t0 = performance.now(), pr = A.setView('top');
+  check(A.S.anim && same(V(), start) === true || A.S.anim, tag + 'animation: a view change is under way');
+  A.finishAnim();
+  check(!A.S.anim && same(V().r, N.lookFrom(N.VIEWS.top)), tag + 'animation: finishing it gives the exact target camera');
+  A.S.view = start; const pr2 = A.setView('right'); await pr2; await sleep(20);
+  check(!A.S.anim && same(V().r, N.lookFrom(N.VIEWS.right)) && same(V().c, [0, 0, 0]) && V().dist === N.fitDist(asp()), tag + `animation runs to the target by itself (${(performance.now() - t0).toFixed(0)} ms incl. earlier steps)`);
+  A.S.view = start; const t1 = performance.now(); await A.setView('left'); const took = performance.now() - t1;
+  check(took >= 250 && took < 800, tag + `animation lasts about 300 ms (${took.toFixed(0)} ms)`);
+  A.S.view = start; A.setView('front'); ev('mousedown', { x: rc.left + 50, y: rc.top + 50, b: 1, bs: 4 }); ev('mouseup', { x: rc.left + 50, y: rc.top + 50, b: 1 }, w);
+  check(!A.S.anim, tag + 'a mouse press ends the animation');
+  // switched off in the View menu
+  titles[3].dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+  [...d.querySelectorAll('.popup .it')].find(i => i.textContent.startsWith('Animate view changes')).click();
+  check(A.S.animate === false, tag + 'View > Animate view changes switches it off');
+  A.S.view = start; await A.setView('bottom');
+  check(!A.S.anim && same(V().r, N.lookFrom(N.VIEWS.bottom)), tag + 'with animation off the view changes at once');
+}
 // ---- the specification tree on an assembly
 {
   const w = await load('preview.html?url=meshes/assembly.kin2'), d = w.document, A = w.__app;

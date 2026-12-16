@@ -11,6 +11,8 @@ const PATHS = {
   rotate: `<circle ${S} cx="12" cy="12" r="4.2"/><path ${S} stroke="${ACC}" d="M4.5 9.5A8 8 0 0 1 18 6.2M19.5 14.5A8 8 0 0 1 6 17.8"/><path ${S} stroke="${ACC}" d="M18.4 2.6l.2 4-4 .2M5.6 21.4l-.2-4 4-.2"/>`,
   zoomin: `<circle ${S} cx="10" cy="10" r="6"/><path ${S} d="M14.5 14.5L21 21M7 10h6M10 7v6"/>`,
   zoomout: `<circle ${S} cx="10" cy="10" r="6"/><path ${S} d="M14.5 14.5L21 21M7 10h6"/>`,
+  // Zoom area: a rectangle with a magnifier
+  zoomarea: `<rect ${S} x="3" y="4" width="12" height="10" stroke-dasharray="3 2.4"/><circle ${S} stroke="${ACC}" cx="14" cy="14" r="4.5"/><path ${S} stroke="${ACC}" d="M17.4 17.4L21 21"/>`,
   // Normal view: a face seen head-on with its normal
   normal: `<path ${S} d="M4 14l8-4 8 4-8 4z"/><path ${S} stroke="${ACC}" d="M12 14V3M9.2 6L12 3l2.8 3"/>`,
   // Quick view: an isometric cube

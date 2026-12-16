@@ -107,6 +107,63 @@ export function normalTo(v, hit, aspect) {
   return { ...v, r: lookFrom(hit.n, e) };
 }
 
+// ---- compass, zoom area, animation -------------------------------------------------------------------------------
+/** the world axis k (0 x, 1 y, 2 z) seen head on, from the side the camera is on now (or `sign`); centre, pan and distance kept */
+export function viewAlong(v, k, sign = 0) {
+  const e = [0, 0, 0]; e[k] = sign || (v.r[6 + k] < -1e-9 ? -1 : 1); // v.r[6 + k]: the axis's depth towards the camera
+  return { ...v, r: lookFrom(e) };
+}
+/** which axis the camera looks along within `tolDeg` degrees: `{ k, sign }` or null */
+export function nearAxis(v, tolDeg = 5) {
+  const c = Math.cos(tolDeg * PI / 180);
+  for (let k = 0; k < 3; k++) if (Math.abs(v.r[6 + k]) >= c) return { k, sign: v.r[6 + k] < 0 ? -1 : 1 };
+  return null;
+}
+/** turn the model about world axis k by `ang` radians (the compass handle drag); the centre stays put on the screen */
+export function rotateAbout(v, k, ang) {
+  const c = Math.cos(ang), s = Math.sin(ang), a = [0, 0, 0]; a[k] = 1;
+  const [x, y, z] = a, t = 1 - c;
+  const R = [t * x * x + c, t * x * y - s * z, t * x * z + s * y, t * x * y + s * z, t * y * y + c, t * y * z - s * x, t * x * z - s * y, t * y * z + s * x, t * z * z + c];
+  return { ...v, r: mul(v.r, R) };
+}
+/**
+ * Zoom Area: the rectangle (ndc corners x0, y0, x1, y1) fills the window. The point of c's plane under its centre goes to the
+ * screen's centre; the distance shrinks by the larger of its half width and half height (as fractions of the window).
+ */
+export function zoomRect(v, x0, y0, x1, y1, aspect) {
+  const xc = (x0 + x1) / 2, yc = (y0 + y1) / 2, a = Math.abs(x1 - x0) / 2, b = Math.abs(y1 - y0) / 2;
+  const f = Math.max(a, b, 1e-6);
+  return { ...v, pan: [v.pan[0] - xc * TAN_HALF * aspect * v.dist, v.pan[1] - yc * TAN_HALF * v.dist], dist: v.dist * f };
+}
+const quatOf = m => {
+  const t = m[0] + m[4] + m[8];
+  let q;
+  if (t > 0) { const s = Math.sqrt(t + 1) * 2; q = [s / 4, (m[7] - m[5]) / s, (m[2] - m[6]) / s, (m[3] - m[1]) / s]; }
+  else if (m[0] > m[4] && m[0] > m[8]) { const s = Math.sqrt(1 + m[0] - m[4] - m[8]) * 2; q = [(m[7] - m[5]) / s, s / 4, (m[1] + m[3]) / s, (m[2] + m[6]) / s]; }
+  else if (m[4] > m[8]) { const s = Math.sqrt(1 + m[4] - m[0] - m[8]) * 2; q = [(m[2] - m[6]) / s, (m[1] + m[3]) / s, s / 4, (m[5] + m[7]) / s]; }
+  else { const s = Math.sqrt(1 + m[8] - m[0] - m[4]) * 2; q = [(m[3] - m[1]) / s, (m[2] + m[6]) / s, (m[5] + m[7]) / s, s / 4]; }
+  const l = Math.hypot(...q); return q.map(x => x / l);
+};
+const matOf = ([w, x, y, z]) => [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y), 2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x), 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)];
+/** the rotation between two rotation matrices, t in 0..1 (shortest way, constant angular speed) */
+export function slerpR(a, b, t) {
+  const p = quatOf(a); let q = quatOf(b), d = p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3];
+  if (d < 0) { q = q.map(x => -x); d = -d; }
+  let k0 = 1 - t, k1 = t;
+  if (d < 0.9995) { const th = Math.acos(d), s = Math.sin(th); k0 = Math.sin((1 - t) * th) / s; k1 = Math.sin(t * th) / s; }
+  const o = p.map((x, i) => k0 * x + k1 * q[i]), l = Math.hypot(...o);
+  return matOf(o.map(x => x / l));
+}
+/** a view between two views: rotation by slerp, centre and pan linear, distance geometric; t >= 1 gives `b` itself */
+export function lerpView(a, b, t) {
+  if (t >= 1) return b;
+  if (t <= 0) return a;
+  const l = (x, y) => x + (y - x) * t;
+  return { r: slerpR(a.r, b.r, t), c: a.c.map((x, i) => l(x, b.c[i])), pan: [l(a.pan[0], b.pan[0]), l(a.pan[1], b.pan[1])], dist: a.dist * Math.pow(b.dist / a.dist, t) };
+}
+/** ease in and out (smoothstep) */
+export const ease = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+
 // ---- the mouse -------------------------------------------------------------------------------------------------
 /**
  * CATIA V5 mouse buttons as a state machine. Feed it `down(button, x, y, ctrl)`, `up(button)` and `move(x, y)` (button

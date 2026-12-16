@@ -84,6 +84,50 @@ near(-cam(rec, p2)[2], -cam(shifted, p2)[2], 1e-9, 'recentre keeps the depth');
 const nt = N.normalTo(top, { n: [1, 0, 0] }, 1);
 nearV(N.apply(nt.r, [1, 0, 0]), [0, 0, 1], 1e-12, 'normal to: the face looks at the camera');
 
+// T4.3: standard views end exactly (the rotation of lookFrom, centre 0, no pan, fitted), whatever the view before
+for (const name of Object.keys(N.VIEWS)) {
+  const sv = N.standardView(turned, name, 1.3);
+  ok(JSON.stringify(sv.r) === JSON.stringify(N.lookFrom(N.VIEWS[name])) && sv.c.every(x => x === 0) && sv.pan[0] === 0 && sv.pan[1] === 0 && sv.dist === N.fitDist(1.3), `${name}: exact end camera`);
+}
+// compass: the view along an axis from the side the camera is on; planes and axes
+for (const k of [0, 1, 2]) for (const sg of [-1, 1]) {
+  const e = [0, 0, 0]; e[k] = sg;
+  const vv = N.viewAlong({ ...v, r: N.lookFrom([sg * 3 * (k === 0), sg * 3 * (k === 1), sg * 3 * (k === 2)].map((x, i) => i === k ? x : 0.3)) }, k);
+  nearV(N.apply(vv.r, e), [0, 0, 1], 1e-12, `viewAlong axis ${k} sign ${sg}: looks along it`);
+  nearV(vv.c, v.c, 0, 'viewAlong keeps the centre'); near(vv.dist, v.dist, 0, 'viewAlong keeps the distance');
+}
+nearV(N.apply(N.viewAlong(N.newView(), 2, -1).r, [0, 0, -1]), [0, 0, 1], 1e-12, 'viewAlong with a sign: from below');
+ok(N.nearAxis({ r: N.lookFrom([0.02, 0.01, 1]) }, 5).k === 2 && N.nearAxis({ r: N.lookFrom([1, -1, 1]) }, 5) === null, 'nearAxis snaps within 5 degrees only');
+// rotating about a world axis keeps that axis fixed in camera space and the rotation proper
+for (const k of [0, 1, 2]) { const rr = N.rotateAbout(v, k, 0.7), ax = [0, 0, 0]; ax[k] = 1; nearV(N.apply(rr.r, ax), N.apply(v.r, ax), 1e-12, `rotateAbout ${k}`); nearV(N.mul(rr.r, N.transpose(rr.r)), N.IDENTITY, 1e-12, 'rotateAbout orthonormal'); }
+// zoom area: the rectangle ends up filling the window (touching it on the tighter side), centred
+{
+  const asp2 = 1.6, base = { r: N.lookFrom([1, -2, 1]), c: [0.1, 0, 0.2], pan: [0.03, -0.04], dist: 3 };
+  for (const [x0, y0, x1, y1] of [[-0.5, -0.2, 0.3, 0.6], [0.1, 0.1, 0.2, 0.9], [-0.9, -0.9, -0.1, -0.7]]) {
+    // world points of the rectangle corners on c's plane
+    const g0 = N.toGl(base), zc = N.apply(base.r, base.c)[2] + g0.t[2];
+    const wp = (x, y) => N.apply(N.transpose(base.r), [x * N.TAN_HALF * asp2 * -zc - g0.t[0], y * N.TAN_HALF * -zc - g0.t[1], zc - g0.t[2]]);
+    const z = N.zoomRect(base, x0, y0, x1, y1, asp2);
+    const cs = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => ndc(z, wp(x, y), asp2));
+    const mx = Math.max(...cs.map(c => Math.abs(c[0]))), my = Math.max(...cs.map(c => Math.abs(c[1])));
+    near(Math.max(mx, my), 1, 1e-9, 'zoom area: the rectangle touches the window on its tighter side');
+    ok(mx <= 1 + 1e-9 && my <= 1 + 1e-9, 'zoom area: the rectangle is inside the window');
+    near(cs.reduce((a, c) => a + c[0], 0) / 4, 0, 1e-9, 'zoom area: centred x'); near(cs.reduce((a, c) => a + c[1], 0) / 4, 0, 1e-9, 'zoom area: centred y');
+  }
+}
+// animation: the ends are exact, the rotation stays proper, the distance goes monotonically, the ease is flat at both ends
+{
+  const a = N.newView(), b = N.standardView(a, 'back', 1.5);
+  ok(N.lerpView(a, b, 1) === b && N.lerpView(a, b, 0) === a, 'lerpView: the ends are the views themselves');
+  let last = null, mono = true;
+  for (let i = 1; i < 10; i++) { const m = N.lerpView(a, b, i / 10); nearV(N.mul(m.r, N.transpose(m.r)), N.IDENTITY, 1e-9, 'lerp orthonormal'); near(det(m.r), 1, 1e-9, 'lerp proper'); if (last !== null && (m.dist - last) * (b.dist - a.dist) < -1e-12) mono = false; last = m.dist; }
+  ok(mono, 'the distance moves one way');
+  const mid = N.lerpView(a, b, 0.5), ang = r => Math.acos(Math.max(-1, Math.min(1, (r[0] + r[4] + r[8] - 1) / 2)));
+  const d = (p, q) => ang(N.mul(p, N.transpose(q)));
+  near(d(a.r, mid.r) + d(mid.r, b.r), d(a.r, b.r), 1e-9, 'the halfway rotation lies on the way');
+  ok(N.ease(0) === 0 && N.ease(1) === 1 && N.ease(0.5) === 0.5 && N.ease(0.1) < 0.1 && N.ease(0.9) > 0.9, 'ease: smooth at both ends');
+}
+
 // mouse gestures
 const run = (m, steps) => steps.map(s => m[s[0]](...s.slice(1)));
 let m = new N.Mouse();

@@ -38,7 +38,7 @@ const VIEW_NAMES = { iso: 'Isometric View', front: 'Front View', back: 'Back Vie
 
 const S = {
   model: null, name: '', inst: [], view: N.newView(), style: 'half', custom: { edges: true, smooth: 'half', fill: true },
-  hidden: null, selected: null, mv: 0, hv: 0, savedViews: [], info: null, warnings: [], nodeWarnings: [], tool: null, normalMode: false, dirty: false, busy: 0, idle: null, treeShown: true, compass: true, triad: true,
+  hidden: null, selected: null, mv: 0, hv: 0, savedViews: [], info: null, warnings: [], nodeWarnings: [], tool: null, normalMode: false, zoomArea: false, animate: true, anim: null, dirty: false, busy: 0, idle: null, treeShown: true, compass: true, triad: true,
 };
 const mouse = new N.Mouse();
 const size = () => ({ w: cv.clientWidth, h: cv.clientHeight });
@@ -115,7 +115,8 @@ const redraw = () => { if (!S.dirty) { S.dirty = true; requestAnimationFrame(fra
 function moving() { S.busy++; sel.invalidate(); redraw(); clearTimeout(S.idle); S.idle = setTimeout(() => { S.busy = 0; sel.invalidate(); redraw(); }, 150); }
 
 const AXES = [['X', '#d02020', [1, 0, 0]], ['Y', '#1f9a1f', [0, 1, 0]], ['Z', '#2050d0', [0, 0, 1]]];
-let compassTips = [];
+let compassTips = [], compassPlanes = [];
+const compassPlanesNew = [];
 /** the world axes seen in the current view; `ring`: the compass (a ground circle and click targets), else the plain triad */
 function drawCompass(c, ring) {
   const g = c.getContext('2d'), W = c.width, cx = W / 2, cy = W / 2, L = W * (ring ? 0.34 : 0.36), r = S.view.r;
@@ -127,6 +128,17 @@ function drawCompass(c, ring) {
     for (let i = 0; i <= 48; i++) { const t = i / 48 * 2 * Math.PI, px = Math.cos(t) * 0.95, py = Math.sin(t) * 0.95; const X = cx + L * (r[0] * px + r[1] * py), Y = cy - L * (r[3] * px + r[4] * py); i ? g.lineTo(X, Y) : g.moveTo(X, Y); }
     g.stroke();
     g.fillStyle = '#3a3a3a'; g.beginPath(); g.arc(cx, cy, 5, 0, 7); g.fill();
+    // the three plane squares (normal x: yz, normal y: xz, normal z: xy), each in the positive quadrant; click targets
+    compassPlanesNew.length = 0;
+    for (let k = 0; k < 3; k++) {
+      const a = (k + 1) % 3, b = (k + 2) % 3, q = 0.5;
+      const pt = (u, v) => [cx + L * (r[a] * u + r[b] * v), cy - L * (r[3 + a] * u + r[3 + b] * v)];
+      const poly = [pt(0, 0), pt(q, 0), pt(q, q), pt(0, q)];
+      g.fillStyle = ['#d0202033', '#1f9a1f33', '#2050d033'][k]; g.strokeStyle = ['#d02020', '#1f9a1f', '#2050d0'][k]; g.lineWidth = 1.5;
+      g.beginPath(); poly.forEach(([X, Y], i) => i ? g.lineTo(X, Y) : g.moveTo(X, Y)); g.closePath(); g.fill(); g.stroke();
+      compassPlanesNew.push({ k, z: r[6 + a] * q / 2 + r[6 + b] * q / 2, poly: poly.map(([X, Y]) => [X / 2, Y / 2]) });
+    }
+    compassPlanes = compassPlanesNew.slice();
   }
   const tips = [];
   for (const a of axes) {
@@ -142,12 +154,42 @@ function drawCompass(c, ring) {
   }
   if (ring) compassTips = tips;
 }
-$('compass').onclick = e => {
-  const r = e.target.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+// the compass: click an axis tip = view along it, click a plane square = view normal to the plane, drag a tip = turn about that
+// axis, drag elsewhere = free turn; a drag that ends within 5 degrees of an axis snaps to the view along it
+let compassDrag = null;
+const cpos = e => { const r = $('compass').getBoundingClientRect(); return [(e.clientX - r.left) * 92 / r.width, (e.clientY - r.top) * 92 / r.height]; };
+const inPoly = (p, x, y) => { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if ((p[i][1] > y) !== (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) c = !c; return c; };
+/** what is under (x, y) of the compass (css pixels): { tip: k } | { plane: k (its normal axis) } | {} */
+function compassAt(x, y) {
   const t = compassTips.map(t => ({ ...t, d: Math.hypot(t.x - x, t.y - y) })).sort((a, b) => a.d - b.d)[0];
-  if (t && t.d < 18) setView(['right', 'back', 'top'][t.k]);
+  if (t && t.d < 14) return { tip: t.k };
+  const pl = compassPlanes.filter(p => inPoly(p.poly, x, y)).sort((a, b) => b.z - a.z)[0];
+  return pl ? { plane: pl.k } : {};
+}
+$('compass').onmousedown = e => {
+  if (e.button !== 0 || !S.model) return;
+  e.preventDefault(); e.stopPropagation(); cancelAnim();
+  const [x, y] = cpos(e);
+  compassDrag = { ...compassAt(x, y), x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, moved: 0 };
 };
-
+function compassMove(e) {
+  const d = compassDrag, dx = e.clientX - d.x, dy = e.clientY - d.y;
+  d.x = e.clientX; d.y = e.clientY; d.moved = Math.hypot(e.clientX - d.x0, e.clientY - d.y0);
+  if (d.moved <= 3 || (!dx && !dy)) return;
+  if (d.tip !== undefined) {
+    // turn about the world axis: the motion across the axis's picture (along the circle when it points at the viewer)
+    const r = S.view.r, k = d.tip, px = r[k], py = -r[3 + k], l = Math.hypot(px, py);
+    const a = l > 0.3 ? (dx * -py + dy * px) / l / 46 : (e.clientX - d.x0 > 0 ? 1 : -1) * Math.hypot(dx, dy) / 46;
+    S.view = N.rotateAbout(S.view, k, -a);
+  } else { const k = 1 / (0.5 * Math.min(cv.clientWidth, cv.clientHeight)); S.view = N.rotate(S.view, dy * k, dx * k); }
+  moving();
+}
+function compassUp() {
+  const d = compassDrag; compassDrag = null;
+  if (d.moved <= 3) { if (d.tip !== undefined) viewAlongAxis(d.tip, 1); else if (d.plane !== undefined) viewAlongAxis(d.plane); return; }
+  const n = N.nearAxis(S.view, 5);
+  if (n) goTo(N.viewAlong(S.view, n.k, n.sign));
+}
 /**
  * The rest of the file after the first frame (which drew the coarsest level a pixel allows): the full mesh and the edges, one chunk
  * per step, steps in slices of a few milliseconds so input is handled in between. When all is decoded the edges are uploaded and the
@@ -396,16 +438,51 @@ function zoomTo(ids) {
   for (const i of ids) for (let t = S.inst[i].tri[0]; t < S.inst[i].tri[0] + S.inst[i].tri[1]; t++) for (let k = 0; k < 3; k++) { const v = 3 * T[3 * t + k]; for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], V[v + a]); hi[a] = Math.max(hi[a], V[v + a]); } }
   if (lo[0] > hi[0]) return;
   const c = [0, 1, 2].map(a => (lo[a] + hi[a]) / 2), rad = Math.max(0.5 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]), 1e-6);
-  S.view = { ...S.view, c, pan: [0, 0], dist: N.fitDist(aspect(), rad) };
-  moving();
+  goTo({ ...S.view, c, pan: [0, 0], dist: N.fitDist(aspect(), rad) });
 }
 const instOfTri = t => { let a = 0, b = S.inst.length - 1; while (a < b) { const m = (a + b + 1) >> 1; if (S.inst[m].tri[0] <= t) a = m; else b = m - 1; } return S.inst.length && t >= S.inst[a].tri[0] && t < S.inst[a].tri[0] + S.inst[a].tri[1] ? a : -1; };
 
 const sel = createSelection({ S, R, cv, ov: $('ov'), camera: () => N.toGl(S.view), redraw: () => redraw(), select, instAtTri: instOfTri, msg, onChange: () => paintTree() });
 
 // ---- views and commands -----------------------------------------------------------------------------------------------
-function setView(name) { if (!S.model) return; S.view = N.standardView(S.view, name, aspect()); msg(VIEW_NAMES[name]); moving(); }
-function fitAll() { if (!S.model) return; S.view = N.fitAll(S.view, aspect()); msg('Fit All In'); moving(); }
+// animated view changes: ~300 ms, smoothstep, a slerp of the rotation; off through View > Animate view changes; any mouse or wheel input ends it
+const ANIM_MS = 300;
+function cancelAnim() { const a = S.anim; if (!a) return; S.anim = null; cancelAnimationFrame(a.raf); clearTimeout(a.timer); a.resolve(); }
+/** jump to the end of a running animation (the target view exactly) */
+function finishAnim() { const a = S.anim; if (!a) return; S.view = a.target; cancelAnim(); moving(); }
+/** go to view `target`: animated when on, else at once; resolves when the view has arrived (or the animation was cancelled) */
+function goTo(target) {
+  cancelAnim();
+  if (!S.animate) { S.view = target; moving(); return Promise.resolve(); }
+  const from = S.view, t0 = performance.now(), a = S.anim = { target };
+  const done = new Promise(r => { a.resolve = r; });
+  const step = () => {
+    if (S.anim !== a) return;
+    const k = Math.min(1, (performance.now() - t0) / ANIM_MS);
+    S.view = N.lerpView(from, target, N.ease(k)); moving();
+    if (k >= 1) { S.anim = null; clearTimeout(a.timer); a.resolve(); } else a.raf = requestAnimationFrame(step);
+  };
+  a.timer = setTimeout(finishAnim, ANIM_MS + 100); // a hidden page gets no animation frames
+  step();
+  return done;
+}
+function setView(name) { if (!S.model) return; msg(VIEW_NAMES[name]); return goTo(N.standardView(S.view, name, aspect())); }
+function fitAll() { if (!S.model) return; msg('Fit All In'); return goTo(N.fitAll(S.view, aspect())); }
+/** the view along world axis k (the compass planes and axes); sign 0: from the side the camera is on */
+function viewAlongAxis(k, sign = 0) { if (!S.model) return; msg(`Normal to the ${'YZ XZ XY'.split(' ')[k]} plane`); return goTo(N.viewAlong(S.view, k, sign)); }
+// Zoom Area: a one-shot command, drag a rectangle with the left button (Esc cancels)
+function zoomAreaMode() {
+  S.zoomArea = !S.zoomArea; zrDrag = null; $('zrect').style.display = 'none'; cv.style.cursor = S.zoomArea ? 'zoom-in' : '';
+  syncToolbar(); msg(S.zoomArea ? 'Zoom Area: drag a rectangle' : 'Select an object or a command');
+}
+let zrDrag = null;
+function zoomAreaEnd(e) {
+  const d = zrDrag; zrDrag = null; $('zrect').style.display = 'none';
+  if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4) return; // a click: stay in the command
+  zoomAreaMode();
+  const r = d.rect, nx = x => 2 * (x - r.left) / r.width - 1, ny = y => 1 - 2 * (y - r.top) / r.height;
+  goTo(N.zoomRect(S.view, nx(d.x), ny(d.y), nx(e.clientX), ny(e.clientY), aspect()));
+}
 function setStyle(k) {
   if (k === 'custom') {
     const b = el('div');
@@ -513,10 +590,12 @@ const MENUS = {
     { label: 'Hide / Show', key: 'H', disabled: noModel, act: hideShow }, { label: 'Swap visible space', disabled: noModel, act: swapVisible }, { label: 'Show all', disabled: () => !S.hidden, act: showAll },
   ],
   View: [
-    { label: 'Fit All In', key: 'F', disabled: noModel, act: fitAll }, { sep: 1 }, { head: 'Render Style' },
+    { label: 'Fit All In', key: 'F', disabled: noModel, act: fitAll }, { label: 'Zoom Area', key: 'Z', disabled: noModel, checked: () => S.zoomArea, act: zoomAreaMode },
+    { label: 'Normal View', key: 'N', disabled: noModel, checked: () => S.normalMode, act: normalView }, { sep: 1 }, { head: 'Render Style' },
     ...Object.entries(STYLES).map(([k, v]) => ({ label: v.label, checked: () => S.style === k, disabled: noModel, act: () => setStyle(k) })),
     { sep: 1 }, { label: 'Saved Views...', disabled: noModel, act: viewsDialog }, { head: 'Named Views' }, ...Object.entries(VIEW_NAMES).map(([k, v], i) => ({ label: v, key: String(k === 'iso' ? 7 : ['front', 'back', 'top', 'bottom', 'left', 'right'].indexOf(k) + 1), disabled: noModel, act: () => setView(k) })),
     { sep: 1 }, { label: 'Specification tree', checked: () => S.treeShown, act: () => { S.treeShown = !S.treeShown; $('main').classList.toggle('notree', !S.treeShown); redraw(); } },
+    { label: 'Animate view changes', checked: () => S.animate, act: () => { S.animate = !S.animate; if (!S.animate) finishAnim(); } },
     { label: 'Compass', checked: () => S.compass, act: () => { S.compass = !S.compass; $('compass').style.display = S.compass ? '' : 'none'; } },
     { label: 'Axis triad', checked: () => S.triad, act: () => { S.triad = !S.triad; $('triad').style.display = S.triad ? '' : 'none'; } },
   ],
@@ -542,9 +621,11 @@ const TB = [
   { id: 'rotate', icon: 'rotate', tip: 'Rotate (or middle + left button)', act: () => toggleTool('rotate') },
   { id: 'zin', icon: 'zoomin', tip: 'Zoom In', act: () => zoomStep(0.8) },
   { id: 'zout', icon: 'zoomout', tip: 'Zoom Out', act: () => zoomStep(1.25) },
+  { id: 'zarea', icon: 'zoomarea', tip: 'Zoom Area: drag a rectangle (Z)', act: zoomAreaMode },
   { id: 'normal', icon: 'normal', tip: 'Normal View: click a face (N)', act: normalView },
   { sep: 1 },
-  { id: 'quick', icon: 'cube', tip: 'Quick View', dd: () => Object.entries(VIEW_NAMES).map(([k, v]) => ({ label: v, disabled: noModel, act: () => setView(k) })) },
+  { id: 'iso', icon: 'cube', tip: 'Isometric View (7)', act: () => setView('iso') },
+  { id: 'quick', icon: 'cube', tip: 'Quick View (standard views)', dd: () => Object.entries(VIEW_NAMES).map(([k, v]) => ({ label: v, disabled: noModel, act: () => setView(k) })) },
   { id: 'mode', icon: 'shade', tip: 'View Mode', dd: () => Object.entries(STYLES).map(([k, v]) => ({ label: v.short || v.label, checked: S.style === k, disabled: noModel, act: () => setStyle(k) })) },
   { sep: 1 },
   { id: 'hide', icon: 'eye', tip: 'Hide / Show (H)', act: hideShow },
@@ -564,11 +645,12 @@ function buildToolbar() {
     bar.append(b);
   }
 }
-function syncToolbar() { for (const [id, on] of [['pan', S.tool === 'pan'], ['rotate', S.tool === 'rotate'], ['normal', S.normalMode], ['trap', !!sel.trap]]) $(id).classList.toggle('on', on); }
+function syncToolbar() { for (const [id, on] of [['pan', S.tool === 'pan'], ['rotate', S.tool === 'rotate'], ['normal', S.normalMode], ['zarea', S.zoomArea], ['trap', !!sel.trap]]) $(id).classList.toggle('on', on); }
 
 // ---- the mouse and keys ------------------------------------------------------------------------------------------------
 function gesture(g, e) {
   if (!g || !S.model) return;
+  cancelAnim();
   const { w, h } = size();
   if (g.type === 'pan') S.view = N.pan(S.view, g.dx, g.dy, w, h);
   else if (g.type === 'rotate') { const k = 1 / (0.5 * Math.min(w, h)); S.view = N.rotate(S.view, g.dy * k, g.dx * k); }
@@ -590,11 +672,12 @@ function pick(e) {
 let down = null, toolDrag = null;
 cv.oncontextmenu = e => e.preventDefault();
 cv.onmousedown = e => {
-  e.preventDefault(); closePopup();
+  e.preventDefault(); closePopup(); cancelAnim();
+  if (S.zoomArea && e.button === 0) { zrDrag = { x: e.clientX, y: e.clientY, rect: cv.getBoundingClientRect() }; return; }
   if (e.button === 0) down = { x: e.clientX, y: e.clientY };
   if (S.normalMode && e.button === 0) {
     const hit = pick(e);
-    if (hit) { S.view = N.normalTo(S.view, hit, aspect()); moving(); msg('Normal View'); } else msg('No face under the cursor', true);
+    if (hit) { goTo(N.normalTo(S.view, hit, aspect())); msg('Normal View'); } else msg('No face under the cursor', true);
     normalView(); down = null; return;
   }
   if (e.button === 0 && S.tool && !mouse.mid) { toolDrag = { x: e.clientX, y: e.clientY }; return; }
@@ -605,6 +688,8 @@ cv.onmousedown = e => {
   S.busy = mouse.mode() ? 1 : S.busy;
 };
 onmousemove = e => {
+  if (compassDrag) return compassMove(e);
+  if (zrDrag) { const r = cv.getBoundingClientRect(), z = $('zrect').style, x0 = Math.min(zrDrag.x, e.clientX) - r.left, y0 = Math.min(zrDrag.y, e.clientY) - r.top; Object.assign(z, { display: 'block', left: x0 + 'px', top: y0 + 'px', width: Math.abs(e.clientX - zrDrag.x) + 'px', height: Math.abs(e.clientY - zrDrag.y) + 'px' }); return; }
   if (toolDrag) { const g = { type: S.tool, dx: e.clientX - toolDrag.x, dy: e.clientY - toolDrag.y }; toolDrag = { x: e.clientX, y: e.clientY }; return gesture(g, e); }
   if (sel.drawing) return sel.dragMove(...devpos(e));
   const [x, y] = pos(e); gesture(mouse.move(x, y), e);
@@ -614,6 +699,8 @@ onmousemove = e => {
 cv.onmouseleave = () => sel.hoverOut();
 cv.ondblclick = () => { sel.closePoly(); };
 onmouseup = e => {
+  if (compassDrag) return compassUp(e);
+  if (zrDrag) return zoomAreaEnd(e);
   const [x, y] = pos(e);
   if (e.button === 0 && sel.dragging) { sel.dragEnd(...devpos(e), mods(e)); revealSelected(); down = null; return; }
   if (toolDrag) { toolDrag = null; S.busy = 0; redraw(); return; }
@@ -629,19 +716,19 @@ onmouseup = e => {
 };
 cv.onwheel = e => {
   if (!$('wheel').checked || !S.model) return;
-  e.preventDefault();
+  e.preventDefault(); cancelAnim();
   const [x, y] = ndc(e);
   S.view = N.zoomAt(S.view, Math.exp(e.deltaY * 0.0015), x, y, aspect());
   moving();
 };
 onkeydown = e => {
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
-  if (e.key === 'Escape') { if (modalClose) modalClose(); else if (popup) closePopup(); else if (sel.cancel()) { /* a selection gesture ended */ } else if (S.normalMode) normalView(); else if (S.tool) toggleTool(S.tool); else if (sel.trap) { sel.setTrap(null); syncToolbar(); } else select([], false); return; }
+  if (e.key === 'Escape') { if (modalClose) modalClose(); else if (popup) closePopup(); else if (sel.cancel()) { /* a selection gesture ended */ } else if (S.zoomArea) zoomAreaMode(); else if (S.normalMode) normalView(); else if (S.tool) toggleTool(S.tool); else if (sel.trap) { sel.setTrap(null); syncToolbar(); } else select([], false); return; }
   if (e.key === 'Enter' && sel.closePoly()) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); $('pickfiles').click(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase(), v = { 1: 'front', 2: 'back', 3: 'top', 4: 'bottom', 5: 'left', 6: 'right', 7: 'iso' }[k];
-  if (v) setView(v); else if (k === 'f') fitAll(); else if (k === 'n') normalView(); else if (k === 'h') hideShow(); else if (k === 'i') toggleNotes();
+  if (v) setView(v); else if (k === 'f') fitAll(); else if (k === 'n') normalView(); else if (k === 'z') zoomAreaMode(); else if (k === 'h') hideShow(); else if (k === 'i') toggleNotes();
   else if (k === 's') { const ks = Object.keys(STYLES).filter(x => x !== 'custom'); setStyle(ks[(ks.indexOf(S.style) + 1) % ks.length]); }
 };
 onresize = redraw;
@@ -681,10 +768,11 @@ async function bench() {
 
 // ---- start ------------------------------------------------------------------------------------------------------------------
 buildMenubar(); buildToolbar(); syncToolbar();
+if (Q.get('anim') === '0') S.animate = false;
 if (Q.get('compass') === '0') { S.compass = false; $('compass').style.display = 'none'; }
 if (Q.get('triad') === '0') { S.triad = false; $('triad').style.display = 'none'; }
 if (STYLES[Q.get('mode')]) S.style = Q.get('mode');
 if (!R) failure('WebGL 2', 'this browser has no WebGL 2: the viewer cannot draw');
-window.__app = { S, sel, frame, capturePng, views, renderNotes, toggleNotes, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
+window.__app = { S, sel, goTo, finishAnim, cancelAnim, viewAlongAxis, zoomAreaMode, normalView, compassAt, get compassTips() { return compassTips; }, get compassPlanes() { return compassPlanes; }, frame, capturePng, views, renderNotes, toggleNotes, R, N, setView, fitAll, select, hideShow, swapVisible, showAll, setStyle, view: () => S.view, openBuffer, openItems };
 window.__view = () => S.view; // for tests
 if (Q.get('url')) { const t = performance.now(); decoderReady.then(() => fetch(Q.get('url'))).then(async r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); const b = await r.arrayBuffer(); window.__fetch = performance.now() - t; return openBuffer(b, Q.get('url'), '', { readMs: window.__fetch }); }).catch(e => failure('Cannot open ' + Q.get('url'), e.message)); }

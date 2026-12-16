@@ -23,6 +23,7 @@
   canvas#c { display: block; width: 100%; height: 100%; touch-action: none }
   canvas#ov { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
   #tree .row.sub { background: #fbe6c8 }
+  #zrect { position: absolute; display: none; border: 1px dashed #fff; background: #ffffff22; outline: 1px solid #0006; pointer-events: none }
   #compass { position: absolute; top: 8px; right: 8px; width: 92px; height: 92px; cursor: pointer }
   #triad { position: absolute; bottom: 8px; right: 8px; width: 70px; height: 70px; pointer-events: none }
   #drop { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font-size: 16px; text-shadow: 0 1px 3px #000; pointer-events: none; text-align: center; line-height: 1.7 }
@@ -63,7 +64,8 @@
     <div id="vp">
       <canvas id="c"></canvas>
       <canvas id="ov"></canvas>
-      <canvas id="compass" width="184" height="184" title="Compass: click an axis for the view along it"></canvas>
+      <div id="zrect"></div>
+      <canvas id="compass" width="184" height="184" title="Compass: click an axis or a plane for that view, drag to rotate"></canvas>
       <canvas id="triad" width="140" height="140"></canvas>
       <div id="notes" aria-label="Notes and file information"></div>
       <div id="drop">Open a CAD file: File &gt; Open, or drop files or a folder here<br>(.kin2, STEP, CATProduct with its CATParts, STL, OBJ, ...)</div>
