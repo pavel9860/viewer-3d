@@ -29,3 +29,11 @@ and hashes, a node script runs the WASM module on them and compares.
   `node kernel/wasm-brep/identity.mjs KBREP.wasm OUT` and `node kernel/wasm/identity.mjs K.wasm OUT`.
 
 The same checks over the sample corpus stay local (`cadcli scenehash`, `kernel/wasm-brep/check.mjs`) and skip without samples.
+
+## WASM size budgets
+
+`tools/wasm_budgets.tsv` holds the recorded size and the budget (recorded + 10 %) of `k.wasm`, `kbrep.wasm` and `cadcore.wasm`;
+CI runs `python3 -I tools/check_wasm_size.py NAME=FILE...` after the WASM builds and fails when a module is larger. To raise a
+budget on purpose: build, run `python3 -I tools/check_wasm_size.py --table NAME=FILE...` for the new row, edit the row in the same
+commit as the change that needs the room, and give the reason in the commit message. Toolchain updates (nightly, emsdk) move
+the sizes too: re-record then, not the budget alone.

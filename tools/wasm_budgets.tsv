@@ -1,0 +1,6 @@
+# WASM size budgets (bytes), checked in CI by tools/check_wasm_size.py after the WASM builds.
+# name	built from	recorded size	budget (recorded + 10 %, rounded up)
+# Recorded 2026-12-16: nightly wasm32 -Zbuild-std release builds (kernel/wasm/build.sh, kernel/wasm-brep/build.sh), emcc 7.0.0 Release.
+k.wasm	kernel/wasm	83686	92055
+kbrep.wasm	kernel/wasm-brep	1688252	1857078
+cadcore.wasm	cadcore	1872572	2059830
