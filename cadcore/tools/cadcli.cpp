@@ -50,6 +50,7 @@
 #include "cadcore/stats.hpp"
 #include "formats/catia/cgm_model.hpp"
 #include "formats/catia/cgm_compact.hpp"
+#include "formats/catia/features.hpp"
 #include "formats/catia/osm.hpp"
 #include "formats/catia/spec.hpp"
 #include "formats/catia/store.hpp"
@@ -537,6 +538,36 @@ static int cmd_scenehash(int argc, char** argv) {
             std::printf("error\t%s\t%s\n", e.what(), argv[i]);
             rc = 1;
         }
+    }
+    return rc;
+}
+
+// cadcli features CATPART...: the feature records of each part's CATPrtCont, tab separated (compared with the Python layer by
+// tools/feature_compare.py). "P <file> <complete> <release> <count>", then per feature
+// "F <index> <id> <kind> <type> <name> <parent> <kids,> <params>" where params are "name=value[ unit]" joined by "|" (\t \n | escaped).
+static std::string tsv_text(const std::string& t) {
+    std::string o;
+    for (char c : t) {
+        if (c == '\t') o += "\\t"; else if (c == '\n') o += "\\n"; else if (c == '|') o += "\\p"; else if (c == '\\') o += "\\\\"; else o += c;
+    }
+    return o;
+}
+static int cmd_features(int argc, char** argv) {
+    int rc = 0;
+    for (int i = 2; i < argc; ++i) {
+        try {
+            const auto bytes = read_file(argv[i]);
+            const auto pf = formats::catia::read_part_features(ByteView(bytes.data(), bytes.size()));
+            if (!pf) { std::printf("N\t%s\n", argv[i]); continue; }
+            std::printf("P\t%s\t%d\t%s\t%zu\n", argv[i], pf->complete ? 1 : 0, tsv_text(pf->release).c_str(), pf->features.size());
+            for (std::size_t k = 0; k < pf->features.size(); ++k) {
+                const auto& f = pf->features[k];
+                std::string kids, params;
+                for (auto c : f.children) kids += (kids.empty() ? "" : ",") + std::to_string(c);
+                for (const auto& p : f.params) params += (params.empty() ? "" : "|") + tsv_text(p.name) + "=" + tsv_text(p.value) + (p.unit.empty() ? "" : " " + tsv_text(p.unit));
+                std::printf("F\t%zu\t%u\t%u\t%s\t%s\t%d\t%s\t%s\n", k, f.id, unsigned(f.kind), tsv_text(f.type).c_str(), tsv_text(f.name).c_str(), f.parent, kids.c_str(), params.c_str());
+            }
+        } catch (const std::exception& e) { std::printf("E\t%s\t%s\n", argv[i], tsv_text(e.what()).c_str()); rc = 1; }
     }
     return rc;
 }
@@ -1237,6 +1268,7 @@ int main(int argc, char** argv) {
     if (cmd == "benchsuite") return benchsuite(argc, argv);
     if (cmd == "hash") return cmd_hash(argc, argv);
     if (cmd == "scenehash") return cmd_scenehash(argc, argv);
+    if (cmd == "features") return cmd_features(argc, argv);
     if (cmd == "tree") return cmd_tree(argc, argv);
     if (cmd == "objects") return cmd_objects(argc, argv);
     if (cmd == "streams") return cmd_streams(argc, argv);
@@ -1247,6 +1279,6 @@ int main(int argc, char** argv) {
     if (cmd == "cgmswap") return cmd_cgmswap(argc, argv);
     if (cmd == "osmxrt") return cmd_osmxrt(argc, argv);
     if (cmd == "catpartgen") return cmd_catpartgen(argc, argv);
-    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw] | cgmrt CATPART... | restore V5_FILE... | cgmswap IN.CATPart OUT.CATPart | osmxrt V5_FILE... | catpartgen IN.CATPart OUT.CATPart [--part N] [--product N] [--solid N] [--colour RRGGBBAA] [--stamps D]\n");
+    std::fprintf(stderr, "usage: cadcli info FILE... | convert IN OUT [--format ID] [--variant V] [--strict] | roundtrip PATH... [--max-mb N] | gen OUT_DIR | corpus DIR... | compare A B TOL | triangles FILE | ply FILE OUT | svg FILE OUT [PX] | benchsuite PATH... [--encode] [--threads A,B] [--raw F] [--write F] [--check F] [--speedup K] | tree FILE | objects CATIA_FILE [CLASS] | streams CATIA_FILE | cgm CATPART [OUT.cgmir] | cgmrec CATPART [--raw] | cgmrt CATPART... | restore V5_FILE... | cgmswap IN.CATPart OUT.CATPart | features CATPART... | osmxrt V5_FILE... | catpartgen IN.CATPart OUT.CATPart [--part N] [--product N] [--solid N] [--colour RRGGBBAA] [--stamps D]\n");
     return 2;
 }

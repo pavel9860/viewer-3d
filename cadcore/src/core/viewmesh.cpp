@@ -23,6 +23,39 @@ static void json_str(std::string& o, const std::string& s) {
     o += '"';
 }
 
+// The feature tree of a part as the node's optional "features" field (layout in kernel/KINS2.md).
+static void features_json(std::string& o, const PartFeatures& pf) {
+    auto ints = [&](const std::vector<std::int32_t>& v) {
+        o += '[';
+        for (std::size_t k = 0; k < v.size(); ++k) { if (k) o += ','; o += std::to_string(v[k]); }
+        o += ']';
+    };
+    o += "\"features\":{\"container\":"; json_str(o, pf.container);
+    o += ",\"release\":"; json_str(o, pf.release);
+    o += std::string(",\"complete\":") + (pf.complete ? "true" : "false") + ",\"list\":[";
+    for (std::size_t i = 0; i < pf.features.size(); ++i) {
+        const Feature& f = pf.features[i];
+        if (i) o += ',';
+        o += "{\"id\":" + std::to_string(f.id) + ",\"kind\":" + std::to_string(f.kind) + ",\"type\":"; json_str(o, f.type);
+        o += ",\"name\":"; json_str(o, f.name);
+        o += ",\"parent\":" + std::to_string(f.parent) + ",\"kids\":"; ints(f.children);
+        o += ",\"params\":[";
+        for (std::size_t k = 0; k < f.params.size(); ++k) {
+            const FeatureParam& p = f.params[k];
+            if (k) o += ',';
+            o += '['; json_str(o, p.name); o += ','; json_str(o, p.type); o += ','; json_str(o, p.value); o += ','; json_str(o, p.unit); o += ']';
+        }
+        o += "],\"links\":[";
+        for (std::size_t k = 0; k < f.links.size(); ++k) {
+            const FeatureLink& l = f.links[k];
+            if (k) o += ',';
+            o += '['; json_str(o, l.attr); o += ','; ints(l.to); o += ','; json_str(o, l.other); o += ']';
+        }
+        o += "]}";
+    }
+    o += "]}";
+}
+
 // The baked triangles, the tree and the instance table of a scene. With `split`, a part waiting for its exact B-rep meshing
 // (Scene::brep_parts with an IR) gets an instance of its own whose ranges are tokens (see ViewParts) instead of triangles, and its
 // loss warning is left to the merge.
@@ -139,6 +172,8 @@ static ViewParts assemble(Scene s, bool split) {
             for (std::size_t k = 0; k < n.properties.size(); ++k) { if (k) out += ','; out += '['; json_str(out, n.properties[k].first); out += ','; json_str(out, n.properties[k].second); out += ']'; }
             out += ']';
         }
+        for (const PartFeatures& pf : s.part_features)
+            if ((pf.node == kNoNode ? 0u : pf.node) == ni) { out += ','; features_json(out, pf); break; }
         out += ",\"kids\":[";
         for (std::size_t k = 0; k < n.children.size(); ++k) { if (k) out += ','; walk(n.children[k], world, out, depth + 1); }
         out += "]}";

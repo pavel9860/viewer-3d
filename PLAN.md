@@ -165,6 +165,7 @@ Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) onc
 - T6.3 CATIA feature tree semantics: OSMX objects to feature records (type, name, parameters, parent/child), from the
   Python semantic layer (`cadcore/research/cgm/doc/`) into C++. **Done when** the tree of every corpus part lists the same
   features as CATIA (ground truth: user's CATIA screenshots, U6).
+  Status 2026-12-16: first stage done (read-only records). `cadcore/src/formats/catia/features.cpp` turns the OSMX `CATPrtCont` of a part into `Scene::part_features` (type = class, name, parameters with values and units, `_FtrList` parent/child, other links, extension entries); an undecodable container is read as an outline with `unknown <kind>` records, `complete: false`. Written as the optional `features` field of the part's node in the tree JSON (layout in `kernel/KINS2.md`). `cadcore/tools/feature_compare.py` against the Python layer: 370 of 370 parts it decodes identical (records and parameters). Not read: 255 of 745 corpus parts without an OSMX CATPrtCont (SPEC/OSMN/OSMB, no container), 120 outlines only. Open: CATIA's own tree (U6 screenshots), which objects CATIA hides, features of products' parts, WASM bindings of `features`.
 - T6.4 CATIA shown-body rule (CATSeeBodyCont) used for which body is displayed.
 
 ### Phase 7: tests and code quality

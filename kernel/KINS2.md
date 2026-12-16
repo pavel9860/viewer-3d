@@ -53,6 +53,30 @@ table: per entry (32 bytes) u32 tag, u32 part, u32 level, u32 offset, u32 length
   "TREE" instance tree JSON (scene.js layout), "COLR" face colours (as v1)
 ```
 
+## Feature tree in the tree JSON (T6.3)
+A node of the `TREE` JSON may carry an optional `features` object (a CATPart's feature container, `CATPrtCont`); readers that do
+not know it ignore it, no other field changes. It sits on the part's node (the root for a single part file).
+```
+"features": { "container": "CATPrtCont", "release": "V5R28SP6HF0", "complete": true,
+  "list": [ { "id": 2, "kind": 0, "type": "MechanicalPart", "name": "Bracket",
+              "parent": -1, "kids": [1, 3],
+              "params": [ [name, typeName, valueText, unit], ... ],
+              "links":  [ [attribute, [feature index, ...], otherText], ... ] }, ... ] }
+```
+- `list` is in object order of the container; `parent`, `kids` and the link targets are indices into `list`.
+- `type` is the object's class name, or `"unknown <n>"` for an object the reader cannot decode (n = its object kind byte; kinds 3 and
+  8 have no header, so `id` is 0 and `name` empty). Nothing is dropped.
+- `kids` is the object's `_FtrList` relation (contained features in order), `parent` its inverse (first holder, -1 none).
+- `params`: attributes that hold a value (reals in shortest round-trip text; the constants e7/e8/e9 of a real as 1/0/-1; object
+  references as `ref <n> ...`; lists as `[a b]`; bytes as `bytes <n>`), the knowledgeware parameter of kind 2 objects as name `value`
+  with its `unit` class (LENGTH, ANGLE, ...), and the object's extension entries with type `extension <code>`.
+- `links`: every other relation value; `otherText` lists targets that are no object of the container (`#<id>`, `fd ...`, links).
+- `complete: false`: the container could not be decoded in full (object kinds 3/8, OSMX format versions before 0xa0, forms not tabulated); the
+  list then has one record per object frame with type, name and id where the header is understood, and no params, kids or links.
+- Not read: parts without an OSMX `CATPrtCont` (R5..R17 SPEC/OSMN/OSMB containers) carry no `features` field.
+Source: `cadcore/src/formats/catia/features.cpp`, `Scene::part_features`; check against the Python layer:
+`cadcore/tools/feature_compare.py`.
+
 ### Vertex codec (own, meshopt-like)
 Values are u16 lanes. A column is cut into blocks of 64 vertices. Per block and column: delta to the previous value
 (first value of the block to the last value of the previous block), zigzag, then the block's maximum bit width `w`

@@ -85,6 +85,36 @@ struct BrepPart {
     std::vector<std::uint8_t> ir;
 };
 
+// One object of a CATIA part's feature container (CATPrtCont), as the container stores it. Type is the object's class name,
+// or "unknown <n>" for an object the reader does not decode (n = its object kind). Indices refer to PartFeatures::features.
+struct FeatureParam {
+    std::string name;    // attribute name (or "value" for a knowledgeware parameter)
+    std::string type;    // attribute type name, "" when none
+    std::string value;   // text: integers in decimal, reals in shortest round-trip form, names as written
+    std::string unit;    // knowledgeware unit class (LENGTH, ANGLE, ...), "" for plain attributes
+};
+struct FeatureLink {
+    std::string attr;                 // relation attribute (_FtrList is the containment list, see Feature::parent)
+    std::vector<std::int32_t> to;     // features, in stored order
+    std::string other;                // targets that are not an object of this container, as text; "" none
+};
+struct Feature {
+    std::uint32_t id = 0;             // object id in the container (0: an unknown object without a header)
+    std::uint8_t kind = 0;            // object kind byte (0, 2 parameter, 7; 3 and 8 unknown)
+    std::string type, name;
+    std::int32_t parent = -1;         // feature whose _FtrList holds this one, -1 none
+    std::vector<std::int32_t> children;  // the _FtrList of this feature, in order
+    std::vector<FeatureParam> params;
+    std::vector<FeatureLink> links;
+};
+struct PartFeatures {
+    std::uint32_t node = kNoNode;     // the node of the part (kNoNode: the scene's root)
+    std::string container;            // "CATPrtCont"
+    std::string release;              // saving release string of the container
+    bool complete = true;             // false: only object classes and names were read (container not decoded in full)
+    std::vector<Feature> features;    // in object order
+};
+
 struct Scene {
     std::string format;                 // decoder name, e.g. "stl-binary"
     std::vector<Mesh> meshes;
@@ -94,6 +124,7 @@ struct Scene {
     std::vector<std::string> warnings;  // content that could not be shown (a loss): always user-visible
     std::vector<std::string> notes;     // informational, no geometry lost (e.g. unsupported material extension)
     std::vector<BrepPart> brep_parts;   // parts shown from their exact B-rep once meshed (see BrepPart)
+    std::vector<PartFeatures> part_features;  // CATIA feature trees (read-only, no geometry)
 
     std::size_t triangle_count() const;
     std::size_t vertex_count() const;

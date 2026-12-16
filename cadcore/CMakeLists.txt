@@ -91,6 +91,7 @@ add_library(cadcore STATIC
   src/encode/catpart/cgm_writer.cpp
   src/encode/catpart/cgm_from_ir.cpp
   src/encode/catpart/ir_compare.cpp
+  src/formats/catia/features.cpp
   src/encode/catpart/osmx.cpp
   src/encode/catpart/mfbrp.cpp)
 target_include_directories(cadcore PUBLIC include PRIVATE src)

@@ -27,6 +27,7 @@
 #include "formats/catia/cgm.hpp"
 #include "formats/catia/cgm_model.hpp"
 #include "formats/catia/data.hpp"
+#include "formats/catia/features.hpp"
 #include "formats/registry.hpp"
 
 namespace cadcore::formats {
@@ -565,6 +566,8 @@ Scene decode(ByteView d, const DecodeOptions& options) {
             catch (...) { scene.warnings.push_back(std::string("exact B-rep not readable (") + stage + ")"); }
         }
     }
+    // the feature tree (read-only; a part whose container is not OSMX or not readable has none)
+    if (auto pf = formats::catia::read_part_features(d)) scene.part_features.push_back(std::move(*pf));
     return scene;
 }
 

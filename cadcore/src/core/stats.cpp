@@ -95,6 +95,19 @@ std::uint64_t scene_hash(const Scene& s) {
     for (const auto& w : s.warnings) H.str(w);
     H.word(s.warnings.size());
     for (const auto& w : s.notes) H.str(w);
+    // feature trees: only when present, so scenes without one keep their hash
+    for (const PartFeatures& pf : s.part_features) {
+        H.word(pf.node); H.str(pf.container); H.str(pf.release); H.word(pf.complete); H.word(pf.features.size());
+        for (const Feature& f : pf.features) {
+            H.word(f.id); H.word(f.kind); H.str(f.type); H.str(f.name); H.word(std::uint64_t(std::int64_t(f.parent)));
+            for (const auto c : f.children) H.word(std::uint64_t(std::int64_t(c)));
+            H.word(f.children.size());
+            for (const auto& p : f.params) { H.str(p.name); H.str(p.type); H.str(p.value); H.str(p.unit); }
+            H.word(f.params.size());
+            for (const auto& l : f.links) { H.str(l.attr); for (const auto t : l.to) H.word(std::uint64_t(std::int64_t(t))); H.word(l.to.size()); H.str(l.other); }
+            H.word(f.links.size());
+        }
+    }
     return H.h;
 }
 
