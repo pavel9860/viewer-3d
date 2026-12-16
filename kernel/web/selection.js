@@ -195,10 +195,13 @@ export function createSelection(ctx) {
     for (const r of R.pollIds()) if (r.tag === X.key) latest = r;
     if (latest) setHover(hitFromFace(latest.id - 1, latest.x, latest.y));
     const m = X.mouse;
-    if (m && ready() && !S.busy && !X.drag && !S.tool && !S.normalMode && R.pendingIds() < 2 && (!X.asked || X.asked[0] !== m[0] || X.asked[1] !== m[1] || X.asked[2] !== keyOf())) {
-      if (clip(m[0], m[1]) && ensureIds()) { R.requestId(m[0] | 0, m[1] | 0, X.key); X.asked = [m[0], m[1], X.key]; }
+    let waiting = false;   // the pointer wants an answer but the view is moving or the mesh is loading: look again next frame
+    if (m && !X.drag && !S.tool && !S.normalMode && !X.failed && (!X.asked || X.asked[0] !== m[0] || X.asked[1] !== m[1] || X.asked[2] !== keyOf())) {
+      if (!ready() || S.busy) waiting = true;
+      else if (R.pendingIds() < 2) { if (clip(m[0], m[1]) && ensureIds()) { R.requestId(m[0] | 0, m[1] | 0, X.key); X.asked = [m[0], m[1], X.key]; } }
+      else waiting = true;
     }
-    if (R.pendingIds()) X.raf = requestAnimationFrame(tick);
+    if (R.pendingIds() || waiting) X.raf = requestAnimationFrame(tick);
     X.stats.hover.push(performance.now() - t0);
   }
   const schedule = () => { if (!X.raf) X.raf = requestAnimationFrame(tick); };
@@ -206,7 +209,7 @@ export function createSelection(ctx) {
   function hoverAt(px, py) { X.mouse = [px, py]; schedule(); }
   /** every hover read is answered and applied (for tests) */
   async function settle() {
-    for (let i = 0; i < 400 && (X.raf || R.pendingIds()); i++) {
+    for (let i = 0; i < 1500 && (X.raf || R.pendingIds()); i++) {
       // a page that is not shown gets no animation frames: the step is run here
       if (X.raf) { cancelAnimationFrame(X.raf); X.raf = 0; tick(); }
       await new Promise(r => setTimeout(r, 5));
