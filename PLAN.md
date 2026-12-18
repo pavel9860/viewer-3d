@@ -1,6 +1,6 @@
 # Plan: browser CAD viewer (CATIA V5-like), ready for editing later
 
-Status: 2026-12-12. This is the one plan. The per-folder READMEs describe how to build and run; open items live here only.
+Status: 2026-12-18. This is the one plan. The per-folder READMEs describe how to build and run; open items live here only.
 
 ## 1. Scope
 
@@ -66,17 +66,23 @@ Each task: what, then **done when**. Phases run in order; tasks inside a phase a
 ### Phase 0: clean-up and guardrails
 - T0.1 Delete unmerged superseded branches and the 4 worktrees after checking each holds nothing unmerged and needed
   (`kernel/tess-fix`, `cadcore/cgm-faces`, `wip/*`). **Done when** `git branch` lists main and live work only.
+  Status 2026-12-18: done. Only `main` remains; no worktrees.
 - T0.2 Root: delete `gmon.out`; add `Testing/` to `.gitignore` (ctest writes it at the root). **Done when** `git status` is clean after a test run.
+  Status 2026-12-18: done (`.gitignore` already had `Testing/` and `gmon.out`).
 - T0.3 Docs: `FORMAT_COVERAGE.md` (dated 2026-11-22: says STEP not started, CATPart B-rep gap) regenerated from
   `SAMPLES.md` data and the current decoders; `kernel/README.md` "Open work" (measurement log) reduced to a pointer here;
   `fk/ARCHITECTURE.md` stale reference `boolean.rs:718`. **Done when** no doc contradicts the code.
+  Status 2026-12-18: done (41c9f75): `fk/ARCHITECTURE.md` and `FORMAT_COVERAGE.md` references match the code.
 - T0.4 Retire `catia/` (Python tessellation decoder, superseded by cadcore): move what is still research into
   `cadcore/research/`, delete the rest. **Done when** nothing imports it and its unit tests are ported or dropped.
+  Status 2026-12-18: done (47cbc05; notes f9d0e44): `catia/` lives in `cadcore/research/catv5_py`, nothing imports it.
 - T0.5 Fix the failing tests: `step_p21` skips missing files; the local STEP list rebuilt; `roundtrip_corpus_full` within
   8 GB (stream the 30 MB DXF case) and the 6 "unreferenced-polylines" DXFs; `preview_test` middle click. **Done when** all
   suites pass except the 15 overwritten CATParts (U5).
+  Status 2026-12-18: done. Rasterizer usize underflow (dddc71d); `step_p21` skips missing files; `roundtrip_corpus_full` within memory (earlier a446763, a137f1f); 6 XCLIP DXFs: unreachable block nodes dropped (cf88efd); `preview_test` middle click not reproducible.
 - T0.6 CI (GitHub Actions, no samples): `cargo test --workspace`, `ctest -L fast`, clippy, rustfmt, clang-format check,
   `private_guard`, WASM builds. **Done when** a pull request shows green checks in under 10 minutes.
+  Status 2026-12-18: done. All 5 jobs green on push and PR (rust with clippy `-D warnings`, cadcore with a sample-free build, wasm and cadcore-wasm with identity tests and size budgets, python), about 3 min. rustfmt and clang-format are not steps (rustfmt would reformat ~3000 places: decision open).
 
 ### Phase 1: everything in the browser (D1, D2)
 - T1.1 cadcore WASM: write `cadcore/wasm/bindings.cpp` (decode bytes -> Scene in shared memory, no copies; linked files
@@ -156,7 +162,8 @@ Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) onc
 ### Phase 5: formats for the viewer
 - T5.1 Every format in `SAMPLES.md` that decodes in cadcore opens in the viewer with tree, colours, warnings. **Done when**
   a corpus run in headless Chrome opens every file with 0 failures and warnings equal to native.
-- T5.2 CGR links from CATProducts (`_Shapes`) resolved. T5.3 glTF normals and UVs carried into the scene (not yet).
+- T5.2 CGR links from CATProducts (`_Shapes`) resolved. T5.3 glTF normals and UVs carried into the scene.
+  Status 2026-12-18: T5.2 done (e7135bd): `_Shapes` link indices matched in order to the CGRs saved in the same session (root storage id counter); unmatched links warned; confirmed on one product only, fragile. T5.3 done (1bc2c20): glTF TEXCOORD_0 and Draco NORMAL/TEXCOORD_0 read; UVs kept in the Scene only (no place in KINS2); `view_mesh` writes file normals for every format (byte-identical to the Rust writer).
 - T5.4 CATDrawing (16 samples, not started): only if the user wants 2D (U7).
 
 ### Phase 6: preparation for editing (no editing)
@@ -167,27 +174,31 @@ Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) onc
   features as CATIA (ground truth: user's CATIA screenshots, U6).
   Status 2026-12-16: first stage done (read-only records). `cadcore/src/formats/catia/features.cpp` turns the OSMX `CATPrtCont` of a part into `Scene::part_features` (type = class, name, parameters with values and units, `_FtrList` parent/child, other links, extension entries); an undecodable container is read as an outline with `unknown <kind>` records, `complete: false`. Written as the optional `features` field of the part's node in the tree JSON (layout in `kernel/KINS2.md`). `cadcore/tools/feature_compare.py` against the Python layer: 370 of 370 parts it decodes identical (records and parameters). Not read: 255 of 745 corpus parts without an OSMX CATPrtCont (SPEC/OSMN/OSMB, no container), 120 outlines only. Open: CATIA's own tree (U6 screenshots), which objects CATIA hides, features of products' parts, WASM bindings of `features`.
 - T6.4 CATIA shown-body rule (CATSeeBodyCont) used for which body is displayed.
+  Status 2026-12-18: T6.4 done (24bff7b): bodies in CATSeeBodyCont lists 0-2, solids and sheets, never reference planes; 489 of 494 mixed CATParts match the stored mesh area within 5 %. Follow-ups 4556cca: crossing splits capped at 4 levels (a part looped forever, now 24 s); 3 CGM compact record forms accepted (2 parts had skipped faces).
 
 ### Phase 7: tests and code quality
 - T7.1 Test layout: unit tests next to the code; corpus tests labelled and skipped (never panicking) without samples;
   browser tests in one headless-Chrome runner (`preview_test`, `render_test`, `nav_test`, `index.html` merged into one
   harness with a JSON result). Default run under 2 minutes (`ctest -L fast`, `cargo test`, browser smoke).
 - T7.2 Identity tests: native vs WASM hashes (decode, body, mesh, frame); 1 vs 4 workers; KINS v1 vs v2 frames.
+  Status 2026-12-18: done (3a52bfe): `kernel/cli/tests/identity.rs` (synthetic bodies incl. torus, 1 vs 4 workers, raster chunks), `kernel/wasm*/identity.mjs`, `cadcore/tools/identity_vectors.sh` + `cadcore/wasm/identity.mjs` (90 generated parts, 181 checks); run in CI. Not covered: the page worker pool; KINS v1 vs v2 (v1 removed).
 - T7.3 UI tests: every menu command, tree sync, selection, measure values against exact answers on generated parts
   (`cadcore/testgen`), sections.
 - T7.4 Speed checks in CI: per-phase budgets (decode per MB, mesh per face, frame per scene) with the load-aware budgets of
   `testkit`; a change that is slower fails. Baselines re-measured on a quiet host only.
 - T7.5 Smell checks: extend `cadcore/tests/tools/dup_detect.py` to Rust and JS; line width 120 enforced (773 Rust lines over 160 today);
   clippy `-D warnings`; clang-tidy; no new dependencies (Cargo.lock / CMake checked).
+  Status 2026-12-18: Rust part done (1670ded): clippy clean under `-D warnings` (~204 sites; scoped allows with reasons where a fix changes NaN handling or hot loops). JS dup detection and the 120-column limit not done.
 - T7.6 Unnecessary machinery: remove or merge, each with a measured reason:
   - 11 pages in `kernel/web` -> one app page + one test harness (+ `cpu_bench`).
     Status 2026-12-16, web part: 6 pages removed (`mesh.html`, `view.html`, `shot.html`, `lod_compare.html`, `bench.html`, `fps.html`: the old orbit viewers and their benchmarks, superseded by `preview.html` with `?bench=1` and by `cpu_bench.html`; 18 `.html` pages -> 12, 325 lines) and the code only they used: `gl.js` `draw` (orbit-angle entry), `raster.js` `meshFromColumns` and `heapBytes`, `kins2.js` `decodeFile` and `setDecoder`, six unused icons and `icons.names`, two unused test variables. Kept on purpose: the test pages (merging them into one harness is not done: each runs alone in under a minute, one page fails loud on its own), `cpu_bench.html`, `index.html` (WASM tests, `arch_bench`), `?expand=1` and the stripe present (U9, U4), exports used only by tests (`createLodRenderer`, `DIRS`, `readColumns`, ...). `kernel/fk` (`fk mesh`, ARCHITECTURE.md) still names `web/view.html` and `.mesh` output: stale, not a web file.
   - two `.mesh` writers -> none (T2.3); two CGMIR codecs (C++ and Rust) -> keep, cross-checked by one shared test vector set.
-  - `brep::fxhash` vs `kcore` hash -> one.
+  - `brep::fxhash` vs `kcore` hash -> one (done 1670ded: `kcore::fxhash`, one mixing function, hashes unchanged; `BREP_DEBUG`/`BREP_FACE` off in WASM).
   - three thread pools -> one per language, one in the page (D2).
   - two renderers kept (D7): one look specification, one picking interface, frame comparison between them in the browser tests.
   - environment-variable debug switches (`BREP_DEBUG`, `BREP_FACE`) -> keep, but not in WASM builds.
 - T7.7 WASM size budget per module, checked in CI.
+  Status 2026-12-18: done (5eb4930): `tools/wasm_budgets.tsv` (recorded +10 %), `tools/check_wasm_size.py`, CI after the builds. `cadcore.wasm` is at 98 % of its budget after T6.3.
 
 ## 6. Decisions waiting for the user
 - U3 Visual error allowed for tessellation (edge density, T2.7) and quantization (T2.3). **Closed (user, 2026-12-13): keep the current settings for both (tessellation sag 1e-3 with edge_ratio 0.1 for STEP and 1.0 for CGM parts; quantization 16/12 bits).**
@@ -202,9 +213,10 @@ Each item: matches CATIA V5 behaviour; screenshots reviewed by the user (U6) onc
 
 ## 7. Working rules and baseline (from the hand-off of 2026-12-15)
 
-Open beyond the task list: T0.5 `preview_test` middle click not reproducible (2026-12-16: 4/4 pass in the in-app browser; headless Chrome never loads the part, so it cannot run preview_test); T3.7 pick is wired into the WebGL UI by T4.5 (id pass) but returns file face/edge indices, not D6 source ids; STEP tessellation fixed in 0e2fdb4 (wrapping loops, sphere poles, spline end gaps; 23 of 118 meshes improved); remaining: two closed non-periodic B-spline surfaces, one torus, one input with open edges/flipped corners, one hitting the triangle budget (in progress); 2 of 35 mixed CATParts disagree between stored mesh and B-rep area; T3.0 Done-when needs a headed run on a quiet host (Nvidia driver broken here); T2.3 "decodes faster" unmet.
+Open beyond the task list (2026-12-18): T6.3 decode cost: `cadcli scenehash` over 1579 files 3 s -> 14 s since features are decoded for every CATPart (not profiled; viewer load likely slower too); T4.10 needs a CATIA hide filter and the U6 screenshots; features not read for SPEC/OSMN/OSMB parts (255) or parts reached through CATProducts; CGM crossing-split depth cap is a guard (chain order inconsistent between segments); 3 CGM record forms accepted without known meaning; `gl_instanced_test` allows 12 pixels per frame (depth ties, f32 vs f64 placement); one folded flat STEP sheet still has open edges; 2 CATParts: one too large, two agree only at finer sag.
+Earlier notes: T0.5 `preview_test` middle click not reproducible (2026-12-16: 4/4 pass in the in-app browser; headless Chrome never loads the part, so it cannot run preview_test); T3.7 pick is wired into the WebGL UI by T4.5 (id pass) but returns file face/edge indices, not D6 source ids; STEP tessellation fixed in 0e2fdb4 (wrapping loops, sphere poles, spline end gaps; 23 of 118 meshes improved); remaining: two closed non-periodic B-spline surfaces, one torus, one input with open edges/flipped corners, one hitting the triangle budget (in progress); 2 of 35 mixed CATParts disagree between stored mesh and B-rep area; T3.0 Done-when needs a headed run on a quiet host (Nvidia driver broken here); T2.3 "decodes faster" unmet.
 
-Baseline failures (not regressions): `cargo test` none (2026-12-15); `ctest` `corpus` (15 overwritten CATParts, U5) and `perf` (timing under load); `render_test` time budgets on a loaded host. Node tests (`files_test`, `pool_test`, `scene_test`, `pick_test`) use git-ignored fixtures in `kernel/web/fixtures/` and `kernel/web/meshes/`. CI never ran on GitHub.
+Baseline failures (not regressions): `cargo test` none (2026-12-18: 403 passed); `ctest` `corpus` (15 overwritten CATParts, U5) and `perf` (timing under load); `render_test` time budgets on a loaded host. Node tests (`files_test`, `pool_test`, `scene_test`, `pick_test`) use git-ignored fixtures in `kernel/web/fixtures/` and `kernel/web/meshes/`. CI green on `main` (2026-12-16).
 
 Rules:
 - Push to `main` is allowed (2026-12-16); no tags. Agents: max 16 GB RAM and 6 workers in total (`systemd-run --user --scope -p MemoryMax=...`), temp files only in their own scratch folder, deleted when done.
